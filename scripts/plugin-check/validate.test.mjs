@@ -63,12 +63,13 @@ const rejectedEdits = [
   ['string invocation policy', policy, 'false', '"false"', /allow_implicit_invocation/],
   ['unfinished placeholder', skill, '# Wranglr Lead', '# Wranglr Lead\n\n[TODO: add instructions]', /unfinished scaffold/],
   ['missing local link', skill, 'templates/planner.md', 'templates/missing.md', /missing or inaccessible/],
+  ['missing path component before a parent segment', skill, 'templates/planner.md', 'missing/../templates/planner.md', /missing or inaccessible/],
   ['missing named template', skill, '[planner template](templates/planner.md)', '`templates/missing.md`', /missing or inaccessible/],
   ['file expected for link', skill, 'templates/planner.md', 'templates', /expected a file/],
   ['package link escapes', skill, 'templates/planner.md', '../../../../README.md', /escapes/],
-  ['repository link escapes', 'README.md', 'docs/designs/wranglr.md', '../README.md', /escapes/],
+  ['repository link escapes', 'README.md', 'docs/designs/wranglr.md', '../', /escapes/],
   ['missing marketplace source', marketplace, './plugins/wranglr', './plugins/missing', /missing or inaccessible/],
-  ['marketplace source escapes', marketplace, './plugins/wranglr', '../wranglr', /escapes/],
+  ['marketplace source escapes', marketplace, './plugins/wranglr', '../', /escapes/],
   ['missing manifest skills directory', manifest, './skills/', './missing/', /missing or inaccessible/],
   ['manifest skills path escapes', manifest, './skills/', '../../', /escapes/],
 ];
@@ -105,7 +106,7 @@ test('rejects a package reference that escapes via symlink', (t) => {
   const root = fixture(t);
   symlinkSync(join(root, 'README.md'), join(root, lead, 'escape.md'));
   replace(root, skill, 'templates/planner.md', 'escape.md');
-  assert.throws(() => validatePackage(root), /escapes .+ via a symlink/);
+  assert.throws(() => validatePackage(root), /escapes/);
 });
 
 test('rejects a marketplace source that escapes via symlink', (t) => {
@@ -114,7 +115,36 @@ test('rejects a marketplace source that escapes via symlink', (t) => {
   t.after(() => rmSync(outside, { recursive: true, force: true }));
   symlinkSync(outside, join(root, 'outside'), 'dir');
   replace(root, marketplace, './plugins/wranglr', './outside');
-  assert.throws(() => validatePackage(root), /escapes .+ via a symlink/);
+  assert.throws(() => validatePackage(root), /escapes/);
+});
+
+test('rejects a parent segment after an in-package symlink that reaches outside the package', (t) => {
+  const root = fixture(t);
+  mkdirSync(join(root, 'plugins/templates'));
+  writeFileSync(join(root, 'plugins/templates/planner.md'), '# Outside the package\n');
+  symlinkSync(join(root, bundle), join(root, lead, 'jump'), 'dir');
+  replace(root, skill, 'templates/planner.md', 'jump/../templates/planner.md');
+  assert.throws(() => validatePackage(root), /escapes/);
+});
+
+test('accepts parent segments when the actual targets stay inside the package', (t) => {
+  const root = fixture(t);
+  const deep = join(root, lead, 'templates/deep');
+  mkdirSync(deep);
+  symlinkSync(deep, join(root, lead, 'jump'), 'dir');
+  writeFileSync(join(root, lead, 'example.md'), [
+    '[Planner](templates/../templates/planner.md)',
+    '[Manifest](jump/../../../../.codex-plugin/plugin.json)',
+  ].join('\n'));
+  assert.doesNotThrow(() => validatePackage(root));
+});
+
+test('uses the actual marketplace source reached after a symlink and parent segment', (t) => {
+  const root = fixture(t);
+  mkdirSync(join(root, 'plugins/sibling'));
+  symlinkSync(join(root, 'plugins/sibling'), join(root, 'jump'), 'dir');
+  replace(root, marketplace, './plugins/wranglr', './jump/../wranglr');
+  assert.doesNotThrow(() => validatePackage(root));
 });
 
 test('requires the exact selector and installed state in native JSON', () => {

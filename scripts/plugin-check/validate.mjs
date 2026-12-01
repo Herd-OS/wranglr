@@ -23,19 +23,17 @@ function localTarget(boundary, directory, path, kind) {
   if (!nonblank(path) || isAbsolute(path) || /[\\:\0]/.test(path)) {
     throw new Error(`invalid local path ${JSON.stringify(path)} in ${directory}`);
   }
-  const target = join(directory, path);
-  if (!inside(boundary, target)) {
-    throw new Error(`${path} escapes ${boundary}`);
-  }
+  // Let the filesystem follow symlinks before interpreting parent segments.
+  const target = `${directory}${sep}${path}`;
 
   let resolved;
   try {
-    resolved = realpathSync(target);
+    resolved = realpathSync.native(target);
   } catch (error) {
     throw new Error(`${target}: missing or inaccessible local target`, { cause: error });
   }
   if (!inside(boundary, resolved)) {
-    throw new Error(`${target} escapes ${boundary} via a symlink`);
+    throw new Error(`${target} escapes ${boundary} (resolves to ${resolved})`);
   }
   const stat = statSync(resolved);
   if ((kind === 'file' && !stat.isFile()) || (kind === 'directory' && !stat.isDirectory())) {
@@ -154,7 +152,7 @@ function checkPlaceholder(path, text) {
 }
 
 export function validatePackage(checkout) {
-  const root = realpathSync(checkout);
+  const root = realpathSync.native(checkout);
   const marketplacePath = localTarget(root, root, '.agents/plugins/marketplace.json', 'file');
   const index = parseFile(marketplacePath, JSON.parse);
   const entry = index?.plugins?.[0];
@@ -163,7 +161,7 @@ export function validatePackage(checkout) {
     throw new Error(`${marketplacePath}: expected the local ${plugin}@${marketplace} entry`);
   }
   // Codex resolves a local marketplace source from the marketplace root.
-  const bundle = realpathSync(localTarget(root, root, entry.source.path, 'directory'));
+  const bundle = realpathSync.native(localTarget(root, root, entry.source.path, 'directory'));
   if (bundle === root) throw new Error(`${marketplacePath}: expected a self-contained plugin directory`);
   const manifestPath = localTarget(bundle, bundle, '.codex-plugin/plugin.json', 'file');
   const manifest = parseFile(manifestPath, JSON.parse);
@@ -177,7 +175,7 @@ export function validatePackage(checkout) {
       throw new Error(`${manifestPath}: unsupported manifest field ${key}`);
     }
   }
-  const skills = localTarget(bundle, bundle, manifest.skills, 'directory');
+  const skills = realpathSync.native(localTarget(bundle, bundle, manifest.skills, 'directory'));
   const names = new Set();
   const checkedSkills = new Set();
   for (const entry of readdirSync(skills, { withFileTypes: true })) {
