@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { assertInstalled } from './check.mjs';
 import { validatePackage } from './validate.mjs';
 
-const checkout = fileURLToPath(new URL('../..', import.meta.url));
 const marketplace = '.agents/plugins/marketplace.json';
 const bundle = 'plugins/wranglr';
 const manifest = `${bundle}/.codex-plugin/plugin.json`;
@@ -15,13 +13,31 @@ const skills = `${bundle}/skills`;
 const lead = `${skills}/wranglr-lead`;
 const skill = `${lead}/SKILL.md`;
 const policy = `${lead}/agents/openai.yaml`;
+const plannerLink = '[Planner fixture](templates/planner.md)';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'wranglr-validator-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const path of ['README.md', 'docs/designs/wranglr.md', marketplace, bundle]) {
-    mkdirSync(join(root, dirname(path)), { recursive: true });
-    cpSync(join(checkout, path), join(root, path), { recursive: true, verbatimSymlinks: true });
+  const files = {
+    'README.md': '[Reference fixture](reference.md)\n',
+    'reference.md': '# Reference fixture\n',
+    [marketplace]: JSON.stringify({
+      name: 'wranglr-local',
+      plugins: [{ name: 'wranglr', source: { source: 'local', path: `./${bundle}` } }],
+    }),
+    [manifest]: JSON.stringify({ name: 'wranglr', version: '0.0.0-fixture', skills: './skills/' }),
+    [`${lead}/templates/planner.md`]: '# Planner fixture\n',
+  };
+  for (const name of ['wranglr-lead', 'wranglr-setup', 'wranglr-execution']) {
+    const directory = `${skills}/${name}`;
+    const body = name === 'wranglr-lead' ? plannerLink : '# Skill fixture';
+    files[`${directory}/SKILL.md`] = `---\nname: ${name}\ndescription: Fixture skill\n---\n\n${body}\n`;
+    files[`${directory}/agents/openai.yaml`] = 'policy:\n  allow_implicit_invocation: false\n';
+  }
+  for (const [path, content] of Object.entries(files)) {
+    const target = join(root, path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
   }
   return root;
 }
@@ -61,13 +77,13 @@ const rejectedEdits = [
   ['missing invocation policy', policy, 'allow_implicit_invocation: false', 'other: false', /allow_implicit_invocation/],
   ['implicit invocation', policy, 'false', 'true', /allow_implicit_invocation/],
   ['string invocation policy', policy, 'false', '"false"', /allow_implicit_invocation/],
-  ['unfinished placeholder', skill, '# Wranglr Lead', '# Wranglr Lead\n\n[TODO: add instructions]', /unfinished scaffold/],
+  ['unfinished placeholder', skill, plannerLink, `${plannerLink}\n\n[TODO: add instructions]`, /unfinished scaffold/],
   ['missing local link', skill, 'templates/planner.md', 'templates/missing.md', /missing or inaccessible/],
   ['missing path component before a parent segment', skill, 'templates/planner.md', 'missing/../templates/planner.md', /missing or inaccessible/],
-  ['missing named template', skill, '[planner template](templates/planner.md)', '`templates/missing.md`', /missing or inaccessible/],
+  ['missing named template', skill, plannerLink, '`templates/missing.md`', /missing or inaccessible/],
   ['file expected for link', skill, 'templates/planner.md', 'templates', /expected a file/],
   ['package link escapes', skill, 'templates/planner.md', '../../../../README.md', /escapes/],
-  ['repository link escapes', 'README.md', 'docs/designs/wranglr.md', '../', /escapes/],
+  ['repository link escapes', 'README.md', 'reference.md', '../', /escapes/],
   ['missing marketplace source', marketplace, './plugins/wranglr', './plugins/missing', /missing or inaccessible/],
   ['marketplace source escapes', marketplace, './plugins/wranglr', '../', /escapes/],
   ['missing manifest skills directory', manifest, './skills/', './missing/', /missing or inaccessible/],
