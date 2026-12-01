@@ -12,7 +12,7 @@ const usage = `Usage: wranglr [command]
 Commands:
   (none)             Start a fresh Lead for the verified project.
   setup              Open an interactive setup or repair session.
-  fork SESSION_ID    Fork a Lead with independent-work guidance.
+  fork SESSION_ID    Fork a Lead by source Codex conversation UUID.
   doctor             Check local prerequisites and verified project readiness.
 
 Options:
@@ -21,6 +21,8 @@ Options:
 `
 
 const setupRequired = "Project setup is required. Run `wranglr setup`."
+
+const forkUsage = "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n"
 
 type cli struct {
 	in       io.Reader
@@ -40,11 +42,13 @@ func (c cli) run(args []string) int {
 	case len(args) == 1 && args[0] == "setup":
 		return c.report(c.setup())
 	case len(args) == 0:
-		return c.report(c.lead(false, ""))
-	case len(args) == 1 && args[0] == "fork":
-		return c.report(c.lead(true, ""))
-	case len(args) == 2 && args[0] == "fork" && args[1] != "" && !strings.HasPrefix(args[1], "-"):
-		return c.report(c.lead(true, args[1]))
+		return c.report(c.lead(""))
+	case args[0] == "fork":
+		if len(args) != 2 || !sessionPattern.MatchString(strings.ToLower(args[1])) {
+			fmt.Fprint(c.err, forkUsage)
+			return 2
+		}
+		return c.report(c.lead(args[1]))
 	case len(args) == 4 && args[0] == "setup-proof" && args[3] == "--owner-confirmed":
 		return c.report(c.prove(args[1], args[2]))
 	default:

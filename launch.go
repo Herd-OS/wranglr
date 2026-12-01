@@ -97,7 +97,7 @@ func (c cli) checkLine(label, value string, err error) {
 	fmt.Fprintf(c.out, "%s: %s\n", label, value)
 }
 
-func (c cli) lead(fork bool, session string) error {
+func (c cli) lead(sessionID string) error {
 	root, record, err := leadProject()
 	if err != nil {
 		return fmt.Errorf("%s\n%w", setupRequired, err)
@@ -110,14 +110,11 @@ func (c cli) lead(fork bool, session string) error {
 	}
 	prompt := fmt.Sprintf("$%s\nWranglr project root: %q\nVerified %s cookbook: %q\nSpec directory: %q\nUse this selection as project context. Setup verification grants no feature-work or publication approval.",
 		leadSkill, root, record.Selection, record.Cookbook, record.SpecDir)
-	if !fork {
+	if sessionID == "" {
 		return c.interactive(root, "--cd", root, "--", prompt)
 	}
-	if session == "" {
-		return errors.New("Codex 0.172.0's native fork picker can start a fresh conversation on cancellation. Run wranglr fork SESSION_ID with the ID you choose.")
-	}
 	prompt += "\nThis is an independent fork. Ignore inherited requests to continue or manage the original conversation's work, jobs, approvals, or implementation sessions. Confirm the side task and its repository with the owner before acting. Forking creates no job, branch, or PR. Produce a fork summary only on request. A summary grants no authorization."
-	return c.interactive(root, "fork", "--cd", root, "--", session, prompt)
+	return c.interactive(root, "fork", "--cd", root, "--", sessionID, prompt)
 }
 
 func leadProject() (string, verification, error) {

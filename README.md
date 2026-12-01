@@ -77,11 +77,11 @@ reverification before running the recipe. Doctor checks installed skills and
 the selected recipe's verified inputs, prerequisites and current readiness
 without starting a model turn.
 
-Bare `wranglr` opens a fresh native Lead. Fork by the native session ID you
-choose to start an independent conversation with explicit fork guidance.
-Codex 0.172.0's picker can start a fresh conversation on cancellation, so
-`wranglr fork` asks you to supply the ID. Actual setup proof and native
-session acceptance require owner approval and are outside CI.
+Bare `wranglr` opens a fresh native Lead. Run `wranglr fork SESSION_ID` with
+the UUID of the source Codex conversation to start an independent fork.
+Missing or invalid UUIDs produce usage guidance before any readiness or Codex
+checks. Actual setup proof and native session acceptance require owner approval
+and are outside CI.
 
 ## Run the checks locally
 

@@ -20,7 +20,7 @@ func TestRun(t *testing.T) {
 		{name: "version", args: []string{"--version"}, stdout: "wranglr 0.0.0-dev\n"},
 		{name: "unknown flag", args: []string{"--verbose"}, stderr: `wranglr: unsupported arguments ["--verbose"]` + hint, status: 2},
 		{name: "job run", args: []string{"job", "run"}, stderr: `wranglr: unsupported arguments ["job" "run"]` + hint, status: 2},
-		{name: "fork last", args: []string{"fork", "--last"}, stderr: `wranglr: unsupported arguments ["fork" "--last"]` + hint, status: 2},
+		{name: "fork last", args: []string{"fork", "--last"}, stderr: "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n", status: 2},
 		{name: "extra after short help", args: []string{"-h", "extra"}, stderr: `wranglr: unsupported arguments ["-h" "extra"]` + hint, status: 2},
 		{name: "extra after long help", args: []string{"--help", "extra"}, stderr: `wranglr: unsupported arguments ["--help" "extra"]` + hint, status: 2},
 		{name: "extra after version", args: []string{"--version", "extra"}, stderr: `wranglr: unsupported arguments ["--version" "extra"]` + hint, status: 2},

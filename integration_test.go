@@ -598,11 +598,20 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	calls = f.checkCalls(t, nil, "", 0, "", append(slices.Clone(modelFreeCalls), "--cd"), f.p.personal, "readiness")
 	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"},
 		"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs")
-	calls = f.checkCalls(t, forkArgs, "", 0, "", append(slices.Clone(modelFreeCalls), "fork"), f.p.personal, "readiness")
-	checkPrompt(t, calls[len(calls)-1], []string{"fork", "--cd", f.root, "--", fixtureID},
-		"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs",
-		"Ignore inherited requests", "Confirm the side task and its repository", "only on request")
-	f.checkCalls(t, []string{"fork"}, "", 1, "native fork picker", modelFreeCalls, f.p.personal, "readiness")
+	for _, id := range []string{fixtureID, "018ABCDF-0123-7ABC-8DEF-ABCDEF012345"} {
+		calls = f.checkCalls(t, []string{"fork", id}, "", 0, "", append(slices.Clone(modelFreeCalls), "fork"), f.p.personal, "readiness")
+		checkPrompt(t, calls[len(calls)-1], []string{"fork", "--cd", f.root, "--", id},
+			"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs",
+			"Ignore inherited requests", "Confirm the side task and its repository", "only on request")
+	}
+	for _, args := range [][]string{
+		{"fork"}, {"fork", ""}, {"fork", "session-name"}, {"fork", "--last"},
+		{"fork", "11111111222233334444555555555555"},
+		{"fork", "11111111-2222-3333-4444-55555555555G"},
+		{"fork", " " + fixtureID}, {"fork", fixtureID, "extra"},
+	} {
+		f.checkCalls(t, args, "", 2, "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.", nil, "")
+	}
 
 	recordPath := filepath.Join(f.p.state, "verified.json")
 	before := contents(t, recordPath)
