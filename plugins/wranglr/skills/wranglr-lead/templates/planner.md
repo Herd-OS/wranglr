@@ -12,5 +12,6 @@ resource.
   in the agreed topic checkout. Include scope, constraints, deliverables, and
   exact validation and acceptance criteria.
 - Return the proposed spec and open questions to the Lead for review. Stay
-  available for revisions and re-review while the human considers the exact
-  spec. Leave approval and publication authorization to the human.
+  available for revisions and later ready phase specs through the end of the
+  milestone. Do not draft future specs in advance. Leave approval and
+  publication authorization to the human.

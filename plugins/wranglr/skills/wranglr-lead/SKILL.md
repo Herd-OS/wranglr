@@ -16,10 +16,11 @@ missing prerequisites.
   Only the human can approve the exact revised implementation spec and
   authorize publication. Design approval, Lead approval, silence, and an
   initial implementation request do not approve the spec.
-- For milestone planning and requested spec drafting, brief one native planner
-  using the [planner template](templates/planner.md). Keep the same assignment
-  available through the phase proposal, Lead feedback, and revisions. When the
-  next phase is ready and the owner requests a spec, ask that planner to draft
-  only that phase's spec. Keep the planner available through Lead feedback,
-  pending human review, and any revisions and re-review. Close the assignment
-  when the spec is settled.
+- Brief one native planner with the [planner template](templates/planner.md) and
+  keep it available for the entire milestone. Send plan and spec feedback to that
+  same planner, including revisions requested during human review. When the
+  preceding implementation is complete, its PR is open, and the next phase's
+  prerequisites are met, ask that planner for the next requested spec. Wait for
+  merge when it is a prerequisite; separately authorized independent phases may
+  proceed. Keep the planner idle between assignments and close it only when the
+  milestone is complete.

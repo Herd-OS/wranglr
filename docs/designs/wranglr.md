@@ -238,9 +238,9 @@ whole playbook into every agent. Require explicit invocation for the autonomous
 execution entry skill using Codex's supported invocation policy; a descriptive
 match in an ordinary discussion is not execution or publication authorization.
 
-The host Lead delegates planning to a fresh native subagent with a focused planning
-brief and normal host permissions. Use native role/model preferences where
-configured; do not require adding role files to the consumer repository just to
+For each new milestone, the host Lead delegates planning to a fresh native
+subagent with a focused brief and normal host permissions. Use native role/model
+preferences where configured; do not require adding role files to the consumer repository just to
 plan. Use native Codex custom-agent roles for the job's implementer and reviewers,
 including their model/reasoning settings. Codex handles spawning, messaging,
 waiting and role context; Wranglr does not maintain a parallel agent registry or
@@ -485,6 +485,15 @@ one repository. Write its spec only when the phase is ready, against the actual
 prerequisite revisions. Independent phases may proceed when separately authorized;
 approving one spec does not approve or start the rest of the milestone.
 
+Keep the same planner available throughout the milestone, including phase-plan
+review, spec drafting, Lead review, human approval and revisions. Do not close
+it after a draft, an approval or an individual PR. Normally return to that
+planner for the next spec once the preceding implementation is complete and its
+PR is open; wait for the merge if the next phase depends on landed changes.
+Separately authorized independent phases need not wait. The planner can be idle
+between assignments. Close it when the milestone is complete; if its session is
+lost, disclose the replacement and hand over the recorded plan and decisions.
+
 Use a **manual phase** when a human must act outside the implementation workflow,
 such as creating an API key or configuring a service. Surface it early in the
 plan, but place it where its dependencies require it, including mid-milestone
@@ -504,10 +513,11 @@ does not authorize dispatch of any other phase.
 For a ready implementation phase:
 
 Prepare an isolated host job checkout and branch from the approved source/base,
-outside the human's working tree. The host Lead delegates a fresh native planning
-subagent to inspect the repository and write the technical spec there. The planner
-does not inherit the Lead's conversation or change implementation files. It uses
-normal host permissions, not dangerous mode. Project code or dependency checks
+outside the human's working tree. The host Lead asks the milestone planner to
+inspect the repository and write the technical spec there. The planner starts
+the milestone without inheriting the Lead's conversation and never changes
+implementation files. It uses normal host permissions, not dangerous mode.
+Project code or dependency checks
 needed for research run through the cookbook in the approved environment, not
 directly on the host. The spec includes scope, behavior, affected interfaces,
 constraints, validation and acceptance criteria.
@@ -585,9 +595,12 @@ Verify native delegation can provide that context boundary; where it cannot, use
 a separate fresh Codex session in the job environment. Do not label inherited
 context fresh.
 
-Reviewers report specific evidence, impact and suggested correction. Finding a
-small arbitrary number of issues does not complete review; incomplete coverage
-must be reported. The execution agent sends the findings to the implementer for
+Tell reviewers explicitly to continue through their entire assigned scope after
+finding issues. There is no findings quota: three or four findings, or any other
+count, is not a reason to stop. Report each distinct, evidence-backed finding
+with impact and a suggested correction. Report what was covered and what could
+not be reviewed; an incomplete pass is not a clean verdict. The execution agent
+sends the findings to the implementer for
 assessment, not as a list of mandatory edits. The implementer checks each finding
 against the approved spec, code and evidence. It fixes only findings it agrees with
 and that fit the approved scope. After making and validating those fixes, it
@@ -630,8 +643,9 @@ interfaces, prerequisites or acceptance criteria in the affected phase plans.
 Update the design itself if its outcomes or constraints changed. The Lead makes
 small, straightforward updates directly. When a change requires substantial
 re-planning, such as redrawing phase boundaries or revisiting cross-repository
-dependencies, delegate a focused proposal to a fresh planner. The Lead reviews
-that proposal and gets human approval for changes to approved intent.
+dependencies, ask the milestone planner for a focused proposal. If there is no
+milestone planner, delegate to a fresh planner. The Lead reviews that proposal
+and gets human approval for changes to approved intent.
 
 Include updates to the affected design or planning files in the implementation
 PR when those files are in the same repository; do not require a separate
@@ -893,6 +907,8 @@ specs and unexpected revisions cannot start an implementation writer.
 Exercise a mid-milestone manual phase with a preceding PR and a dependent
 implementation phase. Verify the Lead asks the human directly, accepts the
 expected artifact or confirmation, and creates no issue or sandbox job for it.
+Verify that the same planner remains available after a phase's spec is approved
+and its PR is opened, and drafts the next spec once prerequisites are met.
 
 **Gate:** explicit `wranglr setup` can produce a verified personal cookbook without
 the owner writing environment files or modifying project Git. Bare `wranglr`
@@ -907,7 +923,9 @@ implementation handoff, without manual prompt relaying.
 Turn an approved spec into a committed candidate with one writer, measured
 validation and bounded repairs. Keep complexity, correctness and test-quality
 reviews separate, with revision-matched evidence, reasoned dispositions and
-targeted verification. Exercise a real defect and an unjustified suggestion in
+targeted verification. Verify a reviewer continues through its assigned scope
+after finding several issues and reports any incomplete coverage. Exercise a
+real defect and an unjustified suggestion in
 the same review: verify that the implementer fixes the defect, explains why it
 did not act on the suggestion, and the original reviewer receives both responses.
 Check that an unresolved material dispute reaches the host Lead. Verify that correction allowances count assignments,
