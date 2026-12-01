@@ -455,9 +455,13 @@ Resolve phase prerequisites before dispatch; do not start a scheduler.
 
 For a written design, commit its approved contents on a dedicated design branch
 before implementation planning. Push/create its design PR only when authorized;
-the human merges. A run uses a recorded approved design revision or brief, target
-repository/base and one intended delivery. It never automatically executes every
-remaining milestone because one phase was authorized.
+the human merges. The Lead skill must require a topic branch and PR for all
+tracked project changes, including documentation and initial README changes.
+Never commit directly on or push directly to the default branch. If the repository
+has no PR base branch, stop and ask the owner to establish one; do not bootstrap
+it implicitly with the proposed changes. A run uses a recorded approved design
+revision or brief, target repository/base and one intended delivery. It never
+automatically executes every remaining milestone because one phase was authorized.
 If implementation reveals a material design/spec gap, preserve work and return
 the decision to the Lead. Material changes to approved intent require human
 approval. Final Acceptance checks that approved changes are reflected in the
@@ -666,8 +670,9 @@ is a disclosed blocker, not a pass or reason to change billing. Mark ready after
 the required final-head gates pass; the human reviews and merges. No unsolicited
 automation comments, agent identities or branding appear in the PR or commits.
 Use the owner's explicitly configured Git author/committer identity.
-Before pushing, check current PR/branch state and the target branch. Never force
-overwrite external work or silently rewrite a running job's base. Routine merge
+Before committing or pushing, verify the destination is the intended topic branch,
+not the default branch. Check current PR/branch state and the target branch. Never
+force overwrite external work or silently rewrite a running job's base. Routine merge
 conflicts or CI failures can return to the implementer within the existing repair
 allowance, followed by affected validation/review. After any repair, repeat
 collection and host acceptance against the new exact head before pushing; an
@@ -851,6 +856,8 @@ concrete need.
 ### M1. Package Skills, Interactive Setup And Planning
 
 Make Wranglr usable from a local Go build and a natively installed Codex plugin.
+Include the topic-branch and PR rule in the Lead skill and verify that a missing
+PR base does not cause the Lead to commit or push directly to the default branch.
 Provide explicit cookbook setup and verification, `doctor` without model calls,
 and normal-permission Lead launch, direct skill invocation and native forking.
 Missing or stale setup and missing skills must produce actionable errors, not
