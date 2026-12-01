@@ -1,0 +1,17 @@
+{
+  "name": "wranglr-local",
+  "plugins": [
+    {
+      "name": "wranglr",
+      "source": {
+        "source": "local",
+        "path": "./plugins/wranglr"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

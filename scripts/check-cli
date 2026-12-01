@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+  printf 'Run gofmt on these files:\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+go vet ./...
+go test ./...
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+go build -o "$out/wranglr" .
