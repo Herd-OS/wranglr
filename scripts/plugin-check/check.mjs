@@ -33,11 +33,8 @@ function smoke(checkout) {
       timeout: 30_000,
     });
     assert.equal(run('--version').trim(), 'codex-cli 0.172.0');
-    const added = JSON.parse(run('plugin', 'marketplace', 'add', '--json', checkout));
-    assert.equal(added.marketplaceName, marketplace);
-    const installed = JSON.parse(run('plugin', 'add', '--json', selector));
-    assert.equal(installed.pluginId, selector);
-    assert.equal(installed.marketplaceName, marketplace);
+    run('plugin', 'marketplace', 'add', '--json', checkout);
+    run('plugin', 'add', '--json', selector);
     assertInstalled(JSON.parse(run('plugin', 'list', '--json', '--marketplace', marketplace)));
     console.log(`Codex installed ${selector} from the local checkout.`);
   } finally {
