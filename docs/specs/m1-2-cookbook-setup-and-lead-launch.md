@@ -14,7 +14,7 @@ bounded implementation acceptance checks, not prerequisites to spec approval.
 | --- | --- |
 | `wranglr setup` | Resolve the canonical Git root and open a separate interactive host Codex session with the installed `$wranglr-setup` skill explicitly invoked. Outside a repository, ask for the target rather than guessing; if no target can be obtained, fail actionably. Allow create, finish, repair, or inspect/reverify an existing cookbook in that session. Return the setup outcome and exit, including on cancellation or incomplete setup; never start the Lead afterward. |
 | `wranglr` | Resolve the root, check verified setup and non-model readiness, and open a fresh interactive host Codex conversation at that root with `$wranglr-lead` explicitly invoked and the recorded project selection supplied as context. Missing, unverified, stale, or unready setup exits nonzero with ``Project setup is required. Run `wranglr setup`.`` and, when known, the cause. Never enter setup implicitly. |
-| `wranglr fork [SESSION_ID]` | Apply the same prerequisites as bare `wranglr`. Use native Codex fork for the supplied ID or its native picker when omitted; cancellation starts nothing else. Supply the verified project context, explicit Lead invocation and independent-work guidance as startup context in both forms. Do not use `--last`, select a session on the user's behalf, copy transcripts, or silently fall back to a fresh Lead. |
+| `wranglr fork SESSION_ID` | Require the UUID of the existing Codex conversation to fork. Missing or invalid IDs fail with actionable usage before cookbook readiness or Codex runs. For a valid UUID, apply the same prerequisites as bare `wranglr` and invoke native Codex fork with the explicit ID, verified project context, Lead skill and independent-work guidance. Do not offer a picker, use `--last`, copy transcripts, or fall back to a fresh Lead. |
 | `wranglr doctor` | Report Git and Codex availability and supported versions, required installed skills, selected cookbook trust and freshness, and the selected recipe's prerequisites and non-model readiness. Return nonzero with targeted remediation for failed checks; do not execute unverified recipe commands. Do not launch an interactive session, start a model turn, change credentials, or start/provision the environment. Do not require `gh`, Compose, SSH, or other optional tools globally. |
 
 Keep existing `-h`, `--help`, `--version` and unsupported-argument behavior;
@@ -148,16 +148,12 @@ recipe language, universal Compose recipe or unsandboxed fallback.
   the changed recipe. Remote transport needs fixture coverage, not new VM
   provisioning for this phase.
 - Verify actual fresh Lead launch and direct skill invocation with normal host
-  permissions. Fork a selected Lead by ID and from the native picker. In both,
-  verify the startup guidance is applied, the fork has distinct native identity,
-  inherited work/approval is not acted on, and a summary occurs only on request.
-  Codex `0.172.0` help lists `[SESSION_ID] [PROMPT]`; that does not establish
-  how to pass startup guidance with `SESSION_ID` unset. Use a supported native
-  path and verify it live. Never pass a lone positional prompt as the session
-  ID or silently omit the guidance. If not supported, report that specific gap;
-  mocks cannot pass this check, and no replacement picker is in scope. Update
-  the README with usage, selection/repair,
-  prerequisites, local checks, and known limitations.
+  permissions. Fork a selected Lead by its native UUID and verify the startup
+  guidance is applied, the fork has a distinct native identity, inherited work
+  or approval is not acted on, and a summary occurs only on request. In the
+  deterministic CLI tests, verify missing and invalid IDs never run readiness
+  or Codex. Update the README with usage, selection/repair, prerequisites, local
+  checks and known limitations.
 
 ## Out of Scope
 
