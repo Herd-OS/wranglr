@@ -469,8 +469,10 @@ downstream plans.
 
 ### 2. Phase Planning And Spec Approval
 
-After design approval, the host Lead breaks down the milestone being undertaken
-and agrees the breakdown with the owner. Record the agreed phases under that
+Start the milestone breakdown only after the owner explicitly approves the design
+document in the Lead chat. A GitHub PR approval or merge does not replace that
+approval. The host Lead breaks down the current milestone and agrees the breakdown
+with the owner. Record the agreed phases under that
 milestone in the design document on a topic branch. Use a fresh agent for a
 second opinion only when the split warrants it; the Lead owns the breakdown.
 Assign phase IDs such as `M1.1`, `M1.2`, and `M1.3`, including manual phases.

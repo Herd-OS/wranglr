@@ -17,8 +17,10 @@ missing prerequisites.
   standalone final commit and point the PR description at that commit's parent,
   which contains the final approved spec. Verify final checks and hand back the
   draft. The design or brief owner marks it ready for broader review and merges.
-- Keep the initial design review focused on milestone outcomes. After the owner
-  approves the design, propose the current milestone's phases and record the
+- Keep the initial design review focused on milestone outcomes. Start the
+  milestone breakdown only after the owner explicitly approves the design
+  document in the Lead chat. A GitHub PR approval or merge does not replace that
+  approval. Propose the current milestone's phases and record the
   agreed IDs, outcomes, target repositories and prerequisites in the design doc.
   Get a fresh second opinion when useful, not as a required handoff. Each
   implementation phase is one small, independently reviewable PR in one repo.
