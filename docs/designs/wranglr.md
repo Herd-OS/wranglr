@@ -672,17 +672,26 @@ publication credentials remain with the host Lead and are not provisioned into
 the job. If publication was not authorized, return the accepted candidate and
 handoff without pushing or creating a PR; this is a valid unpublished delivery.
 When authorized, the Lead pushes the scoped branch and creates a draft
-PR with an actual summary, validation and limitations.
-If the project requires deleting the completed spec, make that an explicit,
-spec-deletion-only cleanup commit in the job after draft publication, preserving
-its history. Collect that commit before pushing the updated head.
-Never delete arbitrary design/spec files merely because the job ended.
+PR with an actual summary, validation, limitations and a link to the approved
+implementation spec at its spec-only commit. Use a commit permalink, not a
+branch URL that stops working when the file is removed.
+
+After implementation and other PR changes are complete, remove only the job's
+implementation spec in a standalone final commit. Keep the original spec commit
+in the PR history and verify the permalink still resolves. Never delete other
+specs or the design. If later fixes are needed, keep the PR in draft during
+automated repair and re-establish the spec deletion as the last commit without
+force-pushing or rewriting published history.
 
 Observe required CI and use bounded repair for actionable failures. Re-run checks
 affected by cleanup or repairs against the final head. Missing Actions capacity
-is a disclosed blocker, not a pass or reason to change billing. Mark ready after
-the required final-head gates pass; the human reviews and merges. No unsolicited
-automation comments, agent identities or branding appear in the PR or commits.
+is a disclosed blocker, not a pass or reason to change billing. When the
+final-head gates pass, hand the draft back to the human who owns the design or
+brief, with the PR link and check results. Only that human marks it ready for
+review, signaling their acceptance before broader review. The Lead never marks
+it ready or requests broader review on their behalf. The human retains merge
+authority. No unsolicited automation comments, agent identities or branding
+appear in the PR or commits.
 Use the owner's explicitly configured Git author/committer identity.
 Before committing or pushing, verify the destination is the intended topic branch,
 not the default branch. Check current PR/branch state and the target branch. Never
@@ -936,10 +945,13 @@ blocker. Repeated findings cannot create an unlimited automatic review loop.
 
 ### M3. Deliver PRs And Recover Safely
 
-Deliver accepted work locally or, when authorized, through a host-published PR
-with meaningful prose and final-head CI. Exercise unexpected revisions, external
-branch changes, in-scope conflicts, spec cleanup and bounded CI repair. Recollect
-and accept each repaired head before pushing; leave merging to the human.
+Deliver accepted work locally or, when authorized, through a host-published draft
+PR with meaningful prose and final-head CI. Verify that the spec permalink
+remains readable after a spec-only final deletion commit, and that the Lead
+leaves the PR in draft even after CI passes. Exercise unexpected revisions,
+external branch changes, in-scope conflicts and bounded CI repair. Recollect
+and accept each repaired head before pushing; leave readiness and merging to the
+human.
 Exercise an unexpected implementation change that affects a downstream phase.
 Verify the Lead updates the relevant plan, flags a stale spec when one exists,
 and includes same-repository design updates in the implementation PR without
@@ -953,7 +965,7 @@ Exercise two independent jobs with isolated resources, and verify cleanup remove
 copied credentials without losing resumable context or stopping shared infrastructure.
 
 **Gate:** after approving the implementation spec and authorizing publication,
-the human can leave and return to a reviewable PR or an actionable blocker, with
+the human can leave and return to a draft PR for their review or an actionable blocker, with
 no leaked execution resources or duplicate PR.
 
 ### M4. Real-Project Acceptance And Distribution

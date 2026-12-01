@@ -12,6 +12,11 @@ missing prerequisites.
 - Require a topic branch and a PR for every tracked change, including docs.
   Never commit or push to the default branch. If there is no PR base, stop and
   ask the owner to establish one.
+- When authorized to publish, open a draft PR. Link the approved implementation
+  spec at its spec-only commit in the PR description. Once other changes are
+  complete, remove only that spec in a standalone final commit, preserving its
+  history. Verify the final checks and hand back the draft. The design or brief
+  owner decides whether to mark it ready for broader review and when to merge.
 - Treat milestone planning and implementation approval as separate decisions.
   Only the human can approve the exact revised implementation spec and
   authorize publication. Design approval, Lead approval, silence, and an
