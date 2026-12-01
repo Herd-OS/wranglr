@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -124,6 +125,9 @@ func fakeCodex(args []string) int {
 				if err := saveJSON(attempt, "handoff.json", handoff); err != nil {
 					panic(err)
 				}
+			}
+			if os.Getenv("WRANGLR_EXIT_TUI_SUCCESS") != "" {
+				return 0
 			}
 			return status
 		}
@@ -581,8 +585,8 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	initial := gitState()
 	t.Setenv("WRANGLR_SELECTION", "personal")
 	t.Chdir(f.base)
-	f.checkCalls(t, setupArgs, "", 1, "setup needs a target", []string{"--version"}, "")
-	f.checkCalls(t, setupArgs, "/unknown/wranglr-project\n", 1, "setup needs a target", []string{"--version"}, "")
+	f.checkCalls(t, setupArgs, "", 1, "setup needs a target", nil, "")
+	f.checkCalls(t, setupArgs, "/unknown/wranglr-project\n", 1, "setup needs a target", nil, "")
 	calls = f.checkCalls(t, setupArgs, f.root+"\n", 0, "Verified personal cookbook", setupCalls, f.p.personal, proof...)
 	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", f.p.personal)
 	t.Chdir(f.root)
@@ -669,9 +673,95 @@ func TestSetupKeepsUnconfirmedCleanupEvidence(t *testing.T) {
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("cleanup evidence lost: %v %v", matches, err)
 	}
-	remote := contents(t, filepath.Join(filepath.Dir(matches[0]), "fixture-remote-path"))
+	marker := matches[0]
+	evidence := filepath.Dir(marker)
+	remote := contents(t, filepath.Join(evidence, "fixture-remote-path"))
 	if _, err := os.Stat(remote); err != nil {
 		t.Fatalf("simulated remote path missing: %v", err)
+	}
+	f.checkCalls(t, []string{"setup"}, "", 1,
+		fmt.Sprintf("Private evidence: %q\nUse the proof ID in %q to check its resources in the selected execution environment.", evidence, marker),
+		nil, "")
+	if contents(t, marker) != filepath.Base(filepath.Dir(evidence))+"\n" {
+		t.Fatal("blocked setup changed the cleanup marker")
+	}
+	// Simulate manual reconciliation of the fixture boundary before clearing
+	// the marker. A later setup must leave the prior evidence in place.
+	if err := os.RemoveAll(remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(remote); !os.IsNotExist(err) {
+		t.Fatalf("fixture resources still present: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	f.writeCookbook(t, f.p.personal, "", "")
+	expect(t, 0, "Verified personal", "setup")
+	if contents(t, filepath.Join(evidence, "fixture-remote-path")) != remote {
+		t.Fatal("retry removed retained cleanup evidence")
+	}
+}
+
+func TestSetupRefusesPreviousActiveProofBeforeCleanupMarker(t *testing.T) {
+	f := newFixture(t)
+	attempt := filepath.Join(f.p.state, "setup-previous")
+	mkdir(t, attempt)
+	write(t, filepath.Join(f.p.state, "setup.lock"), filepath.Base(attempt), 0600)
+	lock, err := os.OpenFile(filepath.Join(attempt, "proof.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	f.checkCalls(t, []string{"setup"}, "", 1,
+		fmt.Sprintf("a previous setup proof is still active. Wait for it to finish cleanup before running setup again. Private evidence: %q", filepath.Join(attempt, "evidence")),
+		nil, "")
+	entries, err := filepath.Glob(filepath.Join(f.p.state, "setup-*"))
+	if err != nil || !slices.Equal(entries, []string{attempt}) {
+		t.Fatalf("blocked setup created another attempt: %v %v", entries, err)
+	}
+}
+
+func TestSetupKeepsFailedOperationEvidenceAfterConfirmedCleanup(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	f.writeCookbook(t, f.p.personal, "", "")
+	expect(t, 0, "Verified personal", "setup")
+	record := filepath.Join(f.p.state, "verified.json")
+	verified := contents(t, record)
+
+	f.writeCookbook(t, f.p.personal, "nonzero", "")
+	t.Setenv("WRANGLR_EXIT_TUI_SUCCESS", "yes")
+	status, output := invoke("", "setup")
+	if status != 1 {
+		t.Fatalf("failed operation returned status %d: %s", status, output)
+	}
+	exits, err := filepath.Glob(filepath.Join(f.p.state, "setup-*", "evidence", "start", "exit.json"))
+	if err != nil || len(exits) != 1 {
+		t.Fatalf("failed turn diagnostics lost: %v %v", exits, err)
+	}
+	evidence := filepath.Dir(filepath.Dir(exits[0]))
+	if !strings.Contains(output, fmt.Sprintf("\nPrivate evidence: %q\n", evidence)) {
+		t.Fatalf("launcher did not return the retained path after session exit: %s", output)
+	}
+	if contents(t, exits[0]) != "{\"exit\":7}\n" ||
+		!strings.Contains(contents(t, filepath.Join(evidence, "start", "stderr")), "distinct diagnostics") {
+		t.Fatal("failed turn evidence did not preserve exit status and stderr")
+	}
+	remote := contents(t, filepath.Join(evidence, "fixture-remote-path"))
+	if _, err := os.Stat(remote); !os.IsNotExist(err) {
+		t.Fatalf("fixture resources left after confirmed cleanup: %v", err)
+	}
+	if contents(t, record) != verified {
+		t.Fatal("failed proof replaced the previous verification record")
+	}
+	f.writeCookbook(t, f.p.personal, "", "")
+	expect(t, 0, "Verified personal", "setup")
+	if contents(t, exits[0]) != "{\"exit\":7}\n" {
+		t.Fatal("retry removed the previous diagnostic evidence")
 	}
 }
 

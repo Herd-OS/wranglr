@@ -62,9 +62,12 @@ ID ties all resources and outputs to this attempt. Nonzero exit, missing or
 malformed evidence, and uncertain cleanup fail verification. Stdout, stderr,
 and numeric exit status are kept separately in `stdout`, `stderr`, and
 `exit.json` under each invocation directory. Recipes reserve these names for
-Wranglr. Keep secrets out of all results and logs. Private raw evidence is
-available during setup and retained if cleanup remains unconfirmed. The
-verified record retains the file identities and structured proof outcomes.
+Wranglr. Keep secrets out of all results and logs. Failed proofs retain private
+evidence after setup exits. An active proof or unconfirmed cleanup blocks
+another setup for that project. Check the proof's actual execution and
+resources in the selected environment before clearing an unconfirmed cleanup
+marker. Keep the other evidence files. The verified record retains the file
+identities and structured proof outcomes.
 
 | Operation | Additional input and required behavior |
 | --- | --- |

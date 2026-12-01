@@ -21,11 +21,8 @@ type setupHandoff struct {
 	Verified verification
 }
 
-func (c cli) setup() error {
+func (c cli) setup() (setupErr error) {
 	if _, err := checkGit(); err != nil {
-		return err
-	}
-	if _, err := checkCodex(); err != nil {
 		return err
 	}
 	root, err := gitRoot("")
@@ -40,9 +37,6 @@ func (c cli) setup() error {
 		if err != nil {
 			return fmt.Errorf("setup needs a target Git checkout: %w", err)
 		}
-	}
-	if err := checkSkills(root, setupSkill); err != nil {
-		return err
 	}
 	p, err := projectAt(root)
 	if err != nil {
@@ -59,6 +53,20 @@ func (c cli) setup() error {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("could not lock setup state for %q (is setup already running?): %w", root, err)
 	}
+	// Acquiring the project lock ends the old launcher's lease. Clear its ID
+	// before checking retained proofs so a late helper cannot start work.
+	if err := lock.Truncate(0); err != nil {
+		return err
+	}
+	if err := p.checkPreviousSetup(); err != nil {
+		return err
+	}
+	if _, err := checkCodex(); err != nil {
+		return err
+	}
+	if err := checkSkills(root, setupSkill); err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp(p.state, "setup-")
 	if err != nil {
 		return err
@@ -69,20 +77,23 @@ func (c cli) setup() error {
 		return err
 	}
 	defer proofLock.Close()
+	evidence := filepath.Join(dir, "evidence")
 	keepEvidence := false
 	defer func() {
-		if !keepEvidence && syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
-			os.RemoveAll(dir)
+		if keepEvidence || syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			return
 		}
+		if _, err := os.Lstat(evidence); setupErr != nil && !errors.Is(err, os.ErrNotExist) {
+			setupErr = fmt.Errorf("%w\nPrivate evidence: %q", setupErr, evidence)
+			return
+		}
+		os.RemoveAll(dir)
 	}()
 	attempt := setupAttempt{ID: filepath.Base(dir), Root: root}
-	if err := lock.Truncate(0); err != nil {
+	if err := saveJSON(dir, "attempt.json", attempt); err != nil {
 		return err
 	}
 	if _, err := lock.WriteString(attempt.ID); err != nil {
-		return err
-	}
-	if err := saveJSON(dir, "attempt.json", attempt); err != nil {
 		return err
 	}
 	executable, err := os.Executable()
@@ -103,11 +114,11 @@ func (c cli) setup() error {
 	sessionErr := c.interactive(root, "--cd", root, "--", prompt)
 	if err := syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		keepEvidence = true
-		return fmt.Errorf("setup closed while its proof was active; verification not saved. The proof will attempt cleanup. Private evidence: %q", dir)
+		return fmt.Errorf("setup closed while its proof was active; verification not saved. Wait for the proof to finish cleanup before running setup again. Private evidence: %q", evidence)
 	}
-	if _, err := os.Lstat(filepath.Join(dir, "evidence", "cleanup-pending")); !errors.Is(err, os.ErrNotExist) {
+	if err := checkPendingCleanup(evidence); err != nil {
 		keepEvidence = true
-		return fmt.Errorf("proof cleanup is unconfirmed; verification not saved. Private evidence: %q", dir)
+		return err
 	}
 	if sessionErr != nil {
 		return fmt.Errorf("setup ended without saving verification: %w", sessionErr)
@@ -130,6 +141,48 @@ func (c cli) setup() error {
 	}
 	fmt.Fprintf(c.out, "Verified %s cookbook at %s.\n", handoff.Verified.Selection, handoff.Verified.Cookbook)
 	return nil
+}
+
+func (p project) checkPreviousSetup() error {
+	entries, err := os.ReadDir(p.state)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "setup-") {
+			if err := checkRetainedAttempt(filepath.Join(p.state, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkRetainedAttempt(dir string) error {
+	evidence := filepath.Join(dir, "evidence")
+	lock, err := os.Open(filepath.Join(dir, "proof.lock"))
+	if err == nil {
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				return fmt.Errorf("a previous setup proof is still active. Wait for it to finish cleanup before running setup again. Private evidence: %q", evidence)
+			}
+			return fmt.Errorf("could not check the previous setup proof: %w. Private evidence: %q", err, evidence)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("could not check the previous setup proof: %w. Private evidence: %q", err, evidence)
+	}
+	return checkPendingCleanup(evidence)
+}
+
+func checkPendingCleanup(evidence string) error {
+	marker := filepath.Join(evidence, "cleanup-pending")
+	if _, err := os.Lstat(marker); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("could not check proof cleanup: %w. Private evidence: %q", err, evidence)
+	}
+	return fmt.Errorf("proof cleanup is unconfirmed. Private evidence: %q\nUse the proof ID in %q to check its resources in the selected execution environment. Confirm that proof execution has stopped and its temporary resources, including any proof credentials, are gone. Only then remove that marker and retry setup. Keep the other evidence files.", evidence, marker)
 }
 
 func (c cli) prove(dir, selection string) error {
@@ -156,6 +209,9 @@ func (c cli) prove(dir, selection string) error {
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("a proof is already running for this setup attempt: %w", err)
+	}
+	if err := p.checkActiveAttempt(id); err != nil {
+		return err
 	}
 	var attempt setupAttempt
 	if err := readJSON(dir, "attempt.json", &attempt); err != nil {
@@ -191,7 +247,7 @@ func (c cli) prove(dir, selection string) error {
 	}()
 	proof, err := book.prove(ctx, root, id, evidence)
 	if err != nil {
-		return fmt.Errorf("setup proof failed; inspect private evidence at %q before closing setup: %w", evidence, err)
+		return fmt.Errorf("setup proof failed; inspect private evidence at %q: %w", evidence, err)
 	}
 	record := verification{
 		Version: 1, Root: root, Selection: selection, Cookbook: book.Dir, SpecDir: book.SpecDir,
