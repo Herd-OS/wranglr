@@ -238,11 +238,11 @@ whole playbook into every agent. Require explicit invocation for the autonomous
 execution entry skill using Codex's supported invocation policy; a descriptive
 match in an ordinary discussion is not execution or publication authorization.
 
-For each new milestone, the host Lead delegates planning to a fresh native
-subagent with a focused brief and normal host permissions. Use native role/model
-preferences where configured; do not require adding role files to the consumer repository just to
-plan. Use native Codex custom-agent roles for the job's implementer and reviewers,
-including their model/reasoning settings. Codex handles spawning, messaging,
+For each milestone that reaches spec drafting, the host Lead starts a fresh
+native planner with a focused brief and normal host permissions. Use native
+role/model preferences where configured; do not require role files in the
+consumer repository. Use native Codex custom-agent roles for the job's
+implementer and reviewers, including their model/reasoning settings. Codex handles spawning, messaging,
 waiting and role context; Wranglr does not maintain a parallel agent registry or
 message protocol. Role templates are plugin resources, not a claim that plugin
 installation automatically registers custom agents. Stage selected role files
@@ -445,9 +445,9 @@ that arbitrary Compose projects work without setup.
 The human and host Lead establish intent and scope. Large work uses a design
 document with named milestones that describe outcomes, constraints and how each
 outcome will be verified. Number milestones `M1`, `M2`, `M3`, and so on, with
-`M0` reserved for an optional proof of concept. A milestone may span repositories;
-the design does not prescribe phase boundaries or a PR sequence. A small fix can use a short written
-brief and go straight to a single phase spec.
+`M0` reserved for an optional proof of concept. A milestone may span repositories.
+Leave phase boundaries and PR sequencing out of the initial design review. A
+small fix can use a short written brief and go straight to a single phase spec.
 Capture the approved input so execution does not rely solely on conversation.
 Record the selected repository, base, intended branch, required checks, Git
 identity, allowances and whether publication is authorized in one short run brief.
@@ -469,24 +469,28 @@ downstream plans.
 
 ### 2. Phase Planning And Spec Approval
 
-After design approval, the host Lead asks a fresh planning subagent to propose
-the milestone's phases. The planner assigns phase IDs within the milestone, such
-as `M1.1`, `M1.2`, and `M1.3`, including any manual phases. Give each phase a
-coherent outcome and explicit prerequisites. Use the fewest implementation phases that still keep each PR as
-small as practical and independently reviewable by agents and humans. Give each
-implementation phase one target repository. Split cross-repository work at
+After design approval, the host Lead breaks down the milestone being undertaken
+and agrees the breakdown with the owner. Record the agreed phases under that
+milestone in the design document on a topic branch. Use a fresh agent for a
+second opinion only when the split warrants it; the Lead owns the breakdown.
+Assign phase IDs such as `M1.1`, `M1.2`, and `M1.3`, including manual phases.
+Give each phase a coherent outcome and explicit prerequisites. Use the fewest
+implementation phases that still keep each PR small and independently reviewable
+by agents and humans. Give each implementation phase one target repository.
+Split cross-repository work at
 repository boundaries and record the interfaces or merged changes that downstream
 phases depend on. A small milestone may be one phase. Avoid both oversized PRs
 and splits that leave a PR with no meaningful outcome to verify.
 
-The Lead checks the lightweight phase plan for avoidable scope and missing
-prerequisites. Each implementation phase has one spec and one intended new PR in
+Keep the recorded breakdown short: phase ID, outcome, target repository for code
+changes, and dependencies. Do not duplicate the technical specs or track live
+job status there. Each implementation phase has one spec and one intended new PR in
 one repository. Write its spec only when the phase is ready, against the actual
 prerequisite revisions. Independent phases may proceed when separately authorized;
 approving one spec does not approve or start the rest of the milestone.
 
-Keep the same planner available throughout the milestone, including phase-plan
-review, spec drafting, Lead review, human approval and revisions. Do not close
+Once spec drafting starts, keep the same planner available throughout the
+milestone, including Lead review, human approval and revisions. Do not close
 it after a draft, an approval or an individual PR. Normally return to that
 planner for the next spec once the preceding implementation is complete and its
 PR is open; wait for the merge if the next phase depends on landed changes.
@@ -879,13 +883,11 @@ jobs. Saved context, not an empty terminal, supports future reuse.
 
 ## Delivery Milestones
 
-These milestones define outcomes and acceptance gates, not implementation
-phases or PR boundaries. After the human approves this design, the planner starts
-at M1 and proposes the phase breakdown using the delivery rules above. The
-pre-implementation experiments recorded below are evidence, not a delivery
-milestone: do not create a phase or implementation spec to repeat them. No phase
-specs are defined here. Add machinery only when the workflow demonstrates a
-concrete need.
+These milestones define outcomes and acceptance gates. Once a milestone enters
+planning after design approval, the Lead records its agreed phase breakdown here.
+M1 is the current milestone; leave M2 and later milestones at the outcome level
+until their own planning. The pre-implementation experiments recorded below are
+evidence, not delivery work. Do not create phases or specs to repeat them.
 
 ### M1. Package Skills, Interactive Setup And Planning
 
@@ -917,7 +919,7 @@ Verify normal job launch rejects a checkout-only environment on the Lead's host
 and never falls back to unsandboxed execution.
 
 Verify that the Lead's design guidance uses numbered milestones, and that the
-planner assigns phase IDs only after design approval. The Lead can plan an
+Lead records numbered phases only after design approval. The Lead can plan an
 approved milestone across repositories, then delegate a spec for one ready phase
 in its isolated host checkout. Exercise human review,
 revision and approval before the spec-only commit and sandbox transfer. Preserve
@@ -929,6 +931,16 @@ implementation phase. Verify the Lead asks the human directly, accepts the
 expected artifact or confirmation, and creates no issue or sandbox job for it.
 Verify that the same planner remains available after a phase's spec is approved
 and its PR is opened, and drafts the next spec once prerequisites are met.
+
+**Agreed phases:** All implementation phases target `Herd-OS/wranglr`.
+
+| Phase | Outcome | Prerequisites |
+| --- | --- | --- |
+| M1.1 | Buildable Go CLI, native Codex plugin and hosted CI for both. | Approved design and PR base. |
+| M1.2 | Verified cookbook setup and repair, `doctor`, and native Lead launch and fork. Confirm the cookbook command agreement. | M1.1 merged. |
+| M1.3 | Lead-guided phase planning and spec approval in an isolated host checkout. Exercise a manual phase with a fixture. | M1.2 merged. |
+| M1.4 | Transfer the exact approved commit into the sandbox and run a bounded readiness turn. Guard launches against duplicate or ambiguous active runs before a writer starts. | M1.2 cookbook agreement and M1.3 approved handoff merged. |
+| M1.5 | Inspect, resume and stop bounded sandbox jobs using recorded state. Reuse the M1.4 guard for resume and stop. | M1.4 merged. |
 
 **Gate:** explicit `wranglr setup` can produce a verified personal cookbook without
 the owner writing environment files or modifying project Git. Bare `wranglr`
