@@ -140,10 +140,10 @@ Keep the command surface small:
 - `wranglr setup`: launch an interactive host Codex session with the setup skill
   to create, finish or repair the selected project's cookbook, then exit. It does
   not launch the Lead afterward.
-- `wranglr fork [SESSION_ID]`: fork a selected Lead conversation through native
-  Codex forking, using its session picker when no ID is supplied. Reapply the Lead
-  skill and independent-fork instructions; require verified project setup just
-  like bare `wranglr`. Do not launch a job merely because a conversation was forked.
+- `wranglr fork SESSION_ID`: require the source Codex conversation UUID and use
+  native Codex forking. Reject missing or malformed IDs before running readiness
+  or Codex. Reapply the Lead skill and independent-fork instructions; require
+  verified project setup just like bare `wranglr`. Forking never launches a job.
 - `wranglr doctor`: check required tools, supported versions and selected project
   sandbox setup without starting paid model work or changing credentials. Reuse
   native Codex diagnostics where useful; do not recreate its auth/config debugger.
@@ -238,7 +238,7 @@ whole playbook into every agent. Require explicit invocation for the autonomous
 execution entry skill using Codex's supported invocation policy; a descriptive
 match in an ordinary discussion is not execution or publication authorization.
 
-For each milestone that reaches spec drafting, the host Lead starts a fresh
+For each ready implementation phase, the host Lead starts a fresh
 native planner with a focused brief and normal host permissions. Use native
 role/model preferences where configured; do not require role files in the
 consumer repository. Use native Codex custom-agent roles for the job's
@@ -270,11 +270,11 @@ starting; ask only about material ambiguity, not routine process steps.
 
 ### Independent Lead Forks
 
-Use `wranglr fork` for related side work that benefits from the current Lead's
+Use `wranglr fork SESSION_ID` for related side work that benefits from the current Lead's
 knowledge without adding the side job's detailed work to that conversation.
-Codex owns the actual conversation fork and session selection; Wranglr adds only
-the same Lead entry guidance and a clear independent-work boundary. Keep normal
-host permissions. Do not copy transcripts or build a custom session picker.
+The owner supplies the source UUID. Codex owns the actual conversation fork;
+Wranglr adds Lead entry guidance and the independent-work boundary. Keep normal
+host permissions. Defer the session picker and do not copy transcripts.
 
 The fork inherits conversation context, not ownership of the original Lead's
 active jobs, approval records or implementation sessions. Its initial instructions
@@ -494,14 +494,13 @@ one repository. Write its spec only when the phase is ready, against the actual
 prerequisite revisions. Independent phases may proceed when separately authorized;
 approving one spec does not approve or start the rest of the milestone.
 
-Once spec drafting starts, keep the same planner available throughout the
-milestone, including Lead review, human approval and revisions. Do not close
-it after a draft, an approval or an individual PR. Normally return to that
-planner for the next spec once the preceding implementation is complete and its
-PR is open; wait for the merge if the next phase depends on landed changes.
-Separately authorized independent phases need not wait. The planner can be idle
-between assignments. Close it when the milestone is complete; if its session is
-lost, disclose the replacement and hand over the recorded plan and decisions.
+Keep the same planner through drafting, Lead review, and owner-requested
+revisions for that spec. Close it once the owner approves the exact spec or
+cancels the phase. When the next phase is ready, brief a fresh planner with the
+recorded breakdown, relevant decisions and actual prerequisite revisions.
+Normally wait until the preceding implementation is complete and its PR is
+open; wait for the merge if the next phase depends on landed changes.
+Separately authorized independent phases need not wait.
 
 Use a **manual phase** when a human must act outside the implementation workflow,
 such as creating an API key or configuring a service. Surface it early in the
@@ -522,7 +521,7 @@ does not authorize dispatch of any other phase.
 For a ready implementation phase:
 
 Prepare an isolated host job checkout and branch from the approved source/base,
-outside the human's working tree. The host Lead asks the milestone planner to
+outside the human's working tree. The host Lead asks the phase planner to
 inspect the repository and write the technical spec there. The planner starts
 the milestone without inheriting the Lead's conversation and never changes
 implementation files. It uses normal host permissions, not dangerous mode.
@@ -579,7 +578,7 @@ If the approved approach turns out to be wrong or incomplete, the implementer
 pauses the affected work and reports the evidence and proposed change to the
 Lead. Ordinary implementation choices within the approved spec need no
 amendment. When a change requires amending the spec, the Lead updates it or asks
-the milestone planner to draft the amendment. The human approves the exact
+a planner to draft the amendment. The human approves the exact
 revised spec before the Lead records and commits it on the same topic branch.
 Verify the updated approval and spec in the job checkout before resuming affected
 work. Retain prior versions in Git and validate and review against the revised
@@ -935,8 +934,9 @@ specs and unexpected revisions cannot start an implementation writer.
 Exercise a mid-milestone manual phase with a preceding PR and a dependent
 implementation phase. Verify the Lead asks the human directly, accepts the
 expected artifact or confirmation, and creates no issue or sandbox job for it.
-Verify that the same planner remains available after a phase's spec is approved
-and its PR is opened, and drafts the next spec once prerequisites are met.
+Verify that the same planner handles spec revisions through approval and then
+closes. When the next phase is ready, verify that a fresh planner uses the
+recorded breakdown and actual prerequisite revisions.
 
 **Agreed phases:**
 
@@ -1166,8 +1166,8 @@ reuse approval, and produced a manual summary only when requested. After its
 terminal process exited, native resume restored the same independent role and
 no-reporting boundary. This checks native context/behavior with temporary prompt
 instructions, not technical enforcement of authority. The production Lead skill,
-`wranglr fork` wrapper and no-ID picker integration remain M1 acceptance work;
-no transcript parser, custom fork implementation or automatic reporting was needed.
+`wranglr fork SESSION_ID` wrapper remains M1 acceptance work. No transcript
+parser, custom fork implementation or automatic reporting was needed.
 
 These checks establish mechanics with a temporary skill and handwritten test
 harness, not an implemented Wranglr CLI. Real GitHub publication, CI and macOS
