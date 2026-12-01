@@ -18,9 +18,10 @@ missing prerequisites.
   initial implementation request do not approve the spec.
 - Brief one native planner with the [planner template](templates/planner.md) and
   keep it available for the entire milestone. Send plan and spec feedback to that
-  same planner, including revisions requested during human review. When the
-  preceding implementation is complete, its PR is open, and the next phase's
-  prerequisites are met, ask that planner for the next requested spec. Wait for
-  merge when it is a prerequisite; separately authorized independent phases may
-  proceed. Keep the planner idle between assignments and close it only when the
-  milestone is complete.
+  same planner, including revisions requested during human review. Ask it for
+  the first spec when the owner requests it and the phase is ready; no preceding
+  PR is required. For later phases, normally wait until the preceding
+  implementation is complete and its PR is open. Wait for merge when it is a
+  prerequisite; separately authorized independent phases may proceed when ready.
+  Keep the planner idle between assignments and close it only when the milestone
+  is complete.
