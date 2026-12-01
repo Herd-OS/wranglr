@@ -1,0 +1,337 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+type project struct {
+	root, personal, state string
+}
+
+func projectAt(root string) (project, error) {
+	config, err := xdgPath("XDG_CONFIG_HOME", ".config")
+	if err != nil {
+		return project{}, err
+	}
+	state, err := xdgPath("XDG_STATE_HOME", ".local/state")
+	if err != nil {
+		return project{}, err
+	}
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte(root)))
+	state, err = canonicalPath(filepath.Join(state, "wranglr", "verification", id))
+	if err != nil {
+		return project{}, fmt.Errorf("resolve Wranglr state: %w", err)
+	}
+	if within(root, state) {
+		return project{}, errors.New("set XDG_STATE_HOME outside the consumer Git checkout")
+	}
+	return project{
+		root:     root,
+		personal: filepath.Join(config, "wranglr", "projects", id),
+		state:    state,
+	}, nil
+}
+
+func xdgPath(key, fallback string) (string, error) {
+	if path := os.Getenv(key); filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", fmt.Errorf("set %s to an absolute path or configure an absolute home directory", key)
+	}
+	return filepath.Join(home, fallback), nil
+}
+
+func (p project) cookbookDir(selection string) (string, error) {
+	switch selection {
+	case "personal":
+		return p.personalDir()
+	case "repository":
+		return directChild(p.root, ".wranglr")
+	default:
+		return "", errors.New("select personal or repository setup explicitly")
+	}
+}
+
+func (p project) personalDir() (string, error) {
+	base, err := canonicalPath(filepath.Dir(p.personal))
+	if err != nil {
+		return "", err
+	}
+	directory, err := directChild(base, filepath.Base(p.personal))
+	if err != nil {
+		return "", err
+	}
+	if within(p.root, directory) || within(directory, p.root) {
+		return "", errors.New("select a personal configuration directory outside the consumer Git root")
+	}
+	return directory, nil
+}
+
+func directChild(parent, name string) (string, error) {
+	path := filepath.Join(parent, name)
+	info, err := os.Lstat(path)
+	if err == nil && !info.IsDir() {
+		return "", fmt.Errorf("cookbook path %q must be a directory and cannot be a symlink", path)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return path, nil
+}
+
+func canonicalPath(path string) (string, error) {
+	separator := string(filepath.Separator)
+	return confinedPath(separator, strings.TrimPrefix(path, separator))
+}
+
+func within(root, path string) bool {
+	relative, err := filepath.Rel(root, path)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+// Inspect each existing ancestor so even a path with a missing leaf cannot
+// escape through symlinks. A missing ancestor has no further links to resolve.
+func confinedPath(root, relative string) (string, error) {
+	if err := validateRelativePath(root, relative); err != nil {
+		return "", err
+	}
+	current := root
+	parts := strings.Split(filepath.Clean(relative), string(filepath.Separator))
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		_, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return filepath.Join(append([]string{current}, parts[i+1:]...)...), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		current, err = filepath.EvalSymlinks(current)
+		if err != nil || !within(root, current) {
+			return "", fmt.Errorf("path %q has an unresolved symlink or escapes %q", relative, root)
+		}
+	}
+	return current, nil
+}
+
+func validateRelativePath(root, relative string) error {
+	if relative == "" || !filepath.IsLocal(relative) {
+		return fmt.Errorf("path %q must be relative to %q", relative, root)
+	}
+	for part := range strings.SplitSeq(relative, string(filepath.Separator)) {
+		if part == ".." {
+			return fmt.Errorf("path %q contains a parent traversal", relative)
+		}
+	}
+	return nil
+}
+
+type cookbookConfig struct {
+	Version       int      `toml:"version"`
+	Boundary      string   `toml:"boundary"`
+	SpecDir       *string  `toml:"spec_dir"`
+	Inputs        []string `toml:"inputs"`
+	StopInputs    []string `toml:"stop_inputs"`
+	Prerequisites []string `toml:"prerequisites"`
+	Readiness     []string `toml:"readiness"`
+	Prepare       []string `toml:"prepare"`
+	Turn          []string `toml:"turn"`
+	Collect       []string `toml:"collect"`
+	Stop          []string `toml:"stop"`
+}
+
+type fileIdentity struct {
+	Path, Target, SHA256 string
+	Mode                 os.FileMode
+}
+
+type cookbook struct {
+	Dir, SpecDir string
+	Files        []fileIdentity
+	Config       cookbookConfig
+}
+
+func (p project) loadCookbook(selection string) (cookbook, error) {
+	dir, err := p.cookbookDir(selection)
+	if err != nil {
+		return cookbook{}, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return cookbook{}, err
+	}
+	defer root.Close()
+	config, err := readFile(root, "wranglr.toml")
+	if err != nil {
+		return cookbook{}, err
+	}
+	var book cookbook
+	book.Dir = dir
+	if err := toml.NewDecoder(bytes.NewReader(config)).DisallowUnknownFields().Decode(&book.Config); err != nil {
+		return cookbook{}, fmt.Errorf("parse wranglr.toml: %w", err)
+	}
+	if book.Config.Version != 1 {
+		return cookbook{}, errors.New("wranglr.toml must specify version = 1")
+	}
+	if strings.TrimSpace(book.Config.Boundary) == "" {
+		return cookbook{}, errors.New("wranglr.toml must identify the owner-reviewed execution boundary")
+	}
+	specDir := "docs/specs"
+	if book.Config.SpecDir != nil {
+		specDir = *book.Config.SpecDir
+	}
+	book.SpecDir, err = confinedPath(p.root, specDir)
+	if err != nil {
+		return cookbook{}, fmt.Errorf("spec_dir: %w", err)
+	}
+	if info, err := os.Stat(book.SpecDir); err == nil && !info.IsDir() {
+		return cookbook{}, fmt.Errorf("spec_dir %q must be a directory", specDir)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return cookbook{}, fmt.Errorf("spec_dir: %w", err)
+	}
+	paths := append([]string{"cookbook.md", "wranglr.toml"}, book.Config.Inputs...)
+	paths = append(paths, book.Config.StopInputs...)
+	var executablePaths []string
+	for _, command := range book.Config.commands() {
+		if len(command.args) == 0 {
+			return cookbook{}, fmt.Errorf("wranglr.toml requires the %s executable and argument list", command.name)
+		}
+		executablePaths = append(executablePaths, filepath.Clean(command.args[0]))
+		paths = append(paths, command.args[0])
+	}
+	files := make(map[string]fileIdentity)
+	for _, path := range paths {
+		clean := filepath.Clean(path)
+		if err := validateRelativePath(dir, path); err != nil {
+			return cookbook{}, err
+		}
+		if _, seen := files[clean]; seen {
+			continue
+		}
+		var expected []byte
+		if clean == "wranglr.toml" {
+			expected = config
+		}
+		identity, err := identifyFile(root, clean, expected)
+		if err != nil {
+			return cookbook{}, err
+		}
+		if slices.Contains(executablePaths, clean) && identity.Mode.Perm()&0111 == 0 {
+			return cookbook{}, fmt.Errorf("cookbook entry point %q must be executable", path)
+		}
+		files[clean] = identity
+		book.Files = append(book.Files, identity)
+	}
+	return book, nil
+}
+
+type recipeOperation struct {
+	name string
+	args []string
+}
+
+func (config cookbookConfig) commands() []recipeOperation {
+	return []recipeOperation{
+		{"readiness", config.Readiness}, {"prepare", config.Prepare}, {"turn", config.Turn},
+		{"collect", config.Collect}, {"stop", config.Stop},
+	}
+}
+
+func readFile(root *os.Root, path string) ([]byte, error) {
+	file, err := regularFile(root, path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s exceeds 1 MiB", path)
+	}
+	return data, err
+}
+
+func regularFile(root *os.Root, path string) (*os.File, error) {
+	info, err := root.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q must be a regular file", path)
+	}
+	return root.Open(path)
+}
+
+func identifyFile(root *os.Root, path string, expected []byte) (fileIdentity, error) {
+	target, err := confinedPath(root.Name(), path)
+	if err != nil {
+		return fileIdentity{}, err
+	}
+	targetPath, err := filepath.Rel(root.Name(), target)
+	if err != nil {
+		return fileIdentity{}, err
+	}
+	file, err := regularFile(root, targetPath)
+	if err != nil {
+		return fileIdentity{}, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return fileIdentity{}, err
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return fileIdentity{}, err
+	}
+	digest := hash.Sum(nil)
+	if expected != nil {
+		want := sha256.Sum256(expected)
+		if !bytes.Equal(digest, want[:]) {
+			return fileIdentity{}, fmt.Errorf("%q changed during inspection", path)
+		}
+	}
+	return fileIdentity{Path: path, Target: target, SHA256: fmt.Sprintf("%x", digest), Mode: info.Mode()}, nil
+}
+
+func readJSON(dir, name string, value any) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	data, err := readFile(root, name)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, value); err != nil {
+		return fmt.Errorf("invalid %s: %w", name, err)
+	}
+	return nil
+}
+
+func saveJSON(dir, name string, value any) error {
+	file, err := os.CreateTemp(dir, ".wranglr-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	writeErr := json.NewEncoder(file).Encode(value)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), filepath.Join(dir, name))
+}

@@ -1,0 +1,230 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type setupAttempt struct {
+	ID, Root string
+}
+
+type setupHandoff struct {
+	Attempt  setupAttempt
+	Verified verification
+}
+
+func (c cli) setup() error {
+	if _, err := checkGit(); err != nil {
+		return err
+	}
+	if _, err := checkCodex(); err != nil {
+		return err
+	}
+	root, err := gitRoot("")
+	if err != nil {
+		fmt.Fprint(c.err, "Enter the path to the project's Git checkout: ")
+		answer, readErr := bufio.NewReader(c.in).ReadString('\n')
+		target := strings.TrimSuffix(strings.TrimSuffix(answer, "\n"), "\r")
+		if target == "" {
+			return fmt.Errorf("setup needs a target Git checkout; run wranglr setup from that checkout: %w", errors.Join(err, readErr))
+		}
+		root, err = gitRoot(target)
+		if err != nil {
+			return fmt.Errorf("setup needs a target Git checkout: %w", err)
+		}
+	}
+	if err := checkSkills(root, setupSkill); err != nil {
+		return err
+	}
+	p, err := projectAt(root)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(p.state, 0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(p.state, "setup.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("could not lock setup state for %q (is setup already running?): %w", root, err)
+	}
+	dir, err := os.MkdirTemp(p.state, "setup-")
+	if err != nil {
+		return err
+	}
+	proofLock, err := os.OpenFile(filepath.Join(dir, "proof.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		os.RemoveAll(dir)
+		return err
+	}
+	defer proofLock.Close()
+	keepEvidence := false
+	defer func() {
+		if !keepEvidence && syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+			os.RemoveAll(dir)
+		}
+	}()
+	attempt := setupAttempt{ID: filepath.Base(dir), Root: root}
+	if err := lock.Truncate(0); err != nil {
+		return err
+	}
+	if _, err := lock.WriteString(attempt.ID); err != nil {
+		return err
+	}
+	if err := saveJSON(dir, "attempt.json", attempt); err != nil {
+		return err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	prompt := fmt.Sprintf("$%s\nWranglr setup for Git root %q. Repository cookbook: %q. Private setup attempt: %q. Wranglr executable: %q.",
+		setupSkill, root, filepath.Join(root, ".wranglr"), dir, executable)
+	if personal, err := p.personalDir(); err != nil {
+		prompt += fmt.Sprintf("\nPersonal cookbook unavailable: %v. Ask the owner to fix their configuration or explicitly select the repository cookbook.", err)
+	} else {
+		prompt += fmt.Sprintf("\nPersonal cookbook: %q.", personal)
+	}
+	var previous verification
+	if readJSON(p.state, "verified.json", &previous) == nil && previous.Root == root && previous.Proof.complete() {
+		prompt += fmt.Sprintf("\nPreviously verified selection (may now be stale): %q.", previous.Selection)
+	}
+	sessionErr := c.interactive(root, "--cd", root, "--", prompt)
+	if err := syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		keepEvidence = true
+		return fmt.Errorf("setup closed while its proof was active; verification not saved. The proof will attempt cleanup. Private evidence: %q", dir)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "evidence", "cleanup-pending")); !errors.Is(err, os.ErrNotExist) {
+		keepEvidence = true
+		return fmt.Errorf("proof cleanup is unconfirmed; verification not saved. Private evidence: %q", dir)
+	}
+	if sessionErr != nil {
+		return fmt.Errorf("setup ended without saving verification: %w", sessionErr)
+	}
+	var handoff setupHandoff
+	if err := readJSON(dir, "handoff.json", &handoff); err != nil {
+		return fmt.Errorf("setup cancelled or incomplete; no verification saved: %w", err)
+	}
+	if handoff.Attempt != attempt || attempt.ID != handoff.Verified.Proof.ID {
+		return errors.New("setup handoff does not match this project and attempt")
+	}
+	if err := verifyEvidence(dir, root, handoff.Verified.Proof); err != nil {
+		return fmt.Errorf("setup handoff proof evidence: %w", err)
+	}
+	if _, err := p.match(handoff.Verified); err != nil {
+		return fmt.Errorf("setup handoff could not be verified against final files: %w", err)
+	}
+	if err := saveJSON(p.state, "verified.json", handoff.Verified); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "Verified %s cookbook at %s.\n", handoff.Verified.Selection, handoff.Verified.Cookbook)
+	return nil
+}
+
+func (c cli) prove(dir, selection string) error {
+	root, err := gitRoot("")
+	if err != nil {
+		return err
+	}
+	p, err := projectAt(root)
+	if err != nil {
+		return err
+	}
+	dir = filepath.Clean(dir)
+	id := filepath.Base(dir)
+	if filepath.Dir(dir) != p.state || !strings.HasPrefix(id, "setup-") {
+		return errors.New("setup-proof requires the active Wranglr setup attempt for this project")
+	}
+	if err := p.checkActiveAttempt(id); err != nil {
+		return err
+	}
+	lock, err := os.Open(filepath.Join(dir, "proof.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("a proof is already running for this setup attempt: %w", err)
+	}
+	var attempt setupAttempt
+	if err := readJSON(dir, "attempt.json", &attempt); err != nil {
+		return fmt.Errorf("read setup attempt: %w", err)
+	}
+	if attempt != (setupAttempt{ID: id, Root: root}) {
+		return errors.New("setup attempt does not belong to this project")
+	}
+	book, err := p.loadCookbook(selection)
+	if err != nil {
+		return err
+	}
+	evidence := filepath.Join(dir, "evidence")
+	if err := os.Mkdir(evidence, 0700); err != nil {
+		return fmt.Errorf("create proof evidence directory (start a new setup session to retry a proof): %w", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if p.checkActiveAttempt(id) != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	proof, err := book.prove(ctx, root, id, evidence)
+	if err != nil {
+		return fmt.Errorf("setup proof failed; inspect private evidence at %q before closing setup: %w", evidence, err)
+	}
+	record := verification{
+		Version: 1, Root: root, Selection: selection, Cookbook: book.Dir, SpecDir: book.SpecDir,
+		Boundary: book.Config.Boundary,
+		Files:    book.Files, Prerequisites: book.Config.Prerequisites, Proof: proof,
+	}
+	if _, err := p.match(record); err != nil {
+		return fmt.Errorf("cookbook changed during proof: %w", err)
+	}
+	if err := saveJSON(dir, "handoff.json", setupHandoff{Attempt: attempt, Verified: record}); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Exit the setup session to save verification.")
+	return nil
+}
+
+func (p project) checkActiveAttempt(id string) error {
+	lock, err := os.Open(filepath.Join(p.state, "setup.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == nil {
+		return errors.New("the setup launcher for this attempt is no longer active")
+	}
+	if !errors.Is(err, syscall.EWOULDBLOCK) {
+		return err
+	}
+	var active = make([]byte, len(id)+1)
+	n, err := lock.Read(active)
+	if err != nil || string(active[:n]) != id {
+		return errors.New("setup-proof does not match the active setup attempt")
+	}
+	return nil
+}

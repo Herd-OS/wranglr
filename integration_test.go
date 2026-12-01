@@ -1,0 +1,895 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const fixtureID = "11111111-2222-3333-4444-555555555555"
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "fixture-codex":
+			os.Exit(fakeCodex(os.Args[2:]))
+		case "fixture-recipe":
+			os.Exit(fakeRecipe(os.Args[2:]))
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func fakeCodex(args []string) int {
+	path := os.Getenv("WRANGLR_TEST_LOG")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		panic(err)
+	}
+	defer file.Close()
+	log := json.NewEncoder(file)
+	log.Encode(args)
+	switch args[0] {
+	case "--version":
+		if os.Getenv("WRANGLR_OLD_CODEX") != "" {
+			fmt.Println("codex-cli 0.171.9")
+		} else {
+			fmt.Println("codex-cli 0.172.0")
+		}
+	case "app-server":
+		decoder := json.NewDecoder(os.Stdin)
+		for {
+			var request struct {
+				Method string
+				Params struct {
+					Cwds        []string
+					ForceReload bool
+				}
+			}
+			if err := decoder.Decode(&request); err == io.EOF {
+				break
+			} else if err != nil {
+				panic(err)
+			}
+			log.Encode([]string{"rpc:" + request.Method})
+			switch request.Method {
+			case "initialize":
+				fmt.Println(`{"id":1,"result":{}}`)
+			case "initialized":
+			case "skills/list":
+				root, _ := os.Getwd()
+				if !slices.Equal(request.Params.Cwds, []string{root}) || !request.Params.ForceReload {
+					panic("skills/list must reload for the canonical root")
+				}
+				var skills []map[string]any
+				status := os.Getenv("WRANGLR_SKILL")
+				version := "0.0.0-m1.2"
+				if status == "old" {
+					version = "0.0.0-dev"
+				}
+				for _, name := range []string{"wranglr-lead", "wranglr-setup"} {
+					if status == "missing" || status == "missing-"+name {
+						continue
+					}
+					plugin := "wranglr@wranglr-local"
+					if status == "other-marketplace" {
+						plugin = "wranglr@different-marketplace"
+					}
+					skills = append(skills, map[string]any{"name": "wranglr:" + name, "pluginId": plugin, "enabled": status != "disabled",
+						"path": filepath.Join(root, "installed", version, "skills", name, "SKILL.md")})
+				}
+				fmt.Printf(`{"id":2,"result":{"data":[{"cwd":%q,"skills":`, root)
+				data, _ := json.Marshal(skills)
+				fmt.Printf("%s}]}}\n", data)
+			default:
+				panic("not a model-free skill check: " + request.Method)
+			}
+		}
+	case "--cd":
+		if len(args) == 4 && strings.HasPrefix(args[3], "$wranglr:wranglr-setup\n") && os.Getenv("WRANGLR_SELECTION") != "" {
+			_, context, _ := strings.Cut(args[3], "Private setup attempt: ")
+			var attempt string
+			if _, err := fmt.Sscanf(context, "%q", &attempt); err != nil {
+				panic(err)
+			}
+			status := (cli{os.Stdin, os.Stdout, os.Stderr}).run([]string{"setup-proof", attempt, os.Getenv("WRANGLR_SELECTION"), "--owner-confirmed"})
+			if status == 0 && os.Getenv("WRANGLR_CHANGE_AFTER_PROOF") != "" {
+				os.WriteFile(os.Getenv("WRANGLR_CHANGE_AFTER_PROOF"), []byte("changed after proof"), 0600)
+			}
+			if status == 0 && os.Getenv("WRANGLR_REMOVE_EVIDENCE") != "" {
+				matches, err := filepath.Glob(filepath.Join(attempt, "evidence", os.Getenv("WRANGLR_REMOVE_EVIDENCE")))
+				if err != nil || len(matches) != 1 {
+					panic("failed to locate proof artifact for removal")
+				}
+				os.Remove(matches[0])
+			}
+			if status == 0 && os.Getenv("WRANGLR_BAD_HANDOFF") != "" {
+				var handoff setupHandoff
+				if err := readJSON(attempt, "handoff.json", &handoff); err != nil {
+					panic(err)
+				}
+				handoff.Attempt.ID = "setup-some-other-attempt"
+				if err := saveJSON(attempt, "handoff.json", handoff); err != nil {
+					panic(err)
+				}
+			}
+			return status
+		}
+	case "fork":
+		return 0
+	default:
+		panic("unexpected Codex args")
+	}
+	return 0
+}
+
+func fakeRecipe(args []string) int {
+	if len(args) != 3 || args[2] != "literal ; $(not-executed) and spaces" {
+		panic("recipe did not receive literal arguments")
+	}
+	base, mode := args[0], args[1]
+	behavior, _ := os.ReadFile("environment")
+	var in recipeRequest
+	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil || in.Version != 1 {
+		panic("missing request")
+	}
+	log, err := os.OpenFile(filepath.Join(base, "recipe.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		panic(err)
+	}
+	dir, _ := os.Getwd()
+	name := mode
+	if mode == "turn" {
+		name = in.Mode
+	}
+	json.NewEncoder(log).Encode([]string{name, dir})
+	log.Close()
+	save := func(name string, value any) {
+		if err := saveJSON(in.ArtifactDir, name, value); err != nil {
+			panic(err)
+		}
+	}
+	remotePath := filepath.Join(in.EvidenceDir, "fixture-remote-path")
+	remote, _ := os.ReadFile(remotePath)
+	fixtureGit := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			panic(fmt.Sprintf("fixture Git: %s: %v", output, err))
+		}
+		return strings.TrimSpace(string(output))
+	}
+	writeFile := func(path string, data []byte) {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			panic(err)
+		}
+	}
+	transfer := func(from, to string) {
+		data, err := os.ReadFile(from)
+		if err != nil {
+			panic(err)
+		}
+		writeFile(to, data)
+	}
+	switch mode {
+	case "readiness":
+		if in.ProjectRoot == "" || in.SourceCheckout != "" {
+			panic("invalid readiness input")
+		}
+		marker := filepath.Join(filepath.Dir(in.ProjectRoot), "readiness.log")
+		file, err := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Fprintln(file, "readiness")
+		file.Close()
+		if string(behavior) == "readiness-edit" && os.Remove(filepath.Join(filepath.Dir(in.ProjectRoot), "change-during-readiness")) == nil {
+			writeFile("environment", []byte("changed during readiness"))
+		}
+		_, unavailable := os.Stat(filepath.Join(filepath.Dir(in.ProjectRoot), "unavailable"))
+		if string(behavior) == "unready" || unavailable == nil {
+			fmt.Println(`{"ready":false,"reason":"required service unavailable"}`)
+		} else if string(behavior) == "oversized-readiness" {
+			fmt.Println(`{"ready":true,"reason":"` + strings.Repeat("x", 20000) + `"}`)
+		} else {
+			fmt.Println(`{"ready":true}`)
+		}
+	case "prepare":
+		if in.SourceCheckout == "" || in.ProofID == "" {
+			panic("invalid prepare input")
+		}
+		dir, err := os.MkdirTemp(filepath.Dir(in.SourceCheckout), "fixture-remote-")
+		if err != nil || within(in.EvidenceDir, dir) || within(in.SourceCheckout, dir) {
+			panic("fixture expects a different path for its simulated remote checkout")
+		}
+		writeFile(remotePath, []byte(dir))
+		checkout := filepath.Join(dir, "checkout")
+		fixtureGit("clone", "--quiet", "--no-hardlinks", "--no-checkout", "--", in.SourceCheckout, checkout)
+		fixtureGit("-C", checkout, "checkout", "--quiet", "--detach", in.Revision)
+		revision := fixtureGit("-C", checkout, "rev-parse", "HEAD")
+		worktree := fixtureGit("-C", checkout, "status", "--porcelain")
+		writeFile(filepath.Join(dir, "validation.log"), []byte("git status --porcelain: "+worktree+"\n"))
+		if string(behavior) == "wrong-prepare-revision" {
+			revision = strings.Repeat("0", len(revision))
+		}
+		if string(behavior) == "host-prepare-checkout" {
+			checkout = in.SourceCheckout
+		}
+		save("prepared.json", map[string]any{"proof_id": in.ProofID, "revision": revision, "checkout": checkout,
+			"independent_checkout": true, "private_codex_state": true})
+		if string(behavior) == "edit-during-proof" {
+			writeFile("cookbook.md", []byte("changed after prepare"))
+		}
+		if string(behavior) == "occupied-stop-dir" {
+			if err := os.Mkdir(filepath.Join(in.EvidenceDir, "stop"), 0700); err != nil {
+				panic(err)
+			}
+		}
+		if string(behavior) == "changed-stop-input" {
+			writeFile("environment", []byte("changed before cleanup"))
+		}
+	case "turn":
+		if in.Mode == "resume" && in.SessionID != fixtureID {
+			panic("resume did not use the exact start ID")
+		}
+		if string(behavior) == "cancel-during-turn" {
+			writeFile(filepath.Join(base, "turn-in-progress"), nil)
+			time.Sleep(10 * time.Second)
+		}
+		transfer(filepath.Join(in.ArtifactDir, "result.schema.json"), filepath.Join(string(remote), "result.schema.json"))
+		fmt.Fprintln(os.Stderr, "distinct diagnostics")
+		sessionID := fixtureID
+		if in.Mode == "resume" && string(behavior) == "wrong-resume" {
+			sessionID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+		}
+		fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n", sessionID)
+		fmt.Println(`{"type":"turn.started"}`)
+		fmt.Println(`{"type":"turn.completed"}`)
+		switch string(behavior) {
+		case "missing-result":
+		case "malformed-result":
+			os.WriteFile(filepath.Join(in.ArtifactDir, "result.json"), []byte("{"), 0600)
+		default:
+			remoteResult := filepath.Join(string(remote), in.Mode+".json")
+			writeFile(remoteResult, []byte(`{"ok":true}`))
+			transfer(remoteResult, filepath.Join(in.ArtifactDir, "result.json"))
+		}
+		if string(behavior) == "nonzero" {
+			return 7
+		}
+	case "collect":
+		checkout := filepath.Join(string(remote), "checkout")
+		revision := fixtureGit("-C", checkout, "rev-parse", "HEAD")
+		validationExit := 0
+		if string(behavior) == "wrong-collect-revision" {
+			revision = strings.Repeat("0", len(revision))
+		}
+		if string(behavior) == "failed-validation" {
+			validationExit = 42
+		}
+		save("collected.json", map[string]any{"proof_id": in.ProofID, "revision": revision, "checkout": checkout,
+			"validation_command": "git status --porcelain", "validation_exit": validationExit})
+		for _, name := range []string{"start.json", "resume.json", "validation.log"} {
+			if name == "validation.log" && string(behavior) == "missing-validation" {
+				continue
+			}
+			transfer(filepath.Join(string(remote), name), filepath.Join(in.ArtifactDir, name))
+		}
+		if string(behavior) == "wrong-collect" {
+			writeFile(filepath.Join(in.ArtifactDir, "start.json"), []byte(`{"ok":true,"unexpected":true}`))
+		}
+	case "stop":
+		stopped := string(behavior) != "lost-remote" && len(remote) > 0 && os.RemoveAll(string(remote)) == nil
+		save("stopped.json", map[string]any{"proof_id": in.ProofID, "quiescent": stopped, "proof_resources_removed": stopped})
+	}
+	return 0
+}
+
+type fixture struct {
+	base, root, codexLog, tool string
+	p                          project
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "project with spaces")
+	mkdir(t, root)
+	t.Chdir(root)
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_NAMESPACE",
+		"GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_TEMPLATE_DIR"} {
+		if value, ok := os.LookupEnv(key); ok {
+			t.Cleanup(func() { os.Setenv(key, value) })
+			os.Unsetenv(key)
+		}
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	p, err := projectAt(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, root, "init", "-q", "--template=")
+	git(t, root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+		"commit", "-qm", "proof source", "--allow-empty")
+	bin := filepath.Join(base, "bin")
+	mkdir(t, bin)
+	tool, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(bin, "codex"), "#!/bin/sh\nexec "+shellArg(tool)+" fixture-codex \"$@\"\n", 0700)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	log := filepath.Join(base, "codex.log")
+	t.Setenv("WRANGLR_TEST_LOG", log)
+	return fixture{base, root, log, tool, p}
+}
+
+func shellArg(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+
+func mkdir(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func write(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func git(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = root
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %q: %v: %s", args, err, output)
+	}
+	return string(output)
+}
+
+func (f fixture) writeCookbook(t *testing.T, dir, behavior, extra string) {
+	t.Helper()
+	mkdir(t, dir)
+	write(t, filepath.Join(dir, "cookbook.md"), "test boundary", 0600)
+	write(t, filepath.Join(dir, "environment"), behavior, 0600)
+	config := "version = 1\nboundary = \"fixture remote\"\ninputs = [\"environment\"]\n" + extra
+	for _, operation := range []string{"readiness", "prepare", "turn", "collect", "stop"} {
+		config += fmt.Sprintf("%s = [\"recipe\", %q, \"literal ; $(not-executed) and spaces\"]\n", operation, operation)
+	}
+	write(t, filepath.Join(dir, "wranglr.toml"), config, 0600)
+	write(t, filepath.Join(dir, "recipe"), "#!/bin/sh\nexec "+shellArg(f.tool)+" fixture-recipe "+shellArg(f.base)+" \"$@\"\n", 0700)
+}
+
+func invoke(input string, args ...string) (int, string) {
+	var out bytes.Buffer
+	status := (cli{strings.NewReader(input), &out, &out}).run(args)
+	return status, out.String()
+}
+
+func expect(t *testing.T, status int, text string, args ...string) {
+	t.Helper()
+	got, out := invoke("", args...)
+	if got != status || !strings.Contains(out, text) {
+		t.Fatalf("wranglr %q: status %d output %q, want %d and %q", args, got, out, status, text)
+	}
+}
+
+func contents(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestProjectDiscoveryAndPaths(t *testing.T) {
+	f := newFixture(t)
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte(f.root)))
+	if f.p.personal != filepath.Join(f.base, "config", "wranglr", "projects", id) ||
+		f.p.state != filepath.Join(f.base, "state", "wranglr", "verification", id) {
+		t.Fatalf("configured XDG paths were ignored: %+v", f.p)
+	}
+	nested := filepath.Join(f.root, "nested")
+	mkdir(t, nested)
+	alias := filepath.Join(f.base, "alias")
+	if err := os.Symlink(nested, alias); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gitRoot(alias); got != f.root || err != nil {
+		t.Fatalf("canonical alias returned %q, %v", got, err)
+	}
+	t.Run("ambient Git directory", func(t *testing.T) {
+		t.Setenv("GIT_DIR", filepath.Join(f.base, "nonexistent-git"))
+		if got, err := gitRoot(alias); got != f.root || err != nil {
+			t.Fatalf("ambient GIT_DIR redirected discovery: %q, %v", got, err)
+		}
+	})
+	other := filepath.Join(f.base, "other", filepath.Base(f.root))
+	mkdir(t, filepath.Dir(other))
+	git(t, f.base, "clone", "-q", f.root, other)
+	p, err := projectAt(other)
+	if err != nil || p.personal == f.p.personal || p.state == f.p.state {
+		t.Fatalf("same-name clone shares binding: %+v %v", p, err)
+	}
+	t.Setenv("HOME", f.base)
+	t.Setenv("XDG_CONFIG_HOME", "relative")
+	t.Setenv("XDG_STATE_HOME", "")
+	p, err = projectAt(f.root)
+	if err != nil || !within(filepath.Join(f.base, ".config"), p.personal) || !within(filepath.Join(f.base, ".local/state"), p.state) {
+		t.Fatalf("XDG fallbacks: %+v %v", p, err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", f.base)
+	t.Setenv("XDG_STATE_HOME", f.base)
+	p, err = projectAt(f.root)
+	if err != nil || p.personal == p.state {
+		t.Fatalf("personal files and state overlap: %+v %v", p, err)
+	}
+	badState := filepath.Join(f.base, "bad-state")
+	if err := os.Symlink(f.root, badState); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", badState)
+	expect(t, 1, "outside the consumer Git checkout", "setup")
+	if _, err := os.Stat(filepath.Join(f.root, "wranglr")); !os.IsNotExist(err) {
+		t.Fatalf("setup wrote state into the checkout: %v", err)
+	}
+}
+
+func TestSpecDirectory(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Symlink(f.base, filepath.Join(f.root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(f.root, "regular"), "file", 0600)
+	for _, test := range []struct{ value, want string }{
+		{"", "docs/specs"}, {"spec_dir = 'missing/safe'\n", "missing/safe"},
+		{"spec_dir = '../outside'\n", ""}, {"spec_dir = '/absolute'\n", ""},
+		{"spec_dir = 'escape/future/missing'\n", ""},
+		{"spec_dir = 'regular'\n", ""},
+	} {
+		f.writeCookbook(t, f.p.personal, "", test.value)
+		book, err := f.p.loadCookbook("personal")
+		if test.want == "" {
+			if err == nil {
+				t.Fatalf("accepted escaping %s", test.value)
+			}
+		} else if err != nil || book.SpecDir != filepath.Join(f.root, test.want) {
+			t.Fatalf("%s: %q %v", test.value, book.SpecDir, err)
+		} else if _, err := os.Stat(book.SpecDir); !os.IsNotExist(err) {
+			t.Fatalf("spec dir path was created during inspection: %v", err)
+		}
+	}
+}
+
+func fixtureCalls(t *testing.T, path string) [][]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		var args []string
+		if err := json.Unmarshal(scanner.Bytes(), &args); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, args)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return calls
+}
+
+var modelFreeCalls = []string{"--version", "app-server", "rpc:initialize", "rpc:initialized", "rpc:skills/list"}
+
+func (f fixture) checkCalls(t *testing.T, args []string, input string, status int, message string, native []string, dir string, operations ...string) [][]string {
+	t.Helper()
+	recipeLog := filepath.Join(f.base, "recipe.log")
+	codexBefore, recipeBefore := len(fixtureCalls(t, f.codexLog)), len(fixtureCalls(t, recipeLog))
+	if code, out := invoke(input, args...); code != status || !strings.Contains(out, message) {
+		t.Fatalf("wranglr %q: status %d output %q, want %d and %q", args, code, out, status, message)
+	}
+	calls := fixtureCalls(t, f.codexLog)[codexBefore:]
+	var actualNative []string
+	for _, call := range calls {
+		actualNative = append(actualNative, call[0])
+	}
+	if !slices.Equal(actualNative, native) {
+		t.Fatalf("%q Codex calls: %#v, want %#v", args, calls, native)
+	}
+	actualRecipe := fixtureCalls(t, recipeLog)[recipeBefore:]
+	if len(actualRecipe) != len(operations) {
+		t.Fatalf("%q recipe calls: %#v, want %q in %q", args, actualRecipe, operations, dir)
+	}
+	for i, name := range operations {
+		if !slices.Equal(actualRecipe[i], []string{name, dir}) {
+			t.Fatalf("%q recipe calls: %#v, want %q in %q", args, actualRecipe, operations, dir)
+		}
+	}
+	return calls
+}
+
+func checkPrompt(t *testing.T, args, prefix []string, phrases ...string) {
+	t.Helper()
+	if len(args) != len(prefix)+1 || !slices.Equal(args[:len(prefix)], prefix) {
+		t.Fatalf("incorrect native launch arguments: %q, want %q plus a prompt", args, prefix)
+	}
+	for _, phrase := range phrases {
+		if !strings.Contains(args[len(prefix)], phrase) {
+			t.Fatalf("prompt lacked %q: %q", phrase, args[len(prefix)])
+		}
+	}
+}
+
+func TestSetupSelectionAndLaunch(t *testing.T) {
+	f := newFixture(t)
+	repo := filepath.Join(f.root, ".wranglr")
+	f.writeCookbook(t, repo, "", "")
+	f.writeCookbook(t, f.p.personal, "", "spec_dir = 'planning/live specs'\n")
+	setupArgs := []string{"setup"}
+	doctorArgs := []string{"doctor"}
+	forkArgs := []string{"fork", fixtureID}
+	setupCalls := append(slices.Clone(modelFreeCalls), "--cd")
+	proof := []string{"readiness", "prepare", "start", "resume", "collect", "stop"}
+	f.checkCalls(t, nil, "", 1, setupRequired, nil, "")
+	f.checkCalls(t, forkArgs, "", 1, setupRequired, nil, "")
+	f.checkCalls(t, doctorArgs, "", 1, setupRequired, modelFreeCalls, "")
+	t.Setenv("WRANGLR_SELECTION", "repository")
+	calls := f.checkCalls(t, setupArgs, "", 0, "Verified repository cookbook", setupCalls, repo, proof...)
+	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", repo)
+
+	write(t, filepath.Join(f.root, "tracked"), "staged", 0600)
+	git(t, f.root, "add", "tracked")
+	write(t, filepath.Join(f.root, "tracked"), "unstaged", 0600)
+	write(t, filepath.Join(f.root, "untracked"), "original untracked bytes", 0600)
+	gitState := func() []string {
+		return []string{git(t, f.root, "status", "--porcelain=v1", "--untracked-files=all"),
+			git(t, f.root, "diff", "--"), git(t, f.root, "diff", "--cached", "--"),
+			git(t, f.root, "ls-files", "--stage"), git(t, f.root, "show-ref"), contents(t, filepath.Join(f.root, "untracked"))}
+	}
+	initial := gitState()
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	t.Chdir(f.base)
+	f.checkCalls(t, setupArgs, "", 1, "setup needs a target", []string{"--version"}, "")
+	f.checkCalls(t, setupArgs, "/unknown/wranglr-project\n", 1, "setup needs a target", []string{"--version"}, "")
+	calls = f.checkCalls(t, setupArgs, f.root+"\n", 0, "Verified personal cookbook", setupCalls, f.p.personal, proof...)
+	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", f.p.personal)
+	t.Chdir(f.root)
+	if !slices.Equal(initial, gitState()) {
+		t.Fatal("personal setup changed consumer Git state")
+	}
+
+	f.checkCalls(t, doctorArgs, "", 0, "Recipe readiness: passed", modelFreeCalls, f.p.personal, "readiness")
+	calls = f.checkCalls(t, nil, "", 0, "", append(slices.Clone(modelFreeCalls), "--cd"), f.p.personal, "readiness")
+	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"},
+		"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs")
+	calls = f.checkCalls(t, forkArgs, "", 0, "", append(slices.Clone(modelFreeCalls), "fork"), f.p.personal, "readiness")
+	checkPrompt(t, calls[len(calls)-1], []string{"fork", "--cd", f.root, "--", fixtureID},
+		"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs",
+		"Ignore inherited requests", "Confirm the side task and its repository", "only on request")
+	f.checkCalls(t, []string{"fork"}, "", 1, "native fork picker", modelFreeCalls, f.p.personal, "readiness")
+
+	recordPath := filepath.Join(f.p.state, "verified.json")
+	before := contents(t, recordPath)
+	t.Setenv("WRANGLR_SELECTION", "")
+	f.checkCalls(t, setupArgs, "", 1, "cancelled or incomplete", setupCalls, "")
+	if contents(t, recordPath) != before {
+		t.Fatal("cancellation replaced selection")
+	}
+	for _, test := range []struct{ file, replacement, reason string }{
+		{"environment", "changed", "verified inputs changed"},
+		{"recipe", contents(t, filepath.Join(f.p.personal, "recipe")) + "# changed fixture bytes\n", "verified inputs changed"},
+		{"recipe", "", "inspect selected cookbook"},
+		{"wranglr.toml", "version = 2", "version = 1"},
+	} {
+		path := filepath.Join(f.p.personal, test.file)
+		original := contents(t, path)
+		mode := os.FileMode(0600)
+		if test.file == "recipe" {
+			mode = 0700
+		}
+		if test.replacement == "" {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			write(t, path, test.replacement, mode)
+		}
+		f.checkCalls(t, nil, "", 1, test.reason, nil, "")
+		f.checkCalls(t, forkArgs, "", 1, test.reason, nil, "")
+		f.checkCalls(t, doctorArgs, "", 1, test.reason, modelFreeCalls, "")
+		write(t, path, original, mode)
+	}
+
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	for _, artifact := range []string{"readiness.json", "stop-*/stopped.json"} {
+		t.Setenv("WRANGLR_REMOVE_EVIDENCE", artifact)
+		expect(t, 1, "setup handoff proof evidence", "setup")
+	}
+	t.Setenv("WRANGLR_REMOVE_EVIDENCE", "")
+	t.Setenv("WRANGLR_BAD_HANDOFF", "yes")
+	expect(t, 1, "does not match this project and attempt", "setup")
+	t.Setenv("WRANGLR_BAD_HANDOFF", "")
+	t.Setenv("WRANGLR_CHANGE_AFTER_PROOF", filepath.Join(f.p.personal, "environment"))
+	expect(t, 1, "against final files", "setup")
+	if contents(t, recordPath) != before {
+		t.Fatal("invalid final handoff replaced record")
+	}
+}
+
+func TestDoctorRechecksInputsAfterReadiness(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "readiness-edit", "")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	expect(t, 0, "Verified personal", "setup")
+	write(t, filepath.Join(f.base, "change-during-readiness"), "", 0600)
+	expect(t, 1, "verified inputs changed", "doctor")
+}
+
+func TestSetupKeepsUnconfirmedCleanupEvidence(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "lost-remote", "")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	expect(t, 1, "proof cleanup is unconfirmed", "setup")
+	if _, err := os.Stat(filepath.Join(f.p.state, "verified.json")); !os.IsNotExist(err) {
+		t.Fatalf("unconfirmed cleanup saved verification: %v", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(f.p.state, "setup-*", "evidence", "cleanup-pending"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("cleanup evidence lost: %v %v", matches, err)
+	}
+	remote := contents(t, filepath.Join(filepath.Dir(matches[0]), "fixture-remote-path"))
+	if _, err := os.Stat(remote); err != nil {
+		t.Fatalf("simulated remote path missing: %v", err)
+	}
+}
+
+func TestRecipeRunsTheVerifiedExecutableBytes(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "")
+	book, err := f.p.loadCookbook("personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation := recipeOperation{"readiness", book.Config.Readiness}
+	cmd, cleanup, err := book.recipeCommand(context.Background(), operation, recipeRequest{Version: 1, ProjectRoot: f.root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	write(t, filepath.Join(book.Dir, "recipe"), "#!/bin/sh\necho replacement\nexit 8\n", 0700)
+	output, err := cmd.Output()
+	if err != nil || string(output) != "{\"ready\":true}\n" {
+		t.Fatalf("expected the verified executable to run: %q %v", output, err)
+	}
+}
+
+func TestProofRefusesAbandonedAttempt(t *testing.T) {
+	f := newFixture(t)
+	attempt := filepath.Join(f.p.state, "setup-abandoned")
+	mkdir(t, attempt)
+	write(t, filepath.Join(f.p.state, "setup.lock"), filepath.Base(attempt), 0600)
+	if err := saveJSON(attempt, "attempt.json", setupAttempt{ID: filepath.Base(attempt), Root: f.root}); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, 1, "no longer active", "setup-proof", attempt, "personal", "--owner-confirmed")
+}
+
+func TestMissingToolsDisabledSkillsAndReadiness(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	expect(t, 0, "Verified personal", "setup")
+	for _, state := range []struct{ value, message string }{
+		{"missing", "install or enable"}, {"other-marketplace", "install or enable"},
+		{"disabled", "enable Codex skill"}, {"old", "install version"},
+	} {
+		t.Setenv("WRANGLR_SKILL", state.value)
+		f.checkCalls(t, nil, "", 1, state.message, modelFreeCalls, f.p.personal, "readiness")
+		f.checkCalls(t, []string{"setup"}, "", 1, state.message, modelFreeCalls, "")
+		f.checkCalls(t, []string{"doctor"}, "", 1, state.message, modelFreeCalls, f.p.personal, "readiness")
+	}
+	t.Setenv("WRANGLR_SKILL", "missing-wranglr-lead")
+	f.checkCalls(t, nil, "", 1, "$wranglr:wranglr-lead", modelFreeCalls, f.p.personal, "readiness")
+	f.checkCalls(t, []string{"doctor"}, "", 1, "$wranglr:wranglr-lead", modelFreeCalls, f.p.personal, "readiness")
+	t.Setenv("WRANGLR_SKILL", "missing-wranglr-setup")
+	f.checkCalls(t, []string{"setup"}, "", 1, "$wranglr:wranglr-setup", modelFreeCalls, "")
+	f.checkCalls(t, []string{"doctor"}, "", 1, "$wranglr:wranglr-setup", modelFreeCalls, f.p.personal, "readiness")
+	t.Setenv("WRANGLR_SKILL", "")
+	t.Setenv("WRANGLR_OLD_CODEX", "yes")
+	expect(t, 1, "upgrade codex", "doctor")
+	t.Setenv("WRANGLR_OLD_CODEX", "")
+	unavailable := filepath.Join(f.base, "unavailable")
+	write(t, unavailable, "", 0600)
+	for _, args := range [][]string{nil, {"fork", fixtureID}, {"doctor"}} {
+		expect(t, 1, "required service unavailable", args...)
+	}
+	if err := os.Remove(unavailable); err != nil {
+		t.Fatal(err)
+	}
+	f.writeCookbook(t, f.p.personal, "unready", "")
+	expect(t, 1, "required service unavailable", "setup")
+	f.writeCookbook(t, f.p.personal, "oversized-readiness", "")
+	expect(t, 1, "readiness must return a JSON result", "setup")
+	// A mutable runtime dependency is distinct from a changed cookbook byte.
+	marker := filepath.Join(f.base, "readiness.log")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal(err)
+	}
+	f.writeCookbook(t, f.p.personal, "", "prerequisites = ['wranglr-no-such-prereq']\n")
+	expect(t, 1, "wranglr-no-such-prereq", "setup")
+	tool := filepath.Join(f.base, "bin", "wranglr-no-such-prereq")
+	write(t, tool, "#!/bin/sh\nexit 1\n", 0700)
+	expect(t, 0, "Verified personal", "setup")
+	if err := os.Remove(tool); err != nil {
+		t.Fatal(err)
+	}
+	f.checkCalls(t, nil, "", 1, "wranglr-no-such-prereq", nil, "")
+	f.checkCalls(t, []string{"fork", fixtureID}, "", 1, "wranglr-no-such-prereq", nil, "")
+	f.checkCalls(t, []string{"doctor"}, "", 1, "wranglr-no-such-prereq", modelFreeCalls, "")
+	empty := filepath.Join(f.base, "empty-path")
+	mkdir(t, empty)
+	t.Setenv("PATH", empty)
+	expect(t, 1, "install git", "doctor")
+	expect(t, 1, "install codex", "doctor")
+}
+
+func TestProofEvidenceAndFailures(t *testing.T) {
+	f := newFixture(t)
+	for _, test := range []struct{ behavior, failure string }{
+		{"", ""}, {"occupied-stop-dir", ""}, {"nonzero", "exit status 7"}, {"missing-result", "final proof result"},
+		{"malformed-result", "invalid result.json"}, {"wrong-resume", "exact root session ID"},
+		{"wrong-collect", "collect start proof result"}, {"edit-during-proof", "changed before turn"},
+		{"wrong-prepare-revision", "prepare did not confirm"}, {"host-prepare-checkout", "prepare did not confirm"},
+		{"wrong-collect-revision", "collect did not confirm"}, {"failed-validation", "collect did not confirm"},
+		{"missing-validation", "collect validation.log"},
+		{"lost-remote", "unconfirmed in the actual execution environment"},
+	} {
+		t.Run(test.behavior, func(t *testing.T) {
+			f.writeCookbook(t, f.p.personal, test.behavior, "")
+			book, err := f.p.loadCookbook("personal")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			proof, err := book.prove(context.Background(), f.root, "setup-test", dir)
+			if test.failure == "" {
+				if err != nil || !proof.complete() {
+					t.Fatalf("%+v %v", proof, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), test.failure) || proof.complete() {
+				t.Fatalf("proof %+v: %v, want %s", proof, err, test.failure)
+			}
+			skippedTurn := test.behavior == "edit-during-proof" || strings.Contains(test.failure, "prepare did not confirm")
+			if !skippedTurn {
+				stdout := contents(t, filepath.Join(dir, "start", "stdout"))
+				stderr := contents(t, filepath.Join(dir, "start", "stderr"))
+				if !strings.Contains(stdout, "thread.started") || strings.Contains(stdout, "diagnostics") ||
+					!strings.Contains(stderr, "distinct diagnostics\n") || strings.Contains(stderr, "thread.started") {
+					t.Fatalf("combined or missing streams %q %q", stdout, stderr)
+				}
+			}
+			if test.behavior == "nonzero" {
+				if got := contents(t, filepath.Join(dir, "start", "exit.json")); got != "{\"exit\":7}\n" {
+					t.Fatalf("turn failure status was lost: %s", got)
+				}
+			}
+			if got := contents(t, filepath.Join(dir, proof.StopEvidence, "exit.json")); got != "{\"exit\":0}\n" {
+				t.Fatalf("stop was skipped or its process failed: %s", got)
+			}
+			if test.behavior == "edit-during-proof" && !proof.Quiescent {
+				t.Fatal("unrelated edited cookbook bytes prevented cleanup")
+			}
+			if proof.Quiescent {
+				remote := contents(t, filepath.Join(dir, "fixture-remote-path"))
+				if _, err := os.Stat(remote); !os.IsNotExist(err) {
+					t.Fatalf("confirmed stop left remote resources: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestChangedStopInputPreventsReplacementCleanup(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "changed-stop-input", "stop_inputs = ['environment']\n")
+	book, err := f.p.loadCookbook("personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := t.TempDir()
+	proof, err := book.prove(context.Background(), f.root, "setup-stop-change", evidence)
+	if err == nil || !strings.Contains(err.Error(), "changed before stop") || proof.Quiescent {
+		t.Fatalf("changed cleanup inputs were accepted: %+v %v", proof, err)
+	}
+	for _, call := range fixtureCalls(t, filepath.Join(f.base, "recipe.log")) {
+		if call[0] == "stop" {
+			t.Fatal("executed cleanup after one of its declared inputs changed")
+		}
+	}
+}
+
+func TestInterruptedTurnStillStops(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "cancel-during-turn", "")
+	book, err := f.p.loadCookbook("personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := os.Stat(filepath.Join(f.base, "turn-in-progress")); err == nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	proof, err := book.prove(ctx, f.root, "setup-interrupted", evidence)
+	if !errors.Is(err, context.Canceled) || !proof.Quiescent || proof.complete() {
+		t.Fatalf("interrupted proof %+v: %v", proof, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.base, "turn-in-progress")); err != nil {
+		t.Fatalf("turn was never started: %v", err)
+	}
+	remote := contents(t, filepath.Join(evidence, "fixture-remote-path"))
+	if _, err := os.Stat(remote); !os.IsNotExist(err) {
+		t.Fatalf("interrupted proof left remote resources: %v", err)
+	}
+}
+
+func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
+	var manifest struct{ Version string }
+	data := contents(t, "plugins/wranglr/.codex-plugin/plugin.json")
+	if err := json.Unmarshal([]byte(data), &manifest); err != nil || manifest.Version != pluginVersion {
+		t.Fatalf("required plugin version %q does not match package %q: %v", pluginVersion, manifest.Version, err)
+	}
+}
+
+func TestProofEventsRejectInvalidStreams(t *testing.T) {
+	for _, raw := range []string{"", "not JSON", `{"type":"turn.completed"}`, `{"type":"turn.failed"}`} {
+		if _, err := proofEvents(strings.NewReader(raw)); err == nil {
+			t.Errorf("accepted invalid event stream %q", raw)
+		}
+	}
+}
