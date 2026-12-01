@@ -479,10 +479,13 @@ Assign phase IDs such as `M1.1`, `M1.2`, and `M1.3`, including manual phases.
 Give each phase a coherent outcome and explicit prerequisites. Use the fewest
 implementation phases that still keep each PR small and independently reviewable
 by agents and humans. Give each implementation phase one target repository.
-Split cross-repository work at
-repository boundaries and record the interfaces or merged changes that downstream
+Split cross-repository work at repository boundaries and record the interfaces
+or merged changes that downstream
 phases depend on. A small milestone may be one phase. Avoid both oversized PRs
 and splits that leave a PR with no meaningful outcome to verify.
+
+The owner may ask the Lead to record later milestones' breakdowns in advance.
+Recording them does not authorize spec drafting or implementation.
 
 Keep the recorded breakdown short: phase ID, outcome, target repository for code
 changes, and dependencies. Do not duplicate the technical specs or track live
@@ -653,15 +656,15 @@ The execution agent returns committed results and reports. The host Lead reviews
 the complete delta against the approved inputs, review dispositions and validation
 evidence. It does not rubber-stamp the execution agent's summary.
 
-Before accepting delivery, the Lead checks whether unexpected implementation
-changes affect the design or downstream work. Update changed assumptions,
-interfaces, prerequisites or acceptance criteria in the affected phase plans.
-Update the design itself if its outcomes or constraints changed. The Lead makes
-small, straightforward updates directly. When a change requires substantial
-re-planning, such as redrawing phase boundaries or revisiting cross-repository
-dependencies, ask the milestone planner for a focused proposal. If there is no
-milestone planner, delegate to a fresh planner. The Lead reviews that proposal
-and gets human approval for changes to approved intent.
+During final acceptance, the Lead checks whether the work it is accepting changes
+any downstream phase, using the actual diff and the implementer's handoff. The
+implementer reports affected assumptions, interfaces or prerequisites; it does
+not edit the phase breakdown. Once satisfied with the implementation, the Lead
+updates the affected phases' outcomes, boundaries, prerequisites or acceptance
+criteria before handing off delivery. Leave unaffected phases alone. The Lead
+may ask a planner for a focused proposal if the change needs substantial
+replanning, but owns the edits. If the change affects approved intent, outcomes
+or constraints, get human approval and update the design itself too.
 
 Include updates to the affected design or planning files in the implementation
 PR when those files are in the same repository; do not require a separate
@@ -885,11 +888,12 @@ jobs. Saved context, not an empty terminal, supports future reuse.
 
 ## Delivery Milestones
 
-These milestones define outcomes and acceptance gates. Once a milestone enters
-planning after design approval, the Lead records its agreed phase breakdown here.
-M1 is the current milestone; leave M2 and later milestones at the outcome level
-until their own planning. The pre-implementation experiments recorded below are
-evidence, not delivery work. Do not create phases or specs to repeat them.
+These milestones define outcomes and acceptance gates. After design approval,
+the Lead records the phase breakdowns here and maintains them during final
+acceptance. All implementation phases below target `Herd-OS/wranglr`.
+They do not authorize implementation or replace individual specs. The
+pre-implementation experiments recorded below are evidence, not delivery work.
+Do not create phases or specs to repeat them.
 
 ### M1. Package Skills, Interactive Setup And Planning
 
@@ -934,7 +938,7 @@ expected artifact or confirmation, and creates no issue or sandbox job for it.
 Verify that the same planner remains available after a phase's spec is approved
 and its PR is opened, and drafts the next spec once prerequisites are met.
 
-**Agreed phases:** All implementation phases target `Herd-OS/wranglr`.
+**Agreed phases:**
 
 | Phase | Outcome | Prerequisites |
 | --- | --- | --- |
@@ -965,6 +969,12 @@ did not act on the suggestion, and the original reviewer receives both responses
 Check that an unresolved material dispute reaches the host Lead. Verify that correction allowances count assignments,
 not findings, and survive resumption. Escalate structural changes to the Lead.
 
+| Phase | Outcome | Prerequisites |
+| --- | --- | --- |
+| M2.1 | Run implementation with one writer, collect a committed candidate with revision-bound validation evidence, and exercise bounded validation repair. | M1.5 merged. |
+| M2.2 | Run the three focused review assignments in order with the required native context boundaries. Collect revision-bound findings and coverage; incomplete coverage cannot pass. | M2.1 merged. |
+| M2.3 | Resolve findings with reasoned implementer responses, targeted verification, and durable correction limits. Hand unresolved disputes, structural changes and exhausted allowances back to the Lead. | M2.2 merged. |
+
 **Gate:** the host Lead receives a reviewed candidate or a precise preserved
 blocker. Repeated findings cannot create an unlimited automatic review loop.
 
@@ -979,7 +989,8 @@ external branch changes, in-scope conflicts and bounded CI repair. Recollect
 and accept each repaired head before pushing; leave readiness and merging to the
 human.
 Exercise an unexpected implementation change that affects a downstream phase.
-Verify the Lead updates the relevant plan, flags a stale spec when one exists,
+Verify the implementer reports the impact. The Lead updates the relevant phase
+breakdown during final acceptance, flags a stale spec when one exists,
 and includes same-repository design updates in the implementation PR without
 writing specs for phases that are not ready.
 
@@ -989,6 +1000,13 @@ uncommitted edit and loss of SSH while a turn is active. Preserve available work
 and establish writer quiescence before retrying; report uncertainty as a blocker.
 Exercise two independent jobs with isolated resources, and verify cleanup removes
 copied credentials without losing resumable context or stopping shared infrastructure.
+
+| Phase | Outcome | Prerequisites |
+| --- | --- | --- |
+| M3.1 | Collect and accept the exact reviewed candidate on the host, reconcile downstream phase plans, and support unpublished handoff or an authorized draft PR with the final approved spec permalink. Leave PR readiness and merge to the human. | M2.3 merged. |
+| M3.2 | Verify final-head CI and handle ordinary conflicts, external revisions and bounded CI repair. Recollect and accept each repaired head before publication. | M3.1 merged. |
+| M3.3 | Recover interrupted work or ambiguous publication without duplicate writers or PRs. Exercise human-wait, notifications and resuming an authorized PR follow-up. | M3.2 merged. |
+| M3.4 | Verify independent jobs can run in parallel and that finalization removes owned resources and credentials without losing resumable context or stopping shared infrastructure. | M3.3 merged. |
 
 **Gate:** after approving the implementation spec and authorizing publication,
 the human can leave and return to a draft PR for their review or an actionable blocker, with
@@ -1017,6 +1035,11 @@ dependency on automatic Lead reconnection, top-level `wranglr resume` or App
 Server. If the status output already meets that need, pick another small real
 change. Still verify personal setup without committing Wranglr files to a consumer
 repository.
+
+| Phase | Outcome | Prerequisites |
+| --- | --- | --- |
+| M4.1 | Publish tagged Linux/macOS binaries and checksums through GitHub Releases. Verify native installation without a language runtime, Git-backed plugin installation and refresh, compatible versions, and documented setup and recovery. | M3.4 merged. |
+| M4.2 | Deliver a small Wranglr follow-up from personal setup through human PR review without manual agent handoffs. Exercise native job-side role discovery, preservation of existing bundles and owner config, and report any operational limits. | M4.1 merged. |
 
 **Gate:** complete one real feature through human PR review without manual agent
 handoffs. Document actual interruptions and unresolved limits. Keep ordinary tests
