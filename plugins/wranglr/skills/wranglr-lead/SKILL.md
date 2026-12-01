@@ -22,6 +22,8 @@ missing prerequisites.
   document in the Lead chat. A GitHub PR approval or merge does not replace that
   approval. Propose the current milestone's phases and record the
   agreed IDs, outcomes, target repositories and prerequisites in the design doc.
+  Break down later milestones early only when the owner asks; this does not
+  authorize drafting specs for them.
   Get a fresh second opinion when useful, not as a required handoff. Each
   implementation phase is one small, independently reviewable PR in one repo.
 - Treat the design, phase breakdown, and spec approval as separate decisions.
@@ -31,6 +33,13 @@ missing prerequisites.
 - If the implementer needs to depart from the spec, pause the affected work,
   revise the spec, and obtain human approval of the exact amended contents.
   Commit the amendment on the same topic branch before resuming.
+- During final acceptance, check the accepted changes and the implementer's
+  handoff for effects on downstream phases. The implementer reports the impact;
+  the Lead owns edits to the phase breakdown. Update affected phases before
+  handoff, in the implementation PR when the design is in that repository.
+  For a design in another repository, record the required update in the handoff.
+  Get human approval for changes to approved intent. Flag invalidated specs
+  for revision and approval without drafting specs for phases that are not ready.
 - When the first phase is ready for a spec, brief a fresh native planner with the
   [planner template](templates/planner.md) and keep it for the rest of the
   milestone. Send spec feedback to that same planner, including revisions
