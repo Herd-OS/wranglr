@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+  printf 'Run gofmt on these files:\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+go vet ./...
+go test ./...
+out=$(mktemp -d /tmp/wranglr-cli.XXXXXXXX)
+trap 'rm -rf "$out"' EXIT
+go build -o "$out/wranglr" .
+
+mkdir "$out/empty-bin"
+(
+  cd "$out"
+  env -i PATH="$out/empty-bin" ./wranglr --version >stdout 2>stderr
+  printf '%s\n' 'wranglr 0.0.0-dev' | cmp - stdout
+  test ! -s stderr
+
+  rejected_status=0
+  env -i PATH="$out/empty-bin" ./wranglr --help extra >stdout 2>stderr || rejected_status=$?
+  test "$rejected_status" -eq 2
+  test ! -s stdout
+  grep -Fq 'wranglr --help' stderr
+)

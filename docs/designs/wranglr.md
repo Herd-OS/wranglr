@@ -238,11 +238,11 @@ whole playbook into every agent. Require explicit invocation for the autonomous
 execution entry skill using Codex's supported invocation policy; a descriptive
 match in an ordinary discussion is not execution or publication authorization.
 
-The host Lead delegates planning to a fresh native subagent with a focused planning
-brief and normal host permissions. Use native role/model preferences where
-configured; do not require adding role files to the consumer repository just to
-plan. Use native Codex custom-agent roles for the job's implementer and reviewers,
-including their model/reasoning settings. Codex handles spawning, messaging,
+For each milestone that reaches spec drafting, the host Lead starts a fresh
+native planner with a focused brief and normal host permissions. Use native
+role/model preferences where configured; do not require role files in the
+consumer repository. Use native Codex custom-agent roles for the job's
+implementer and reviewers, including their model/reasoning settings. Codex handles spawning, messaging,
 waiting and role context; Wranglr does not maintain a parallel agent registry or
 message protocol. Role templates are plugin resources, not a claim that plugin
 installation automatically registers custom agents. Stage selected role files
@@ -445,9 +445,9 @@ that arbitrary Compose projects work without setup.
 The human and host Lead establish intent and scope. Large work uses a design
 document with named milestones that describe outcomes, constraints and how each
 outcome will be verified. Number milestones `M1`, `M2`, `M3`, and so on, with
-`M0` reserved for an optional proof of concept. A milestone may span repositories;
-the design does not prescribe phase boundaries or a PR sequence. A small fix can use a short written
-brief and go straight to a single phase spec.
+`M0` reserved for an optional proof of concept. A milestone may span repositories.
+Leave phase boundaries and PR sequencing out of the initial design review. A
+small fix can use a short written brief and go straight to a single phase spec.
 Capture the approved input so execution does not rely solely on conversation.
 Record the selected repository, base, intended branch, required checks, Git
 identity, allowances and whether publication is authorized in one short run brief.
@@ -462,28 +462,43 @@ has no PR base branch, stop and ask the owner to establish one; do not bootstrap
 it implicitly with the proposed changes. A run uses a recorded approved design
 revision or brief, target repository/base and one intended delivery. It never
 automatically executes every remaining milestone because one phase was authorized.
-If implementation reveals a material design/spec gap, preserve work and return
-the decision to the Lead. Material changes to approved intent require human
-approval. Final Acceptance checks that approved changes are reflected in the
-design and any affected downstream plans.
+If implementation reveals a design or spec gap, preserve work and return the
+decision to the Lead before deviating from the approved spec. Final Acceptance
+checks that approved changes are reflected in the spec, design and any affected
+downstream plans.
 
 ### 2. Phase Planning And Spec Approval
 
-After design approval, the host Lead asks a fresh planning subagent to propose
-the milestone's phases. The planner assigns phase IDs within the milestone, such
-as `M1.1`, `M1.2`, and `M1.3`, including any manual phases. Give each phase a
-coherent outcome and explicit prerequisites. Use the fewest implementation phases that still keep each PR as
-small as practical and independently reviewable by agents and humans. Give each
-implementation phase one target repository. Split cross-repository work at
+Start the milestone breakdown only after the owner explicitly approves the design
+document in the Lead chat. A GitHub PR approval or merge does not replace that
+approval. The host Lead breaks down the current milestone and agrees the breakdown
+with the owner. Record the agreed phases under that
+milestone in the design document on a topic branch. Use a fresh agent for a
+second opinion only when the split warrants it; the Lead owns the breakdown.
+Assign phase IDs such as `M1.1`, `M1.2`, and `M1.3`, including manual phases.
+Give each phase a coherent outcome and explicit prerequisites. Use the fewest
+implementation phases that still keep each PR small and independently reviewable
+by agents and humans. Give each implementation phase one target repository.
+Split cross-repository work at
 repository boundaries and record the interfaces or merged changes that downstream
 phases depend on. A small milestone may be one phase. Avoid both oversized PRs
 and splits that leave a PR with no meaningful outcome to verify.
 
-The Lead checks the lightweight phase plan for avoidable scope and missing
-prerequisites. Each implementation phase has one spec and one intended new PR in
+Keep the recorded breakdown short: phase ID, outcome, target repository for code
+changes, and dependencies. Do not duplicate the technical specs or track live
+job status there. Each implementation phase has one spec and one intended new PR in
 one repository. Write its spec only when the phase is ready, against the actual
 prerequisite revisions. Independent phases may proceed when separately authorized;
 approving one spec does not approve or start the rest of the milestone.
+
+Once spec drafting starts, keep the same planner available throughout the
+milestone, including Lead review, human approval and revisions. Do not close
+it after a draft, an approval or an individual PR. Normally return to that
+planner for the next spec once the preceding implementation is complete and its
+PR is open; wait for the merge if the next phase depends on landed changes.
+Separately authorized independent phases need not wait. The planner can be idle
+between assignments. Close it when the milestone is complete; if its session is
+lost, disclose the replacement and hand over the recorded plan and decisions.
 
 Use a **manual phase** when a human must act outside the implementation workflow,
 such as creating an API key or configuring a service. Surface it early in the
@@ -504,10 +519,11 @@ does not authorize dispatch of any other phase.
 For a ready implementation phase:
 
 Prepare an isolated host job checkout and branch from the approved source/base,
-outside the human's working tree. The host Lead delegates a fresh native planning
-subagent to inspect the repository and write the technical spec there. The planner
-does not inherit the Lead's conversation or change implementation files. It uses
-normal host permissions, not dangerous mode. Project code or dependency checks
+outside the human's working tree. The host Lead asks the milestone planner to
+inspect the repository and write the technical spec there. The planner starts
+the milestone without inheriting the Lead's conversation and never changes
+implementation files. It uses normal host permissions, not dangerous mode.
+Project code or dependency checks
 needed for research run through the cookbook in the approved environment, not
 directly on the host. The spec includes scope, behavior, affected interfaces,
 constraints, validation and acceptance criteria.
@@ -556,6 +572,16 @@ proportional to the actual behavior and risk. Documentation changes are required
 only by the project/spec or because affected existing documentation would be wrong;
 they are not a universal requirement of using Wranglr.
 
+If the approved approach turns out to be wrong or incomplete, the implementer
+pauses the affected work and reports the evidence and proposed change to the
+Lead. Ordinary implementation choices within the approved spec need no
+amendment. When a change requires amending the spec, the Lead updates it or asks
+the milestone planner to draft the amendment. The human approves the exact
+revised spec before the Lead records and commits it on the same topic branch.
+Verify the updated approval and spec in the job checkout before resuming affected
+work. Retain prior versions in Git and validate and review against the revised
+spec. Do not silently deviate or amend the spec after the fact to justify work.
+
 Run the declared tests, lint and other checks in the supplied environment. Retain
 actual commands, exit status and logs bound to the candidate revision. Agent
 claims and a clean Git status are not passing evidence. Repair failures within
@@ -585,9 +611,12 @@ Verify native delegation can provide that context boundary; where it cannot, use
 a separate fresh Codex session in the job environment. Do not label inherited
 context fresh.
 
-Reviewers report specific evidence, impact and suggested correction. Finding a
-small arbitrary number of issues does not complete review; incomplete coverage
-must be reported. The execution agent sends the findings to the implementer for
+Tell reviewers explicitly to continue through their entire assigned scope after
+finding issues. There is no findings quota: three or four findings, or any other
+count, is not a reason to stop. Report each distinct, evidence-backed finding
+with impact and a suggested correction. Report what was covered and what could
+not be reviewed; an incomplete pass is not a clean verdict. The execution agent
+sends the findings to the implementer for
 assessment, not as a list of mandatory edits. The implementer checks each finding
 against the approved spec, code and evidence. It fixes only findings it agrees with
 and that fit the approved scope. After making and validating those fixes, it
@@ -630,8 +659,9 @@ interfaces, prerequisites or acceptance criteria in the affected phase plans.
 Update the design itself if its outcomes or constraints changed. The Lead makes
 small, straightforward updates directly. When a change requires substantial
 re-planning, such as redrawing phase boundaries or revisiting cross-repository
-dependencies, delegate a focused proposal to a fresh planner. The Lead reviews
-that proposal and gets human approval for changes to approved intent.
+dependencies, ask the milestone planner for a focused proposal. If there is no
+milestone planner, delegate to a fresh planner. The Lead reviews that proposal
+and gets human approval for changes to approved intent.
 
 Include updates to the affected design or planning files in the implementation
 PR when those files are in the same repository; do not require a separate
@@ -658,17 +688,27 @@ publication credentials remain with the host Lead and are not provisioned into
 the job. If publication was not authorized, return the accepted candidate and
 handoff without pushing or creating a PR; this is a valid unpublished delivery.
 When authorized, the Lead pushes the scoped branch and creates a draft
-PR with an actual summary, validation and limitations.
-If the project requires deleting the completed spec, make that an explicit,
-spec-deletion-only cleanup commit in the job after draft publication, preserving
-its history. Collect that commit before pushing the updated head.
-Never delete arbitrary design/spec files merely because the job ended.
+PR with an actual summary, validation, limitations and a commit permalink to the
+current approved implementation spec. Do not link to the file on the branch:
+that URL stops working when the file is removed.
+
+After implementation and other PR changes are complete, remove only the job's
+implementation spec in a standalone final commit. Set the description's spec
+permalink to the deletion commit's parent so it shows the final approved bytes,
+including any amendments. Verify the link still resolves. Never delete other
+specs or the design. If later fixes are needed after deletion, keep the PR in
+draft, restore the last approved spec as part of the repair, and repeat cleanup
+and update the link without force-pushing or rewriting published history.
 
 Observe required CI and use bounded repair for actionable failures. Re-run checks
 affected by cleanup or repairs against the final head. Missing Actions capacity
-is a disclosed blocker, not a pass or reason to change billing. Mark ready after
-the required final-head gates pass; the human reviews and merges. No unsolicited
-automation comments, agent identities or branding appear in the PR or commits.
+is a disclosed blocker, not a pass or reason to change billing. When the
+final-head gates pass, hand the draft back to the human who owns the design or
+brief, with the PR link and check results. Only that human marks it ready for
+review, signaling their acceptance before broader review. The Lead never marks
+it ready or requests broader review on their behalf. The human retains merge
+authority. No unsolicited automation comments, agent identities or branding
+appear in the PR or commits.
 Use the owner's explicitly configured Git author/committer identity.
 Before committing or pushing, verify the destination is the intended topic branch,
 not the default branch. Check current PR/branch state and the target branch. Never
@@ -845,13 +885,11 @@ jobs. Saved context, not an empty terminal, supports future reuse.
 
 ## Delivery Milestones
 
-These milestones define outcomes and acceptance gates, not implementation
-phases or PR boundaries. After the human approves this design, the planner starts
-at M1 and proposes the phase breakdown using the delivery rules above. The
-pre-implementation experiments recorded below are evidence, not a delivery
-milestone: do not create a phase or implementation spec to repeat them. No phase
-specs are defined here. Add machinery only when the workflow demonstrates a
-concrete need.
+These milestones define outcomes and acceptance gates. Once a milestone enters
+planning after design approval, the Lead records its agreed phase breakdown here.
+M1 is the current milestone; leave M2 and later milestones at the outcome level
+until their own planning. The pre-implementation experiments recorded below are
+evidence, not delivery work. Do not create phases or specs to repeat them.
 
 ### M1. Package Skills, Interactive Setup And Planning
 
@@ -883,7 +921,7 @@ Verify normal job launch rejects a checkout-only environment on the Lead's host
 and never falls back to unsandboxed execution.
 
 Verify that the Lead's design guidance uses numbered milestones, and that the
-planner assigns phase IDs only after design approval. The Lead can plan an
+Lead records numbered phases only after design approval. The Lead can plan an
 approved milestone across repositories, then delegate a spec for one ready phase
 in its isolated host checkout. Exercise human review,
 revision and approval before the spec-only commit and sandbox transfer. Preserve
@@ -893,6 +931,18 @@ specs and unexpected revisions cannot start an implementation writer.
 Exercise a mid-milestone manual phase with a preceding PR and a dependent
 implementation phase. Verify the Lead asks the human directly, accepts the
 expected artifact or confirmation, and creates no issue or sandbox job for it.
+Verify that the same planner remains available after a phase's spec is approved
+and its PR is opened, and drafts the next spec once prerequisites are met.
+
+**Agreed phases:** All implementation phases target `Herd-OS/wranglr`.
+
+| Phase | Outcome | Prerequisites |
+| --- | --- | --- |
+| M1.1 | Buildable Go CLI, native Codex plugin and hosted CI for both. | Approved design and PR base. |
+| M1.2 | Verified cookbook setup and repair, `doctor`, and native Lead launch and fork. Confirm the cookbook command agreement. | M1.1 merged. |
+| M1.3 | Lead-guided phase planning and spec approval in an isolated host checkout. Exercise a manual phase with a fixture. | M1.2 merged. |
+| M1.4 | Transfer the exact approved commit into the sandbox and run a bounded readiness turn. Guard launches against duplicate or ambiguous active runs before a writer starts. | M1.2 cookbook agreement and M1.3 approved handoff merged. |
+| M1.5 | Inspect, resume and stop bounded sandbox jobs using recorded state. Reuse the M1.4 guard for resume and stop. | M1.4 merged. |
 
 **Gate:** explicit `wranglr setup` can produce a verified personal cookbook without
 the owner writing environment files or modifying project Git. Bare `wranglr`
@@ -907,7 +957,9 @@ implementation handoff, without manual prompt relaying.
 Turn an approved spec into a committed candidate with one writer, measured
 validation and bounded repairs. Keep complexity, correctness and test-quality
 reviews separate, with revision-matched evidence, reasoned dispositions and
-targeted verification. Exercise a real defect and an unjustified suggestion in
+targeted verification. Verify a reviewer continues through its assigned scope
+after finding several issues and reports any incomplete coverage. Exercise a
+real defect and an unjustified suggestion in
 the same review: verify that the implementer fixes the defect, explains why it
 did not act on the suggestion, and the original reviewer receives both responses.
 Check that an unresolved material dispute reaches the host Lead. Verify that correction allowances count assignments,
@@ -918,10 +970,14 @@ blocker. Repeated findings cannot create an unlimited automatic review loop.
 
 ### M3. Deliver PRs And Recover Safely
 
-Deliver accepted work locally or, when authorized, through a host-published PR
-with meaningful prose and final-head CI. Exercise unexpected revisions, external
-branch changes, in-scope conflicts, spec cleanup and bounded CI repair. Recollect
-and accept each repaired head before pushing; leave merging to the human.
+Deliver accepted work locally or, when authorized, through a host-published draft
+PR with meaningful prose and final-head CI. Verify that the spec permalink
+points to the deletion commit's parent and shows the final approved revision
+even when there were spec amendments. Verify that the Lead leaves the PR in
+draft even after CI passes. Exercise unexpected revisions,
+external branch changes, in-scope conflicts and bounded CI repair. Recollect
+and accept each repaired head before pushing; leave readiness and merging to the
+human.
 Exercise an unexpected implementation change that affects a downstream phase.
 Verify the Lead updates the relevant plan, flags a stale spec when one exists,
 and includes same-repository design updates in the implementation PR without
@@ -935,7 +991,7 @@ Exercise two independent jobs with isolated resources, and verify cleanup remove
 copied credentials without losing resumable context or stopping shared infrastructure.
 
 **Gate:** after approving the implementation spec and authorizing publication,
-the human can leave and return to a reviewable PR or an actionable blocker, with
+the human can leave and return to a draft PR for their review or an actionable blocker, with
 no leaked execution resources or duplicate PR.
 
 ### M4. Real-Project Acceptance And Distribution
