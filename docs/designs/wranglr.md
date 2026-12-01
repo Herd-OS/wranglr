@@ -462,10 +462,10 @@ has no PR base branch, stop and ask the owner to establish one; do not bootstrap
 it implicitly with the proposed changes. A run uses a recorded approved design
 revision or brief, target repository/base and one intended delivery. It never
 automatically executes every remaining milestone because one phase was authorized.
-If implementation reveals a material design/spec gap, preserve work and return
-the decision to the Lead. Material changes to approved intent require human
-approval. Final Acceptance checks that approved changes are reflected in the
-design and any affected downstream plans.
+If implementation reveals a design or spec gap, preserve work and return the
+decision to the Lead before deviating from the approved spec. Final Acceptance
+checks that approved changes are reflected in the spec, design and any affected
+downstream plans.
 
 ### 2. Phase Planning And Spec Approval
 
@@ -565,6 +565,16 @@ candidate. It follows repository instructions and the approved spec, adding test
 proportional to the actual behavior and risk. Documentation changes are required
 only by the project/spec or because affected existing documentation would be wrong;
 they are not a universal requirement of using Wranglr.
+
+If the approved approach turns out to be wrong or incomplete, the implementer
+pauses the affected work and reports the evidence and proposed change to the
+Lead. Ordinary implementation choices within the approved spec need no
+amendment. When a change requires amending the spec, the Lead updates it or asks
+the milestone planner to draft the amendment. The human approves the exact
+revised spec before the Lead records and commits it on the same topic branch.
+Verify the updated approval and spec in the job checkout before resuming affected
+work. Retain prior versions in Git and validate and review against the revised
+spec. Do not silently deviate or amend the spec after the fact to justify work.
 
 Run the declared tests, lint and other checks in the supplied environment. Retain
 actual commands, exit status and logs bound to the candidate revision. Agent
@@ -672,16 +682,17 @@ publication credentials remain with the host Lead and are not provisioned into
 the job. If publication was not authorized, return the accepted candidate and
 handoff without pushing or creating a PR; this is a valid unpublished delivery.
 When authorized, the Lead pushes the scoped branch and creates a draft
-PR with an actual summary, validation, limitations and a link to the approved
-implementation spec at its spec-only commit. Use a commit permalink, not a
-branch URL that stops working when the file is removed.
+PR with an actual summary, validation, limitations and a commit permalink to the
+current approved implementation spec. Do not link to the file on the branch:
+that URL stops working when the file is removed.
 
 After implementation and other PR changes are complete, remove only the job's
-implementation spec in a standalone final commit. Keep the original spec commit
-in the PR history and verify the permalink still resolves. Never delete other
-specs or the design. If later fixes are needed, keep the PR in draft during
-automated repair and re-establish the spec deletion as the last commit without
-force-pushing or rewriting published history.
+implementation spec in a standalone final commit. Set the description's spec
+permalink to the deletion commit's parent so it shows the final approved bytes,
+including any amendments. Verify the link still resolves. Never delete other
+specs or the design. If later fixes are needed after deletion, keep the PR in
+draft, restore the last approved spec as part of the repair, and repeat cleanup
+and update the link without force-pushing or rewriting published history.
 
 Observe required CI and use bounded repair for actionable failures. Re-run checks
 affected by cleanup or repairs against the final head. Missing Actions capacity
@@ -947,8 +958,9 @@ blocker. Repeated findings cannot create an unlimited automatic review loop.
 
 Deliver accepted work locally or, when authorized, through a host-published draft
 PR with meaningful prose and final-head CI. Verify that the spec permalink
-remains readable after a spec-only final deletion commit, and that the Lead
-leaves the PR in draft even after CI passes. Exercise unexpected revisions,
+points to the deletion commit's parent and shows the final approved revision
+even when there were spec amendments. Verify that the Lead leaves the PR in
+draft even after CI passes. Exercise unexpected revisions,
 external branch changes, in-scope conflicts and bounded CI repair. Recollect
 and accept each repaired head before pushing; leave readiness and merging to the
 human.
