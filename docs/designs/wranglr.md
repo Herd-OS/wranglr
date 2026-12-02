@@ -1048,6 +1048,34 @@ unit-test run. Use focused tests for each real boundary/failure, not combinatori
 matrices of every role, stage and environment. HerdOS adoption is separate work,
 not a Wranglr release gate.
 
+## Post-MVP Follow-Up: Unattended Milestone Runs
+
+Add an explicit milestone run that lets the owner approve work in advance and
+return to a stack of draft PRs. This is a follow-up after the MVP, not an M1-M4
+deliverable or release gate. Ordinary single-phase planning remains unchanged.
+
+Start with one sequential stack in one repository. Before starting, the owner
+reviews the phase order, approves the exact specs for the phases that can be
+defined in advance, and authorizes draft publication. Approval covers the
+recorded scope and dependencies, not implementation changes that have not
+been seen. Record which phases are authorized; do not invent or approve missing
+specs during the run.
+
+The first draft targets the project's base branch. Start each later phase from
+the preceding phase's accepted commit and target its branch in the draft PR
+so the diff shows only the later phase's work. Before dispatch, the Lead checks
+that the actual predecessor changes match the approved spec's assumptions.
+Continue if they do. If an amendment, manual prerequisite, or other decision
+requires the owner, pause the dependent work and leave completed drafts intact.
+Routine validation and review repairs use the existing bounded allowances.
+The owner still marks PRs ready and merges them.
+
+Return the draft links, CI status, and the exact point and reason for any stop.
+The machine running the Lead must remain awake. Reuse existing job state and
+recovery rules; do not add a background service, parallel scheduler, or
+automatic stack rebasing in the first version. This is a candidate to build
+using Wranglr once the MVP works.
+
 ## Acceptance And Remaining Verification
 
 The defining outcome is an approved input becoming a trustworthy PR with minimal
