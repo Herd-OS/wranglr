@@ -1,0 +1,439 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const (
+	pendingSeal = "seal-pending.json"
+	handoffFile = "approved.json"
+)
+
+var proposalDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func digestBytes(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+func readPlanningFile(dir, path string) ([]byte, os.FileMode, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("%q must be a regular file without a symlink leaf", path)
+	}
+	file, err := root.Open(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	return data, info.Mode(), err
+}
+
+func (p preparedPlan) checkMetadata() error {
+	metadata := filepath.Join(p.Checkout, ".git")
+	for _, path := range []string{p.Checkout, metadata, filepath.Join(metadata, "objects"), filepath.Join(metadata, "refs")} {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("planning checkout Git metadata must be independent; expected a directory at %q", path)
+		}
+	}
+	if err := filepath.WalkDir(metadata, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return fmt.Errorf("planning checkout Git metadata must be independent; unexpected file type at %q", path)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	config, _, err := readPlanningFile(metadata, "config")
+	if err != nil || digestBytes(config) != p.GitConfigSHA256 {
+		return errors.New("planning checkout Git config changed")
+	}
+	attributes, _, err := readPlanningFile(metadata, "info/attributes")
+	if err != nil || string(attributes) != rawCheckoutAttributes {
+		return errors.New("planning checkout raw-byte attributes changed")
+	}
+	for _, path := range []string{"commondir", "objects/info/alternates", "shallow"} {
+		if _, err := os.Lstat(filepath.Join(metadata, path)); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("planning checkout has unexpected Git metadata %q", path)
+		}
+	}
+	return nil
+}
+
+// Check the real index, then use a fresh index to hash tracked working files.
+// This avoids trusting cached stat data or flags in the real index.
+func (p preparedPlan) checkCheckout(commit, untrackedSpec string) error {
+	if err := p.checkMetadata(); err != nil {
+		return err
+	}
+	path, err := resolveSpecPath(p.Checkout, p.SpecPath)
+	if err != nil {
+		return err
+	}
+	if path != p.SpecPath {
+		return errors.New("recorded spec path no longer resolves to itself")
+	}
+	if err := p.checkTopicBranch(); err != nil {
+		return err
+	}
+	g := p.git()
+	id, err := g.output("show-ref", "--verify", "--hash", p.branchRef())
+	if err != nil || id != commit+"\n" {
+		return fmt.Errorf("topic branch must point to %s; preserve Git and job state for reconciliation", commit)
+	}
+	scratch, cleanup, err := g.temporaryIndex()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if _, err := scratch.output("read-tree", commit); err != nil {
+		return err
+	}
+	expected, err := scratch.output("ls-files", "--stage", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	index, err := g.output("ls-files", "--stage", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	if index != expected {
+		return errors.New("planning checkout index differs from the recorded commit")
+	}
+	// The same staged row can also represent intent-to-add for an empty file.
+	if _, err := g.output("diff-index", "--cached", "--ita-invisible-in-index", "--quiet", commit, "--"); err != nil {
+		return fmt.Errorf("planning checkout index differs from the recorded commit: %w", err)
+	}
+	if err := p.checkWorktreePaths(expected, untrackedSpec); err != nil {
+		return err
+	}
+	if _, err := scratch.output("update-index", "--really-refresh"); err != nil {
+		return fmt.Errorf("check for changes to tracked files: %w", err)
+	}
+	return nil
+}
+
+func (p preparedPlan) checkTopicBranch() error {
+	g := p.git()
+	ref, err := g.output("symbolic-ref", "--no-recurse", "HEAD")
+	if err != nil || ref != p.branchRef()+"\n" {
+		return errors.New("checkout is no longer on the recorded topic branch")
+	}
+	if _, err := g.output("symbolic-ref", "-q", "--no-recurse", p.branchRef()); !gitExited(err, 1) {
+		return errors.New("recorded topic branch must be a direct ref")
+	}
+	return nil
+}
+
+func (p preparedPlan) checkWorktreePaths(index, untrackedSpec string) error {
+	paths := map[string]bool{".": true}
+	add := func(path string, directory bool) {
+		paths[path] = directory
+		for parent := filepath.Dir(path); !paths[parent]; parent = filepath.Dir(parent) {
+			paths[parent] = true
+		}
+	}
+	for entry := range strings.SplitSeq(strings.TrimSuffix(index, "\x00"), "\x00") {
+		mode, path, ok := strings.Cut(entry, "\t")
+		if !ok {
+			continue
+		}
+		gitlink := strings.HasPrefix(mode, "H 160000 ")
+		if gitlink && within(path, p.SpecPath) {
+			return fmt.Errorf("spec path enters submodule %q", path)
+		}
+		add(path, gitlink)
+	}
+	if untrackedSpec != "" {
+		add(untrackedSpec, false)
+	}
+	return filepath.WalkDir(p.Checkout, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(p.Checkout, path)
+		if err != nil {
+			return err
+		}
+		if relative == ".git" {
+			return filepath.SkipDir
+		}
+		if directory, ok := paths[relative]; !ok || directory != entry.IsDir() {
+			return fmt.Errorf("unexpected checkout path %q; unrelated files, including ignored files, are forbidden", relative)
+		}
+		return nil
+	})
+}
+
+func (p preparedPlan) currentProposal() ([]byte, os.FileMode, error) {
+	if err := p.checkCheckout(p.BaseID, p.SpecPath); err != nil {
+		return nil, 0, err
+	}
+	return readPlanningFile(p.Checkout, p.SpecPath)
+}
+
+func (p preparedPlan) proposalPath(digest string) string {
+	return filepath.Join(p.directory(), "proposal-"+digest+".md")
+}
+
+func (p preparedPlan) review() (reviewProposal, error) {
+	if err := p.requireUnsealed(); err != nil {
+		return reviewProposal{}, err
+	}
+	data, _, err := p.currentProposal()
+	if err != nil {
+		return reviewProposal{}, err
+	}
+	digest := digestBytes(data)
+	copyPath := p.proposalPath(digest)
+	if err := saveProposal(copyPath, data); err != nil {
+		return reviewProposal{}, err
+	}
+	return reviewProposal{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, digest}, Copy: copyPath}, nil
+}
+
+func saveProposal(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".proposal-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(data)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if err := os.Link(file.Name(), path); !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	previous, _, err := readPlanningFile(filepath.Dir(path), filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(previous, data) {
+		return errors.New("existing review copy differs; preserve proposal evidence for reconciliation")
+	}
+	return nil
+}
+
+func (p preparedPlan) requireUnsealed() error {
+	for _, name := range []string{pendingSeal, handoffFile} {
+		if _, err := os.Lstat(filepath.Join(p.directory(), name)); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("planning job has %s; preserve Git and job state for reconciliation or verify the exact existing approval", name)
+		}
+	}
+	return nil
+}
+
+func (p preparedPlan) checkApproval(approval planningApproval) error {
+	binding := approval.Binding
+	if binding != (proposalBinding{p.JobID, p.SpecPath, p.BaseID, binding.SHA256}) || !proposalDigest.MatchString(binding.SHA256) {
+		return errors.New("approval binding does not match the job, spec path, base and a raw SHA-256 digest")
+	}
+	if strings.TrimSpace(approval.Decision) == "" {
+		return errors.New("explicit owner approval requires a decision reference")
+	}
+	corrections, seconds := approval.Consumption.Corrections, approval.Consumption.ActiveSeconds
+	if corrections == nil || seconds == nil || *corrections < 0 || *seconds < 0 {
+		return errors.New("provide known nonnegative planning corrections and active seconds")
+	}
+	if *corrections > *p.Limits.CorrectionsPerCategory || *seconds > *p.Limits.ActiveSeconds {
+		return errors.New("planning consumption exceeds the agreed limits")
+	}
+	return nil
+}
+
+func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
+	if err := p.checkApproval(approval); err != nil {
+		return approvedPlan{}, err
+	}
+	dir := p.directory()
+	if _, err := os.Lstat(filepath.Join(dir, handoffFile)); err == nil {
+		return p.confirmSeal(approval)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return approvedPlan{}, err
+	}
+	if err := p.requireUnsealed(); err != nil {
+		return approvedPlan{}, err
+	}
+	digest := approval.Binding.SHA256
+	copyBytes, _, err := readPlanningFile(dir, filepath.Base(p.proposalPath(digest)))
+	if err != nil {
+		return approvedPlan{}, fmt.Errorf("read approved review copy: %w", err)
+	}
+	if digestBytes(copyBytes) != digest {
+		return approvedPlan{}, errors.New("review copy does not match the approved digest")
+	}
+
+	return p.sealReviewed(approval, copyBytes)
+}
+
+func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) (result approvedPlan, sealErr error) {
+	if err := p.checkMetadata(); err != nil {
+		return approvedPlan{}, err
+	}
+	indexPath := filepath.Join(p.Checkout, ".git", "index")
+	indexLock := indexPath + ".lock"
+	lock, err := os.OpenFile(indexLock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return approvedPlan{}, fmt.Errorf("lock planning checkout index: %w", err)
+	}
+	indexInstalled := false
+	defer func() {
+		if !indexInstalled {
+			os.Remove(indexLock)
+		}
+	}()
+	if err := lock.Close(); err != nil {
+		return approvedPlan{}, err
+	}
+	data, mode, err := p.currentProposal()
+	if err != nil {
+		return approvedPlan{}, err
+	}
+	if !bytes.Equal(copyBytes, data) {
+		return approvedPlan{}, errors.New("working spec differs from the approved review copy")
+	}
+	g := p.git()
+	scratch, cleanup, err := g.temporaryIndex()
+	if err != nil {
+		return approvedPlan{}, err
+	}
+	defer cleanup()
+
+	dir := p.directory()
+	// Reserve the exact record size and preserve intent before creating objects.
+	result = approvedPlan{preparedPlan: p, Approval: approval, CommitID: strings.Repeat("0", len(p.BaseID))}
+	if err := saveJSON(dir, pendingSeal, result); err != nil {
+		return approvedPlan{}, err
+	}
+	defer func() {
+		if sealErr != nil {
+			sealErr = fmt.Errorf("seal interrupted; preserve checkout and %q for reconciliation: %w", filepath.Join(dir, pendingSeal), sealErr)
+		}
+	}()
+	result.CommitID, err = p.createSpecCommit(scratch, data, mode)
+	if err != nil {
+		return approvedPlan{}, err
+	}
+	if err := p.verifySpecCommit(result.CommitID, approval.Binding.SHA256); err != nil {
+		return approvedPlan{}, err
+	}
+	if err := saveJSON(dir, pendingSeal, result); err != nil {
+		return approvedPlan{}, err
+	}
+	// Install the prepared index under Git's existing lock before advancing the
+	// branch. Other Git writers cannot stage changes that the seal would lose.
+	if err := os.Rename(scratch.index, indexLock); err != nil {
+		return approvedPlan{}, err
+	}
+	if err := p.advanceTopic(result.CommitID); err != nil {
+		return approvedPlan{}, err
+	}
+	if err := os.Rename(indexLock, indexPath); err != nil {
+		return approvedPlan{}, err
+	}
+	indexInstalled = true
+	if err := p.checkCheckout(result.CommitID, ""); err != nil {
+		return approvedPlan{}, err
+	}
+	if err := os.Rename(filepath.Join(dir, pendingSeal), filepath.Join(dir, handoffFile)); err != nil {
+		return approvedPlan{}, err
+	}
+	return result, nil
+}
+
+func (p preparedPlan) createSpecCommit(index planningGit, data []byte, mode os.FileMode) (string, error) {
+	g := p.git()
+	if _, err := index.output("read-tree", p.BaseID); err != nil {
+		return "", err
+	}
+	blob, err := g.input(string(data), nil, "hash-object", "-w", "--stdin", "--no-filters")
+	if err != nil {
+		return "", err
+	}
+	gitMode := "100644"
+	if mode&0100 != 0 {
+		gitMode = "100755"
+	}
+	entry := strings.Join([]string{gitMode, strings.TrimSpace(blob), p.SpecPath}, ",")
+	if _, err := index.output("update-index", "--add", "--cacheinfo", entry); err != nil {
+		return "", err
+	}
+	tree, err := index.output("write-tree")
+	if err != nil {
+		return "", err
+	}
+	commit, err := g.input("", p.GitIdentity.environment(), "commit-tree", strings.TrimSpace(tree), "-p", p.BaseID,
+		"--no-gpg-sign", "-m", "docs: add approved spec for "+strconv.Quote(p.PhaseID))
+	return strings.TrimSpace(commit), err
+}
+
+func (p preparedPlan) verifySpecCommit(commit, digest string) error {
+	if !revisionPattern.MatchString(commit) {
+		return errors.New("handoff does not identify a full spec commit")
+	}
+	g := p.git()
+	parents, err := g.output("rev-list", "--parents", "-n", "1", commit)
+	if err != nil || parents != commit+" "+p.BaseID+"\n" {
+		return errors.New("spec commit must have the approved base as sole parent")
+	}
+	diff, err := g.output("diff-tree", "-r", "--no-commit-id", "--name-status", "-z", p.BaseID, commit)
+	if err != nil || diff != "A\x00"+p.SpecPath+"\x00" {
+		return errors.New("spec commit must add only the recorded spec path")
+	}
+	entry, err := g.output("ls-tree", "-z", commit, "--", p.SpecPath)
+	if err != nil || (!strings.HasPrefix(entry, "100644 blob ") && !strings.HasPrefix(entry, "100755 blob ")) {
+		return errors.New("committed spec must be a regular file")
+	}
+	data, err := g.output("cat-file", "blob", commit+":"+p.SpecPath)
+	if err != nil || digestBytes([]byte(data)) != digest {
+		return errors.New("committed spec does not match the approved raw bytes")
+	}
+	identities := p.GitIdentity.identities()
+	actual, err := g.output("log", "-1", "--format=%an <%ae>%n%cn <%ce>", commit)
+	if err != nil || actual != identities[0]+"\n"+identities[1]+"\n" {
+		return errors.New("spec commit does not use the recorded Git identities")
+	}
+	return nil
+}
+
+func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, error) {
+	dir := p.directory()
+	if _, err := os.Lstat(filepath.Join(dir, pendingSeal)); !errors.Is(err, os.ErrNotExist) {
+		return approvedPlan{}, errors.New("pending seal and approved handoff coexist; reconcile Git and job state")
+	}
+	var result approvedPlan
+	if err := readJSON(dir, handoffFile, &result); err != nil {
+		return approvedPlan{}, err
+	}
+	if !reflect.DeepEqual(result.preparedPlan, p) || !reflect.DeepEqual(result.Approval, approval) {
+		return approvedPlan{}, errors.New("existing handoff is inconsistent with the preparation or supplied approval")
+	}
+	if err := p.checkCheckout(result.CommitID, ""); err != nil {
+		return approvedPlan{}, err
+	}
+	if err := p.verifySpecCommit(result.CommitID, approval.Binding.SHA256); err != nil {
+		return approvedPlan{}, err
+	}
+	return result, nil
+}

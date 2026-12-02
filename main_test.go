@@ -17,6 +17,8 @@ func TestRun(t *testing.T) {
 	}{
 		{name: "short help", args: []string{"-h"}, stdout: usage},
 		{name: "long help", args: []string{"--help"}, stdout: usage},
+		{name: "plan help", args: []string{"plan", "--help"}, stdout: planUsage},
+		{name: "plan missing job", args: []string{"plan", "review"}, stderr: planUsage, status: 2},
 		{name: "version", args: []string{"--version"}, stdout: "wranglr 0.0.0-dev\n"},
 		{name: "unknown flag", args: []string{"--verbose"}, stderr: `wranglr: unsupported arguments ["--verbose"]` + hint, status: 2},
 		{name: "job run", args: []string{"job", "run"}, stderr: `wranglr: unsupported arguments ["job" "run"]` + hint, status: 2},
@@ -40,9 +42,19 @@ func TestRun(t *testing.T) {
 
 func TestHelpListsSetupAndLaunchCommands(t *testing.T) {
 	_, help := invoke("", "--help")
-	for _, command := range []string{"(none)", "setup", "fork SESSION_ID", "doctor"} {
+	for _, command := range []string{"(none)", "setup", "fork SESSION_ID", "doctor", "plan"} {
 		if !strings.Contains(help, command) {
 			t.Fatalf("help does not describe %q: %s", command, help)
+		}
+	}
+}
+
+func TestPlanRejectsMalformedInput(t *testing.T) {
+	for _, input := range []string{`{"source":`, `{} {}`, `{"unknown_field": true}`} {
+		var stdout, stderr bytes.Buffer
+		status := (cli{strings.NewReader(input), &stdout, &stderr}).run([]string{"plan", "prepare"})
+		if status != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "planning") {
+			t.Fatalf("plan prepare with %q = status %d, stdout %q, stderr %q", input, status, &stdout, &stderr)
 		}
 	}
 }

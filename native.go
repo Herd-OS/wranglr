@@ -19,7 +19,7 @@ import (
 const (
 	nativeTimeout = 15 * time.Second
 	pluginID      = "wranglr@wranglr-local"
-	pluginVersion = "0.0.0-m1.2"
+	pluginVersion = "0.0.0-m1.3"
 	setupSkill    = "wranglr:wranglr-setup"
 	leadSkill     = "wranglr:wranglr-lead"
 )
