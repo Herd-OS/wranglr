@@ -1,4 +1,4 @@
-# Wranglr cookbook agreement, version 1
+# Wranglr cookbook agreement
 
 Place `cookbook.md` and `wranglr.toml` in the selected directory. Describe the
 approved boundary, validation, host prerequisites, provisioning, isolated
@@ -18,6 +18,10 @@ turn = ["./scripts/turn", "--literal-option"]
 collect = ["./scripts/collect"]
 stop = ["./scripts/stop"]
 ```
+
+Use `version = 1` for setup proof, doctor and Lead launch. Use `version = 2`
+to opt in to approved job readiness as well. Selecting or changing either
+version requires a successful setup proof against the selected files.
 
 This example names placeholders for files and executables the project chooses.
 Every array of commands is one executable and zero or more literal arguments.
@@ -39,7 +43,8 @@ block cleanup. Stop must use only those verified files and proof-owned state. No
 or environment is selected implicitly.
 
 Each invocation reads one UTF-8 JSON object on stdin, followed by EOF.
-`version` is always `1`. Readiness additionally receives `project_root` (the
+Readiness and setup proof always use `version: 1`, for either cookbook
+version. Readiness additionally receives `project_root` (the
 canonical host Git root). It is bounded to 15 seconds and must report whether
 the selected prerequisites and boundary are currently usable without changes,
 provisioning, starting services, or any model turns. On success, exit zero and
@@ -81,5 +86,64 @@ stop to one minute. Wranglr attempts stop after prepare has been attempted,
 including on validation or turn failure. Any recipe that can outlive its host
 wrapper must keep enough boundary-side state to stop by proof ID after a
 timeout. Credential sources and removal are specific to the approved setup.
-The cookbook agreement carries neither approved-branch transfer nor feature
-job authority.
+A setup proof authorizes neither approved-branch transfer nor feature work.
+
+## Approved job readiness, cookbook version 2
+
+`wranglr job run JOB_ID` calls readiness with the same version 1 request as
+setup and doctor. It then uses the same four entry points with `version: 2` and
+`job_id` for the approved job. Dispatch by version before interpreting any other
+fields. A version 1 proof still exercises prepare, validation, native start and
+exact-root resume, collect, and stop with the existing evidence format.
+
+Every version 2 request has `job_id`, `branch` (short topic branch name),
+`commit`, `parent`, `spec_path` (relative to the checkout), `spec_sha256`,
+`evidence_dir`, and `artifact_dir`. The directories are private host paths.
+The cookbook owns boundary-side paths and must explicitly transfer the staged
+files and requested artifacts. It receives no host checkout path. The working
+directory is the frozen cookbook, with the relative layout of all declared
+inputs. Use that directory for all recipe inputs, including during stop. Keep
+the logs and all other evidence free of credentials. Use only isolated
+authentication explicitly approved for the boundary, without host home, full
+Codex home, SSH agent, publication credentials or Docker socket access from
+the boundary.
+
+Each invocation has its own directory under `evidence_dir`. Wranglr reserves
+`invocation.json`, `stdout`, `stderr`, and `exit.json` for the request, raw
+streams and wrapper status. `exit.json` records `started`, `exit` (numeric if
+the wrapper exited normally, otherwise null), `timed_out`, and `interrupted`.
+When the wrapper was invoked, `wall_milliseconds` records rounded-up wrapper
+wall time. It bounds native elapsed evidence. Missing status can indicate
+launcher loss.
+
+Report observed Git facts in prepare, turn and collect using the same binding
+fields as the request plus `checkout` (stable boundary identity),
+`direct_topic_ref: true`, `clean_index: true`, and `clean_worktree: true`.
+Inspect the actual checkout within the approved boundary. Verify the full
+commit and sole parent, symbolic HEAD on the direct topic branch, the raw
+spec blob SHA-256 and a clean index and worktree including ignored files.
+Configure checkout to preserve raw bytes, including when committed attributes
+would otherwise apply filters or newline conversion.
+
+| Operation | Additional input and required artifacts |
+| --- | --- |
+| Prepare | Receives `bundle`, `skill_dir`, and `skill`. Import the bundle under the exact topic branch into independent Git metadata. Verify the staged skill files against the supplied identities. Copy the skill directory to `$CODEX_HOME/skills/wranglr-execution` in the job's private Codex state. After checking Git, the skill and the supported runtime, return `prepared.json` with observed Git facts, `independent_checkout: true`, `private_codex_state: true`, observed `skill` and `codex_version` (the full `codex --version` output, at least 0.172.0). |
+| Turn | Receives `checkout`, `skill`, `codex_version`, `result_schema` (host file), and `turn_seconds`. Immediately recheck the prepared checkout and runtime facts. Confirm that native skill discovery for this checkout and private Codex state resolves the explicit invocation to the pinned skill path. Refuse an ambiguous or substituted selector. Transfer the schema and run exactly one fresh native `codex exec --json --output-schema FILE --output-last-message FILE` in that checkout with `--sandbox read-only` and explicit `$wranglr-execution` invocation. Give the skill the spec path and ask for its M1.4 readiness result. Keep the marker and expected spec hash out of the prompt. Use no validation, delegation, implementation or resume. Preserve native JSONL on stdout, diagnostics on stderr and Codex's exit status. Return the last message as `result.json`. When the native process returns with a known exit status, return `turn.json` with the independently observed pre-turn fields from `prepared.json`, `native_exit`, and `elapsed_milliseconds` measured around the native process only and rounded up. |
+| Collect | Receives `checkout`. Independently observe the Git facts after the turn and return them as `collected.json`, with `result` containing the saved last-message object. |
+| Stop | Uses the exact `job_id`. Stop or inspect only job-owned execution and remove its disposable resources and isolated authentication, even after partial prepare or lost transport. Return `stopped.json` with `job_id`, `quiescent: true` and `job_resources_removed: true` only after confirming both in the actual boundary. Retain host evidence and shared owner infrastructure. |
+
+The `skill` object has `plugin`, `plugin_version`, `name`, `manifest_sha256`,
+and `files`, an array of relative `path` and `sha256` pairs for the packaged
+execution skill. Preserve its resource layout. The host retains the package
+manifest separately from discoverable skill files.
+
+The closed readiness result contains `ready: true`, `spec_sha256` and
+`skill_marker`. Git facts, native events and cleanup evidence are independently
+required. An ordinary Lead host checkout does not meet the isolation agreement.
+
+Prepare, turn and collect each have a three-minute host cap and stop has a
+one-minute cap. The supplied turn limit may be shorter. Apply that deadline
+where Codex actually runs when it can outlive the host wrapper. Keep enough
+boundary-owned state for stop to reconcile the exact job even when its earlier
+transport was lost or interrupted. Record timing only when it is known. A
+stopped wrapper alone cannot establish that the boundary is quiescent.

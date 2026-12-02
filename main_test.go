@@ -21,7 +21,8 @@ func TestRun(t *testing.T) {
 		{name: "plan missing job", args: []string{"plan", "review"}, stderr: planUsage, status: 2},
 		{name: "version", args: []string{"--version"}, stdout: "wranglr 0.0.0-dev\n"},
 		{name: "unknown flag", args: []string{"--verbose"}, stderr: `wranglr: unsupported arguments ["--verbose"]` + hint, status: 2},
-		{name: "job run", args: []string{"job", "run"}, stderr: `wranglr: unsupported arguments ["job" "run"]` + hint, status: 2},
+		{name: "job help", args: []string{"job", "--help"}, stdout: jobUsage},
+		{name: "job missing ID", args: []string{"job", "run"}, stderr: jobUsage, status: 2},
 		{name: "fork last", args: []string{"fork", "--last"}, stderr: "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n", status: 2},
 		{name: "extra after short help", args: []string{"-h", "extra"}, stderr: `wranglr: unsupported arguments ["-h" "extra"]` + hint, status: 2},
 		{name: "extra after long help", args: []string{"--help", "extra"}, stderr: `wranglr: unsupported arguments ["--help" "extra"]` + hint, status: 2},
@@ -42,7 +43,7 @@ func TestRun(t *testing.T) {
 
 func TestHelpListsSetupAndLaunchCommands(t *testing.T) {
 	_, help := invoke("", "--help")
-	for _, command := range []string{"(none)", "setup", "fork SESSION_ID", "doctor", "plan"} {
+	for _, command := range []string{"(none)", "setup", "fork SESSION_ID", "doctor", "plan", "job"} {
 		if !strings.Contains(help, command) {
 			t.Fatalf("help does not describe %q: %s", command, help)
 		}

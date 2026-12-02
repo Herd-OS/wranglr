@@ -1,0 +1,230 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"reflect"
+	"syscall"
+	"time"
+)
+
+const jobUsage = "Usage: wranglr job run JOB_ID\nRun one readiness turn for an approved sandbox job. Results are JSON on stdout.\n"
+
+func (c cli) job(args []string) int {
+	switch {
+	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
+		fmt.Fprint(c.out, jobUsage)
+		return 0
+	case len(args) == 2 && args[0] == "run":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		outcome, err := runJob(ctx, args[1])
+		if err != nil && outcome.EvidenceDir != "" {
+			err = fmt.Errorf("job %s at %s: %w", outcome.JobID, outcome.EvidenceDir, err)
+		}
+		return c.report(errors.Join(err, json.NewEncoder(c.out).Encode(outcome)))
+	default:
+		fmt.Fprint(c.err, jobUsage)
+		return 2
+	}
+}
+
+func runJob(ctx context.Context, id string) (jobOutcome, error) {
+	outcome := jobOutcome{JobID: id, Outcome: "refused"}
+	dir, unlock, err := lockJob(id)
+	if err != nil {
+		return outcome, err
+	}
+	defer unlock()
+	outcome.EvidenceDir = filepath.Join(dir, jobAttemptDir)
+	if err := checkPreviousJob(dir, &outcome); err != nil {
+		if outcome.PriorOutcome == "pending" && outcome.NativeSessionID == "" {
+			outcome.NativeSessionID, _ = readNativeEvents(filepath.Join(outcome.EvidenceDir, "turn"), true)
+		}
+		return outcome, err
+	}
+	gitVersion, err := checkGit()
+	if err != nil {
+		return outcome, err
+	}
+	approved, book, err := admitJob(dir)
+	if err != nil {
+		return outcome, err
+	}
+	if err := os.Mkdir(outcome.EvidenceDir, 0700); err != nil {
+		return outcome, err
+	}
+	inputs, err := preflightJob(ctx, dir, outcome.EvidenceDir, approved, book)
+	if err != nil {
+		return outcome, errors.Join(err, os.RemoveAll(outcome.EvidenceDir))
+	}
+
+	execution := newJobExecution(outcome, approved, inputs, gitVersion)
+	execution.Outcome, execution.Stage, execution.CleanupPending = "pending", "prepare", true
+	if err := execution.save(dir); err != nil {
+		return execution.jobOutcome, fmt.Errorf("persist prepare intent before sandbox effects: %w", err)
+	}
+	return execution.run(ctx, dir, approved, inputs)
+}
+
+func preflightJob(ctx context.Context, dir, evidence string, approved approvedPlan, book cookbook) (jobInputs, error) {
+	inputs, err := stageJobInputs(evidence, approved, book)
+	if err != nil {
+		return inputs, err
+	}
+	if err := inputs.Book.readyContext(ctx, approved.Source); err != nil {
+		return inputs, fmt.Errorf("frozen cookbook readiness: %w", err)
+	}
+	current, _, err := admitJob(dir)
+	if err != nil {
+		return inputs, fmt.Errorf("recheck the sealed handoff and source setup after readiness: %w", err)
+	}
+	if !reflect.DeepEqual(current, approved) {
+		return inputs, errors.New("approved handoff changed during readiness")
+	}
+	if err := inputs.verify(evidence); err != nil {
+		return inputs, err
+	}
+	if err := syncEvidence(evidence); err != nil {
+		return inputs, fmt.Errorf("persist staged job inputs: %w", err)
+	}
+	return inputs, ctx.Err()
+}
+
+func (r *jobExecution) run(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs) (jobOutcome, error) {
+	request := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir}
+	step, runErr := r.perform(ctx, dir, request, approved, inputs)
+	book := inputs.Book
+	stopDir, _, stopErr := book.jobOperation(context.Background(), recipeOperation{"stop", book.Config.Stop}, stopTimeout, request)
+	if stopErr == nil {
+		stopErr = checkJobStopped(stopDir, r.JobID)
+	}
+	r.CleanupPending = stopErr != nil
+	if stopErr != nil {
+		stopErr = fmt.Errorf("cleanup unconfirmed; %s: %w", r.inspectBoundary("job execution and resources"), stopErr)
+		if step == "" {
+			step = "stop"
+		}
+	}
+	if stopErr == nil && errors.Is(runErr, contradictoryEvidence) {
+		runErr = fmt.Errorf("%w; %s", runErr, r.inspectBoundary(step+" evidence"))
+	}
+	failure := errors.Join(runErr, stopErr)
+	r.Stage, r.FailedStep = "finished", step
+	switch {
+	case stopErr != nil || errors.Is(runErr, contradictoryEvidence):
+		r.Outcome = "ambiguous"
+	case failure != nil:
+		r.Outcome = "failed"
+	default:
+		r.Outcome = "ready"
+	}
+	if failure != nil {
+		r.Diagnostic = failure.Error()
+	}
+	if err := syncEvidence(r.EvidenceDir); err != nil {
+		return r.recordFailure(failure, err)
+	}
+	if err := r.save(dir); err != nil {
+		return r.recordFailure(failure, err)
+	}
+	return r.jobOutcome, failure
+}
+
+func (r *jobExecution) recordFailure(failure, recordErr error) (jobOutcome, error) {
+	outcome := r.jobOutcome
+	outcome.Outcome, outcome.CleanupPending = "ambiguous", true
+	if outcome.FailedStep == "" {
+		outcome.FailedStep = "record"
+	}
+	return outcome, errors.Join(failure, fmt.Errorf("final evidence could not be persisted; inspect prior intent and boundary %q: %w", r.Setup.Boundary, recordErr))
+}
+
+func (r *jobExecution) perform(ctx context.Context, dir string, request jobRequest, approved approvedPlan, inputs jobInputs) (string, error) {
+	book := inputs.Book
+	prepare := request
+	prepare.Bundle, prepare.SkillDir, prepare.Skill = inputs.Bundle, inputs.SkillDir, &inputs.Skill
+	preparedDir, _, err := book.jobOperation(ctx, recipeOperation{"prepare", book.Config.Prepare}, operationTimeout, prepare)
+	if err != nil {
+		return "prepare", fmt.Errorf("prepare invocation: %w", err)
+	}
+	prepared, err := checkJobPrepared(preparedDir, request, approved, inputs)
+	if prepared.Codex != "" {
+		r.Prepared = &prepared
+	}
+	if err != nil {
+		return "prepare", fmt.Errorf("prepare evidence: %w", err)
+	}
+	if err := errors.Join(inputs.verifySkill(r.EvidenceDir), ctx.Err()); err != nil {
+		return "turn", err
+	}
+	r.TurnLimitSeconds = min(int64(operationTimeout/time.Second), approved.remainingSeconds())
+	r.Stage, r.ConsumptionUnreconciled = "turn", true
+	if err := r.save(dir); err != nil {
+		return "turn", fmt.Errorf("persist turn intent before native start: %w", err)
+	}
+	turn := request
+	turn.Checkout, turn.Codex, turn.Skill, turn.Seconds = prepared.Checkout, prepared.Codex, &inputs.Skill, r.TurnLimitSeconds
+	turnDir, status, runErr := book.jobOperation(ctx, recipeOperation{"turn", book.Config.Turn}, time.Duration(turn.Seconds)*time.Second, turn)
+	root, eventErr := readNativeEvents(turnDir, true)
+	r.NativeSessionID = root
+	// On transport loss or a host deadline, wrapper exit cannot account for
+	// how long the native process ran inside the boundary.
+	var timingErr error
+	if !status.TimedOut && !status.Interrupted && status.Exit != nil {
+		timingErr = checkJobTurn(turnDir, prepared, status, r)
+	}
+	expected := jobResult{true, r.Binding.SpecSHA256, inputs.Marker}
+	if err := errors.Join(runErr, eventErr, timingErr, checkJobResult(turnDir, expected)); err != nil {
+		return "turn", fmt.Errorf("native readiness turn: %w", err)
+	}
+
+	collect := request
+	collect.Checkout = prepared.Checkout
+	collectDir, _, err := book.jobOperation(ctx, recipeOperation{"collect", book.Config.Collect}, operationTimeout, collect)
+	if err == nil {
+		err = checkJobCollected(collectDir, prepared, expected)
+	}
+	if err != nil {
+		return "collect", fmt.Errorf("collect evidence: %w", err)
+	}
+	return "", nil
+}
+
+func syncEvidence(dir string) error {
+	// Sync directories after their descendants so an effect record never points
+	// at snapshots or final evidence whose directory entries were not synced.
+	var directories []string
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			directories = append(directories, path)
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("unexpected evidence file type at %s", path)
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		return errors.Join(file.Sync(), file.Close())
+	})
+	if err != nil {
+		return err
+	}
+	for i := len(directories) - 1; i >= 0; i-- {
+		if err := syncDirectory(directories[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}

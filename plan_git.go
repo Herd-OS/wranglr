@@ -131,34 +131,9 @@ func (g planningGit) checkBase(brief planningBrief) (string, error) {
 	if strings.TrimSuffix(top, "\n") != g.dir {
 		return "", errors.New("source must be the canonical Git checkout root")
 	}
-	var remote string
-	base, remoteBase := strings.CutPrefix(brief.PRBaseRef, "refs/remotes/")
-	if remoteBase {
-		remote, base, err = g.splitRemoteBase(base)
-		if err != nil {
-			return "", err
-		}
-	} else {
-		base, _ = strings.CutPrefix(brief.PRBaseRef, "refs/heads/")
-		if base == brief.PRBaseRef {
-			base = ""
-		}
-	}
-	def, localDefault := strings.CutPrefix(brief.DefaultRef, "refs/heads/")
-	if base == "" || !localDefault || def == "" {
-		return "", errors.New("provide a full PR base branch ref and an explicit refs/heads/ default ref")
-	}
-	if brief.TopicBranch == base || brief.TopicBranch == def {
-		return "", errors.New("topic branch must differ from the PR base and default branch")
-	}
-	// Check the literal ref, rather than accepting branch shorthand such as @{-1}.
-	for _, ref := range []string{brief.PRBaseRef, brief.DefaultRef, "refs/heads/" + brief.TopicBranch} {
-		if _, err := g.output("check-ref-format", ref); err != nil {
-			return "", fmt.Errorf("invalid planning branch ref %q: %w", ref, err)
-		}
-	}
-	if brief.TopicBranch == "" || strings.HasPrefix(brief.TopicBranch, "-") || brief.TopicBranch == "HEAD" {
-		return "", errors.New("invalid topic branch name")
+	remote, base, def, err := g.planningBranches(brief)
+	if err != nil {
+		return "", err
 	}
 	if err := g.checkRemoteDefault(remote, base, def); err != nil {
 		return "", err
@@ -183,6 +158,37 @@ func (g planningGit) checkBase(brief planningBrief) (string, error) {
 		return "", errors.New("planning requires Git with object-format support")
 	}
 	return format, nil
+}
+
+func (g planningGit) planningBranches(brief planningBrief) (remote, base, def string, err error) {
+	base, local := strings.CutPrefix(brief.PRBaseRef, "refs/heads/")
+	if !local {
+		var remoteRef bool
+		base, remoteRef = strings.CutPrefix(brief.PRBaseRef, "refs/remotes/")
+		if !remoteRef {
+			return "", "", "", errors.New("provide a full PR base branch ref and an explicit refs/heads/ default ref")
+		}
+		remote, base, err = g.splitRemoteBase(base)
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	def, localDefault := strings.CutPrefix(brief.DefaultRef, "refs/heads/")
+	if base == "" || !localDefault || def == "" {
+		return "", "", "", errors.New("provide a full PR base branch ref and an explicit refs/heads/ default ref")
+	}
+	if brief.TopicBranch == base || brief.TopicBranch == def {
+		return "", "", "", errors.New("topic branch must differ from the PR base and default branch")
+	}
+	if brief.TopicBranch == "" || strings.HasPrefix(brief.TopicBranch, "-") || brief.TopicBranch == "HEAD" {
+		return "", "", "", errors.New("invalid topic branch name")
+	}
+	for _, ref := range []string{brief.PRBaseRef, brief.DefaultRef, "refs/heads/" + brief.TopicBranch} {
+		if _, err := g.output("check-ref-format", ref); err != nil {
+			return "", "", "", fmt.Errorf("invalid planning branch ref %q: %w", ref, err)
+		}
+	}
+	return remote, base, def, nil
 }
 
 func (g planningGit) splitRemoteBase(path string) (string, string, error) {
