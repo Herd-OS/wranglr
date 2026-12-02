@@ -174,7 +174,9 @@ func (r jobExecution) reviewRequest(ordinal, index int, seconds int64, specMode 
 Delegate the single %q assignment to wranglr_review_%s.
 Review candidate %s against sealed base %s and approved commit %s on topic %q.
 The committed spec is %q. The curated check view is at ../checks/manifest.json, with streams in the same directory.
-Use the review skill and return the child report under the supplied schema.`,
+Tell the child that complete requires gaps exactly []. Coverage incomplete requires one or more actual unreviewed parts of the applicable scope, each with a reason.
+Put out-of-scope observations and curated check limitations that did not leave applicable scope unreviewed in scope_covered or relevant findings.
+Use the review skill and relay the child report under the supplied schema. Preserve the child's coverage and gaps. Do not promote it to complete, drop gaps, or retry.`,
 		pass, pass, a.Candidate, r.Binding.Parent, r.Binding.Commit, r.Binding.Branch, r.Binding.SpecPath)
 	req := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir,
 		Mode: "review", Attempt: ordinal, Seconds: seconds, Prompt: prompt,

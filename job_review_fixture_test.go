@@ -50,6 +50,18 @@ func (f fakeBoundary) reviewTurn() int {
 	if digestBytes([]byte(req.Prompt)) != dispatch.BriefSHA256 || !strings.Contains(req.Prompt, "wranglr_review_"+dispatch.Pass) {
 		panic("wrong review brief")
 	}
+	for _, instruction := range []string{
+		"complete requires gaps exactly []",
+		"incomplete requires one or more actual unreviewed parts of the applicable scope, each with a reason",
+		"Put out-of-scope observations and curated check limitations that did not leave applicable scope unreviewed in scope_covered or relevant findings",
+		"Preserve the child's coverage and gaps",
+		"Do not promote it to complete, drop gaps, or retry",
+	} {
+		if !strings.Contains(req.Prompt, instruction) {
+			panic("review brief lacks coverage instruction: " + instruction)
+		}
+	}
+
 	home := filepath.Join(f.dir, reviewOperation(dispatch.Pass))
 	checks, view := filepath.Join(home, "checks"), filepath.Join(home, "source")
 	fixtureOK(os.Mkdir(home, 0700))
@@ -147,6 +159,9 @@ func (f fakeBoundary) reviewTurn() int {
 	}
 	if index == 0 && fault == "review-gaps" {
 		report.Coverage, report.Gaps = "incomplete", []reviewGap{{"integration behavior", "integration source was unavailable"}}
+	}
+	if index == 1 && fault == "review-complete-with-gap" {
+		report.Gaps = []reviewGap{{"Runtime behavior evidence", "The curated check verifies file presence only. All applicable review scope was inspected."}}
 	}
 	if index == 1 && fault == "review-drift" {
 		fixtureOK(os.WriteFile(filepath.Join(f.checkout, "uncommitted"), []byte("late change"), 0600))

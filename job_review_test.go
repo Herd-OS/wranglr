@@ -163,7 +163,7 @@ func TestReviewDispatchFailsClosed(t *testing.T) {
 	for _, fault := range []string{
 		"review-wrong-role", "review-policy", "review-context", "review-writer-home", "review-workdir", "review-wrong-ref", "review-wrong-spec",
 		"review-evidence", "review-nonquiescent", "review-writable-git", "review-session", "review-duplicate-root", "review-writer-root", "review-exit-mismatch", "review-route", "review-wrong-child", "review-extra-child",
-		"review-oid", "review-duplicate-json", "review-malformed", "review-wrong-location", "review-truncated-events",
+		"review-oid", "review-duplicate-json", "review-complete-with-gap", "review-malformed", "review-wrong-location", "review-truncated-events",
 		"review-transport-lost", "review-drift", "review-refusal", "review-timeout",
 	} {
 		t.Run(fault, func(t *testing.T) {
@@ -185,6 +185,9 @@ func TestReviewDispatchFailsClosed(t *testing.T) {
 				outcome = "timeout"
 			}
 			out := requireJobState(t, f, a.JobID, "run", 1, outcome, boundary, "--implement")
+			if fault == "review-complete-with-gap" && !strings.Contains(out.Reason, "invalid review scope, coverage or candidate") {
+				t.Fatalf("inconsistent coverage report failed for an unrelated reason: %+v", out)
+			}
 			assertReviewStates(t, out, "complete", second, "not_run")
 			remaining := budget - implementationObservedTurn(t, out.EvidenceDir, 1) - 1
 			switch fault {
