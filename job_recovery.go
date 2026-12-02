@@ -47,6 +47,9 @@ func recoverJob(ctx context.Context, dir string, outcome jobOutcome, command str
 	if err := readJobJSON(dir, jobRecordFile, &record); err != nil {
 		return blockedRecovery(outcome, err)
 	}
+	if record.Version == implementationRecordVersion {
+		return record.recoverImplementation(ctx, dir, outcome, command)
+	}
 	if !record.validPrior(outcome) {
 		return blockedRecovery(outcome, errors.New("inconsistent execution record"))
 	}

@@ -25,10 +25,14 @@ func readinessFixture(t *testing.T, version, behavior string) (fixture, planning
 func sandboxFixture(t *testing.T, version, behavior, extra string) (fixture, planningBrief) {
 	t.Helper()
 	f, brief := planningFixture(t, "")
+	configOptions, tables, hasTables := strings.Cut(extra, "\n[[")
 	f.writeCookbook(t, f.p.personal, "job:"+behavior,
-		"stop_inputs = ['environment', 'recipe files/stop settings']\nspec_dir = 'private specs/job plans'\n"+extra)
+		"stop_inputs = ['environment', 'recipe files/stop settings']\nspec_dir = 'private specs/job plans'\n"+configOptions)
 	config := filepath.Join(f.p.personal, "wranglr.toml")
 	configText := strings.Replace(contents(t, config), "version = 1", "version = "+version, 1)
+	if hasTables {
+		configText += "\n[[" + tables
+	}
 	configText = strings.Replace(configText, `inputs = ["environment"]`, `inputs = ["environment", "recipe files/prepare settings"]`, 1)
 	write(t, config, configText, 0600)
 	mkdir(t, filepath.Join(f.p.personal, "recipe files"))

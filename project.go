@@ -139,18 +139,20 @@ func validateRelativePath(root, relative string) error {
 }
 
 type cookbookConfig struct {
-	CheckpointResume *bool    `toml:"checkpoint_resume"`
-	Version          int      `toml:"version"`
-	Boundary         string   `toml:"boundary"`
-	SpecDir          *string  `toml:"spec_dir"`
-	Inputs           []string `toml:"inputs"`
-	StopInputs       []string `toml:"stop_inputs"`
-	Prerequisites    []string `toml:"prerequisites"`
-	Readiness        []string `toml:"readiness"`
-	Prepare          []string `toml:"prepare"`
-	Turn             []string `toml:"turn"`
-	Collect          []string `toml:"collect"`
-	Stop             []string `toml:"stop"`
+	Implementation       *bool                 `toml:"implementation"`
+	ImplementationChecks []implementationCheck `toml:"implementation_checks"`
+	CheckpointResume     *bool                 `toml:"checkpoint_resume"`
+	Version              int                   `toml:"version"`
+	Boundary             string                `toml:"boundary"`
+	SpecDir              *string               `toml:"spec_dir"`
+	Inputs               []string              `toml:"inputs"`
+	StopInputs           []string              `toml:"stop_inputs"`
+	Prerequisites        []string              `toml:"prerequisites"`
+	Readiness            []string              `toml:"readiness"`
+	Prepare              []string              `toml:"prepare"`
+	Turn                 []string              `toml:"turn"`
+	Collect              []string              `toml:"collect"`
+	Stop                 []string              `toml:"stop"`
 }
 
 const defaultSpecDir = "docs/specs"
@@ -228,6 +230,12 @@ func parseCookbookConfig(data []byte) (cookbookConfig, error) {
 	}
 	if config.Version == 1 && config.CheckpointResume != nil {
 		return config, errors.New("checkpoint_resume requires cookbook version = 2")
+	}
+	if config.Version != 2 && config.Implementation != nil || config.ImplementationChecks != nil && !config.implementationEnabled() {
+		return config, errors.New("implementation checks require a version 2 cookbook with implementation enabled")
+	}
+	if err := validateImplementationChecks(config.ImplementationChecks); err != nil {
+		return config, err
 	}
 	if strings.TrimSpace(config.Boundary) == "" {
 		return config, errors.New("wranglr.toml must identify the owner-reviewed execution boundary")

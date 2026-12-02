@@ -14,12 +14,12 @@ import (
 	"time"
 )
 
-const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint]
+const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job status JOB_ID
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID
 
-Run sandbox readiness, or explicitly start a resumable read-only checkpoint.
+Run sandbox readiness, a resumable read-only checkpoint, or approved implementation.
 Results are JSON on stdout.
 `
 
@@ -29,10 +29,14 @@ func (c cli) job(args []string) int {
 		fmt.Fprint(c.out, jobUsage)
 		return 0
 	case len(args) == 2 && (args[0] == "run" || args[0] == "status" || args[0] == "resume" || args[0] == "stop"),
-		len(args) == 3 && args[0] == "run" && args[2] == "--checkpoint":
+		len(args) == 3 && args[0] == "run" && (args[2] == "--checkpoint" || args[2] == "--implement"):
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		outcome, err := executeJobCommand(ctx, args[0], args[1], len(args) == 3)
+		var mode string
+		if len(args) == 3 {
+			mode = args[2]
+		}
+		outcome, err := executeJobMode(ctx, args[0], args[1], mode)
 		if err != nil && outcome.Reason == "" {
 			outcome.Reason = err.Error()
 		}
@@ -49,7 +53,7 @@ func (c cli) job(args []string) int {
 	}
 }
 
-func executeJobCommand(ctx context.Context, command, id string, checkpoint bool) (jobOutcome, error) {
+func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, error) {
 	outcome := jobOutcome{jobRecordedOutcome: jobRecordedOutcome{JobID: id, Outcome: "refused"}}
 	dir, unlock, err := lockJob(id)
 	if err != nil {
@@ -77,8 +81,11 @@ func executeJobCommand(ctx context.Context, command, id string, checkpoint bool)
 	if err != nil {
 		return outcome, err
 	}
-	if checkpoint && !book.Config.checkpointEnabled() {
+	if mode == "--checkpoint" && !book.Config.checkpointEnabled() {
 		return outcome, errors.New("checkpoint requires a verified cookbook with checkpoint_resume enabled")
+	}
+	if mode == "--implement" {
+		return startImplementation(ctx, dir, outcome, approved, book, gitVersion)
 	}
 	if err := os.Mkdir(outcome.EvidenceDir, 0700); err != nil {
 		return outcome, err
@@ -90,7 +97,7 @@ func executeJobCommand(ctx context.Context, command, id string, checkpoint bool)
 
 	execution := newJobExecution(outcome, approved, inputs, gitVersion)
 	execution.Outcome, execution.Stage, execution.CleanupPending = "pending", "prepare", true
-	if checkpoint {
+	if mode == "--checkpoint" {
 		return execution.startCheckpoint(ctx, dir, approved, inputs)
 	}
 	if err := execution.save(dir); err != nil {
@@ -104,23 +111,30 @@ func preflightJob(ctx context.Context, dir, evidence string, approved approvedPl
 	if err != nil {
 		return inputs, err
 	}
-	if err := inputs.Book.checkReadiness(ctx, approved.Source, true); err != nil {
-		return inputs, fmt.Errorf("frozen cookbook readiness: %w", err)
-	}
-	current, _, err := admitJob(dir)
-	if err != nil {
-		return inputs, fmt.Errorf("recheck the sealed handoff and source setup after readiness: %w", err)
-	}
-	if !reflect.DeepEqual(current, approved) {
-		return inputs, errors.New("approved handoff changed during readiness")
-	}
-	if err := inputs.verify(evidence); err != nil {
+	if err := checkJobReadiness(ctx, dir, evidence, approved, inputs); err != nil {
 		return inputs, err
 	}
 	if err := syncEvidence(evidence); err != nil {
 		return inputs, fmt.Errorf("persist staged job inputs: %w", err)
 	}
 	return inputs, ctx.Err()
+}
+
+func checkJobReadiness(ctx context.Context, dir, evidence string, approved approvedPlan, inputs jobInputs) error {
+	if err := inputs.Book.checkReadiness(ctx, approved.Source, true); err != nil {
+		return fmt.Errorf("frozen cookbook readiness: %w", err)
+	}
+	current, _, err := admitJob(dir)
+	if err != nil {
+		return fmt.Errorf("recheck the sealed handoff and source setup after readiness: %w", err)
+	}
+	if !reflect.DeepEqual(current, approved) {
+		return errors.New("approved handoff changed during readiness")
+	}
+	if err := inputs.verify(evidence); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (r *jobExecution) run(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs) (jobOutcome, error) {

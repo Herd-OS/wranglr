@@ -29,6 +29,9 @@ type jobRecordedOutcome struct {
 }
 
 type jobOutcome struct {
+	Candidate             string `json:"candidate,omitempty"`
+	Validation            string `json:"validation,omitempty"`
+	ValidationCorrections *int   `json:"validation_corrections,omitempty"`
 	jobRecordedOutcome
 	Kind             string               `json:"kind,omitempty"`
 	CurrentStage     string               `json:"stage_recorded,omitempty"`
@@ -43,7 +46,8 @@ type jobOutcome struct {
 }
 
 type jobExecution struct {
-	Version int `json:"version"`
+	Implementation *implementationExecution `json:"implementation,omitempty"`
+	Version        int                      `json:"version"`
 	jobRecordedOutcome
 	Binding                 jobBinding           `json:"binding"`
 	Setup                   verification         `json:"setup"`
@@ -93,6 +97,11 @@ func checkPreviousJob(dir string, outcome *jobOutcome) error {
 		outcome.Outcome, outcome.CleanupPending = "blocked", true
 		if err := readJobJSON(dir, jobRecordFile, &record); err != nil {
 			return fmt.Errorf("no new run started; unreadable execution state: %w", err)
+		}
+		if record.Version == implementationRecordVersion && record.validAuthority(*outcome) {
+			outcome.Kind, outcome.Outcome, outcome.PriorOutcome = "implementation", "already_attempted", record.Outcome
+			outcome.NextAction = "inspect job status"
+			return errors.New("implementation already attempted; inspect job status")
 		}
 		if !record.validPrior(*outcome) {
 			return errors.New("no new run started; inconsistent execution record or attempt artifacts")
@@ -162,7 +171,12 @@ func (r jobExecution) validAuthority(expected jobOutcome) bool {
 		validateRelativePath(expected.EvidenceDir, r.Binding.SpecPath) != nil {
 		return false
 	}
+	if r.Version != implementationRecordVersion && r.Implementation != nil {
+		return false
+	}
 	switch r.Version {
+	case implementationRecordVersion:
+		return true
 	case 1:
 		return r.Checkpoint == nil
 	case 2:
@@ -397,6 +411,10 @@ func readJobBytes(dir, name string) ([]byte, error) {
 }
 
 func decodeJobJSON(data []byte, result any) error {
+	return decodeJobJSONWithKeys(data, result, false)
+}
+
+func decodeJobJSONWithKeys(data []byte, result any, exact bool) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(result); err != nil {
@@ -405,10 +423,14 @@ func decodeJobJSON(data []byte, result any) error {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return errors.New("expected one JSON value")
 	}
-	return uniqueJSONKeys(json.NewDecoder(bytes.NewReader(data)))
+	return validateJobJSONKeys(json.NewDecoder(bytes.NewReader(data)), exact)
 }
 
 func uniqueJSONKeys(decoder *json.Decoder) error {
+	return validateJobJSONKeys(decoder, false)
+}
+
+func validateJobJSONKeys(decoder *json.Decoder, exact bool) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return err
@@ -421,18 +443,24 @@ func uniqueJSONKeys(decoder *json.Decoder) error {
 			if err != nil {
 				return err
 			}
-			name := strings.ToLower(key.(string))
+			name := key.(string)
+			if exact && strings.ContainsFunc(name, func(c rune) bool {
+				return (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_'
+			}) {
+				return fmt.Errorf("noncanonical JSON key %q", name)
+			}
+			name = strings.ToLower(name)
 			if seen[name] {
 				return fmt.Errorf("duplicate JSON key %q", key)
 			}
 			seen[name] = true
-			if err := uniqueJSONKeys(decoder); err != nil {
+			if err := validateJobJSONKeys(decoder, exact); err != nil {
 				return err
 			}
 		}
 	case json.Delim('['):
 		for decoder.More() {
-			if err := uniqueJSONKeys(decoder); err != nil {
+			if err := validateJobJSONKeys(decoder, exact); err != nil {
 				return err
 			}
 		}
@@ -444,6 +472,9 @@ func uniqueJSONKeys(decoder *json.Decoder) error {
 }
 
 func (r jobExecution) summary(cleanup *jobCleanup) jobOutcome {
+	if r.Version == implementationRecordVersion {
+		return r.implementationSummary(cleanup)
+	}
 	out := jobOutcome{jobRecordedOutcome: r.jobRecordedOutcome}
 	out.Kind, out.CurrentStage, out.LastAttempt, out.AttemptKind = "readiness", r.Stage, 1, "readiness"
 	out.BoundaryState, out.CleanupPending = "unknown", true

@@ -64,3 +64,22 @@ and evidence. Ambiguous execution or cleanup requires inspecting the recorded
 boundary before proceeding. Preserve the execution record and artifacts. A
 successful readiness turn ends with disposable resources removed and supplies
 no writer authorization, project validation, or resumable session.
+
+## Sandbox implementation
+
+Before requesting spec approval for an implementation job, verify that the
+selected version 2 cookbook enables implementation. Show the owner each
+ordered `required_checks` name, the exact literal argv it selects, and the
+normal nonzero exits classified as deterministic check failures. Confirm an
+explicitly empty list when appropriate. Confirm the selected setup's
+implementation path with the inert acceptance procedure in the cookbook
+agreement before using it for a real project.
+
+After sealing, use `wranglr job run JOB_ID --implement`. Inspect its private
+evidence with `wranglr job status JOB_ID`. A verified `repair_pending` allows
+a bounded `wranglr job resume JOB_ID` without another routine approval.
+Respect the scope, time and correction limits. Report a blocker or ambiguous
+result with its evidence and boundary. A retained terminal result may contain
+sandbox-only work that explicit `wranglr job stop JOB_ID` can discard.
+A verified `ready` result is available for Lead inspection. Keep the approved
+spec and preserve the evidence until the Lead's separate delivery decision.
