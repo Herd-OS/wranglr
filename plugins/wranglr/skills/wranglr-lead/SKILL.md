@@ -41,6 +41,10 @@ missing prerequisites.
 - If the implementer needs to depart from the spec, pause the affected work,
   revise the spec, and obtain human approval of the exact amended contents.
   Commit the amendment on the same topic branch before resuming.
+- During final acceptance, flag project milestone or phase IDs in implementation
+  code, comments, diagnostics, shipped skills and user docs. Use feature names
+  instead. Keep IDs in planning records, caller-supplied planning metadata, and
+  test data that exercises that metadata.
 - During final acceptance, check the accepted changes and the implementer's
   handoff for effects on downstream phases. The implementer reports the impact;
   the Lead owns edits to the phase breakdown. Update affected phases before

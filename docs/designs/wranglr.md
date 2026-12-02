@@ -484,6 +484,13 @@ or merged changes that downstream
 phases depend on. A small milestone may be one phase. Avoid both oversized PRs
 and splits that leave a PR with no meaningful outcome to verify.
 
+Milestone and phase IDs are project management labels. Use them in plans,
+implementation specs, PRs and other planning records, not as explanations for
+shipped behavior. In production code, comments, diagnostics, shipped skills and
+user documentation, name the feature or behavior instead of referring to the
+phase that introduced it. Runtime records may carry a caller-supplied phase ID
+as metadata, and tests may use synthetic IDs when testing that metadata.
+
 The owner may ask the Lead to record later milestones' breakdowns in advance.
 Recording them does not authorize spec drafting or implementation.
 
