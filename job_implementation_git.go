@@ -106,7 +106,7 @@ func implementationGitOutput(ctx context.Context, dir string, args ...string) (s
 	return output.buffer.String(), err
 }
 
-func verifyImplementationBundle(ctx context.Context, evidence, dir string, approved approvedPlan, previous, candidate string) error {
+func inspectImplementationBundle(ctx context.Context, evidence, dir string, approved approvedPlan, previous, candidate string, inspect func(store, specMode string) error) error {
 	binding := approved.binding()
 	if !revisionPattern.MatchString(candidate) || len(candidate) != len(binding.Commit) {
 		return errors.New("invalid candidate object ID")
@@ -203,7 +203,8 @@ func verifyImplementationBundle(ctx context.Context, evidence, dir string, appro
 	if !extends || parent != candidate {
 		return errors.New("candidate does not strictly extend the previous verified revision")
 	}
-	return saveImplementationDiff(ctx, store, dir, binding.Commit, candidate)
+	mode, _, _ := strings.Cut(specEntry, " ")
+	return inspect(store, mode)
 }
 
 func saveImplementationDiff(ctx context.Context, store, dir, base, candidate string) error {

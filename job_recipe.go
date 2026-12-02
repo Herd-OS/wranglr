@@ -14,6 +14,8 @@ import (
 )
 
 type jobRequest struct {
+	Review         *reviewDispatch         `json:"review,omitempty"`
+	ReviewFence    bool                    `json:"review_fence,omitempty"`
 	Implementation *implementationDispatch `json:"implementation,omitempty"`
 	Version        int                     `json:"version"`
 	jobBinding
@@ -210,7 +212,9 @@ func (b cookbook) invokeJobOperation(ctx context.Context, operation recipeOperat
 	if operation.name == "turn" {
 		request.Schema = filepath.Join(dir, "result.schema.json")
 		schema := jobResultSchema
-		if request.Implementation != nil {
+		if request.Review != nil {
+			schema = reviewResultSchema
+		} else if request.Implementation != nil {
 			schema = implementationResultSchema
 		} else if request.Attempt != 0 {
 			schema = checkpointResultSchema
@@ -236,7 +240,7 @@ func (b cookbook) invokeJobOperation(ctx context.Context, operation recipeOperat
 	}
 	defer func() {
 		var evidenceErr error
-		if request.Implementation != nil || request.Mode == "implementation_destroy" {
+		if request.Implementation != nil || request.Review != nil || request.Mode == "implementation_destroy" {
 			evidenceErr = syncImplementationArtifacts(dir, operation.name, request)
 			saved, readErr := readJobBytes(dir, "invocation.json")
 			evidenceErr = errors.Join(evidenceErr, readErr)

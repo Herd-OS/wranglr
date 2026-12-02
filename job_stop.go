@@ -189,19 +189,7 @@ func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
 		return cookbook{}, err
 	}
 	defer root.Close()
-	config, err := r.frozenIdentity(base, "wranglr.toml")
-	if err != nil {
-		return cookbook{}, err
-	}
-	data, err := readFile(root, config.Path)
-	if err != nil {
-		return cookbook{}, err
-	}
-	actual, err := identifyFile(root, config.Path, data)
-	if err != nil || actual != config {
-		return cookbook{}, errors.New("frozen configuration differs from verified configuration")
-	}
-	conf, err := parseCookbookConfig(data)
+	conf, config, err := r.frozenCookbookConfig(root)
 	if err != nil {
 		return cookbook{}, err
 	}
@@ -234,6 +222,27 @@ func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
 		return cookbook{}, errors.New("unexpected verified cookbook inputs")
 	}
 	return book, nil
+}
+
+func (r jobExecution) frozenCookbookConfig(root *os.Root) (cookbookConfig, fileIdentity, error) {
+	base := root.Name()
+	config, err := r.frozenIdentity(base, "wranglr.toml")
+	if err != nil {
+		return cookbookConfig{}, fileIdentity{}, err
+	}
+	data, err := readFile(root, config.Path)
+	if err != nil {
+		return cookbookConfig{}, fileIdentity{}, err
+	}
+	actual, err := identifyFile(root, config.Path, data)
+	if err != nil || actual != config {
+		return cookbookConfig{}, fileIdentity{}, errors.New("frozen configuration differs from verified configuration")
+	}
+	conf, err := parseCookbookConfig(data)
+	if err != nil {
+		return cookbookConfig{}, fileIdentity{}, err
+	}
+	return conf, config, nil
 }
 
 func (r jobExecution) frozenIdentity(base, path string) (fileIdentity, error) {
@@ -284,6 +293,7 @@ func (r jobExecution) destroyJob(ctx context.Context, dir string, book cookbook,
 	req := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir}
 	if r.Version == implementationRecordVersion {
 		req.Mode = "implementation_destroy"
+		req.ReviewFence = book.Config.ImplementationReviews
 	} else if intent.Attempt != 0 {
 		req.Mode, req.Attempt = "destroy", intent.Attempt
 	}
@@ -358,6 +368,20 @@ func (r jobExecution) verifyDestruction(dir string, attempt int) error {
 	if receipt.jobStopped != (jobStopped{r.JobID, true, true}) ||
 		receipt.Mode != "implementation_destroy" || !receipt.Fenced {
 		return errors.New("implementation destroy did not confirm permanent fencing, quiescence and removal")
+	}
+	if !receipt.ReviewsRemoved {
+		root, err := os.OpenRoot(r.CookbookDir)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		config, _, err := r.frozenCookbookConfig(root)
+		if err != nil {
+			return err
+		}
+		if config.ImplementationReviews {
+			return errors.New("implementation destroy did not confirm review resource removal")
+		}
 	}
 	return nil
 }

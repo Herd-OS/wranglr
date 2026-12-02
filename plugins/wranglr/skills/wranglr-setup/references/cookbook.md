@@ -398,3 +398,143 @@ extending candidate, final logs and confirmed removal of disposable
 resources and auth. Record OIDs, nonsecret evidence references, active time
 and any unexercised path. Stop on a refusal, lost evidence or timeout.
 Keep Git local and do not provision publication credentials.
+
+## Focused implementation reviews
+
+A verified version 2 cookbook may declare `implementation_reviews = true`
+when it also enables implementation. Enable it only when the verified turn
+and stop entry points implement this agreement. The Lead shows the selection
+and the required check mapping before exact spec approval. One selection
+enables complexity, correctness and test effectiveness in that fixed order.
+They use the validated candidate and run within the sealed active-time
+balance. The same rules apply after a successful validation repair.
+
+### Review turn
+
+The existing turn executable receives `mode: "review"`, the sealed binding,
+the final implementation attempt, `turn_seconds`, pinned `codex_version`, and
+a `review` object. It has no writer session ID. The object identifies the pass
+(`complexity`, `correctness` or `tests`), candidate, spec mode, collection and
+manifest digests, role and skill paths and digests, and the brief and schema
+digests. Top-level `checkout` identifies the authoritative checkout. The
+`review.role_file`, `review.skill_file`, `review.check_directory`, bundle
+paths in `review.approved_bundle` and `review.candidate_bundle`, and the
+top-level `result_schema` are host transfer sources. Verify the role, skill,
+brief, schema and bundle digests independently. Transfer only the selected
+role and the review skill to their declared relative paths under the new
+Codex home. Verify effective discovery for that private state before launch.
+
+Use a disposable execution filesystem view within the approved job boundary,
+with a home provisioned only from the approved auth source and selected
+configuration, role and skill. The checkout is the working directory and its
+sibling directory named `checks` contains only `manifest.json` and the named
+check streams.
+Mount the worktree, its Git metadata and checks read-only. If a separate
+checkout is necessary, import the approved bundle and incremental candidate
+bundle preserving history and the direct topic. Do not expose the bundles,
+job records, previous logs and captures, any other home, sibling review
+views, credentials beyond the copied native auth, or unrelated native
+configuration, plugins, hooks or connectors. Keep capture and last-message
+paths process-local and outside the model-visible inputs. Audit access from
+the root and child's effective execution view.
+
+Use one fresh native `codex exec --ephemeral --json --output-schema FILE
+--output-last-message FILE` with effective read-only sandbox and approval
+policy `never`, and no inherited stdin. Disable candidate-controlled native
+configuration, hooks and rules. Use the supplied brief. The root
+delegates exactly once to the pinned native role and relays its report. Use
+supported no-history delegation when available. If only the fresh root's
+brief is inherited, record that route. Resolve and observe the runtime and
+role through supported native surfaces. A new thread ID, successful
+discovery, or a model's claim about its own role establishes only part of
+the required evidence.
+
+Claim the pass exclusively under the existing job/attempt ownership before
+launch. Honor the permanent fence, including delayed launches. Keep checks
+and the writer quiescent and the writer fence closed, and enforce the
+reservation around the root, child and tools inside the boundary, even if
+transport is lost. Reap the whole assignment before taking the post
+observation. Never resume or replay a review.
+
+Before launch and after reaping, observe the same boundary, authoritative
+checkout and execution view. Verify direct HEAD, exact candidate, sealed
+commit and base ancestry, committed spec bytes and mode, clean index and
+complete worktree (including untracked and ignored files). Use read-only Git
+inspection with optional index writes disabled and without hooks, filters or
+candidate-controlled helpers. Verify that the execution view has self-contained Git metadata without
+remotes, replace refs, writable indirection or external object alternates.
+Verify the manifest bytes and each stream's byte count and digest in the
+read-only execution view both times. The manifest includes the ordered check
+receipts with the literal argv, observed exit and revision, and explicit
+`unrun` list. Streams use the collection's fixed `check-NNNN.stdout` and
+`check-NNNN.stderr` names and include empty files. An empty approved plan
+has explicit empty lists. Checks are evidence and must not be rerun.
+
+### Receipt and report
+
+Return the original native JSONL on stdout, stderr separately and the
+unmodified last message as `result.json` in the invocation artifact
+directory. A successful capture has one completed native turn on the fresh
+root and matching zero native and wrapper exits. Do not truncate. Use the
+standard prelaunch `blocked.json` receipt if refusal occurred before any
+review work. Include `review_pass` with the refused slot, keep native stdout empty and omit the review receipt and result.
+
+The trusted recipe writes `review.json` with the sealed binding and the
+pass identity fields (`pass`, `candidate`, `spec_mode`,
+`collection_sha256`, `manifest_sha256`, `role`, `skill`,
+`brief_sha256`, `schema_sha256`). Include `mode`, `attempt`,
+`codex_version`, `native_root_id`, `native_status`
+(`exit`, `timeout`, `signal`, or `canceled`), explicit
+`native_exit` (null for abnormal termination), and measured
+`elapsed_milliseconds`. Use `report_sha256` for the digest of the raw
+successful last message and an empty string for failure. Include the
+effective `context` (standard boundary, checkout identity, private state
+identity, working directory and sandbox policy), `approval_policy`,
+`fresh_home_verified`, `allowlisted_inputs_verified`, `discovered_role`,
+`discovered_skill`, independently observed `invoked_role` and `assignments` count, and delegation
+`route`
+(`native_no_history` or `native_fresh_root_brief` for success). Record
+the invoked role and count only when observed for this dispatch. If the recipe
+cannot establish actual use of the selected role and the delegation route,
+it cannot attest to a successful review.
+
+Both `pre` and `post` contain `boundary_instance`, `writer_fenced`,
+`quiescent`, `read_only_tree`, `read_only_git`, `read_only_checks`,
+`manifest_sha256`, and `authoritative_git` and `view_git` observations.
+Each Git observation contains `checkout_identity`, `working_directory`, `direct_ref`,
+`candidate`, `commit`, `parent`, `spec_sha256`, `spec_mode`,
+`verified_history`, `clean_index`, `clean_complete_worktree`, and
+`self_contained_git`. Report only independently observed facts. A failed
+observation cannot establish verified coverage. Preserve available evidence
+on failure and fence further work.
+
+The report has an explicit `findings` array and `gaps` array. Each gap
+has a nonempty `scope` and `reason`. A finding's location uses `kind`, `revision`,
+`reference`, and `position`. For `source`, give the candidate or base
+OID, a committed path, and a line or symbol. For `requirement`, give the
+approval OID, sealed spec path and requirement location. For `check`, give
+the candidate OID, approved check name and an empty position.
+
+When terminal retain or destroy receives `review_fence: true`, extend its
+permanent fence to all review slots and reap and remove their private views
+and homes, including copied auth, before acknowledging
+`review_resources_removed: true`. Ownership and fencing must work with
+missing or corrupt review artifacts. Retain preserves the authoritative
+checkout if it may hold sandbox-only work. Explicit destroy uses the
+existing job ownership and removes only that job's resources.
+
+### Native acceptance
+
+After exact approval, the Lead runs one bounded native fixture in the verified
+disposable setup, using the real runner, approved private auth, no Git remotes,
+a passing literal check with meaningful output, and zero validation
+corrections. Seed separate reviewable issues across the three assignments,
+including a late area. Observe the actual review mounts, access restrictions,
+fresh state and native role invocation. If supported observation does not
+show role invocation, use a distinct harmless marker confined to each
+fixture role's native instructions and verify it in the scope summary,
+keeping its source unavailable to model filesystem inspection. Record the
+runtime, policy, root and private-state identities, route, input isolation,
+candidate and collection digest, separate findings and coverage, active time,
+and confirmed cleanup. If role use or context separation cannot be
+established, record the blocker. Stop on refusal, timeout or uncertainty.

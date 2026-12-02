@@ -95,7 +95,12 @@ into sandbox implementation. It runs one native writer, verifies its
 committed candidate and the approved checks, and saves the bundle, diff and
 logs in private job evidence. `repair_pending` authorizes one bounded check
 correction through `wranglr job resume JOB_ID`. `ready` means the candidate
-is ready for Lead inspection after verified cleanup.
+is ready for Lead inspection after verified cleanup. If the selected cookbook
+also enables `implementation_reviews = true`, the same command runs focused
+complexity, correctness and test-effectiveness reviews of the validated
+candidate. Status shows each report and its coverage. Complete coverage with
+findings is a handoff for Lead inspection. Incomplete review coverage returns
+a nonzero exit during execution.
 
 `wranglr job status JOB_ID` reads local evidence and reports the recorded state
 and allowance. Use `wranglr job stop JOB_ID` to discard a paused checkpoint or

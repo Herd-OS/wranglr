@@ -180,6 +180,7 @@ type implementationRetained struct {
 	Removed           *bool                  `json:"job_resources_removed"`
 	ServicesGone      bool                   `json:"owned_services_stopped"`
 	AuthGone          bool                   `json:"copied_auth_removed"`
+	ReviewsRemoved    bool                   `json:"review_resources_removed,omitempty"`
 	PermanentlyFenced *bool                  `json:"permanently_fenced"`
 	Codex             string                 `json:"codex_version,omitempty"`
 	Skill             *jobSkill              `json:"skill,omitempty"`
@@ -193,8 +194,9 @@ type implementationRetained struct {
 
 type implementationDestroyed struct {
 	jobStopped
-	Mode   string `json:"mode"`
-	Fenced bool   `json:"permanently_fenced"`
+	ReviewsRemoved bool   `json:"review_resources_removed,omitempty"`
+	Mode           string `json:"mode"`
+	Fenced         bool   `json:"permanently_fenced"`
 }
 
 func readImplementationJSON(dir, name string, result any) error {
@@ -293,17 +295,29 @@ func checkImplementationResult(dir string, head string) (implementationResult, e
 // transport. Sync only the fixed inventory and keep host work bounded even
 // when the cookbook violates its transfer limits.
 func syncImplementationArtifacts(dir, operation string, req jobRequest) error {
+	return syncImplementationInventory(dir, operation, req, false)
+}
+
+func syncImplementationInventory(dir, operation string, req jobRequest, saved bool) error {
 	allowed := map[string]int64{
 		"invocation.json": smallFileLimit,
 		"stdout":          implementationByteLimit,
 		"stderr":          implementationByteLimit,
+	}
+	if saved {
+		allowed["exit.json"] = smallFileLimit
 	}
 	switch operation {
 	case "prepare":
 		allowed["prepared.json"], allowed["blocked.json"] = smallFileLimit, smallFileLimit
 	case "turn":
 		allowed["result.schema.json"], allowed["result.json"] = smallFileLimit, smallFileLimit
-		allowed["turn.json"], allowed["blocked.json"] = smallFileLimit, smallFileLimit
+		allowed["blocked.json"] = smallFileLimit
+		if req.Review != nil {
+			allowed["review.json"] = smallFileLimit
+		} else {
+			allowed["turn.json"] = smallFileLimit
+		}
 	case "collect":
 		allowed["collected.json"], allowed["blocked.json"] = smallFileLimit, smallFileLimit
 		allowed["candidate.bundle"] = implementationByteLimit
@@ -357,7 +371,10 @@ func syncImplementationArtifacts(dir, operation string, req jobRequest) error {
 		if err != nil {
 			return err
 		}
-		if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		if !saved {
+			err = file.Sync()
+		}
+		if err := errors.Join(err, file.Close()); err != nil {
 			return err
 		}
 	}

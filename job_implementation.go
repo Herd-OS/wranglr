@@ -13,6 +13,7 @@ import (
 const implementationRecordVersion = 3
 
 type implementationExecution struct {
+	ReviewsEnabled       bool                    `json:"reviews_enabled,omitempty"`
 	BoundaryDisposition  string                  `json:"boundary_disposition,omitempty"`
 	HandoffSHA256        string                  `json:"handoff_sha256"`
 	Role                 fileDigest              `json:"role"`
@@ -24,20 +25,22 @@ type implementationExecution struct {
 }
 
 type implementationAttempt struct {
-	TurnRefusalSHA256  string `json:"turn_refusal_sha256,omitempty"`
-	CheckRefusalSHA256 string `json:"check_refusal_sha256,omitempty"`
-	TurnSeconds        int64  `json:"turn_reservation_seconds,omitempty"`
-	TurnElapsed        *int64 `json:"turn_elapsed_seconds,omitempty"`
-	TurnSHA256         string `json:"turn_sha256,omitempty"`
-	CheckSeconds       *int64 `json:"check_reservation_seconds,omitempty"`
-	CheckElapsed       *int64 `json:"check_elapsed_seconds,omitempty"`
-	CollectionSHA256   string `json:"collection_sha256,omitempty"`
-	Candidate          string `json:"candidate,omitempty"`
-	Validation         string `json:"validation,omitempty"`
-	FailedExit         *int   `json:"failed_check_exit,omitempty"`
-	FailedCheck        int    `json:"failed_check,omitempty"`
-	RetainSHA256       string `json:"retain_sha256,omitempty"`
-	RecheckSHA256      string `json:"recheck_sha256,omitempty"`
+	ReviewManifestSHA256 string       `json:"review_manifest_sha256,omitempty"`
+	Reviews              []reviewSlot `json:"reviews,omitempty"`
+	TurnRefusalSHA256    string       `json:"turn_refusal_sha256,omitempty"`
+	CheckRefusalSHA256   string       `json:"check_refusal_sha256,omitempty"`
+	TurnSeconds          int64        `json:"turn_reservation_seconds,omitempty"`
+	TurnElapsed          *int64       `json:"turn_elapsed_seconds,omitempty"`
+	TurnSHA256           string       `json:"turn_sha256,omitempty"`
+	CheckSeconds         *int64       `json:"check_reservation_seconds,omitempty"`
+	CheckElapsed         *int64       `json:"check_elapsed_seconds,omitempty"`
+	CollectionSHA256     string       `json:"collection_sha256,omitempty"`
+	Candidate            string       `json:"candidate,omitempty"`
+	Validation           string       `json:"validation,omitempty"`
+	FailedExit           *int         `json:"failed_check_exit,omitempty"`
+	FailedCheck          int          `json:"failed_check,omitempty"`
+	RetainSHA256         string       `json:"retain_sha256,omitempty"`
+	RecheckSHA256        string       `json:"recheck_sha256,omitempty"`
 }
 
 func startImplementation(ctx context.Context, dir string, outcome jobOutcome, approved approvedPlan, book cookbook, gitVersion string) (jobOutcome, error) {
@@ -59,7 +62,7 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 	record := newJobExecution(outcome, approved, inputs, gitVersion)
 	record.Version, record.Outcome, record.Stage, record.CleanupPending = implementationRecordVersion, "pending", "prepare", true
 	record.Implementation = &implementationExecution{
-		HandoffSHA256: handoffDigest(approved), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
+		ReviewsEnabled: inputs.Book.Config.ImplementationReviews, HandoffSHA256: handoffDigest(approved), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
 	}
 	if err := record.checkImplementationOrphans(0); err != nil {
 		return record.recordFailure(nil, err)
@@ -85,6 +88,11 @@ func stageImplementationInputs(ctx context.Context, dir, evidence string, approv
 	role, err := stageImplementationRole(evidence)
 	if err != nil {
 		return inputs, role, err
+	}
+	if inputs.Book.Config.ImplementationReviews {
+		if err := stageReviewAssets(evidence); err != nil {
+			return inputs, role, err
+		}
 	}
 	if err := checkJobReadiness(ctx, dir, evidence, approved, inputs); err != nil {
 		return inputs, role, err
@@ -190,6 +198,7 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 			Kind          string `json:"kind"`
 			Reason        string `json:"reason"`
 			NoWorkStarted bool   `json:"no_work_started"`
+			ReviewPass    string `json:"review_pass,omitempty"`
 		}
 		if status.Exit == nil || *status.Exit == 0 || status.TimedOut || status.Interrupted {
 			return "", "", errors.New("wrapper status cannot establish a pre-launch refusal")
@@ -197,7 +206,7 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 		if err := readImplementationJSON(dir, "blocked.json", &blocker); err != nil {
 			return "", "", err
 		}
-		for _, name := range []string{"turn.json", "result.json", "collected.json"} {
+		for _, name := range []string{"turn.json", "result.json", "collected.json", "review.json"} {
 			if err := requireAbsent(dir, name); err != nil {
 				return "", "", fmt.Errorf("pre-launch blocker conflicts with %s: %w", name, err)
 			}
@@ -215,6 +224,7 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 			names = append(names, "stdout")
 		}
 		if blocker.JobID != req.JobID || blocker.Attempt != req.Attempt || blocker.Mode != req.Mode ||
+			req.Review != nil && blocker.ReviewPass != req.Review.Pass ||
 			!blocker.NoWorkStarted || strings.TrimSpace(blocker.Reason) == "" || len(blocker.Reason) > 1000 {
 			return "", "", errors.New("blocker does not establish a refused launch for this attempt")
 		}
@@ -225,12 +235,22 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 			return "", "", errors.New("invalid implementation refusal kind")
 		}
 		names = append(names, "blocked.json")
+		if req.Review != nil {
+			names = append(names, "stderr")
+		}
 	} else if status.Exit != nil {
 		return "", "", errors.New("unstarted wrapper recorded a process exit")
 	} else if status.TimedOut {
 		outcome, reason = "timeout", "wrapper deadline expired before launch"
 	} else if status.Interrupted {
 		outcome, reason = "interrupted", "wrapper was canceled before launch"
+	}
+	if req.Review != nil {
+		schema, err := readJobBytes(dir, "result.schema.json")
+		if err != nil || digestBytes(schema) != req.Review.SchemaSHA256 {
+			return "", "", errors.New("review refusal schema changed")
+		}
+		names = append(names, "result.schema.json")
 	}
 	digest, err := implementationEvidenceDigest(ctx, dir, names...)
 	if err != nil {
@@ -341,31 +361,26 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 		return "collect", "ambiguous", err
 	}
 	previous := r.implementationRequest(ordinal).Implementation.Head
-	if err := verifyImplementationBundle(verifyCtx, r.EvidenceDir, collectDir, approved, previous, collection.Candidate); err != nil {
-		return "collect", "ambiguous", err
+	var reviewStep, reviewResult string
+	err = inspectImplementationBundle(verifyCtx, r.EvidenceDir, collectDir, approved, previous, collection.Candidate, func(store, mode string) error {
+		if err := saveImplementationDiff(verifyCtx, store, collectDir, approved.CommitID, collection.Candidate); err != nil {
+			return err
+		}
+		if err := r.recordImplementationCollection(verifyCtx, dir, collectDir, attempt, collection, validation); err != nil {
+			return err
+		}
+		cancel()
+		if r.Implementation.ReviewsEnabled && (validation == "passed" || validation == "no_checks_required") {
+			reviewStep, reviewResult, err = r.runReviews(ctx, dir, store, mode, inputs.Book, collection)
+			return err
+		}
+		return nil
+	})
+	if reviewStep != "" {
+		return reviewStep, reviewResult, err
 	}
-	digest, err := digestImplementationCollection(verifyCtx, collectDir)
 	if err != nil {
 		return "collect", "ambiguous", err
-	}
-	elapsed := implementationCharge(*collection.ElapsedMS, seconds)
-	attempt.CheckElapsed, attempt.CollectionSHA256 = &elapsed, digest
-	attempt.Candidate, attempt.Validation = collection.Candidate, validation
-	if validation != "passed" && validation != "no_checks_required" {
-		attempt.FailedCheck = len(collection.Checks)
-		if validation == "check_failed" {
-			code, err := collection.Checks[attempt.FailedCheck-1].normalExit()
-			if err != nil {
-				return "collect", "ambiguous", err
-			}
-			attempt.FailedExit = code
-		}
-	}
-	// Persist the verified candidate and raw evidence identity before any
-	// operation can remove the only boundary copy.
-	if err := r.save(dir); err != nil {
-		attempt.Candidate, attempt.Validation, attempt.CollectionSHA256, attempt.CheckElapsed, attempt.FailedCheck, attempt.FailedExit = "", "", "", nil, 0, nil
-		return "collect", "ambiguous", fmt.Errorf("persist verified candidate before cleanup: %w", err)
 	}
 	switch validation {
 	case "passed", "no_checks_required":
@@ -387,6 +402,33 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	default:
 		return "check", "blocked", fmt.Errorf("check infrastructure failed: %s", validation)
 	}
+}
+
+func (r *jobExecution) recordImplementationCollection(ctx context.Context, dir, collectDir string, attempt *implementationAttempt, collection implementationCollection, validation string) error {
+	digest, err := digestImplementationCollection(ctx, collectDir)
+	if err != nil {
+		return err
+	}
+	elapsed := implementationCharge(*collection.ElapsedMS, *attempt.CheckSeconds)
+	attempt.CheckElapsed, attempt.CollectionSHA256 = &elapsed, digest
+	attempt.Candidate, attempt.Validation = collection.Candidate, validation
+	if validation != "passed" && validation != "no_checks_required" {
+		attempt.FailedCheck = len(collection.Checks)
+		if validation == "check_failed" {
+			code, err := collection.Checks[attempt.FailedCheck-1].normalExit()
+			if err != nil {
+				return err
+			}
+			attempt.FailedExit = code
+		}
+	}
+	// Persist the verified candidate and raw evidence identity before any
+	// operation can remove the only boundary copy.
+	if err := r.save(dir); err != nil {
+		attempt.Candidate, attempt.Validation, attempt.CollectionSHA256, attempt.CheckElapsed, attempt.FailedCheck, attempt.FailedExit = "", "", "", nil, 0, nil
+		return fmt.Errorf("persist verified candidate before cleanup: %w", err)
+	}
+	return nil
 }
 
 func (r jobExecution) implementationPrompt(req jobRequest) string {
@@ -430,6 +472,13 @@ func (r jobExecution) implementationBalance() (remaining, reserved int64) {
 		}
 		if a.CheckElapsed != nil {
 			remaining -= *a.CheckElapsed
+		}
+		for _, slot := range a.Reviews {
+			if slot.Elapsed != nil {
+				remaining -= *slot.Elapsed
+			} else if slot.RefusalSHA256 == "" {
+				return 0, slot.Seconds
+			}
 		}
 	}
 	return remaining, 0
