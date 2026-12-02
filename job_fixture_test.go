@@ -31,12 +31,15 @@ func fakeJobRecipe(args []string) int {
 	var req jobRequest
 	fixtureOK(decodeJobJSON(raw, &req))
 	operationDir := req.EvidenceDir
-	if req.Implementation != nil {
+	if req.Implementation != nil || req.Review != nil {
 		operationDir = filepath.Join(req.EvidenceDir, fmt.Sprintf("implementation-%d", req.Attempt))
 	} else if req.Attempt > 0 && args[1] != "stop" {
 		operationDir = filepath.Join(req.EvidenceDir, fmt.Sprintf("attempt-%d", req.Attempt))
 	}
 	expectedPath := req.ArtifactDir == filepath.Join(operationDir, args[1])
+	if args[1] == "turn" && req.Review != nil {
+		expectedPath = req.ArtifactDir == filepath.Join(operationDir, reviewOperation(req.Review.Pass))
+	}
 	if args[1] == "stop" && req.Implementation != nil {
 		expectedPath = operationDir == filepath.Dir(req.ArtifactDir) &&
 			(filepath.Base(req.ArtifactDir) == "retain" || filepath.Base(req.ArtifactDir) == "recheck" || filepath.Base(req.ArtifactDir) == "terminal-retain")
@@ -70,6 +73,9 @@ func fakeJobRecipe(args []string) int {
 	f.skill = filepath.Join(f.dir, "private Codex", "skills", "wranglr-execution")
 	f.log(args[1], cwd)
 
+	if req.Review != nil {
+		return f.reviewTurn()
+	}
 	if req.Implementation != nil || req.Mode == "implementation_destroy" {
 		return f.implementation(args[1])
 	}

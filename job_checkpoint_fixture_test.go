@@ -275,22 +275,44 @@ func fakeCheckpointActor(args []string) int {
 	kind, attempt := args[2], args[3]
 	fixtureOK(os.WriteFile(f.ownership(kind+"-registered"), nil, 0600))
 	switch kind {
-	case "delayed":
-		if !waitForFile(f.ownership("release-delayed")) {
+	case "delayed", "delayed-review":
+		if !waitForFile(f.ownership("release-" + kind)) {
 			return 1
 		}
 		result := "writer-ran"
 		_, destroyed := os.Stat(f.ownership("destroy-fence"))
 		_, retained := os.Stat(f.ownership("retain-fence"))
 		if destroyed == nil || (attempt == "1" && retained == nil) ||
-			f.implementationFenced("writer-fence", fixtureValue(strconv.Atoi(attempt))) {
+			(kind == "delayed" && f.implementationFenced("writer-fence", fixtureValue(strconv.Atoi(attempt)))) {
 			result = "fenced"
 		} else {
 			fixtureOK(os.WriteFile(filepath.Join(job, "delayed-write"), nil, 0600))
 		}
-		temp := f.ownership("delayed-result-tmp")
+		temp := f.ownership(kind + "-result-tmp")
 		fixtureOK(os.WriteFile(temp, []byte(result), 0600))
-		fixtureOK(os.Rename(temp, f.ownership("delayed-result")))
+		fixtureOK(os.Rename(temp, f.ownership(kind+"-result")))
+	case "review-supervisor":
+		worker := exec.Command(fixtureValue(os.Executable()), "fixture-job-actor", f.base, f.req.JobID, "review-worker", attempt)
+		fixtureOK(worker.Start())
+		if !waitForFile(f.ownership("review-worker-registered")) {
+			_ = worker.Process.Kill()
+			_ = worker.Wait()
+			return 1
+		}
+		if !waitForFile(f.ownership("review-stop")) {
+			_ = worker.Process.Kill()
+			_ = worker.Wait()
+			return 1
+		}
+		fixtureOK(worker.Process.Kill())
+		_ = worker.Wait()
+		fixtureOK(os.WriteFile(f.ownership("review-worker-reaped"), nil, 0600))
+	case "review-worker":
+		// The supervisor waits for actual child exit before reporting quiescence.
+		if !waitForFile(f.ownership("unreleased-review-worker")) {
+			return 1
+		}
+
 	case "writer":
 		writer := fixtureValue(os.OpenFile(filepath.Join(job, "writer-output"), os.O_CREATE|os.O_WRONLY, 0600))
 		poked := false

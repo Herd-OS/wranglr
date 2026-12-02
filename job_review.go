@@ -1,0 +1,363 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"time"
+)
+
+type reviewSummary struct {
+	Pass           string        `json:"pass"`
+	State          string        `json:"state"`
+	Reason         string        `json:"reason,omitempty"`
+	Evidence       string        `json:"evidence,omitempty"`
+	EvidenceSHA256 string        `json:"evidence_sha256,omitempty"`
+	Report         *reviewResult `json:"report,omitempty"`
+}
+
+type reviewRun struct {
+	Summary reviewSummary
+	Root    string
+	Private string
+	Elapsed int64
+	Outcome string
+}
+
+func (r jobExecution) reviewCollection(ctx context.Context, ordinal int, collection implementationCollection) (reviewManifest, string, error) {
+	a := r.Implementation.Attempts[ordinal-1]
+	parent, err := r.openImplementationAttempt(ordinal)
+	if err != nil {
+		return reviewManifest{}, "", err
+	}
+	dir, err := jobEvidenceDirectory(parent, "collect")
+	if err != nil {
+		return reviewManifest{}, "", err
+	}
+	hash, err := digestImplementationCollection(ctx, dir)
+	if err != nil || hash != a.CollectionSHA256 {
+		return reviewManifest{}, "", errors.New("validated collection changed before review verification")
+	}
+	var observed implementationCollection
+	if err := readImplementationJSON(dir, "collected.json", &observed); err != nil || !reflect.DeepEqual(observed, collection) {
+		return reviewManifest{}, "", errors.New("validated check receipt changed before review verification")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return reviewManifest{}, "", err
+	}
+	defer root.Close()
+	bundle, err := implementationFile(ctx, root, "candidate.bundle")
+	if err != nil || bundle.SHA256 != collection.BundleSHA256 {
+		return reviewManifest{}, "", errors.New("validated candidate bundle changed")
+	}
+	evidence, err := os.OpenRoot(r.EvidenceDir)
+	if err != nil {
+		return reviewManifest{}, "", err
+	}
+	defer evidence.Close()
+	source, err := implementationFile(ctx, evidence, "approved.bundle")
+	if err != nil || source.SHA256 != r.BundleSHA256 {
+		return reviewManifest{}, "", errors.New("validated approval bundle changed")
+	}
+	for i, receipt := range collection.Checks {
+		validation, err := verifyImplementationCheck(ctx, root, i, r.Implementation.Checks[i], receipt)
+		if err != nil || validation != "passed" {
+			return reviewManifest{}, "", fmt.Errorf("validated check %q changed: %v", receipt.Name, err)
+		}
+	}
+	return reviewManifest{a.Candidate, a.CollectionSHA256, collection.Checks, collection.Unrun}, dir, nil
+}
+
+func visitReviewStreams(manifest reviewManifest, visit func(string, implementationStream) error) error {
+	for i, check := range manifest.Checks {
+		if err := visit(implementationLog(i, "stdout"), check.Stdout); err != nil {
+			return err
+		}
+		if err := visit(implementationLog(i, "stderr"), check.Stderr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stageReviewManifest(ctx context.Context, dir, collect string, manifest reviewManifest) (string, error) {
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return "", err
+	}
+	data, err := encodeRecipeRequest(manifest)
+	if err != nil || len(data) > smallFileLimit {
+		return "", errors.Join(err, errors.New("review manifest exceeds the evidence limit"))
+	}
+	if err := writeSyncedFile(filepath.Join(dir, reviewManifestFile), data); err != nil {
+		return "", err
+	}
+	source, err := os.OpenRoot(collect)
+	if err != nil {
+		return "", err
+	}
+	defer source.Close()
+	if err := visitReviewStreams(manifest, func(name string, want implementationStream) error {
+		input, size, err := openImplementationFile(source, name)
+		if err != nil {
+			return err
+		}
+		defer input.Close()
+		if size != *want.Bytes {
+			return errors.New("review stream source changed before transfer")
+		}
+		output, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0400)
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(output, io.LimitReader(contextReader{ctx, input}, size+1))
+		if n != size {
+			err = errors.Join(err, io.ErrUnexpectedEOF)
+		}
+		return errors.Join(err, output.Sync(), output.Close())
+	}); err != nil {
+		return "", err
+	}
+	return digestBytes(data), errors.Join(syncDirectory(dir), syncDirectory(filepath.Dir(dir)))
+}
+
+func verifyReviewManifest(ctx context.Context, parent, digest string, expected reviewManifest) error {
+	dir, err := jobEvidenceDirectory(parent, "review-checks")
+	if err != nil {
+		return err
+	}
+	data, err := readJobBytes(dir, reviewManifestFile)
+	if err != nil || digestBytes(data) != digest {
+		return errors.New("staged review manifest changed")
+	}
+	var observed reviewManifest
+	if err := decodeJobJSONWithKeys(data, &observed, true); err != nil || !reflect.DeepEqual(observed, expected) {
+		return errors.New("staged review manifest differs from validated evidence")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	folder, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	entries, readErr := folder.ReadDir(2 + 2*len(expected.Checks))
+	if err := errors.Join(readErr, folder.Close()); err != nil || len(entries) != 1+2*len(expected.Checks) {
+		return fmt.Errorf("unexpected review check view inventory: %v", err)
+	}
+	return visitReviewStreams(expected, func(name string, want implementationStream) error {
+		actual, err := implementationFile(ctx, root, name)
+		if err != nil || !reflect.DeepEqual(actual, want) {
+			return fmt.Errorf("staged review stream %s changed: %v", name, err)
+		}
+		return nil
+	})
+}
+
+func (r jobExecution) reviewRequest(ordinal, index int, seconds int64, specMode string, collection implementationCollection) (jobRequest, error) {
+	a := r.Implementation.Attempts[ordinal-1]
+	pass := reviewPasses[index]
+	role, skill, err := reviewAssets(r.EvidenceDir, pass)
+	if err != nil {
+		return jobRequest{}, err
+	}
+	assets := filepath.Join(r.EvidenceDir, "review-assets")
+	attempt := r.implementationAttemptDir(ordinal)
+	prompt := fmt.Sprintf(`$wranglr-review
+Delegate the single %q assignment to wranglr_review_%s.
+Review candidate %s against sealed base %s and approved commit %s on topic %q.
+The committed spec is %q. The curated check view is at ../checks/manifest.json, with streams in the same directory.
+Use the review skill and return the child report under the supplied schema.`,
+		pass, pass, a.Candidate, r.Binding.Parent, r.Binding.Commit, r.Binding.Branch, r.Binding.SpecPath)
+	req := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir,
+		Mode: "review", Attempt: ordinal, Seconds: seconds, Prompt: prompt,
+		Codex: r.Implementation.Prepared.Codex, Checkout: r.Implementation.Prepared.Checkout,
+		Review: &reviewDispatch{
+			reviewIdentity: reviewIdentity{pass, a.Candidate, specMode, a.CollectionSHA256, a.ReviewManifestSHA256,
+				role, skill, digestBytes([]byte(prompt)), digestBytes([]byte(reviewResultSchema))},
+			RoleFile: filepath.Join(assets, reviewAsset(pass)), SkillFile: filepath.Join(assets, "SKILL.md"),
+			CheckDir:        filepath.Join(attempt, "review-checks"),
+			ApprovedBundle:  fileDigest{filepath.Join(r.EvidenceDir, "approved.bundle"), r.BundleSHA256},
+			CandidateBundle: fileDigest{filepath.Join(attempt, "collect", "candidate.bundle"), collection.BundleSHA256},
+		},
+	}
+	return req, nil
+}
+
+func (r *jobExecution) runReviews(ctx context.Context, dir, store, mode string, book cookbook, collection implementationCollection) (string, string, error) {
+	ordinal := len(r.Implementation.Attempts)
+	a := &r.Implementation.Attempts[ordinal-1]
+	r.Stage = "review"
+	remaining, reserved := r.implementationBalance()
+	if remaining <= 0 || reserved != 0 {
+		return "review", "timeout", errors.New("no reconciled active time remains for review")
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+	manifest, collect, err := r.reviewCollection(verifyCtx, ordinal, collection)
+	if err == nil {
+		a.ReviewManifestSHA256, err = stageReviewManifest(verifyCtx, filepath.Join(r.implementationAttemptDir(ordinal), "review-checks"), collect, manifest)
+	}
+	cancel()
+	if err != nil {
+		return "review", "ambiguous", err
+	}
+	outcome, err := r.dispatchReviews(ctx, dir, store, mode, book, ordinal, collection)
+	return "review", outcome, err
+}
+
+func (r *jobExecution) dispatchReviews(ctx context.Context, dir, store, mode string, book cookbook, ordinal int, collection implementationCollection) (string, error) {
+	a := &r.Implementation.Attempts[ordinal-1]
+	parent, err := r.openImplementationAttempt(ordinal)
+	if err != nil {
+		return "ambiguous", err
+	}
+	for index, pass := range reviewPasses {
+		if err := ctx.Err(); err != nil {
+			return reviewInterruption(err), err
+		}
+		remaining, reserved := r.implementationBalance()
+		if remaining <= 0 || reserved != 0 {
+			return "timeout", errors.New("review allowance exhausted")
+		}
+		req, err := r.reviewRequest(ordinal, index, remaining, mode, collection)
+		if err != nil {
+			return "ambiguous", err
+		}
+		sealed, err := readSealedJob(dir)
+		if err != nil || handoffDigest(sealed) != r.Implementation.HandoffSHA256 {
+			return "blocked", errors.Join(err, errors.New("sealed approval changed before review dispatch"))
+		}
+		if err := errors.Join(checkRecordTemps(dir), requireAbsent(dir, jobCleanupFile),
+			r.checkReviewOrphans(), r.verifyReviewInputs(ctx, ordinal, collection)); err != nil {
+			return "ambiguous", err
+		}
+		verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+		r.reviewSummaries = nil
+		roots, homes := r.reviewIdentities()
+		err = r.verifyReviewSlots(verifyCtx, store, mode, parent, ordinal, collection, a.Reviews, roots, homes)
+		cancel()
+		if err != nil {
+			return "ambiguous", err
+		}
+		a.Reviews = append(a.Reviews, reviewSlot{Seconds: remaining, Identity: req.Review.reviewIdentity})
+		slot := &a.Reviews[index]
+		if err := r.save(dir); err != nil {
+			a.Reviews = a.Reviews[:index]
+			return "ambiguous", fmt.Errorf("persist %s review intent: %w", pass, err)
+		}
+		name := reviewOperation(pass)
+		evidence, status, invokeErr := book.invokeJobOperation(ctx, recipeOperation{"turn", book.Config.Turn},
+			time.Duration(remaining)*time.Second+stopTimeout, req, filepath.Join(r.implementationAttemptDir(ordinal), name))
+		if invokeErr != nil {
+			invokeErr = invocationFailure(status, invokeErr)
+		}
+		verifyCtx, cancel = context.WithTimeout(context.Background(), operationTimeout)
+		r.reviewSummaries = nil
+		roots, homes = r.reviewIdentities()
+		prefixErr := r.verifyReviewSlots(verifyCtx, store, mode, parent, ordinal, collection, a.Reviews[:index], roots, homes)
+		if err := errors.Join(prefixErr, r.checkReviewOrphans()); err != nil {
+			cancel()
+			return "ambiguous", errors.Join(invokeErr, err)
+		}
+		if !status.persisted {
+			cancel()
+			return "ambiguous", errors.Join(invokeErr, errors.New("review capture could not be verified"))
+		}
+		if invokeErr != nil {
+			outcome, digest, refusal := readImplementationRefusal(verifyCtx, evidence, req, status)
+			if digest != "" {
+				cancel()
+				slot.RefusalSHA256 = digest
+				r.reviewSummaries = append(r.reviewSummaries, reviewSummary{Pass: pass, State: "not_run", Reason: refusal.Error(), Evidence: evidence, EvidenceSHA256: digest})
+				return outcome, errors.Join(invokeErr, refusal)
+			}
+		}
+		run, err := r.readReviewRun(verifyCtx, evidence, store, req, status, roots, homes)
+		if err == nil && (index == len(reviewPasses)-1 || run.Outcome != "") {
+			err = r.verifyReviewInputs(verifyCtx, ordinal, collection)
+		}
+		cancel()
+		if err != nil {
+			return "ambiguous", errors.Join(invokeErr, err)
+		}
+		slot.Elapsed, slot.EvidenceSHA256 = &run.Elapsed, run.Summary.EvidenceSHA256
+		if err := r.save(dir); err != nil {
+			slot.Elapsed, slot.EvidenceSHA256 = nil, ""
+			return "ambiguous", fmt.Errorf("persist %s review evidence: %w", pass, err)
+		}
+		r.reviewSummaries = append(r.reviewSummaries, run.Summary)
+		if run.Outcome != "" {
+			return run.Outcome, errors.Join(invokeErr, errors.New(run.Summary.Reason))
+		}
+	}
+	outcome := reviewAggregate(r.reviewSummaries)
+	if outcome == "reviews_incomplete" {
+		return outcome, errors.New("one or more reviews reported incomplete coverage")
+	}
+	return outcome, nil
+}
+
+func (r jobExecution) verifyReviewInputs(ctx context.Context, ordinal int, collection implementationCollection) error {
+	verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	manifest, _, err := r.reviewCollection(verifyCtx, ordinal, collection)
+	if err != nil {
+		return err
+	}
+	return verifyReviewManifest(verifyCtx, r.implementationAttemptDir(ordinal),
+		r.Implementation.Attempts[ordinal-1].ReviewManifestSHA256, manifest)
+}
+
+func reviewOperation(pass string) string { return "review-" + pass }
+
+func reviewInterruption(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return "interrupted"
+}
+
+func reviewAggregate(summaries []reviewSummary) string {
+	if len(summaries) != len(reviewPasses) {
+		return "reviews_incomplete"
+	}
+	findings := false
+	for _, summary := range summaries {
+		if summary.State != "complete" || summary.Report == nil {
+			return "reviews_incomplete"
+		}
+		findings = findings || len(summary.Report.Findings) != 0
+	}
+	if findings {
+		return "reviews_complete_with_findings"
+	}
+	return "reviews_complete_no_findings"
+}
+
+func reviewOutcome(outcome string) bool {
+	return slices.Contains([]string{"reviews_complete_with_findings", "reviews_complete_no_findings", "reviews_incomplete"}, outcome)
+}
+
+func (r jobExecution) summarizeReviews(out *jobOutcome, a implementationAttempt) {
+	out.ReviewCoverage = "incomplete"
+	if reviewAggregate(r.reviewSummaries) != "reviews_incomplete" {
+		out.ReviewCoverage = "complete"
+	}
+	for i, pass := range reviewPasses {
+		summary := reviewSummary{Pass: pass, State: "not_run", Reason: "assignment was not reached"}
+		if i < len(r.reviewSummaries) {
+			summary = r.reviewSummaries[i]
+		} else if i < len(a.Reviews) {
+			summary.State, summary.Reason = "incomplete", "no verified outcome for recorded assignment"
+			summary.Evidence = filepath.Join(r.implementationAttemptDir(len(r.Implementation.Attempts)), reviewOperation(pass))
+		}
+		out.Reviews = append(out.Reviews, summary)
+	}
+}

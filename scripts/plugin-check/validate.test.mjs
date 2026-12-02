@@ -28,7 +28,7 @@ function fixture(t) {
     [manifest]: JSON.stringify({ name: 'wranglr', version: '0.0.0-fixture', skills: './skills/' }),
     [`${lead}/templates/planner.md`]: '# Planner fixture\n',
   };
-  for (const name of ['wranglr-lead', 'wranglr-setup', 'wranglr-execution']) {
+  for (const name of ['wranglr-lead', 'wranglr-setup', 'wranglr-execution', 'wranglr-review']) {
     const directory = `${skills}/${name}`;
     const body = name === 'wranglr-lead' ? plannerLink : '# Skill fixture';
     files[`${directory}/SKILL.md`] = `---\nname: ${name}\ndescription: Fixture skill\n---\n\n${body}\n`;

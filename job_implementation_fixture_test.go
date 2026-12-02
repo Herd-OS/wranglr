@@ -245,10 +245,14 @@ func (f fakeBoundary) commitImplementation(record jobExecution, ordinal int) str
 }
 
 func (f fakeBoundary) refuseImplementation(kind string) int {
-	f.save("blocked.json", map[string]any{
+	receipt := map[string]any{
 		"job_id": f.req.JobID, "attempt": f.req.Attempt, "mode": f.req.Mode,
 		"kind": kind, "reason": "fixture refused before work could start", "no_work_started": true,
-	})
+	}
+	if f.req.Review != nil {
+		receipt["review_pass"] = f.req.Review.Pass
+	}
+	f.save("blocked.json", receipt)
 	return 17
 }
 
@@ -470,18 +474,21 @@ func (f fakeBoundary) implementationStop() int {
 			panic("unrecorded implementation destroy")
 		}
 		fixtureOK(os.WriteFile(f.ownership("destroy-fence"), nil, 0600))
+		if req.ReviewFence && !f.reapReviewWorker() {
+			return 12
+		}
 		if f.fault() == "lost-stop" && requireAbsent(f.dir, "boundary checkout") != nil {
 			var record jobExecution
 			fixtureOK(readJobJSON(filepath.Dir(req.EvidenceDir), jobRecordFile, &record))
 			attempt := record.Implementation.Attempts[len(record.Implementation.Attempts)-1]
-			if record.Stage != "collect" || attempt.Validation != "passed" ||
+			if record.Stage != "collect" && record.Stage != "review" || attempt.Validation != "passed" ||
 				attempt.Candidate != f.implementationHead() || !proposalDigest.MatchString(attempt.CollectionSHA256) {
 				panic("destroy preceded durable candidate and evidence")
 			}
 		}
 		fixtureOK(os.RemoveAll(f.dir))
-		f.save("stopped.json", implementationDestroyed{jobStopped{req.JobID, true, true}, req.Mode, true})
-		if f.fault() == "lost-stop" {
+		f.save("stopped.json", implementationDestroyed{jobStopped: jobStopped{req.JobID, true, true}, Mode: req.Mode, Fenced: true, ReviewsRemoved: req.ReviewFence && f.fault() != "review-destroy-unacknowledged"})
+		if f.fault() == "lost-stop" || f.fault() == "review-lost-stop" {
 			return 10
 		}
 	case "implementation_retain", "implementation_recheck":
@@ -504,9 +511,17 @@ func (f fakeBoundary) implementationStop() int {
 		if err := os.Remove(auth); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return 8
 		}
+		if req.ReviewFence {
+			if !f.reapReviewWorker() {
+				return 12
+			}
+			for _, pass := range reviewPasses {
+				fixtureOK(os.RemoveAll(filepath.Join(f.dir, reviewOperation(pass))))
+			}
+		}
 		removed, only, permanent := false, false, req.SessionID == ""
 		receipt := implementationRetained{JobID: req.JobID, Mode: req.Mode, Attempt: req.Attempt,
-			ClosedThrough: req.Attempt, Quiescent: true, Removed: &removed, ServicesGone: true, AuthGone: true, SandboxWork: &only, PermanentlyFenced: &permanent}
+			ClosedThrough: req.Attempt, ReviewsRemoved: req.ReviewFence && f.fault() != "review-retain-unacknowledged", Quiescent: true, Removed: &removed, ServicesGone: true, AuthGone: true, SandboxWork: &only, PermanentlyFenced: &permanent}
 		if _, err := os.Stat(f.checkout); err == nil {
 			observed := f.implementationFacts()
 			head := f.implementationHead()
@@ -528,4 +543,12 @@ func (f fakeBoundary) implementationStop() int {
 		panic("invalid implementation stop")
 	}
 	return 0
+}
+
+func (f fakeBoundary) reapReviewWorker() bool {
+	if requireAbsent(f.base, filepath.Base(f.ownership("review-supervisor-registered"))) == nil {
+		return true
+	}
+	fixtureOK(os.WriteFile(f.ownership("review-stop"), nil, 0600))
+	return waitForFile(f.ownership("review-worker-reaped"))
 }

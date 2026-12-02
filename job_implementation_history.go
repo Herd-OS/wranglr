@@ -63,24 +63,29 @@ func (r jobExecution) checkImplementationLedger() error {
 			a.Validation != "check_failed" && a.FailedExit != nil {
 			return fmt.Errorf("invalid failed check selection for implementation attempt %d", i+1)
 		}
+		if err := r.checkReviewSlots(a, last, remaining); err != nil {
+			return err
+		}
 		if !last && (a.Validation != "check_failed" || !proposalDigest.MatchString(a.RetainSHA256) ||
 			!proposalDigest.MatchString(a.RecheckSHA256) || remaining <= 0) {
 			return fmt.Errorf("repair attempt %d lacks a verified failed predecessor", i+2)
 		}
 	}
 	if r.Stage == "finished" {
-		if !slices.Contains([]string{"ready", "repair_pending", "validation_failed", "blocked", "timeout", "interrupted", "ambiguous"}, r.Outcome) {
+		if !reviewOutcome(r.Outcome) && !slices.Contains([]string{"ready", "repair_pending", "validation_failed", "blocked", "timeout", "interrupted", "ambiguous"}, r.Outcome) {
 			return errors.New("invalid final implementation outcome")
 		}
 		if !slices.Contains([]string{"unknown", "removed", "quiescent_retained"}, body.BoundaryDisposition) ||
 			r.CleanupPending != (body.BoundaryDisposition == "unknown") {
 			return errors.New("invalid implementation boundary disposition")
 		}
-	} else if body.BoundaryDisposition != "" || r.Outcome != "pending" || !slices.Contains([]string{"prepare", "turn", "collect", "verify_retained"}, r.Stage) {
+	} else if body.BoundaryDisposition != "" || r.Outcome != "pending" || !slices.Contains([]string{"prepare", "turn", "collect", "verify_retained", "review"}, r.Stage) {
 		return errors.New("invalid implementation intent")
 	}
 	return nil
 }
+
+var errImplementationRemoval = errors.New("missing or unconfirmed implementation removal evidence")
 
 func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved approvedPlan, cleanup *jobCleanup) (implementationRetained, error) {
 	body := r.Implementation
@@ -149,7 +154,7 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 	switch body.BoundaryDisposition {
 	case "removed":
 		if cleanup == nil || !cleanup.Confirmed {
-			return retained, errors.New("missing or unconfirmed implementation removal evidence")
+			return retained, errImplementationRemoval
 		}
 	case "quiescent_retained":
 		if r.Outcome != "repair_pending" && (terminal.SandboxWork == nil || !*terminal.SandboxWork) {
@@ -159,7 +164,7 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 	attempt := body.Attempts[last-1]
 	switch r.Outcome {
 	case "ready":
-		if (attempt.Validation != "passed" && attempt.Validation != "no_checks_required") || cleanup == nil || !cleanup.Confirmed || r.CleanupPending {
+		if body.ReviewsEnabled || (attempt.Validation != "passed" && attempt.Validation != "no_checks_required") || cleanup == nil || !cleanup.Confirmed || r.CleanupPending {
 			return retained, errors.New("ready requires independently verified validation and confirmed removal")
 		}
 	case "repair_pending":
@@ -301,7 +306,7 @@ func verifyImplementationInvocation(parent, operation string, expected jobReques
 		return dir, status, err
 	}
 	expected.ArtifactDir = dir
-	if operation == "turn" {
+	if operation == "turn" || expected.Review != nil {
 		expected.Schema = filepath.Join(dir, "result.schema.json")
 	}
 	var recorded jobRequest

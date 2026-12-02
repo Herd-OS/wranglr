@@ -68,7 +68,8 @@ no writer authorization, project validation, or resumable session.
 ## Sandbox implementation
 
 Before requesting spec approval for an implementation job, verify that the
-selected version 2 cookbook enables implementation. Show the owner each
+selected version 2 cookbook enables implementation. Tell the owner whether
+`implementation_reviews` is enabled in that verified setup. Show each
 ordered `required_checks` name, the exact literal argv it selects, and the
 normal nonzero exits classified as deterministic check failures. Confirm an
 explicitly empty list when appropriate. Confirm the selected setup's
@@ -81,5 +82,11 @@ a bounded `wranglr job resume JOB_ID` without another routine approval.
 Respect the scope, time and correction limits. Report a blocker or ambiguous
 result with its evidence and boundary. A retained terminal result may contain
 sandbox-only work that explicit `wranglr job stop JOB_ID` can discard.
-A verified `ready` result is available for Lead inspection. Keep the approved
-spec and preserve the evidence until the Lead's separate delivery decision.
+A verified `ready` result is available for Lead inspection. For a setup with
+focused reviews enabled, inspect the separate reports and coverage for the
+validated candidate. `reviews_complete_no_findings` and
+`reviews_complete_with_findings` describe verified coverage.
+`reviews_incomplete` reports a gap. Report any incomplete or blocked
+assignment and preserve earlier verified findings. The cookbook agreement
+describes the bounded native acceptance for this mode. Keep the approved spec
+and evidence through the Lead's separate delivery decision.

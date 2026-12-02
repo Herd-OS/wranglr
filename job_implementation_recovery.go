@@ -14,6 +14,7 @@ func (r *jobExecution) finishImplementation(ctx context.Context, dir string, boo
 	// A verified collection already established no work remained solely in
 	// the boundary. For other results, obtain a non-destructive observation.
 	canDestroy := outcome != "repair_pending" && outcome != "ambiguous" && r.Stage == "collect" && attempt.CollectionSHA256 != ""
+	canDestroy = canDestroy || reviewOutcome(outcome)
 	cleanupFailed := false
 	if (outcome == "ready" || outcome == "repair_pending") && ctx.Err() != nil {
 		outcome, failure = "interrupted", ctx.Err()
@@ -93,6 +94,7 @@ func (r jobExecution) implementationRetainRequest(ordinal int, operation, integr
 		// a candidate when it is already durable, to help establish whether
 		// edits would be lost on destroy.
 		req.SessionID = ""
+		req.ReviewFence = r.Implementation.ReviewsEnabled
 		req.Implementation.Context = nil
 		if attempt.Candidate == "" {
 			req.Implementation.Head = r.implementationRequest(ordinal).Implementation.Head
@@ -111,7 +113,7 @@ func (r jobExecution) verifyImplementationRetain(ctx context.Context, dir string
 	}
 	if evidence.JobID != req.JobID || evidence.Mode != req.Mode || evidence.Attempt != req.Attempt ||
 		evidence.ClosedThrough != req.Attempt || !evidence.Quiescent || !evidence.ServicesGone ||
-		!evidence.AuthGone || evidence.PermanentlyFenced == nil || *evidence.PermanentlyFenced != (req.SessionID == "") || evidence.Removed == nil || *evidence.Removed || evidence.SandboxWork == nil {
+		!evidence.AuthGone || req.ReviewFence && !evidence.ReviewsRemoved || evidence.PermanentlyFenced == nil || *evidence.PermanentlyFenced != (req.SessionID == "") || evidence.Removed == nil || *evidence.Removed || evidence.SandboxWork == nil {
 		return evidence, "", errors.New("retain did not confirm the job fence, quiescence, auth removal and preservation")
 	}
 	if req.SessionID != "" {
@@ -151,7 +153,13 @@ func (r jobExecution) implementationSummary(cleanup *jobCleanup) jobOutcome {
 		out.CleanupPending, out.BoundaryState = false, "quiescent_retained"
 		out.NextAction = "inspect the retained work; job stop can discard sandbox-only work"
 	}
-	if r.Outcome == "ready" && out.BoundaryState == "removed" {
+	if r.Implementation.ReviewsEnabled {
+		r.summarizeReviews(&out, a)
+		if out.BoundaryState == "unknown" {
+			out.NextAction = r.inspectBoundary("the saved execution and job-owned resources") + ", then reconcile with job stop"
+		}
+	}
+	if (r.Outcome == "ready" || reviewOutcome(r.Outcome)) && out.BoundaryState == "removed" {
 		out.NextAction = "inspect the verified local candidate and validation evidence"
 	}
 	if r.Outcome == "repair_pending" && out.BoundaryState == "quiescent_retained" {
@@ -171,9 +179,12 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 	if !r.validAuthority(expected) {
 		return blockedRecovery(expected, errors.New("invalid implementation job binding"))
 	}
-	cleanup, err := r.readCleanup(dir)
-	if err != nil {
-		return blockedRecovery(expected, err)
+	cleanup, cleanupErr := r.readCleanup(dir)
+	if cleanupErr != nil {
+		if r.Implementation == nil || !r.Implementation.ReviewsEnabled {
+			return blockedRecovery(expected, cleanupErr)
+		}
+		cleanup = nil
 	}
 	if err := checkRecordTemps(dir); err != nil {
 		return blockedRecovery(expected, err)
@@ -182,7 +193,7 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 		return blockedRecovery(expected, err)
 	}
 	out := r.implementationSummary(cleanup)
-	if r.Stage != "finished" {
+	if r.Stage != "finished" && r.Stage != "review" {
 		out.Outcome, out.FailedStep = "ambiguous", r.Stage
 		out.Reason = "an implementation intent has no durable result; further dispatch is fenced"
 		if command == "resume" {
@@ -197,9 +208,23 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 	}
 	verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	retained, err := r.verifyImplementationHistory(verifyCtx, approved, cleanup)
-	if err != nil {
-		return blockedRecovery(expected, err)
+	retained, historyErr := r.verifyImplementationHistory(verifyCtx, approved, cleanup)
+	if historyErr != nil && (!r.Implementation.ReviewsEnabled || !errors.Is(historyErr, errImplementationRemoval)) {
+		return blockedRecovery(expected, errors.Join(cleanupErr, historyErr))
+	}
+	if err := errors.Join(cleanupErr, historyErr, r.verifyReviews(verifyCtx, approved, cleanup)); err != nil {
+		out = r.implementationSummary(cleanup)
+		out.Outcome, out.Reason = "blocked", err.Error()
+		return out, err
+	}
+	out = r.implementationSummary(cleanup)
+	if r.Stage != "finished" {
+		out.Outcome, out.FailedStep = "ambiguous", r.Stage
+		out.Reason = "a review intent has no durable terminal result; further dispatch is fenced"
+		if command == "resume" {
+			return out, errors.New(out.Reason)
+		}
+		return out, nil
 	}
 	if cleanup != nil && r.Outcome == "repair_pending" {
 		out = r.stopSummary(dir, cleanup)
@@ -228,6 +253,9 @@ func (r jobExecution) recordedImplementationInputs(dir string) (approvedPlan, jo
 	if err != nil {
 		return approved, inputs, err
 	}
+	if inputs.Book.Config.ImplementationReviews != r.Implementation.ReviewsEnabled {
+		return approved, inputs, errors.New("frozen review selection differs from the implementation record")
+	}
 	inputs.Bundle, inputs.BundleHash = filepath.Join(r.EvidenceDir, "approved.bundle"), r.BundleSHA256
 	inputs.SkillDir, inputs.Skill = filepath.Join(r.EvidenceDir, "codex", "skills", executionSkillName), r.Skill
 	if err := validateStagedSkill(r.Skill); err != nil {
@@ -245,6 +273,11 @@ func (r *jobExecution) resumeImplementation(ctx context.Context, dir string, app
 	}
 	if _, err := approved.currentCookbook(); err != nil {
 		return blockedRecovery(out, err)
+	}
+	if r.Implementation.ReviewsEnabled {
+		if err := verifyReviewAssets(r.EvidenceDir); err != nil {
+			return blockedRecovery(out, err)
+		}
 	}
 	if err := checkJobReadiness(ctx, dir, r.EvidenceDir, approved, inputs); err != nil {
 		return blockedRecovery(out, err)
