@@ -12,11 +12,18 @@ missing prerequisites.
 - Require a topic branch and a PR for every tracked change, including docs.
   Never commit or push to the default branch. If there is no PR base, stop and
   ask the owner to establish one.
-- At the later publication stage, when authorized, open a draft PR with a commit
-  permalink to the approved spec. Once other changes are complete, remove only the spec in a
-  standalone final commit and point the PR description at that commit's parent,
-  which contains the final approved spec. Verify final checks and hand back the
-  draft. The design or brief owner marks it ready for broader review and merges.
+- When publication is authorized, check the collected candidate's base, head,
+  destination and scope, then open a draft PR with a commit permalink to the
+  approved spec. Do not wait for full Lead acceptance or local owner review.
+  Show what validation is pending and update the same draft as checks finish.
+  Once other changes are complete, remove only the spec in a standalone final
+  commit and point the PR description at that commit's parent. Verify final
+  checks and hand back the draft; only the owner marks it ready and merges.
+- Run required acceptance checks without asking the owner to run or approve
+  routine tests in the agreed environment. Use scripted owner responses for
+  disposable fixtures and label them simulated. Ask only for real decisions,
+  tests that specifically require human interaction, or effects not already
+  authorized. Respect sandbox approvals. Never use fixture approval for real work.
 - Keep the initial design review focused on milestone outcomes. Start the
   milestone breakdown only after the owner explicitly approves the design
   document in the Lead chat. A GitHub PR approval or merge does not replace that

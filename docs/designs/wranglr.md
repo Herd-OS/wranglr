@@ -649,11 +649,25 @@ evidence; request focused re-verification within the existing budget, not broad
 review from scratch after every commit. Escalate repeated contradictory findings
 or exhausted allowances with the competing evidence and a recommended decision.
 
-### 5. Final Acceptance And PR
+### 5. Draft PR And Final Acceptance
 
-The execution agent returns committed results and reports. The host Lead reviews
-the complete delta against the approved inputs, review dispositions and validation
-evidence. It does not rubber-stamp the execution agent's summary.
+The execution agent returns committed results and reports. When publication is
+authorized, the host Lead opens a draft PR as soon as it has checked the collected
+candidate's base, head, destination and scope for publication. Do not wait for
+full Lead acceptance or a separate local review by the owner. The draft gives
+the owner a reviewable diff and starts CI; it is not an acceptance verdict.
+The Lead reviews the complete delta against the approved inputs, review
+dispositions and validation evidence. It does not rubber-stamp the summary.
+
+The Lead runs required acceptance checks without asking the owner to run them or
+to approve routine testing within the agreed environment and limits. Prefer
+disposable fixtures with scripted owner decisions to test approval gates. Label
+the decisions as simulated, verify the real behavior and resulting state, and
+keep the fixture isolated from real work. Use an actual owner response only
+when human interaction itself is what must be verified or a real decision is
+needed. Ask for new access, credential use, or other effects that were not
+authorized, and respect any sandbox approval prompt. A fixture decision never
+authorizes work or publication for a real project.
 
 During final acceptance, the Lead checks whether the work it is accepting changes
 any downstream phase, using the actual diff and the implementer's handoff. The
@@ -689,10 +703,11 @@ Publication belongs to the host Lead, not the execution agent. For every recipe,
 publication credentials remain with the host Lead and are not provisioned into
 the job. If publication was not authorized, return the accepted candidate and
 handoff without pushing or creating a PR; this is a valid unpublished delivery.
-When authorized, the Lead pushes the scoped branch and creates a draft
-PR with an actual summary, validation, limitations and a commit permalink to the
-current approved implementation spec. Do not link to the file on the branch:
-that URL stops working when the file is removed.
+The initial draft includes an actual summary, checks completed so far, pending
+validation or known limits, and a commit permalink to the current approved
+implementation spec. The Lead updates that same draft as acceptance proceeds.
+Do not link to the file on the branch: that URL stops working when the file is
+removed.
 
 After implementation and other PR changes are complete, remove only the job's
 implementation spec in a standalone final commit. Set the description's spec
@@ -980,9 +995,10 @@ blocker. Repeated findings cannot create an unlimited automatic review loop.
 
 ### M3. Deliver PRs And Recover Safely
 
-Deliver accepted work locally or, when authorized, through a host-published draft
-PR with meaningful prose and final-head CI. Verify that the spec permalink
-points to the deletion commit's parent and shows the final approved revision
+Deliver accepted work locally when publication is not authorized. Otherwise,
+open a host-published draft PR after checking the candidate for publication,
+then finish Lead acceptance and final-head CI on that draft. Verify that the spec
+permalink points to the deletion commit's parent and shows the final approved revision
 even when there were spec amendments. Verify that the Lead leaves the PR in
 draft even after CI passes. Exercise unexpected revisions,
 external branch changes, in-scope conflicts and bounded CI repair. Recollect
@@ -1003,7 +1019,7 @@ copied credentials without losing resumable context or stopping shared infrastru
 
 | Phase | Outcome | Prerequisites |
 | --- | --- | --- |
-| M3.1 | Collect and accept the exact reviewed candidate on the host, reconcile downstream phase plans, and support unpublished handoff or an authorized draft PR with the final approved spec permalink. Leave PR readiness and merge to the human. | M2.3 merged. |
+| M3.1 | Collect the exact reviewed candidate on the host, open an authorized draft before full Lead acceptance, and reconcile downstream plans and the final spec permalink before handoff. Support unpublished delivery. Leave PR readiness and merge to the human. | M2.3 merged. |
 | M3.2 | Verify final-head CI and handle ordinary conflicts, external revisions and bounded CI repair. Recollect and accept each repaired head before publication. | M3.1 merged. |
 | M3.3 | Recover interrupted work or ambiguous publication without duplicate writers or PRs. Exercise human-wait, notifications and resuming an authorized PR follow-up. | M3.2 merged. |
 | M3.4 | Verify independent jobs can run in parallel and that finalization removes owned resources and credentials without losing resumable context or stopping shared infrastructure. | M3.3 merged. |
