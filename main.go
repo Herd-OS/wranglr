@@ -15,7 +15,7 @@ Commands:
   fork SESSION_ID    Fork a Lead by source Codex conversation UUID.
   doctor             Check local prerequisites and verified project readiness.
   plan               Prepare, review, or seal a host planning checkout.
-  job                Run approved sandbox readiness.
+  job                Run, inspect, resume, or stop approved sandbox jobs.
 
 Options:
   -h, --help  Show this help.

@@ -142,6 +142,10 @@ func (b cookbook) ready(root string) error {
 }
 
 func (b cookbook) readyContext(ctx context.Context, root string) error {
+	return b.checkReadiness(ctx, root, false)
+}
+
+func (b cookbook) checkReadiness(ctx context.Context, root string, privateJob bool) error {
 	ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
 	defer cancel()
 	request, err := encodeRecipeRequest(recipeRequest{Version: 1, ProjectRoot: root})
@@ -156,7 +160,7 @@ func (b cookbook) readyContext(ctx context.Context, root string) error {
 	var out, diagnostics limitedOutput
 	cmd.Stdout, cmd.Stderr = &out, &diagnostics
 	if err := runRecipe(cmd); err != nil {
-		if message := strings.TrimSpace(diagnostics.buffer.String()); message != "" {
+		if message := strings.TrimSpace(diagnostics.buffer.String()); !privateJob && message != "" {
 			return fmt.Errorf("recipe readiness failed: %w: %s", errors.Join(err, ctx.Err()), message)
 		}
 		return fmt.Errorf("recipe readiness failed: %w", errors.Join(err, ctx.Err()))
@@ -169,7 +173,7 @@ func (b cookbook) readyContext(ctx context.Context, root string) error {
 		return errors.New("recipe readiness must return a JSON result")
 	}
 	if !result.Ready {
-		if strings.TrimSpace(result.Reason) == "" {
+		if privateJob || strings.TrimSpace(result.Reason) == "" {
 			return errors.New("selected recipe is unready; inspect its readiness check")
 		}
 		return fmt.Errorf("selected recipe is unready: %s", result.Reason)

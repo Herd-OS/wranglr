@@ -34,37 +34,50 @@ func (p approvedPlan) binding() jobBinding {
 }
 
 func admitJob(dir string) (approvedPlan, cookbook, error) {
-	var prepared preparedPlan
-	if err := readJobJSON(dir, "prepared.json", &prepared); err != nil {
-		return approvedPlan{}, cookbook{}, err
-	}
-	if err := prepared.validatePreparedPlan(dir); err != nil {
-		return approvedPlan{}, cookbook{}, err
-	}
-	if err := requireAbsent(dir, pendingSeal); err != nil {
-		return approvedPlan{}, cookbook{}, fmt.Errorf("seal is incomplete: %w", err)
-	}
-	var approved approvedPlan
-	if err := readJobJSON(dir, handoffFile, &approved); err != nil {
-		return approved, cookbook{}, fmt.Errorf("an exact approved handoff is required: %w", err)
-	}
-	if !reflect.DeepEqual(approved.preparedPlan, prepared) {
-		return approved, cookbook{}, errors.New("approved handoff does not match preparation")
-	}
-	if err := approved.checkApproval(approved.Approval); err != nil {
+	approved, err := readSealedJob(dir)
+	if err != nil {
 		return approved, cookbook{}, err
 	}
 	if approved.remainingSeconds() <= 0 {
 		return approved, cookbook{}, errors.New("the approved job has no remaining active time")
-	}
-	if filepath.Base(approved.SpecPath) != approved.SpecFilename {
-		return approved, cookbook{}, errors.New("approved spec path does not match the prepared filename")
 	}
 	if err := approved.checkSealedCheckout(); err != nil {
 		return approved, cookbook{}, err
 	}
 	book, err := approved.currentCookbook()
 	return approved, book, err
+}
+
+func readJobPreparation(dir string) (preparedPlan, error) {
+	var prepared preparedPlan
+	if err := readJobJSON(dir, "prepared.json", &prepared); err != nil {
+		return prepared, err
+	}
+	return prepared, prepared.validatePreparedPlan(dir)
+}
+
+func readSealedJob(dir string) (approvedPlan, error) {
+	prepared, err := readJobPreparation(dir)
+	if err != nil {
+		return approvedPlan{}, err
+	}
+	if err := requireAbsent(dir, pendingSeal); err != nil {
+		return approvedPlan{}, fmt.Errorf("seal is incomplete: %w", err)
+	}
+	var approved approvedPlan
+	if err := readJobJSON(dir, handoffFile, &approved); err != nil {
+		return approved, fmt.Errorf("an exact approved handoff is required: %w", err)
+	}
+	if !reflect.DeepEqual(approved.preparedPlan, prepared) {
+		return approved, errors.New("approved handoff does not match preparation")
+	}
+	if err := approved.checkApproval(approved.Approval); err != nil {
+		return approved, err
+	}
+	if filepath.Base(approved.SpecPath) != approved.SpecFilename {
+		return approved, errors.New("approved spec path does not match the prepared filename")
+	}
+	return approved, nil
 }
 
 func (p approvedPlan) remainingSeconds() int64 {
@@ -167,6 +180,10 @@ func (i jobInputs) verify(dir string) error {
 			return fmt.Errorf("staged cookbook: %w", err)
 		}
 	}
+	return i.verifyPackage(dir)
+}
+
+func (i jobInputs) verifyPackage(dir string) error {
 	if err := verifyStagedFiles(dir, []fileDigest{{filepath.Base(i.Bundle), i.BundleHash}, {"plugin.json", i.Skill.Manifest}}); err != nil {
 		return err
 	}
@@ -288,11 +305,7 @@ func stageJobSkill(dir, skillDir string) (jobSkill, string, error) {
 		}
 		skill.Files = append(skill.Files, fileDigest{path, digestBytes(data)})
 		if path == "SKILL.md" {
-			for line := range strings.SplitSeq(string(data), "\n") {
-				if suffix, ok := strings.CutPrefix(line, "Readiness marker: `"); ok {
-					marker = strings.TrimSuffix(suffix, "`")
-				}
-			}
+			marker = readinessMarker(data)
 		}
 	}
 	if marker == "" {
@@ -341,4 +354,13 @@ func (p approvedPlan) createJobBundle(path string) error {
 		return err
 	}
 	return errors.Join(file.Chmod(0600), file.Sync(), file.Close())
+}
+
+func readinessMarker(data []byte) string {
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if suffix, ok := strings.CutPrefix(line, "Readiness marker: `"); ok {
+			return strings.TrimSuffix(suffix, "`")
+		}
+	}
+	return ""
 }

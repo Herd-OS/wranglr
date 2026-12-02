@@ -15,15 +15,21 @@ import (
 type jobRequest struct {
 	Version int `json:"version"`
 	jobBinding
-	EvidenceDir string    `json:"evidence_dir"`
-	ArtifactDir string    `json:"artifact_dir"`
-	Bundle      string    `json:"bundle,omitempty"`
-	SkillDir    string    `json:"skill_dir,omitempty"`
-	Skill       *jobSkill `json:"skill,omitempty"`
-	Checkout    string    `json:"checkout,omitempty"`
-	Codex       string    `json:"codex_version,omitempty"`
-	Schema      string    `json:"result_schema,omitempty"`
-	Seconds     int64     `json:"turn_seconds,omitempty"`
+	EvidenceDir string      `json:"evidence_dir"`
+	ArtifactDir string      `json:"artifact_dir"`
+	Bundle      string      `json:"bundle,omitempty"`
+	SkillDir    string      `json:"skill_dir,omitempty"`
+	Skill       *jobSkill   `json:"skill,omitempty"`
+	Checkout    string      `json:"checkout,omitempty"`
+	Codex       string      `json:"codex_version,omitempty"`
+	Schema      string      `json:"result_schema,omitempty"`
+	Seconds     int64       `json:"turn_seconds,omitempty"`
+	Mode        string      `json:"mode,omitempty"`
+	Attempt     int         `json:"attempt,omitempty"`
+	SessionID   string      `json:"session_id,omitempty"`
+	Context     *jobContext `json:"context,omitempty"`
+	Integrity   string      `json:"context_integrity,omitempty"`
+	Prompt      string      `json:"prompt,omitempty"`
 }
 
 type jobObservation struct {
@@ -101,16 +107,20 @@ func checkJobPrepared(dir string, request jobRequest, approved approvedPlan, inp
 	if err := readJobJSON(dir, "prepared.json", &result); err != nil {
 		return result, err
 	}
-	if err := result.jobObservation.check(request.jobBinding); err != nil {
-		return result, err
+	return result, result.check(request.jobBinding, approved, inputs)
+}
+
+func (result jobPrepared) check(binding jobBinding, approved approvedPlan, inputs jobInputs) error {
+	if err := result.jobObservation.check(binding); err != nil {
+		return err
 	}
 	if result.Checkout == approved.Source || result.Checkout == approved.Checkout || !result.Independent || !result.PrivateState {
-		return result, fmt.Errorf("%w: prepare did not confirm an independent boundary checkout and private Codex state", contradictoryEvidence)
+		return fmt.Errorf("%w: prepare did not confirm an independent boundary checkout and private Codex state", contradictoryEvidence)
 	}
 	if !reflect.DeepEqual(result.Skill, inputs.Skill) {
-		return result, fmt.Errorf("%w: prepare did not confirm the pinned execution skill", contradictoryEvidence)
+		return fmt.Errorf("%w: prepare did not confirm the pinned execution skill", contradictoryEvidence)
 	}
-	return result, requireToolVersion("sandbox Codex", "codex-cli ", result.Codex, minimumCodex)
+	return requireToolVersion("sandbox Codex", "codex-cli ", result.Codex, minimumCodex)
 }
 
 func checkJobTurn(dir string, prepared jobPrepared, status jobProcessStatus, execution *jobExecution) error {
@@ -118,16 +128,23 @@ func checkJobTurn(dir string, prepared jobPrepared, status jobProcessStatus, exe
 	if err := readJobJSON(dir, "turn.json", &evidence); err != nil {
 		return fmt.Errorf("read native turn timing and binding: %w", err)
 	}
-	if !reflect.DeepEqual(evidence.jobPrepared, prepared) || evidence.NativeExit == nil || status.Exit == nil ||
-		*evidence.NativeExit != *status.Exit || evidence.ElapsedMS == nil ||
-		*evidence.ElapsedMS <= 0 || *evidence.ElapsedMS > execution.TurnLimitSeconds*1000 ||
-		*evidence.ElapsedMS > status.WallMilliseconds {
-		return fmt.Errorf("%w: turn facts, process status or active time do not match the prepared execution", contradictoryEvidence)
+	elapsed, err := evidence.activeSeconds(prepared, status, execution.TurnLimitSeconds)
+	if err != nil {
+		return err
 	}
-	elapsed := (*evidence.ElapsedMS + 999) / 1000
 	execution.ElapsedActiveSeconds = &elapsed
 	execution.ConsumptionUnreconciled = false
 	return nil
+}
+
+func (evidence jobTurnEvidence) activeSeconds(prepared jobPrepared, status jobProcessStatus, limit int64) (int64, error) {
+	if !reflect.DeepEqual(evidence.jobPrepared, prepared) || evidence.NativeExit == nil || status.Exit == nil ||
+		*evidence.NativeExit != *status.Exit || evidence.ElapsedMS == nil ||
+		*evidence.ElapsedMS <= 0 || *evidence.ElapsedMS > limit*1000 ||
+		*evidence.ElapsedMS > status.WallMilliseconds {
+		return 0, fmt.Errorf("%w: turn facts, process status or active time do not match the prepared execution", contradictoryEvidence)
+	}
+	return (*evidence.ElapsedMS + 999) / 1000, nil
 }
 
 func checkJobResult(dir string, expected jobResult) error {
@@ -169,17 +186,32 @@ type jobProcessStatus struct {
 	TimedOut         bool  `json:"timed_out"`
 	Interrupted      bool  `json:"interrupted"`
 	WallMilliseconds int64 `json:"wall_milliseconds,omitempty"`
+	persisted        bool
+}
+
+func (status jobProcessStatus) successful() bool {
+	return status.Started && status.Exit != nil && *status.Exit == 0 && !status.TimedOut && !status.Interrupted && status.WallMilliseconds > 0
 }
 
 func (b cookbook) jobOperation(ctx context.Context, operation recipeOperation, timeout time.Duration, request jobRequest) (dir string, status jobProcessStatus, err error) {
-	dir = filepath.Join(request.EvidenceDir, operation.name)
+	return b.invokeJobOperation(ctx, operation, timeout, request, filepath.Join(request.EvidenceDir, operation.name))
+}
+
+func (b cookbook) invokeJobOperation(ctx context.Context, operation recipeOperation, timeout time.Duration, request jobRequest, dir string) (_ string, status jobProcessStatus, err error) {
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		return dir, status, err
+	}
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return dir, status, err
 	}
 	request.ArtifactDir = dir
 	if operation.name == "turn" {
 		request.Schema = filepath.Join(dir, "result.schema.json")
-		if err := writeSyncedFile(request.Schema, []byte(jobResultSchema)); err != nil {
+		schema := jobResultSchema
+		if request.Attempt != 0 {
+			schema = checkpointResultSchema
+		}
+		if err := writeSyncedFile(request.Schema, []byte(schema)); err != nil {
 			return dir, status, err
 		}
 	}
@@ -190,10 +222,21 @@ func (b cookbook) jobOperation(ctx context.Context, operation recipeOperation, t
 	if err := writeSyncedFile(filepath.Join(dir, "invocation.json"), invocation); err != nil {
 		return dir, status, err
 	}
-	if err := errors.Join(syncDirectory(dir), syncDirectory(request.EvidenceDir)); err != nil {
-		return dir, status, err
+	for path := dir; ; path = filepath.Dir(path) {
+		if err := syncDirectory(path); err != nil {
+			return dir, status, err
+		}
+		if path == request.EvidenceDir {
+			break
+		}
 	}
-	defer func() { err = errors.Join(err, saveJSON(dir, "exit.json", status)) }()
+	defer func() {
+		evidenceErr := syncEvidence(dir)
+		data, encodeErr := encodeRecipeRequest(status)
+		writeErr := errors.Join(encodeErr, writeSyncedFile(filepath.Join(dir, "exit.json"), data), syncDirectory(dir))
+		status.persisted = evidenceErr == nil && writeErr == nil
+		err = errors.Join(err, evidenceErr, writeErr)
+	}()
 
 	process := b.invokeRecipe(ctx, operation, timeout, invocation, dir)
 	if cmd := process.command; cmd != nil {

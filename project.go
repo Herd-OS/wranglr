@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -140,17 +139,18 @@ func validateRelativePath(root, relative string) error {
 }
 
 type cookbookConfig struct {
-	Version       int      `toml:"version"`
-	Boundary      string   `toml:"boundary"`
-	SpecDir       *string  `toml:"spec_dir"`
-	Inputs        []string `toml:"inputs"`
-	StopInputs    []string `toml:"stop_inputs"`
-	Prerequisites []string `toml:"prerequisites"`
-	Readiness     []string `toml:"readiness"`
-	Prepare       []string `toml:"prepare"`
-	Turn          []string `toml:"turn"`
-	Collect       []string `toml:"collect"`
-	Stop          []string `toml:"stop"`
+	CheckpointResume *bool    `toml:"checkpoint_resume"`
+	Version          int      `toml:"version"`
+	Boundary         string   `toml:"boundary"`
+	SpecDir          *string  `toml:"spec_dir"`
+	Inputs           []string `toml:"inputs"`
+	StopInputs       []string `toml:"stop_inputs"`
+	Prerequisites    []string `toml:"prerequisites"`
+	Readiness        []string `toml:"readiness"`
+	Prepare          []string `toml:"prepare"`
+	Turn             []string `toml:"turn"`
+	Collect          []string `toml:"collect"`
+	Stop             []string `toml:"stop"`
 }
 
 const defaultSpecDir = "docs/specs"
@@ -186,14 +186,9 @@ func (p project) loadCookbookWithSpecDir(selection, pinnedSpecDir string) (cookb
 	}
 	var book cookbook
 	book.Dir = dir
-	if err := toml.NewDecoder(bytes.NewReader(config)).DisallowUnknownFields().Decode(&book.Config); err != nil {
-		return cookbook{}, fmt.Errorf("parse wranglr.toml: %w", err)
-	}
-	if book.Config.Version != 1 && book.Config.Version != 2 {
-		return cookbook{}, errors.New("wranglr.toml must specify version = 1 or version = 2")
-	}
-	if strings.TrimSpace(book.Config.Boundary) == "" {
-		return cookbook{}, errors.New("wranglr.toml must identify the owner-reviewed execution boundary")
+	book.Config, err = parseCookbookConfig(config)
+	if err != nil {
+		return cookbook{}, err
 	}
 	book.SpecDir = pinnedSpecDir
 	if book.SpecDir == "" {
@@ -202,40 +197,46 @@ func (p project) loadCookbookWithSpecDir(selection, pinnedSpecDir string) (cookb
 			return cookbook{}, err
 		}
 	}
-	paths := append([]string{"cookbook.md", "wranglr.toml"}, book.Config.Inputs...)
-	paths = append(paths, book.Config.StopInputs...)
-	var executablePaths []string
-	for _, command := range book.Config.commands() {
-		if len(command.args) == 0 {
-			return cookbook{}, fmt.Errorf("wranglr.toml requires the %s executable and argument list", command.name)
-		}
-		executablePaths = append(executablePaths, filepath.Clean(command.args[0]))
-		paths = append(paths, command.args[0])
+	inputs, err := book.Config.fileInputs(dir, false)
+	if err != nil {
+		return cookbook{}, err
 	}
-	files := make(map[string]fileIdentity)
-	for _, path := range paths {
-		clean := filepath.Clean(path)
-		if err := validateRelativePath(dir, path); err != nil {
-			return cookbook{}, err
-		}
-		if _, seen := files[clean]; seen {
-			continue
-		}
+	for _, input := range inputs {
 		var expected []byte
-		if clean == "wranglr.toml" {
+		if input.path == "wranglr.toml" {
 			expected = config
 		}
-		identity, err := identifyFile(root, clean, expected)
+		identity, err := identifyFile(root, input.path, expected)
 		if err != nil {
 			return cookbook{}, err
 		}
-		if slices.Contains(executablePaths, clean) && identity.Mode.Perm()&0111 == 0 {
-			return cookbook{}, fmt.Errorf("cookbook entry point %q must be executable", path)
+		if input.executable && identity.Mode.Perm()&0111 == 0 {
+			return cookbook{}, fmt.Errorf("cookbook entry point %q must be executable", input.path)
 		}
-		files[clean] = identity
 		book.Files = append(book.Files, identity)
 	}
 	return book, nil
+}
+
+func parseCookbookConfig(data []byte) (cookbookConfig, error) {
+	var config cookbookConfig
+	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&config); err != nil {
+		return config, fmt.Errorf("parse wranglr.toml: %w", err)
+	}
+	if config.Version != 1 && config.Version != 2 {
+		return config, errors.New("wranglr.toml must specify version = 1 or version = 2")
+	}
+	if config.Version == 1 && config.CheckpointResume != nil {
+		return config, errors.New("checkpoint_resume requires cookbook version = 2")
+	}
+	if strings.TrimSpace(config.Boundary) == "" {
+		return config, errors.New("wranglr.toml must identify the owner-reviewed execution boundary")
+	}
+	return config, nil
+}
+
+func (config cookbookConfig) checkpointEnabled() bool {
+	return config.CheckpointResume != nil && *config.CheckpointResume
 }
 
 func (p project) resolveCookbookSpecDir(config cookbookConfig) (string, error) {
@@ -265,6 +266,42 @@ func (config cookbookConfig) commands() []recipeOperation {
 		{"readiness", config.Readiness}, {"prepare", config.Prepare}, {"turn", config.Turn},
 		{"collect", config.Collect}, {"stop", config.Stop},
 	}
+}
+
+type cookbookInput struct {
+	path       string
+	executable bool
+}
+
+func (config cookbookConfig) fileInputs(dir string, stopOnly bool) ([]cookbookInput, error) {
+	paths := append([]string{}, config.StopInputs...)
+	commands := config.commands()
+	if stopOnly {
+		commands = []recipeOperation{{"stop", config.Stop}}
+	} else {
+		paths = append(append([]string{"cookbook.md", "wranglr.toml"}, config.Inputs...), paths...)
+	}
+	executables := make(map[string]bool)
+	for _, command := range commands {
+		if len(command.args) == 0 {
+			return nil, fmt.Errorf("wranglr.toml requires the %s executable and argument list", command.name)
+		}
+		paths = append(paths, command.args[0])
+		executables[filepath.Clean(command.args[0])] = true
+	}
+	var inputs []cookbookInput
+	seen := make(map[string]bool)
+	for _, path := range paths {
+		if err := validateRelativePath(dir, path); err != nil {
+			return nil, err
+		}
+		clean := filepath.Clean(path)
+		if !seen[clean] {
+			inputs = append(inputs, cookbookInput{clean, executables[clean]})
+			seen[clean] = true
+		}
+	}
+	return inputs, nil
 }
 
 const smallFileLimit = 1 << 20
