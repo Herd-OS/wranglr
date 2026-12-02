@@ -147,3 +147,53 @@ where Codex actually runs when it can outlive the host wrapper. Keep enough
 boundary-owned state for stop to reconcile the exact job even when its earlier
 transport was lost or interrupted. Record timing only when it is known. A
 stopped wrapper alone cannot establish that the boundary is quiescent.
+
+## Bounded job checkpoints
+
+Set `checkpoint_resume = true` only in a version 2 cookbook that implements
+the contract below. The default is false. Explicitly verify the selected
+configuration and all declared inputs again after opting in. The existing
+version 1 setup proof keeps its wire format and does not cover checkpoint
+modes. Ordinary `job run` always uses the readiness protocol above.
+
+A checkpoint dispatch adds `mode` and integer `attempt` to job requests and
+operation evidence. Start uses `"checkpoint"` and attempt 1. The one native
+continuation uses `"resume"` and attempt 2. The `context` object contains
+`boundary_instance`, `checkout_identity`, `private_state_identity`,
+`working_directory`, and `sandbox_policy: "read-only"`. Observe fresh facts
+within the boundary. Treat identities as opaque, nonsecret values that change
+if resources are replaced at the same path.
+
+| Operation | Checkpoint-specific contract |
+| --- | --- |
+| Prepare | Receives the existing bundle and skill inputs. Return the usual `prepared.json` plus `mode`, `attempt`, and `context`. Register the job's resources so they can be reconciled even if the wrapper or transport disappears during prepare. |
+| Turn | Receives the usual inputs, `context`, and a complete fixed `prompt`. Resume also receives `session_id` and `context_integrity`. Recheck the exact Git facts, isolation, working directory, effective policy, runtime, and pinned native skill resolution immediately before launch. For resume, verify the retained state identity and integrity against the boundary-owned association of job, root and context. Use exactly one native `codex exec` or `codex exec resume` with that UUID and the saved private Codex state. Apply the read-only policy and supplied deadline in the boundary. Use the supplied JSON schema and last-message capture and return the same turn evidence and streams as for readiness. Add `mode`, `attempt`, `context`, and, for resume, the observed pre-launch `context_integrity` to `turn.json`. |
+| Collect | Receives `checkout`, `context`, `mode`, and `attempt`. Independently observe the same context, Git facts, and saved last-message result. Include `mode`, `attempt`, and observed `context` in `collected.json`. This step does not attest to quiescence. |
+| Stop, retain | Receives `mode: "retain"`, `attempt: 1`, `session_id`, and `context`. The recheck before resume also supplies `context_integrity`. Return `stopped.json` with the exact `job_id`, `mode`, `attempt`, observed `session_id`, `context`, `context_integrity`, `closed_through: 1`, `quiescent: true`, `job_resources_removed: false`, `owned_services_stopped: true`, and `copied_auth_removed: true`. Confirm all prior owned execution and writers have stopped. Fence delayed attempt 1 starts before observing quiescence. Keep the same clean checkout and private native root, using a native snapshot identity or digest for `context_integrity`. |
+| Stop, destroy | Receives `mode: "destroy"` and the latest possibly dispatched `attempt`. Permanently fence starts for this job, including either delayed attempt. Stop all job-owned execution and remove the private context, checkout, copied auth and other disposable resources. Return `stopped.json` with the exact `job_id`, `mode`, `attempt`, `quiescent: true`, and `job_resources_removed: true` only after observing both quiescence and removal. Verified absence is sufficient only with the fence in place. |
+
+Register each start with the boundary's existing exact-job and attempt
+ownership controls before it can run. Enforce the fences at dispatch, including
+on delayed requests. Account for all descendants, writers, services and
+previews inside that ownership boundary. Keep only minimal nonsecret
+bookkeeping needed for reconciliation. Shared systems and other jobs remain
+outside this authority. A successful wrapper exit is required for a stop
+receipt, but cannot substitute for boundary observations.
+
+Use the supplied prompt as-is and pass it to Codex without including the
+request itself in model-visible context. The checkpoint schema adds
+`checkpoint_token` to the readiness object. Only the start prompt carries the
+challenge. The resume prompt asks for recall, and the model retrieves it only
+from the saved conversation. Do not expose the first prompt or invocation,
+old artifact directories, sealed metadata, the expected hash, or the expected
+skill marker as extra model inputs. The cookbook may privately provision the
+same approved auth for resume after verifying the retained context and fresh
+quiescence, without copying the Lead's home or selecting another account.
+Report auth failure without retrying. Keep transcripts and native state in the
+boundary. Forward the native JSONL and last-message evidence for each attempt
+in its own host invocation directory.
+
+On an authentication refusal before native launch, exit nonzero and write
+`blocked.json` with the exact `job_id`, `mode`, `attempt`, and
+`reason: "authentication"`. Keep auth messages and values out of this receipt.
+A blocker cannot reconcile a turn's reserved time.

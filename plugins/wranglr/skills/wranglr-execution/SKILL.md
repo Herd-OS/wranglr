@@ -29,3 +29,14 @@ Readiness marker: `wranglr-readiness-frosted-alder`
 Use read-only inspection. Do not delegate, implement, run project validation,
 change files, publish, or resume this session. The cookbook verifies Git and
 runtime facts independently and handles cleanup.
+
+## Sandbox checkpoint
+
+Use this mode only when the verified cookbook explicitly requests the bounded
+checkpoint check. Apply the same read-only committed spec inspection and
+readiness result above. On the start turn, return the host's challenge as
+`checkpoint_token` and remember it in this conversation. On the continuation
+turn, return the challenge from the previous turn along with the freshly
+observed readiness fields. Report failure if the challenge or exact spec
+cannot be verified. Finish each turn and exit. Do not delegate, implement,
+run project validation, write files, start other conversations, or publish.

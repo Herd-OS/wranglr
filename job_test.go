@@ -19,9 +19,14 @@ const fixtureSpec = "# Simulated approval\r\n\nReadiness only.\r\nKeep the final
 
 func readinessFixture(t *testing.T, version, behavior string) (fixture, planningBrief) {
 	t.Helper()
+	return sandboxFixture(t, version, behavior, "")
+}
+
+func sandboxFixture(t *testing.T, version, behavior, extra string) (fixture, planningBrief) {
+	t.Helper()
 	f, brief := planningFixture(t, "")
 	f.writeCookbook(t, f.p.personal, "job:"+behavior,
-		"stop_inputs = ['environment', 'recipe files/stop settings']\nspec_dir = 'private specs/job plans'\n")
+		"stop_inputs = ['environment', 'recipe files/stop settings']\nspec_dir = 'private specs/job plans'\n"+extra)
 	config := filepath.Join(f.p.personal, "wranglr.toml")
 	configText := strings.Replace(contents(t, config), "version = 1", "version = "+version, 1)
 	configText = strings.Replace(configText, `inputs = ["environment"]`, `inputs = ["environment", "recipe files/prepare settings"]`, 1)
@@ -31,7 +36,7 @@ func readinessFixture(t *testing.T, version, behavior string) (fixture, planning
 	write(t, filepath.Join(f.p.personal, "recipe files", "stop settings"), "fixture stop input", 0600)
 	write(t, filepath.Join(f.p.personal, "unlisted"), "not part of the verified contract", 0600)
 	recipe := filepath.Join(f.p.personal, "recipe")
-	write(t, recipe, "#!/bin/sh\nexec "+shellArg(f.tool)+" fixture-job "+shellArg(f.base)+" \"$@\"\n", 0700)
+	write(t, recipe, "#!/bin/sh\nGORACE=atexit_sleep_ms=0 exec "+shellArg(f.tool)+" fixture-job "+shellArg(f.base)+" \"$@\"\n", 0700)
 	write(t, filepath.Join(f.base, "live-recipe"), recipe, 0600)
 	mkdir(t, filepath.Join(f.base, "separate boundary"))
 	write(t, filepath.Join(f.base, "separate boundary", "shared-resource"), "owner infrastructure", 0600)
@@ -180,23 +185,7 @@ func TestJobReadinessTransfersExactBundleAndPinsInputs(t *testing.T) {
 			t.Fatalf("staged skill resource %s differs from the package", identity.Path)
 		}
 	}
-	for _, name := range []string{"prepare", "turn", "collect", "stop"} {
-		var request map[string]json.RawMessage
-		dir := filepath.Join(result.EvidenceDir, name)
-		if err := readJSON(dir, "invocation.json", &request); err != nil {
-			t.Fatal(err)
-		}
-		for _, key := range []string{"source_checkout", "project_root", "proof_id", "mode", "session_id"} {
-			if _, present := request[key]; present {
-				t.Fatalf("%s received forbidden request key %s", name, key)
-			}
-		}
-		for _, key := range []string{"version", "job_id", "branch", "commit", "parent", "spec_path", "spec_sha256"} {
-			if _, present := request[key]; !present {
-				t.Fatalf("%s is missing request key %s", name, key)
-			}
-		}
-	}
+	checkLegacyReadinessKeys(t, result.EvidenceDir)
 	stdout := contents(t, filepath.Join(result.EvidenceDir, "turn", "stdout"))
 	stderr := contents(t, filepath.Join(result.EvidenceDir, "turn", "stderr"))
 	if !strings.Contains(stdout, "thread.started") || strings.Contains(stdout, "diagnostics") ||
@@ -487,8 +476,12 @@ func TestJobFailuresRetainEvidenceAndNeverStartAgain(t *testing.T) {
 				want = append(want, "collect")
 			}
 			want = append(want, "stop")
-			if !slices.Equal(steps, want) || record.jobOutcome != result {
-				t.Fatalf("unexpected steps %v (want %v) or saved outcome %+v", steps, want, record.jobOutcome)
+			cleanup, err := record.readCleanup(approved.directory())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(steps, want) || !reflect.DeepEqual(record.summary(cleanup), result) {
+				t.Fatalf("unexpected steps %v (want %v) or saved outcome %+v", steps, want, record.jobRecordedOutcome)
 			}
 			if test.started && test.behavior != "invalid-root" && record.NativeSessionID != fixtureID {
 				t.Fatal("valid observed root ID was lost")
@@ -542,7 +535,7 @@ func TestJobGuardRejectsContentionAndLauncherLoss(t *testing.T) {
 		t.Fatalf("turn started without a durable bounded intent: %+v", record)
 	}
 	result, code, diagnostics := callJob(t, approved.JobID)
-	if code != 1 || result.Outcome != "refused" || !strings.Contains(diagnostics, "busy") {
+	if code != 1 || result.Outcome != "busy" || !strings.Contains(diagnostics, "busy") {
 		t.Fatalf("concurrent job was admitted: %+v status %d: %s", result, code, diagnostics)
 	}
 	if err := cmd.Process.Kill(); err != nil {
@@ -663,7 +656,7 @@ func TestJobGuardIsSharedAndHeldThroughStop(t *testing.T) {
 	planFails(t, nil, "busy", "review", first.JobID)
 	planFails(t, nil, "busy", "seal", first.JobID)
 	r, code, diagnostics := callJob(t, first.JobID)
-	if code != 1 || r.Outcome != "refused" || !strings.Contains(diagnostics, "busy") {
+	if code != 1 || r.Outcome != "busy" || !strings.Contains(diagnostics, "busy") {
 		t.Fatalf("same job was admitted during stop: %+v status %d: %s", r, code, diagnostics)
 	}
 	r, code, diagnostics = callJob(t, other.JobID)
@@ -697,7 +690,8 @@ func TestJobInterruptionStillStopsAndPreservesNativeEvidence(t *testing.T) {
 	}
 	record := readExecution(t, approved)
 	var reported jobOutcome
-	if err := json.Unmarshal(stdout.Bytes(), &reported); err != nil || reported != record.jobOutcome {
+	if err := json.Unmarshal(stdout.Bytes(), &reported); err != nil || reported.Outcome != record.Outcome ||
+		reported.NativeSessionID != record.NativeSessionID || reported.BoundaryState != "removed" {
 		t.Fatalf("interrupt outcome differs from the saved record: %s %v", stdout, err)
 	}
 	process := jobExitStatus(t, record.EvidenceDir, "turn")
@@ -717,7 +711,7 @@ func TestJobInconsistentExecutionRecordBlocksReplay(t *testing.T) {
 	evidence := filepath.Join(approved.directory(), jobAttemptDir)
 	mkdir(t, evidence)
 	writeJobRecord(t, approved.directory(), jobRecordFile, jobExecution{
-		Version: 1, jobOutcome: jobOutcome{JobID: approved.JobID, Outcome: "pending", EvidenceDir: evidence},
+		Version: 1, jobRecordedOutcome: jobRecordedOutcome{JobID: approved.JobID, Outcome: "pending", EvidenceDir: evidence},
 		Binding: approved.binding(), CookbookAgreement: 2, Stage: "turn",
 	})
 	r, code, diagnostics := callJob(t, approved.JobID)

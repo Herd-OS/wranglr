@@ -30,6 +30,8 @@ func TestMain(m *testing.M) {
 			os.Exit(fakeRecipe(os.Args[2:], os.Stdin))
 		case "fixture-job":
 			os.Exit(fakeJobRecipe(os.Args[2:]))
+		case "fixture-job-actor":
+			os.Exit(fakeCheckpointActor(os.Args[2:]))
 		case "fixture-cli":
 			os.Exit((cli{os.Stdin, os.Stdout, os.Stderr}).run(os.Args[2:]))
 		}

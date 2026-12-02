@@ -30,7 +30,15 @@ func fakeJobRecipe(args []string) int {
 	}
 	var req jobRequest
 	fixtureOK(decodeJobJSON(raw, &req))
-	if req.JobID == "" || req.ArtifactDir != filepath.Join(req.EvidenceDir, args[1]) ||
+	operationDir := req.EvidenceDir
+	if req.Attempt > 0 && args[1] != "stop" {
+		operationDir = filepath.Join(req.EvidenceDir, fmt.Sprintf("attempt-%d", req.Attempt))
+	}
+	expectedPath := req.ArtifactDir == filepath.Join(operationDir, args[1])
+	if args[1] == "stop" && validJobStopName(filepath.Base(req.ArtifactDir)) {
+		expectedPath = filepath.Dir(req.ArtifactDir) == req.EvidenceDir
+	}
+	if req.JobID == "" || !expectedPath ||
 		!filepath.IsAbs(req.ArtifactDir) || !revisionPattern.MatchString(req.Commit) {
 		panic("unexpected job request")
 	}
@@ -55,6 +63,10 @@ func fakeJobRecipe(args []string) int {
 	f.checkout = filepath.Join(f.dir, "boundary checkout")
 	f.skill = filepath.Join(f.dir, "private Codex", "skills", "wranglr-execution")
 	f.log(args[1], cwd)
+
+	if req.Attempt != 0 {
+		return f.checkpoint(args[1])
+	}
 
 	switch args[1] {
 	case "prepare":
@@ -333,7 +345,7 @@ func (f fakeBoundary) stop() int {
 	if f.behavior == "wrong-stop" {
 		id = "plan-unrelated"
 	}
-	f.save("stopped.json", jobStopped{id, true, true})
+	f.save("stopped.json", map[string]any{"job_id": id, "quiescent": true, "job_resources_removed": true})
 	return 0
 }
 

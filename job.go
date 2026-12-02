@@ -14,17 +14,31 @@ import (
 	"time"
 )
 
-const jobUsage = "Usage: wranglr job run JOB_ID\nRun one readiness turn for an approved sandbox job. Results are JSON on stdout.\n"
+const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint]
+       wranglr job status JOB_ID
+       wranglr job resume JOB_ID
+       wranglr job stop JOB_ID
+
+Run sandbox readiness, or explicitly start a resumable read-only checkpoint.
+Results are JSON on stdout.
+`
 
 func (c cli) job(args []string) int {
 	switch {
 	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
 		fmt.Fprint(c.out, jobUsage)
 		return 0
-	case len(args) == 2 && args[0] == "run":
+	case len(args) == 2 && (args[0] == "run" || args[0] == "status" || args[0] == "resume" || args[0] == "stop"),
+		len(args) == 3 && args[0] == "run" && args[2] == "--checkpoint":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		outcome, err := runJob(ctx, args[1])
+		outcome, err := executeJobCommand(ctx, args[0], args[1], len(args) == 3)
+		if err != nil && outcome.Reason == "" {
+			outcome.Reason = err.Error()
+		}
+		if outcome.NextAction == "" {
+			outcome.NextAction = "inspect job status and the recorded evidence"
+		}
 		if err != nil && outcome.EvidenceDir != "" {
 			err = fmt.Errorf("job %s at %s: %w", outcome.JobID, outcome.EvidenceDir, err)
 		}
@@ -35,14 +49,20 @@ func (c cli) job(args []string) int {
 	}
 }
 
-func runJob(ctx context.Context, id string) (jobOutcome, error) {
-	outcome := jobOutcome{JobID: id, Outcome: "refused"}
+func executeJobCommand(ctx context.Context, command, id string, checkpoint bool) (jobOutcome, error) {
+	outcome := jobOutcome{jobRecordedOutcome: jobRecordedOutcome{JobID: id, Outcome: "refused"}}
 	dir, unlock, err := lockJob(id)
 	if err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			outcome.Outcome, outcome.NextAction = "busy", "retry after the host job lock is released"
+		}
 		return outcome, err
 	}
 	defer unlock()
 	outcome.EvidenceDir = filepath.Join(dir, jobAttemptDir)
+	if command != "run" {
+		return recoverJob(ctx, dir, outcome, command)
+	}
 	if err := checkPreviousJob(dir, &outcome); err != nil {
 		if outcome.PriorOutcome == "pending" && outcome.NativeSessionID == "" {
 			outcome.NativeSessionID, _ = readNativeEvents(filepath.Join(outcome.EvidenceDir, "turn"), true)
@@ -57,6 +77,9 @@ func runJob(ctx context.Context, id string) (jobOutcome, error) {
 	if err != nil {
 		return outcome, err
 	}
+	if checkpoint && !book.Config.checkpointEnabled() {
+		return outcome, errors.New("checkpoint requires a verified cookbook with checkpoint_resume enabled")
+	}
 	if err := os.Mkdir(outcome.EvidenceDir, 0700); err != nil {
 		return outcome, err
 	}
@@ -67,8 +90,11 @@ func runJob(ctx context.Context, id string) (jobOutcome, error) {
 
 	execution := newJobExecution(outcome, approved, inputs, gitVersion)
 	execution.Outcome, execution.Stage, execution.CleanupPending = "pending", "prepare", true
+	if checkpoint {
+		return execution.startCheckpoint(ctx, dir, approved, inputs)
+	}
 	if err := execution.save(dir); err != nil {
-		return execution.jobOutcome, fmt.Errorf("persist prepare intent before sandbox effects: %w", err)
+		return execution.summary(nil), fmt.Errorf("persist prepare intent before sandbox effects: %w", err)
 	}
 	return execution.run(ctx, dir, approved, inputs)
 }
@@ -78,7 +104,7 @@ func preflightJob(ctx context.Context, dir, evidence string, approved approvedPl
 	if err != nil {
 		return inputs, err
 	}
-	if err := inputs.Book.readyContext(ctx, approved.Source); err != nil {
+	if err := inputs.Book.checkReadiness(ctx, approved.Source, true); err != nil {
 		return inputs, fmt.Errorf("frozen cookbook readiness: %w", err)
 	}
 	current, _, err := admitJob(dir)
@@ -100,11 +126,7 @@ func preflightJob(ctx context.Context, dir, evidence string, approved approvedPl
 func (r *jobExecution) run(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs) (jobOutcome, error) {
 	request := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir}
 	step, runErr := r.perform(ctx, dir, request, approved, inputs)
-	book := inputs.Book
-	stopDir, _, stopErr := book.jobOperation(context.Background(), recipeOperation{"stop", book.Config.Stop}, stopTimeout, request)
-	if stopErr == nil {
-		stopErr = checkJobStopped(stopDir, r.JobID)
-	}
+	stopErr := r.destroyJob(context.Background(), dir, inputs.Book, "stop", nil)
 	r.CleanupPending = stopErr != nil
 	if stopErr != nil {
 		stopErr = fmt.Errorf("cleanup unconfirmed; %s: %w", r.inspectBoundary("job execution and resources"), stopErr)
@@ -128,18 +150,17 @@ func (r *jobExecution) run(ctx context.Context, dir string, approved approvedPla
 	if failure != nil {
 		r.Diagnostic = failure.Error()
 	}
-	if err := syncEvidence(r.EvidenceDir); err != nil {
+	if err := r.publish(dir); err != nil {
 		return r.recordFailure(failure, err)
 	}
-	if err := r.save(dir); err != nil {
-		return r.recordFailure(failure, err)
-	}
-	return r.jobOutcome, failure
+	cleanup, err := r.readCleanup(dir)
+	return r.summary(cleanup), errors.Join(failure, err)
 }
 
 func (r *jobExecution) recordFailure(failure, recordErr error) (jobOutcome, error) {
-	outcome := r.jobOutcome
+	outcome := r.summary(nil)
 	outcome.Outcome, outcome.CleanupPending = "ambiguous", true
+	outcome.BoundaryState = "unknown"
 	if outcome.FailedStep == "" {
 		outcome.FailedStep = "record"
 	}
@@ -177,7 +198,7 @@ func (r *jobExecution) perform(ctx context.Context, dir string, request jobReque
 	// On transport loss or a host deadline, wrapper exit cannot account for
 	// how long the native process ran inside the boundary.
 	var timingErr error
-	if !status.TimedOut && !status.Interrupted && status.Exit != nil {
+	if status.persisted && !status.TimedOut && !status.Interrupted && status.Exit != nil {
 		timingErr = checkJobTurn(turnDir, prepared, status, r)
 	}
 	expected := jobResult{true, r.Binding.SpecSHA256, inputs.Marker}
