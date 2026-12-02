@@ -1,0 +1,340 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+const planUsage = `Usage: wranglr plan prepare < brief.json
+       wranglr plan review JOB_ID
+       wranglr plan seal JOB_ID < approval.json
+
+  prepare   Pin a private checkout to the approved base.
+  review    Copy the proposed spec and return the binding for owner review.
+  seal      Commit the exact approved spec and record the local handoff.
+
+Results are JSON on stdout. See the packaged Lead skill's planning reference
+for input fields and the owner approval workflow.
+`
+
+type planningReference struct {
+	Identity string `json:"identity"`
+	Revision string `json:"revision"`
+}
+
+type planningIdentity struct {
+	AuthorName     string `json:"author_name"`
+	AuthorEmail    string `json:"author_email"`
+	CommitterName  string `json:"committer_name"`
+	CommitterEmail string `json:"committer_email"`
+}
+
+type planningLimits struct {
+	CorrectionsPerCategory *int64 `json:"corrections_per_category"`
+	ActiveSeconds          *int64 `json:"active_seconds"`
+}
+
+type planningConsumption struct {
+	Corrections   *int64 `json:"corrections"`
+	ActiveSeconds *int64 `json:"active_seconds"`
+}
+
+type planningBrief struct {
+	Source                string              `json:"source"`
+	PhaseID               string              `json:"phase_id"`
+	Design                planningReference   `json:"design"`
+	Prerequisites         []planningReference `json:"prerequisites"`
+	PRBaseRef             string              `json:"pr_base_ref"`
+	BaseID                string              `json:"base_id"`
+	DefaultRef            string              `json:"default_ref"`
+	TopicBranch           string              `json:"topic_branch"`
+	SpecFilename          string              `json:"spec_filename"`
+	RequiredChecks        []string            `json:"required_checks"`
+	GitIdentity           planningIdentity    `json:"git_identity"`
+	Limits                planningLimits      `json:"limits"`
+	PublicationAuthorized bool                `json:"publication_authorized"`
+}
+
+type preparedPlan struct {
+	Version         int    `json:"version"`
+	JobID           string `json:"job_id"`
+	Checkout        string `json:"checkout"`
+	SpecPath        string `json:"spec_path"`
+	GitConfigSHA256 string `json:"git_config_sha256"`
+	planningBrief
+	Setup verification `json:"setup"`
+}
+
+type proposalBinding struct {
+	JobID    string `json:"job_id"`
+	SpecPath string `json:"spec_path"`
+	BaseID   string `json:"base_id"`
+	SHA256   string `json:"sha256"`
+}
+
+type reviewProposal struct {
+	Binding proposalBinding `json:"binding"`
+	Copy    string          `json:"copy"`
+}
+
+type planningApproval struct {
+	Binding     proposalBinding     `json:"binding"`
+	Decision    string              `json:"decision"`
+	Consumption planningConsumption `json:"consumption"`
+}
+
+type approvedPlan struct {
+	preparedPlan
+	Approval planningApproval `json:"approval"`
+	CommitID string           `json:"commit_id"`
+}
+
+func (c cli) plan(args []string) int {
+	switch {
+	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
+		fmt.Fprint(c.out, planUsage)
+		return 0
+	case len(args) == 1 && args[0] == "prepare":
+		var brief planningBrief
+		if err := decodePlanningInput(c.in, &brief); err != nil {
+			return c.report(err)
+		}
+		result, err := preparePlan(brief)
+		return c.planResult(result, err)
+	case len(args) == 2 && (args[0] == "review" || args[0] == "seal"):
+		job, closeJob, err := loadPlan(args[1])
+		if err != nil {
+			return c.report(err)
+		}
+		defer closeJob()
+		if args[0] == "review" {
+			result, err := job.review()
+			return c.planResult(result, err)
+		}
+		var approval planningApproval
+		if err := decodePlanningInput(c.in, &approval); err != nil {
+			return c.report(err)
+		}
+		result, err := job.seal(approval)
+		return c.planResult(result, err)
+	default:
+		fmt.Fprint(c.err, planUsage)
+		return 2
+	}
+}
+
+func (c cli) planResult(result any, err error) int {
+	if err == nil {
+		err = json.NewEncoder(c.out).Encode(result)
+	}
+	return c.report(err)
+}
+
+func decodePlanningInput(input io.Reader, value any) error {
+	bounded := &io.LimitedReader{R: input, N: smallFileLimit + 1}
+	decoder := json.NewDecoder(bounded)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		return fmt.Errorf("read planning JSON: %w", err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF || bounded.N == 0 {
+		return errors.New("planning input must be one JSON document of at most 1 MiB")
+	}
+	return nil
+}
+
+func (b *planningBrief) validate() error {
+	if !filepath.IsAbs(b.Source) || !revisionPattern.MatchString(b.BaseID) || strings.TrimSpace(b.PhaseID) == "" {
+		return errors.New("provide a canonical source checkout, full base ID, and phase ID")
+	}
+	for _, ref := range append([]planningReference{b.Design}, b.Prerequisites...) {
+		if strings.TrimSpace(ref.Identity) == "" || strings.TrimSpace(ref.Revision) == "" {
+			return errors.New("design and prerequisite references require identity and revision or confirmation")
+		}
+	}
+	if b.RequiredChecks == nil {
+		return errors.New("provide required_checks as an array, empty if no checks are required")
+	}
+	for _, check := range b.RequiredChecks {
+		if strings.TrimSpace(check) == "" {
+			return errors.New("required_checks entries must describe a check")
+		}
+	}
+	for _, value := range []string{b.GitIdentity.AuthorName, b.GitIdentity.AuthorEmail, b.GitIdentity.CommitterName, b.GitIdentity.CommitterEmail} {
+		if value == "" || value != strings.TrimSpace(value) || strings.ContainsAny(value, "<>\r\n\x00") {
+			return errors.New("provide explicit Git author and committer names and emails")
+		}
+	}
+	if !strings.HasSuffix(b.SpecFilename, ".md") || !filepath.IsLocal(b.SpecFilename) ||
+		strings.ContainsAny(b.SpecFilename, "/\\\x00\r\n") {
+		return errors.New("spec_filename must be a single new .md filename")
+	}
+	defaultCorrections, defaultSeconds := int64(2), int64(4*60*60)
+	if b.Limits.CorrectionsPerCategory == nil {
+		b.Limits.CorrectionsPerCategory = &defaultCorrections
+	}
+	if b.Limits.ActiveSeconds == nil {
+		b.Limits.ActiveSeconds = &defaultSeconds
+	}
+	if *b.Limits.CorrectionsPerCategory < 0 || *b.Limits.ActiveSeconds <= 0 {
+		return errors.New("limits require nonnegative corrections and positive active seconds")
+	}
+	return nil
+}
+
+func jobsDirectory() (string, error) {
+	state, err := xdgPath("XDG_STATE_HOME", ".local/state")
+	if err != nil {
+		return "", err
+	}
+	return canonicalPath(filepath.Join(state, "wranglr", "jobs"))
+}
+
+func preparePlan(brief planningBrief) (preparedPlan, error) {
+	if err := brief.validate(); err != nil {
+		return preparedPlan{}, err
+	}
+	source := planningGit{dir: brief.Source}
+	format, err := source.checkBase(brief)
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	p, err := projectAt(brief.Source)
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	setup, book, err := p.verified()
+	if err != nil {
+		return preparedPlan{}, fmt.Errorf("verify source cookbook: %w", err)
+	}
+	jobs, err := jobsDirectory()
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	if within(brief.Source, jobs) {
+		return preparedPlan{}, errors.New("planning jobs must be outside the source checkout")
+	}
+	if err := os.MkdirAll(jobs, 0700); err != nil {
+		return preparedPlan{}, err
+	}
+	dir, err := os.MkdirTemp(jobs, "plan-")
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	job, err := initializePlan(dir, brief, setup, book, source, format)
+	if err != nil {
+		return preparedPlan{}, errors.Join(err, os.RemoveAll(dir))
+	}
+	return job, nil
+}
+
+func initializePlan(dir string, brief planningBrief, setup verification, book cookbook, source planningGit, format string) (preparedPlan, error) {
+	checkout := filepath.Join(dir, "checkout")
+	if err := os.Mkdir(checkout, 0700); err != nil {
+		return preparedPlan{}, err
+	}
+	job := preparedPlan{Version: 1, JobID: filepath.Base(dir), Checkout: checkout, planningBrief: brief, Setup: setup}
+	if err := job.git().initialize(source, format, brief); err != nil {
+		return preparedPlan{}, err
+	}
+	config, _, err := readPlanningFile(checkout, ".git/config")
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	job.GitConfigSHA256 = digestBytes(config)
+	specDir := defaultSpecDir
+	if book.Config.SpecDir != nil {
+		specDir = *book.Config.SpecDir
+	}
+	// Validate the directory before joining so cleaning cannot hide a traversal.
+	if err := validateRelativePath(checkout, specDir); err != nil {
+		return preparedPlan{}, err
+	}
+	path, err := resolveSpecPath(checkout, filepath.Join(specDir, brief.SpecFilename))
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	if _, err := os.Lstat(filepath.Join(checkout, path)); !errors.Is(err, os.ErrNotExist) {
+		return preparedPlan{}, fmt.Errorf("spec path %q already exists or is inaccessible at the approved base", path)
+	}
+	job.SpecPath = path
+	if err := job.checkCheckout(job.BaseID, ""); err != nil {
+		return preparedPlan{}, err
+	}
+	if err := saveJSON(dir, "prepared.json", job); err != nil {
+		return preparedPlan{}, err
+	}
+	return job, nil
+}
+
+func loadPlan(id string) (preparedPlan, func(), error) {
+	suffix, ok := strings.CutPrefix(id, "plan-")
+	if !ok || suffix == "" || !filepath.IsLocal(id) || filepath.Base(id) != id {
+		return preparedPlan{}, nil, errors.New("invalid planning job ID")
+	}
+	jobs, err := jobsDirectory()
+	if err != nil {
+		return preparedPlan{}, nil, err
+	}
+	dir, err := directChild(jobs, id)
+	if err != nil {
+		return preparedPlan{}, nil, err
+	}
+	// Lock the job directory itself; there is no mutable lock path to replace.
+	lock, err := os.Open(dir)
+	if err != nil {
+		return preparedPlan{}, nil, err
+	}
+	closeJob := func() { lock.Close() }
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		closeJob()
+		return preparedPlan{}, nil, fmt.Errorf("planning job %s is busy: %w", id, err)
+	}
+	var job preparedPlan
+	err = readJSON(dir, "prepared.json", &job)
+	if err == nil {
+		err = job.planningBrief.validate()
+	}
+	if err == nil && (job.Version != 1 || job.JobID != id || job.Checkout != filepath.Join(dir, "checkout")) {
+		err = errors.New("preparation record does not match the planning job")
+	}
+	if err != nil {
+		closeJob()
+		return preparedPlan{}, nil, err
+	}
+	return job, closeJob, nil
+}
+
+func (p preparedPlan) directory() string { return filepath.Dir(p.Checkout) }
+func (p preparedPlan) branchRef() string { return "refs/heads/" + p.TopicBranch }
+func (p preparedPlan) git() planningGit  { return planningGit{dir: p.Checkout} }
+
+func resolveSpecPath(checkout, path string) (string, error) {
+	parent, err := confinedPath(checkout, filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(parent); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("spec directory %q must be a directory", parent)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	resolved, err := filepath.Rel(checkout, filepath.Join(parent, filepath.Base(path)))
+	if err != nil {
+		return "", err
+	}
+	for _, candidate := range []string{path, resolved} {
+		for part := range strings.SplitSeq(candidate, string(filepath.Separator)) {
+			if strings.EqualFold(part, ".git") {
+				return "", errors.New("spec path enters Git metadata")
+			}
+		}
+	}
+	return resolved, nil
+}

@@ -14,6 +14,7 @@ Commands:
   setup              Open an interactive setup or repair session.
   fork SESSION_ID    Fork a Lead by source Codex conversation UUID.
   doctor             Check local prerequisites and verified project readiness.
+  plan               Prepare, review, or seal a host planning checkout.
 
 Options:
   -h, --help  Show this help.
@@ -51,6 +52,8 @@ func (c cli) run(args []string) int {
 		return c.report(c.lead(args[1]))
 	case len(args) == 4 && args[0] == "setup-proof" && args[3] == "--owner-confirmed":
 		return c.report(c.prove(args[1], args[2]))
+	case args[0] == "plan":
+		return c.plan(args[1:])
 	default:
 		fmt.Fprintf(c.err, "wranglr: unsupported arguments %q\nRun wranglr --help for usage.\n", args)
 		return 2

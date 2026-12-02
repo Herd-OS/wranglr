@@ -153,6 +153,8 @@ type cookbookConfig struct {
 	Stop          []string `toml:"stop"`
 }
 
+const defaultSpecDir = "docs/specs"
+
 type fileIdentity struct {
 	Path, Target, SHA256 string
 	Mode                 os.FileMode
@@ -189,7 +191,7 @@ func (p project) loadCookbook(selection string) (cookbook, error) {
 	if strings.TrimSpace(book.Config.Boundary) == "" {
 		return cookbook{}, errors.New("wranglr.toml must identify the owner-reviewed execution boundary")
 	}
-	specDir := "docs/specs"
+	specDir := defaultSpecDir
 	if book.Config.SpecDir != nil {
 		specDir = *book.Config.SpecDir
 	}
@@ -250,15 +252,16 @@ func (config cookbookConfig) commands() []recipeOperation {
 	}
 }
 
+const smallFileLimit = 1 << 20
+
 func readFile(root *os.Root, path string) ([]byte, error) {
 	file, err := regularFile(root, path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	const limit = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if len(data) > limit {
+	data, err := io.ReadAll(io.LimitReader(file, smallFileLimit+1))
+	if len(data) > smallFileLimit {
 		return nil, fmt.Errorf("%s exceeds 1 MiB", path)
 	}
 	return data, err
@@ -330,8 +333,12 @@ func saveJSON(dir, name string, value any) error {
 	}
 	defer os.Remove(file.Name())
 	writeErr := json.NewEncoder(file).Encode(value)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
+	info, statErr := file.Stat()
+	if err := errors.Join(writeErr, statErr, file.Close()); err != nil {
 		return err
+	}
+	if info.Size() > smallFileLimit {
+		return fmt.Errorf("%s exceeds 1 MiB", name)
 	}
 	return os.Rename(file.Name(), filepath.Join(dir, name))
 }

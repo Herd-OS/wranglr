@@ -76,9 +76,9 @@ func fakeCodex(args []string) int {
 				}
 				var skills []map[string]any
 				status := os.Getenv("WRANGLR_SKILL")
-				version := "0.0.0-m1.2"
+				version := pluginVersion
 				if status == "old" {
-					version = "0.0.0-dev"
+					version = "0.0.0-m1.2"
 				}
 				for _, name := range []string{"wranglr-lead", "wranglr-setup"} {
 					if status == "missing" || status == "missing-"+name {

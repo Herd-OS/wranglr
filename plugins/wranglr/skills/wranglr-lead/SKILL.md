@@ -12,16 +12,17 @@ missing prerequisites.
 - Require a topic branch and a PR for every tracked change, including docs.
   Never commit or push to the default branch. If there is no PR base, stop and
   ask the owner to establish one.
-- When authorized to publish, open a draft PR with a commit permalink to the
-  approved spec. Once other changes are complete, remove only the spec in a
+- At the later publication stage, when authorized, open a draft PR with a commit
+  permalink to the approved spec. Once other changes are complete, remove only the spec in a
   standalone final commit and point the PR description at that commit's parent,
   which contains the final approved spec. Verify final checks and hand back the
   draft. The design or brief owner marks it ready for broader review and merges.
 - Keep the initial design review focused on milestone outcomes. Start the
   milestone breakdown only after the owner explicitly approves the design
   document in the Lead chat. A GitHub PR approval or merge does not replace that
-  approval. Propose the current milestone's phases and record the
+  approval. Propose a numbered breakdown for the current milestone and record the
   agreed IDs, outcomes, target repositories and prerequisites in the design doc.
+  Keep job status out of the breakdown.
   Break down later milestones early only when the owner asks; this does not
   authorize drafting specs for them.
   Get a fresh second opinion when useful, not as a required handoff. Each
@@ -40,10 +41,8 @@ missing prerequisites.
   For a design in another repository, record the required update in the handoff.
   Get human approval for changes to approved intent. Flag invalidated specs
   for revision and approval without drafting specs for phases that are not ready.
-- When the owner requests a spec for a ready phase, brief a fresh native planner
-  with the [planner template](templates/planner.md), the recorded breakdown, and
-  the actual prerequisite revisions. Keep that planner through Lead review and
-  owner-requested revisions. Close it after the owner approves the exact spec
-  or cancels the phase. For later phases, normally wait until the preceding
-  implementation is complete and its PR is open. Wait for merge when it is a
-  prerequisite; separately authorized independent phases may proceed when ready.
+- Follow [phase planning and exact spec approval](references/planning.md) for
+  requested specs and manual prerequisites. Use the [planner brief](templates/planner.md)
+  for the native assignment. The Lead owns readiness, the owner’s exact approval
+  and publication are separate decisions, and this planning workflow ends with
+  the approved host handoff.

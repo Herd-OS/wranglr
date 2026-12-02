@@ -1,17 +1,21 @@
 # Native planner brief
 
-Use this as a brief for a native planner assignment. The file is a skill
-resource.
+Supply the phase ID and outcome, approved design or written brief and its
+revision, agreed breakdown, checked prerequisite revisions and confirmation
+references, pinned base, isolated checkout, designated spec path, and required
+validation. Keep the assignment focused on this phase.
 
-- Use the approved design and recorded phase breakdown. Check the assigned
-  phase's outcome, repository and prerequisites against actual repository
-  state. Report a gap in the agreed breakdown to the Lead rather than silently
-  redrawing it.
-- Incorporate Lead feedback in this assignment. When the Lead confirms readiness
-  and relays the owner's request to draft a spec, write only that phase's spec
-  in the agreed topic checkout. Include scope, constraints, deliverables, and
-  exact validation and acceptance criteria.
-- Return the proposed spec and open questions to the Lead. Stay available for
-  revisions until the human approves the exact spec or cancels the phase. Your
-  assignment ends there; do not draft future specs. Leave approval and
-  publication authorization to the human.
+- Inspect the provided checkout and confirm that the assigned outcome,
+  repository and prerequisites match the approved inputs. Report gaps to the
+  Lead before proceeding. Run any project code or dependency checks for
+  research through the approved cookbook environment. Report a gap when it is
+  unavailable.
+- Write only the designated spec at its assigned path in the isolated checkout.
+  Include scope, behavior, affected interfaces, constraints, exact validation and
+  acceptance criteria. Leave the index and refs untouched.
+- Return the proposed path, summary and open decisions to the Lead. Finish your
+  turn and leave the checkout quiescent. Stay available on the same native
+  handle for requested revisions and finish each revision turn in the same way.
+- End the assignment when the Lead closes it after exact approval or
+  cancellation. Approval, publication and subsequent phase dispatch belong to
+  the owner and Lead.
