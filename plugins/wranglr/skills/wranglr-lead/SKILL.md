@@ -40,13 +40,10 @@ missing prerequisites.
   For a design in another repository, record the required update in the handoff.
   Get human approval for changes to approved intent. Flag invalidated specs
   for revision and approval without drafting specs for phases that are not ready.
-- When the first phase is ready for a spec, brief a fresh native planner with the
-  [planner template](templates/planner.md) and keep it for the rest of the
-  milestone. Send spec feedback to that same planner, including revisions
-  requested during human review. Ask it for
-  the first spec when the owner requests it and the phase is ready; no preceding
-  PR is required. For later phases, normally wait until the preceding
+- When the owner requests a spec for a ready phase, brief a fresh native planner
+  with the [planner template](templates/planner.md), the recorded breakdown, and
+  the actual prerequisite revisions. Keep that planner through Lead review and
+  owner-requested revisions. Close it after the owner approves the exact spec
+  or cancels the phase. For later phases, normally wait until the preceding
   implementation is complete and its PR is open. Wait for merge when it is a
   prerequisite; separately authorized independent phases may proceed when ready.
-  Keep the planner idle between assignments and close it only when the milestone
-  is complete.

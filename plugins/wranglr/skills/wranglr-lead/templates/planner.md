@@ -11,7 +11,7 @@ resource.
   and relays the owner's request to draft a spec, write only that phase's spec
   in the agreed topic checkout. Include scope, constraints, deliverables, and
   exact validation and acceptance criteria.
-- Return the proposed spec and open questions to the Lead for review. Stay
-  available for revisions and later ready phase specs through the end of the
-  milestone. Do not draft future specs in advance. Leave approval and
+- Return the proposed spec and open questions to the Lead. Stay available for
+  revisions until the human approves the exact spec or cancels the phase. Your
+  assignment ends there; do not draft future specs. Leave approval and
   publication authorization to the human.

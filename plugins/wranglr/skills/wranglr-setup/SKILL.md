@@ -1,17 +1,49 @@
 ---
 name: wranglr-setup
-description: On explicit invocation, inspect documented project environments and discuss sandbox prerequisites with the owner.
+description: Create, repair, or verify a Wranglr cookbook with the project owner in an explicit setup session.
 ---
 
 # Wranglr Setup
 
-Inspect the project's documented development and validation options. Discuss
-prerequisites and sandbox selection with the owner. Prefer a suitable documented
-environment. Suggest Docker Compose only when none is suitable.
+Work with the owner at the canonical Git root supplied by `wranglr setup`.
+Read the project's instructions, development environment and validation docs.
+Prefer a suitable documented environment. Offer Compose if none is suitable.
+A checkout on the Lead host does not qualify as the execution boundary.
 
-Ask for owner approval before any setup effect, credential access, or live
-check. In this phase, limit work to inspection and discussion. Make no
-environment changes and make no claim of a verified cookbook.
+1. Ask the owner to choose the environment and confirm its boundary. Explain
+   what is started, which source revision and validation are used, what is
+   written, and how the proof is stopped and checked. Confirm that the boundary
+   receives neither the host home or full Codex home, publication credentials,
+   host SSH keys or agent, Git credential helpers, nor the Docker socket.
+2. Default to the supplied personal cookbook directory. Ask the owner to
+   explicitly select and review repository-owned files before executing any
+   of their commands. An existing `.wranglr/` is only a candidate. When
+   inspecting or reverifying, leave existing files alone unless the owner
+   approves repairs. Inspect local edits and show proposed changes before
+   applying repairs.
+3. With owner approval for the specific effects, author only the necessary
+   cookbook and environment files using the [cookbook agreement](references/cookbook.md).
+   For personal setup preserve the consumer worktree, index, and refs. Do not
+   implicitly edit or commit consumer files. Use normal native permissions and
+   approval prompt if writing the selected personal directory requires it.
+4. Review the final cookbook, including every referenced script and environment
+   input, with the owner. Explicitly ask before executing the live proof,
+   provisioning credentials, making privileged host changes, or provisioning
+   remote infrastructure. Use only owner-approved isolated proof authentication.
+   Keep it out of Git, cookbook files and logs, remove it during proof cleanup,
+   and leave host authentication alone. If authorization or prerequisites are
+   missing, report the blocker and end the attempt.
+5. After the owner approves the selected cookbook and proof, run the supplied
+   Wranglr executable in the project root with these distinct arguments:
+   `setup-proof`, the supplied private attempt directory, `personal` or
+   `repository` as explicitly selected, and `--owner-confirmed`. Pass literal
+   arguments and quote paths safely. If native sandbox permissions require
+   approval for the proof command to write its private state or operate the
+   approved environment, use Codex's normal approval mechanism.
+   The proof runs readiness, prepare, start,
+   exact-ID resume, collect, and stop. Only the proof command produces a valid
+   handoff. Report its outcome. On unconfirmed cleanup, tell the owner what
+   remains uncertain and obtain approval before further actions.
 
-Return the findings and unmet prerequisites to the owner. End the setup
-assignment there, without transitioning to Lead or feature execution.
+End the setup assignment here. Ask the owner to exit the session to save a
+successful proof. Never transition to Lead or feature execution.

@@ -1,0 +1,220 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	nativeTimeout = 15 * time.Second
+	pluginID      = "wranglr@wranglr-local"
+	pluginVersion = "0.0.0-m1.2"
+	setupSkill    = "wranglr:wranglr-setup"
+	leadSkill     = "wranglr:wranglr-lead"
+)
+
+var versionPattern = regexp.MustCompile(`^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?`)
+
+func checkTool(name, prefix string, minimum [3]int) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), nativeTimeout)
+	defer cancel()
+	out, err := boundedCommand(ctx, "", name, "--version").Output()
+	if err != nil {
+		return "", fmt.Errorf("install %s %d.%d.%d or newer and make it available on PATH: %w", name, minimum[0], minimum[1], minimum[2], err)
+	}
+	version := strings.TrimSpace(string(out))
+	match := versionPattern.FindStringSubmatch(strings.TrimPrefix(version, prefix))
+	var actual [3]int
+	if !strings.HasPrefix(version, prefix) || match == nil {
+		return "", fmt.Errorf("cannot determine %s version from %q", name, version)
+	}
+	for i, part := range match[1:] {
+		if part != "" {
+			actual[i], err = strconv.Atoi(part)
+			if err != nil {
+				return "", fmt.Errorf("invalid %s version %q", name, version)
+			}
+		}
+	}
+	for i, required := range minimum {
+		if actual[i] > required {
+			break
+		}
+		if actual[i] < required {
+			return "", fmt.Errorf("upgrade %s to %d.%d.%d or newer (found %s)", name, minimum[0], minimum[1], minimum[2], version)
+		}
+	}
+	return version, nil
+}
+
+func checkGit() (string, error) {
+	return checkTool("git", "git version ", [3]int{2, 0, 0})
+}
+
+func checkCodex() (string, error) {
+	return checkTool("codex", "codex-cli ", [3]int{0, 172, 0})
+}
+
+func boundedCommand(ctx context.Context, dir, executable string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Dir = dir
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func gitOutput(dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), nativeTimeout)
+	defer cancel()
+	cmd := boundedCommand(ctx, dir, "git", args...)
+	// Explicit repository discovery should not use Git state inherited from a hook.
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		switch key {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE",
+			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX",
+			"GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM":
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
+	}
+	return cmd.Output()
+}
+
+func gitRoot(dir string) (string, error) {
+	out, err := gitOutput(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return "", fmt.Errorf("find Git root: %s", strings.TrimSpace(string(exit.Stderr)))
+		}
+		return "", fmt.Errorf("find Git root: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
+	if err != nil {
+		return "", fmt.Errorf("canonicalize Git root: %w", err)
+	}
+	return filepath.Abs(root)
+}
+
+type nativeSkill struct {
+	Name    string
+	Path    string
+	Plugin  string `json:"pluginId"`
+	Enabled bool
+}
+
+func checkSkills(root string, required ...string) error {
+	// skills/list uses Codex's effective project configuration and installed
+	// plugin cache. No thread, turn, install, or configuration write is requested.
+	ctx, cancel := context.WithTimeout(context.Background(), nativeTimeout)
+	defer cancel()
+	cmd := boundedCommand(ctx, root, "codex", "app-server", "--listen", "stdio://")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		stdout.Close()
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start Codex skill discovery: %w", err)
+	}
+	defer func() {
+		stdin.Close()
+		cancel()
+		_ = cmd.Wait()
+	}()
+	encoder := json.NewEncoder(stdin)
+	if err := encoder.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{
+		"clientInfo": map[string]string{"name": "wranglr", "version": pluginVersion},
+	}}); err != nil {
+		return err
+	}
+	var skills []nativeSkill
+	reader := bufio.NewScanner(stdout)
+	reader.Buffer(make([]byte, 4096), 8<<20)
+	for reader.Scan() {
+		var response struct {
+			ID     int
+			Error  *struct{ Message string }
+			Result struct {
+				Data []struct {
+					Cwd    string
+					Skills []nativeSkill
+				}
+			}
+		}
+		if err := json.Unmarshal(reader.Bytes(), &response); err != nil {
+			return fmt.Errorf("read Codex skill discovery: %w", err)
+		}
+		if response.Error != nil && (response.ID == 1 || response.ID == 2) {
+			return fmt.Errorf("Codex skill discovery: %s", response.Error.Message)
+		}
+		if response.ID == 1 {
+			if err := encoder.Encode(map[string]string{"method": "initialized"}); err != nil {
+				return err
+			}
+			if err := encoder.Encode(map[string]any{"id": 2, "method": "skills/list", "params": map[string]any{
+				"cwds": []string{root}, "forceReload": true,
+			}}); err != nil {
+				return err
+			}
+		}
+		if response.ID == 2 {
+			for _, entry := range response.Result.Data {
+				if entry.Cwd == root {
+					skills = append(skills, entry.Skills...)
+				}
+			}
+			for _, name := range required {
+				if err := requireSkill(skills, name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("Codex did not return its local skills list: %w", errors.Join(io.ErrUnexpectedEOF, reader.Err(), ctx.Err()))
+}
+
+func requireSkill(skills []nativeSkill, name string) error {
+	for _, skill := range skills {
+		if skill.Name != name || skill.Plugin != pluginID {
+			continue
+		}
+		if !skill.Enabled {
+			return fmt.Errorf("enable Codex skill $%s from %s", name, pluginID)
+		}
+		// Codex 0.172 publishes the installed skill path under
+		// cache/<marketplace>/<plugin>/<version>/skills/<skill>/SKILL.md.
+		versionDir := filepath.Dir(filepath.Dir(filepath.Dir(skill.Path)))
+		if filepath.Base(versionDir) != pluginVersion {
+			return fmt.Errorf("install version %s of %s for $%s (see the Wranglr README)", pluginVersion, pluginID, name)
+		}
+		return nil
+	}
+	return fmt.Errorf("install or enable %s to make $%s available (see the Wranglr README)", pluginID, name)
+}
+
+func (c cli) interactive(root string, args ...string) error {
+	cmd := exec.Command("codex", args...)
+	cmd.Dir = root
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.in, c.out, c.err
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("Codex session ended: %w", err)
+	}
+	return nil
+}

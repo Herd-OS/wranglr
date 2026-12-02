@@ -1,6 +1,6 @@
 {
   "name": "wranglr",
-  "version": "0.0.0-dev",
+  "version": "0.0.0-m1.2",
   "description": "Lead, setup, and execution entry points for the Wranglr workflow.",
   "skills": "./skills/"
 }

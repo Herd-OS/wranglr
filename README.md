@@ -1,8 +1,8 @@
 # Wranglr
 
 Wranglr ships a small Go CLI and a local Codex plugin. The [Wranglr design](docs/designs/wranglr.md)
-describes future work, including interactive setup and sandboxed jobs that turn
-approved specs into reviewed pull requests.
+describes interactive setup, native Lead conversations, and the planned sandboxed
+job workflow.
 
 ## Build and run the CLI
 
@@ -11,12 +11,11 @@ From the checkout, build with Go 1.27.4.
 ```sh
 out=$(mktemp -d)
 go build -o "$out/wranglr" .
-"$out/wranglr"
 "$out/wranglr" --help
 "$out/wranglr" --version
 ```
 
-The bare command and `-h` also show help. Help and version work without Codex,
+`-h` also shows help. Help and version work without Codex,
 Go at runtime, or a Git checkout. `wranglr 0.0.0-dev` identifies the development
 build.
 
@@ -36,9 +35,53 @@ requirements apply. In a prompt, type `$` and select the skill by name, or use
 
 | Explicit skill selector | Current behavior |
 | --- | --- |
-| `$wranglr-lead` | Discuss scope, review approved inputs, and assess whether the next step is ready. |
-| `$wranglr-setup` | Inspect documented environment options and discuss sandbox prerequisites with the owner. |
-| `$wranglr-execution` | Gated entry that reports the required owner-approved environment and verified handoff. |
+| `$wranglr:wranglr-lead` | Discuss scope, review approved inputs, and assess whether the next step is ready. |
+| `$wranglr:wranglr-setup` | Create, repair, or verify the selected cookbook through the setup launcher. |
+| `$wranglr:wranglr-execution` | Gated entry that reports the required owner-approved environment and verified handoff. |
+
+## Set up and launch a project
+
+Use Git 2.0+ and Codex 0.172.0+, with the installed plugin from this checkout.
+Put the built `wranglr` on PATH or invoke it by absolute path. Run these from a
+Git checkout. The temporary directory must allow execution of verified recipe
+copies. Set `TMPDIR` if the system default is mounted with `noexec`.
+
+```sh
+wranglr setup
+wranglr doctor
+wranglr
+wranglr fork SESSION_ID
+```
+
+Setup opens a separate interactive Codex session. It asks for a Git checkout
+path when started outside one. The setup agent considers the documented
+development environment first and offers Compose when none is suitable. Choose
+an execution boundary, review the files, and explicitly approve the live proof
+and any isolated proof authentication. After successful proof and cleanup,
+exit the session to save your selection.
+
+Each canonical Git root has its own selection, including same-name clones.
+A personal cookbook is the default and lives under
+`$XDG_CONFIG_HOME/wranglr/projects/<project-id>/` (default
+`~/.config/wranglr/projects/<project-id>/`). You can explicitly choose and
+review a repository cookbook in `.wranglr/`. Selecting personal setup can
+override a previously verified repository cookbook. Verified state is stored
+under `$XDG_STATE_HOME/wranglr/` (default `~/.local/state/wranglr/`).
+The [cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md)
+defines configuration, readiness and proof evidence.
+
+Run setup again to inspect, reverify or repair the cookbook. Review changes
+before applying them. A cancelled or incomplete session preserves the last
+verified record. If files changed, launch and fork still require successful
+reverification before running the recipe. Doctor checks installed skills and
+the selected recipe's verified inputs, prerequisites and current readiness
+without starting a model turn.
+
+Bare `wranglr` opens a fresh native Lead. Run `wranglr fork SESSION_ID` with
+the UUID of the source Codex conversation to start an independent fork.
+Missing or invalid UUIDs produce usage guidance before any readiness or Codex
+checks. Actual setup proof and native session acceptance require owner approval
+and are outside CI.
 
 ## Run the checks locally
 
