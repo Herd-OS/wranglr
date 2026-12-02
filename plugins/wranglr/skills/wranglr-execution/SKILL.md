@@ -14,7 +14,7 @@ Outside a verified cookbook dispatch, report any missing prerequisites.
 Readiness grants no authority to start a writer or reviewer, delegate model
 work, or fall back to host execution.
 
-## M1.4 readiness
+## Sandbox readiness
 
 Wranglr checks the sealed approval before dispatching this limited task. The
 verified cookbook provides the exact spec path and invokes this skill explicitly
@@ -24,7 +24,7 @@ raw bytes. Return the schema result with `ready: true`, the observed
 `spec_sha256`, and this skill's `skill_marker` only if the spec is readable and
 the check succeeds.
 
-Readiness marker: `wranglr-readiness-m14-frosted-alder`
+Readiness marker: `wranglr-readiness-frosted-alder`
 
 Use read-only inspection. Do not delegate, implement, run project validation,
 change files, publish, or resume this session. The cookbook verifies Git and

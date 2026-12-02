@@ -54,7 +54,7 @@ missing prerequisites.
   and publication are separate decisions, and this planning workflow ends with
   the approved host handoff.
 
-After a sealed handoff, use `wranglr job run JOB_ID` for M1.4 readiness when the
+After a sealed handoff, use `wranglr job run JOB_ID` to check sandbox readiness when the
 selected cookbook has verified version 2 support. Inspect the private outcome
 and evidence. Ambiguous execution or cleanup requires inspecting the recorded
 boundary before proceeding. Preserve the execution record and artifacts. A
