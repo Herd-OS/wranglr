@@ -27,7 +27,11 @@ func TestMain(m *testing.M) {
 		case "fixture-codex":
 			os.Exit(fakeCodex(os.Args[2:]))
 		case "fixture-recipe":
-			os.Exit(fakeRecipe(os.Args[2:]))
+			os.Exit(fakeRecipe(os.Args[2:], os.Stdin))
+		case "fixture-job":
+			os.Exit(fakeJobRecipe(os.Args[2:]))
+		case "fixture-cli":
+			os.Exit((cli{os.Stdin, os.Stdout, os.Stderr}).run(os.Args[2:]))
 		}
 	}
 	os.Exit(m.Run())
@@ -139,14 +143,14 @@ func fakeCodex(args []string) int {
 	return 0
 }
 
-func fakeRecipe(args []string) int {
+func fakeRecipe(args []string, input io.Reader) int {
 	if len(args) != 3 || args[2] != "literal ; $(not-executed) and spaces" {
 		panic("recipe did not receive literal arguments")
 	}
 	base, mode := args[0], args[1]
 	behavior, _ := os.ReadFile("environment")
 	var in recipeRequest
-	if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil || in.Version != 1 {
+	if err := json.NewDecoder(input).Decode(&in); err != nil || in.Version != 1 {
 		panic("missing request")
 	}
 	log, err := os.OpenFile(filepath.Join(base, "recipe.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -624,7 +628,7 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 		{"environment", "changed", "verified inputs changed"},
 		{"recipe", contents(t, filepath.Join(f.p.personal, "recipe")) + "# changed fixture bytes\n", "verified inputs changed"},
 		{"recipe", "", "inspect selected cookbook"},
-		{"wranglr.toml", "version = 2", "version = 1"},
+		{"wranglr.toml", "version = 3", "version = 1 or version = 2"},
 	} {
 		path := filepath.Join(f.p.personal, test.file)
 		original := contents(t, path)
@@ -782,7 +786,11 @@ func TestRecipeRunsTheVerifiedExecutableBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	operation := recipeOperation{"readiness", book.Config.Readiness}
-	cmd, cleanup, err := book.recipeCommand(context.Background(), operation, recipeRequest{Version: 1, ProjectRoot: f.root})
+	request, err := encodeRecipeRequest(recipeRequest{Version: 1, ProjectRoot: f.root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, cleanup, err := book.recipeCommand(context.Background(), operation, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -987,7 +995,7 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
 
 func TestProofEventsRejectInvalidStreams(t *testing.T) {
 	for _, raw := range []string{"", "not JSON", `{"type":"turn.completed"}`, `{"type":"turn.failed"}`} {
-		if _, err := proofEvents(strings.NewReader(raw)); err == nil {
+		if _, err := nativeEvents(strings.NewReader(raw), false); err == nil {
 			t.Errorf("accepted invalid event stream %q", raw)
 		}
 	}

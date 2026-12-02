@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -50,7 +49,7 @@ func (b cookbook) prerequisites() error {
 	return nil
 }
 
-func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, data recipeRequest) (*exec.Cmd, func(), error) {
+func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, request []byte) (*exec.Cmd, func(), error) {
 	args := operation.args
 	path := filepath.Clean(args[0])
 	var executable fileIdentity
@@ -67,27 +66,19 @@ func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, 
 		if operation.name == "stop" && !slices.Contains(stopInputs, file.Path) {
 			continue
 		}
-		actual, err := identifyFile(root, file.Path, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		if actual != file {
-			return nil, nil, fmt.Errorf("cookbook input %q changed before %s", file.Path, operation.name)
+		if err := file.verify(root); err != nil {
+			return nil, nil, fmt.Errorf("%w before %s", err, operation.name)
 		}
 		if file.Path == path {
 			executable = file
 		}
-	}
-	request, err := json.Marshal(data)
-	if err != nil {
-		return nil, nil, err
 	}
 	snapshot, cleanup, err := pinExecutable(root, executable)
 	if err != nil {
 		return nil, nil, err
 	}
 	cmd := boundedCommand(ctx, b.Dir, snapshot, args[1:]...)
-	cmd.Stdin = bytes.NewReader(append(request, '\n'))
+	cmd.Stdin = bytes.NewReader(request)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 	for _, key := range []string{"HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR"} {
 		if value, ok := os.LookupEnv(key); ok {
@@ -147,9 +138,17 @@ func runRecipe(cmd *exec.Cmd) error {
 }
 
 func (b cookbook) ready(root string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), readinessTimeout)
+	return b.readyContext(context.Background(), root)
+}
+
+func (b cookbook) readyContext(ctx context.Context, root string) error {
+	ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
 	defer cancel()
-	cmd, cleanup, err := b.recipeCommand(ctx, recipeOperation{"readiness", b.Config.Readiness}, recipeRequest{Version: 1, ProjectRoot: root})
+	request, err := encodeRecipeRequest(recipeRequest{Version: 1, ProjectRoot: root})
+	if err != nil {
+		return err
+	}
+	cmd, cleanup, err := b.recipeCommand(ctx, recipeOperation{"readiness", b.Config.Readiness}, request)
 	if err != nil {
 		return err
 	}
@@ -362,17 +361,11 @@ func readTurn(dir string) (string, error) {
 	if err := finalResult(dir, "result.json"); err != nil {
 		return "", fmt.Errorf("final proof result: %w", err)
 	}
-	root, err := os.OpenRoot(dir)
+	id, err := readNativeEvents(dir, false)
 	if err != nil {
 		return "", err
 	}
-	defer root.Close()
-	file, err := regularFile(root, "stdout")
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	return proofEvents(file)
+	return id, nil
 }
 
 func finalResult(dir, file string) error {
@@ -384,48 +377,6 @@ func finalResult(dir, file string) error {
 		return errors.New("expected exactly a successful proof result")
 	}
 	return nil
-}
-
-func proofEvents(input io.Reader) (string, error) {
-	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 4096), 8<<20)
-	var session string
-	started, complete := false, false
-	for scanner.Scan() {
-		var event struct {
-			Type     string `json:"type"`
-			ThreadID string `json:"thread_id"`
-		}
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil || event.Type == "" {
-			return "", errors.New("invalid native Codex JSONL event")
-		}
-		switch event.Type {
-		case "thread.started":
-			if session != "" || !sessionPattern.MatchString(event.ThreadID) {
-				return "", errors.New("invalid or duplicate root session ID")
-			}
-			session = event.ThreadID
-		case "turn.started":
-			if session == "" || started {
-				return "", errors.New("expected one Codex turn in the recorded session")
-			}
-			started = true
-		case "turn.completed":
-			if !started || complete {
-				return "", errors.New("expected one completed Codex turn")
-			}
-			complete = true
-		case "turn.failed":
-			return "", errors.New("Codex turn failed")
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	if !complete {
-		return "", errors.New("missing completed Codex turn")
-	}
-	return session, nil
 }
 
 func (b cookbook) stopProof(request recipeRequest) (string, error) {
@@ -541,30 +492,56 @@ func (b cookbook) operation(ctx context.Context, operation recipeOperation, time
 		}
 	}
 	data.ArtifactDir = dir
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd, cleanup, err := b.recipeCommand(ctx, operation, data)
+	request, err := encodeRecipeRequest(data)
 	if err != nil {
 		return "", err
+	}
+	invocation := b.invokeRecipe(ctx, operation, timeout, request, dir)
+	if invocation.command == nil {
+		return "", invocation.err
+	}
+	evidenceErr := saveJSON(dir, "exit.json", struct {
+		Exit int `json:"exit"`
+	}{invocation.command.ProcessState.ExitCode()})
+	if err := errors.Join(invocation.err, evidenceErr, invocation.contextErr); err != nil {
+		return dir, fmt.Errorf("%s: %w", label, err)
+	}
+	return dir, nil
+}
+
+func encodeRecipeRequest(data any) ([]byte, error) {
+	request, err := json.Marshal(data)
+	return append(request, '\n'), err
+}
+
+type recipeInvocation struct {
+	command    *exec.Cmd
+	contextErr error
+	err        error
+	elapsed    time.Duration
+}
+
+func (b cookbook) invokeRecipe(ctx context.Context, operation recipeOperation, timeout time.Duration, request []byte, dir string) (invocation recipeInvocation) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	defer func() { invocation.contextErr = ctx.Err() }()
+	cmd, cleanup, err := b.recipeCommand(ctx, operation, request)
+	if err != nil {
+		return recipeInvocation{err: err}
 	}
 	defer cleanup()
 	stdout, err := os.OpenFile(filepath.Join(dir, "stdout"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return "", err
+		return recipeInvocation{err: err}
 	}
 	defer stdout.Close()
 	stderr, err := os.OpenFile(filepath.Join(dir, "stderr"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return "", err
+		return recipeInvocation{err: err}
 	}
 	defer stderr.Close()
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	started := time.Now()
 	runErr := runRecipe(cmd)
-	evidenceErr := saveJSON(dir, "exit.json", struct {
-		Exit int `json:"exit"`
-	}{cmd.ProcessState.ExitCode()})
-	if err := errors.Join(runErr, evidenceErr, ctx.Err()); err != nil {
-		return dir, fmt.Errorf("%s: %w", label, err)
-	}
-	return dir, nil
+	return recipeInvocation{command: cmd, err: runErr, elapsed: time.Since(started)}
 }

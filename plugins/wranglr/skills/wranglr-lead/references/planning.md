@@ -113,5 +113,6 @@ job directory. If the helper reports a changed checkout, proposal or ambiguous
 seal state, preserve evidence and reconcile with the owner before taking further
 action. A repeat with the exact approval only verifies a completed seal. The
 result includes the approved base ID, spec commit ID, path, digest, and setup
-identity for independent validation by M1.4. End this workflow at the handoff.
+identity for independent validation by the sandbox readiness check. End this
+workflow at the handoff.
 Start any later authorized and ready phase with a fresh planner.

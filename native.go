@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,7 @@ import (
 const (
 	nativeTimeout = 15 * time.Second
 	pluginID      = "wranglr@wranglr-local"
-	pluginVersion = "0.0.0-m1.3"
+	pluginVersion = "0.0.0-m1.4"
 	setupSkill    = "wranglr:wranglr-setup"
 	leadSkill     = "wranglr:wranglr-lead"
 )
@@ -34,17 +35,22 @@ func checkTool(name, prefix string, minimum [3]int) (string, error) {
 		return "", fmt.Errorf("install %s %d.%d.%d or newer and make it available on PATH: %w", name, minimum[0], minimum[1], minimum[2], err)
 	}
 	version := strings.TrimSpace(string(out))
+	return version, requireToolVersion(name, prefix, version, minimum)
+}
+
+func requireToolVersion(name, prefix, version string, minimum [3]int) error {
 	match := versionPattern.FindStringSubmatch(strings.TrimPrefix(version, prefix))
 	var actual [3]int
 	if !strings.HasPrefix(version, prefix) || match == nil {
-		return "", fmt.Errorf("cannot determine %s version from %q", name, version)
+		return fmt.Errorf("cannot determine %s version from %q", name, version)
 	}
 	for i, part := range match[1:] {
 		if part != "" {
-			actual[i], err = strconv.Atoi(part)
+			value, err := strconv.Atoi(part)
 			if err != nil {
-				return "", fmt.Errorf("invalid %s version %q", name, version)
+				return fmt.Errorf("invalid %s version %q", name, version)
 			}
+			actual[i] = value
 		}
 	}
 	for i, required := range minimum {
@@ -52,18 +58,20 @@ func checkTool(name, prefix string, minimum [3]int) (string, error) {
 			break
 		}
 		if actual[i] < required {
-			return "", fmt.Errorf("upgrade %s to %d.%d.%d or newer (found %s)", name, minimum[0], minimum[1], minimum[2], version)
+			return fmt.Errorf("upgrade %s to %d.%d.%d or newer (found %s)", name, minimum[0], minimum[1], minimum[2], version)
 		}
 	}
-	return version, nil
+	return nil
 }
 
 func checkGit() (string, error) {
 	return checkTool("git", "git version ", [3]int{2, 0, 0})
 }
 
+var minimumCodex = [3]int{0, 172, 0}
+
 func checkCodex() (string, error) {
-	return checkTool("codex", "codex-cli ", [3]int{0, 172, 0})
+	return checkTool("codex", "codex-cli ", minimumCodex)
 }
 
 func boundedCommand(ctx context.Context, dir, executable string, args ...string) *exec.Cmd {
@@ -105,6 +113,92 @@ func gitRoot(dir string) (string, error) {
 		return "", fmt.Errorf("canonicalize Git root: %w", err)
 	}
 	return filepath.Abs(root)
+}
+
+func readNativeEvents(dir string, strict bool) (string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	file, err := regularFile(root, "stdout")
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	return nativeEvents(file, strict)
+}
+
+type nativeEvent struct {
+	Type     string `json:"type"`
+	ThreadID string `json:"thread_id"`
+}
+
+func parseNativeEvent(data []byte, strict bool) (nativeEvent, error) {
+	var event nativeEvent
+	if !strict {
+		err := json.Unmarshal(data, &event)
+		return event, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return event, err
+	}
+	if err := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(data))); err != nil {
+		return event, err
+	}
+	if err := json.Unmarshal(fields["type"], &event.Type); err != nil {
+		return event, err
+	}
+	if id, present := fields["thread_id"]; present {
+		if err := json.Unmarshal(id, &event.ThreadID); err != nil {
+			return event, err
+		}
+	}
+	return event, nil
+}
+
+func nativeEvents(input io.Reader, strict bool) (string, error) {
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 4096), 8<<20)
+	var session string
+	var eventErr error
+	started, complete := false, false
+	for scanner.Scan() {
+		event, err := parseNativeEvent(scanner.Bytes(), strict)
+		var problem string
+		if err != nil || event.Type == "" {
+			problem = "invalid native Codex JSONL event"
+		} else {
+			switch event.Type {
+			case "thread.started":
+				if session != "" || !sessionPattern.MatchString(event.ThreadID) {
+					problem = "invalid or duplicate root session ID"
+				} else {
+					session = event.ThreadID
+				}
+			case "turn.started":
+				if session == "" || started {
+					problem = "expected one Codex turn in the recorded session"
+				}
+				started = true
+			case "turn.completed":
+				if !started || complete {
+					problem = "expected one completed Codex turn"
+				}
+				complete = true
+			case "turn.failed":
+				problem = "Codex turn failed"
+			}
+		}
+		if problem != "" && eventErr == nil {
+			eventErr = errors.New(problem)
+		}
+	}
+	if eventErr == nil && !complete {
+		eventErr = errors.New("missing completed Codex turn")
+	}
+	return session, errors.Join(eventErr, scanner.Err())
 }
 
 type nativeSkill struct {

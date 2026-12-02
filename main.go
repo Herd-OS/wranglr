@@ -15,6 +15,7 @@ Commands:
   fork SESSION_ID    Fork a Lead by source Codex conversation UUID.
   doctor             Check local prerequisites and verified project readiness.
   plan               Prepare, review, or seal a host planning checkout.
+  job                Run approved sandbox readiness.
 
 Options:
   -h, --help  Show this help.
@@ -22,6 +23,7 @@ Options:
 `
 
 const setupRequired = "Project setup is required. Run `wranglr setup`."
+const cliVersion = "wranglr 0.0.0-dev"
 
 const forkUsage = "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n"
 
@@ -36,7 +38,7 @@ func (c cli) run(args []string) int {
 		fmt.Fprint(c.out, usage)
 		return 0
 	case len(args) == 1 && args[0] == "--version":
-		fmt.Fprintln(c.out, "wranglr 0.0.0-dev")
+		fmt.Fprintln(c.out, cliVersion)
 		return 0
 	case len(args) == 1 && args[0] == "doctor":
 		return c.doctor()
@@ -54,6 +56,8 @@ func (c cli) run(args []string) int {
 		return c.report(c.prove(args[1], args[2]))
 	case args[0] == "plan":
 		return c.plan(args[1:])
+	case args[0] == "job":
+		return c.job(args[1:])
 	default:
 		fmt.Fprintf(c.err, "wranglr: unsupported arguments %q\nRun wranglr --help for usage.\n", args)
 		return 2

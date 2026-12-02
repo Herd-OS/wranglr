@@ -167,6 +167,10 @@ type cookbook struct {
 }
 
 func (p project) loadCookbook(selection string) (cookbook, error) {
+	return p.loadCookbookWithSpecDir(selection, "")
+}
+
+func (p project) loadCookbookWithSpecDir(selection, pinnedSpecDir string) (cookbook, error) {
 	dir, err := p.cookbookDir(selection)
 	if err != nil {
 		return cookbook{}, err
@@ -185,24 +189,18 @@ func (p project) loadCookbook(selection string) (cookbook, error) {
 	if err := toml.NewDecoder(bytes.NewReader(config)).DisallowUnknownFields().Decode(&book.Config); err != nil {
 		return cookbook{}, fmt.Errorf("parse wranglr.toml: %w", err)
 	}
-	if book.Config.Version != 1 {
-		return cookbook{}, errors.New("wranglr.toml must specify version = 1")
+	if book.Config.Version != 1 && book.Config.Version != 2 {
+		return cookbook{}, errors.New("wranglr.toml must specify version = 1 or version = 2")
 	}
 	if strings.TrimSpace(book.Config.Boundary) == "" {
 		return cookbook{}, errors.New("wranglr.toml must identify the owner-reviewed execution boundary")
 	}
-	specDir := defaultSpecDir
-	if book.Config.SpecDir != nil {
-		specDir = *book.Config.SpecDir
-	}
-	book.SpecDir, err = confinedPath(p.root, specDir)
-	if err != nil {
-		return cookbook{}, fmt.Errorf("spec_dir: %w", err)
-	}
-	if info, err := os.Stat(book.SpecDir); err == nil && !info.IsDir() {
-		return cookbook{}, fmt.Errorf("spec_dir %q must be a directory", specDir)
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return cookbook{}, fmt.Errorf("spec_dir: %w", err)
+	book.SpecDir = pinnedSpecDir
+	if book.SpecDir == "" {
+		book.SpecDir, err = p.resolveCookbookSpecDir(book.Config)
+		if err != nil {
+			return cookbook{}, err
+		}
 	}
 	paths := append([]string{"cookbook.md", "wranglr.toml"}, book.Config.Inputs...)
 	paths = append(paths, book.Config.StopInputs...)
@@ -238,6 +236,23 @@ func (p project) loadCookbook(selection string) (cookbook, error) {
 		book.Files = append(book.Files, identity)
 	}
 	return book, nil
+}
+
+func (p project) resolveCookbookSpecDir(config cookbookConfig) (string, error) {
+	specDir := defaultSpecDir
+	if config.SpecDir != nil {
+		specDir = *config.SpecDir
+	}
+	dir, err := confinedPath(p.root, specDir)
+	if err != nil {
+		return "", fmt.Errorf("spec_dir: %w", err)
+	}
+	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("spec_dir %q must be a directory", specDir)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("spec_dir: %w", err)
+	}
+	return dir, nil
 }
 
 type recipeOperation struct {
@@ -310,6 +325,17 @@ func identifyFile(root *os.Root, path string, expected []byte) (fileIdentity, er
 	return fileIdentity{Path: path, Target: target, SHA256: fmt.Sprintf("%x", digest), Mode: info.Mode()}, nil
 }
 
+func (file fileIdentity) verify(root *os.Root) error {
+	actual, err := identifyFile(root, file.Path, nil)
+	if err != nil {
+		return err
+	}
+	if actual != file {
+		return fmt.Errorf("cookbook input %q changed", file.Path)
+	}
+	return nil
+}
+
 func readJSON(dir, name string, value any) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -327,18 +353,37 @@ func readJSON(dir, name string, value any) error {
 }
 
 func saveJSON(dir, name string, value any) error {
-	file, err := os.CreateTemp(dir, ".wranglr-")
+	return replaceJSON(dir, name, ".wranglr-", value, false)
+}
+
+func replaceJSON(dir, name, prefix string, value any, durable bool) error {
+	file, err := os.CreateTemp(dir, prefix)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
 	writeErr := json.NewEncoder(file).Encode(value)
 	info, statErr := file.Stat()
-	if err := errors.Join(writeErr, statErr, file.Close()); err != nil {
+	if err := errors.Join(writeErr, statErr); err != nil {
+		file.Close()
 		return err
 	}
 	if info.Size() > smallFileLimit {
+		file.Close()
 		return fmt.Errorf("%s exceeds 1 MiB", name)
 	}
-	return os.Rename(file.Name(), filepath.Join(dir, name))
+	var syncErr error
+	if durable {
+		syncErr = file.Sync()
+	}
+	if err := errors.Join(syncErr, file.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(file.Name(), filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	if durable {
+		return syncDirectory(dir)
+	}
+	return nil
 }

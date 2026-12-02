@@ -274,41 +274,60 @@ func initializePlan(dir string, brief planningBrief, setup verification, book co
 }
 
 func loadPlan(id string) (preparedPlan, func(), error) {
-	suffix, ok := strings.CutPrefix(id, "plan-")
-	if !ok || suffix == "" || !filepath.IsLocal(id) || filepath.Base(id) != id {
-		return preparedPlan{}, nil, errors.New("invalid planning job ID")
-	}
-	jobs, err := jobsDirectory()
+	dir, closeJob, err := lockJob(id)
 	if err != nil {
 		return preparedPlan{}, nil, err
 	}
-	dir, err := directChild(jobs, id)
-	if err != nil {
-		return preparedPlan{}, nil, err
-	}
-	// Lock the job directory itself; there is no mutable lock path to replace.
-	lock, err := os.Open(dir)
-	if err != nil {
-		return preparedPlan{}, nil, err
-	}
-	closeJob := func() { lock.Close() }
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		closeJob()
-		return preparedPlan{}, nil, fmt.Errorf("planning job %s is busy: %w", id, err)
-	}
-	var job preparedPlan
-	err = readJSON(dir, "prepared.json", &job)
-	if err == nil {
-		err = job.planningBrief.validate()
-	}
-	if err == nil && (job.Version != 1 || job.JobID != id || job.Checkout != filepath.Join(dir, "checkout")) {
-		err = errors.New("preparation record does not match the planning job")
-	}
+	job, err := readPreparedPlan(dir)
 	if err != nil {
 		closeJob()
 		return preparedPlan{}, nil, err
 	}
 	return job, closeJob, nil
+}
+
+func lockJob(id string) (string, func(), error) {
+	suffix, ok := strings.CutPrefix(id, "plan-")
+	if !ok || suffix == "" || !filepath.IsLocal(id) || filepath.Base(id) != id {
+		return "", nil, errors.New("invalid planning job ID")
+	}
+	jobs, err := jobsDirectory()
+	if err != nil {
+		return "", nil, err
+	}
+	dir, err := directChild(jobs, id)
+	if err != nil {
+		return "", nil, err
+	}
+	// Lock the job directory itself; there is no mutable lock path to replace.
+	lock, err := os.Open(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	closeJob := func() { lock.Close() }
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		closeJob()
+		return "", nil, fmt.Errorf("planning job %s is busy: %w", id, err)
+	}
+	return dir, closeJob, nil
+}
+
+func readPreparedPlan(dir string) (preparedPlan, error) {
+	var job preparedPlan
+	if err := readJSON(dir, "prepared.json", &job); err != nil {
+		return job, err
+	}
+	return job, job.validatePreparedPlan(dir)
+}
+
+func (p *preparedPlan) validatePreparedPlan(dir string) error {
+	if p.Version != 1 || p.JobID != filepath.Base(dir) || p.Checkout != filepath.Join(dir, "checkout") {
+		return errors.New("preparation record does not match the planning job")
+	}
+	if p.Limits.CorrectionsPerCategory == nil || p.Limits.ActiveSeconds == nil {
+		return errors.New("preparation record is missing persisted planning limits")
+	}
+	return p.planningBrief.validate()
 }
 
 func (p preparedPlan) directory() string { return filepath.Dir(p.Checkout) }

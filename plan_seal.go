@@ -429,11 +429,18 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 	if !reflect.DeepEqual(result.preparedPlan, p) || !reflect.DeepEqual(result.Approval, approval) {
 		return approvedPlan{}, errors.New("existing handoff is inconsistent with the preparation or supplied approval")
 	}
-	if err := p.checkCheckout(result.CommitID, ""); err != nil {
-		return approvedPlan{}, err
-	}
-	if err := p.verifySpecCommit(result.CommitID, approval.Binding.SHA256); err != nil {
+	if err := result.checkSealedCheckout(); err != nil {
 		return approvedPlan{}, err
 	}
 	return result, nil
+}
+
+func (p approvedPlan) checkSealedCheckout() error {
+	if err := validateRelativePath(p.Checkout, p.SpecPath); err != nil {
+		return err
+	}
+	if err := p.checkCheckout(p.CommitID, ""); err != nil {
+		return err
+	}
+	return p.verifySpecCommit(p.CommitID, p.Approval.Binding.SHA256)
 }

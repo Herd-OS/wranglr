@@ -37,7 +37,7 @@ requirements apply. In a prompt, type `$` and select the skill by name, or use
 | --- | --- |
 | `$wranglr:wranglr-lead` | Discuss scope, review approved inputs, and assess whether the next step is ready. |
 | `$wranglr:wranglr-setup` | Create, repair, or verify the selected cookbook through the setup launcher. |
-| `$wranglr:wranglr-execution` | Gated entry that reports the required owner-approved environment and verified handoff. |
+| `$wranglr:wranglr-execution` | Check readiness when explicitly invoked by an approved job in its prepared sandbox. |
 
 ## Set up and launch a project
 
@@ -82,6 +82,13 @@ the UUID of the source Codex conversation to start an independent fork.
 Missing or invalid UUIDs produce usage guidance before any readiness or Codex
 checks. Actual setup proof and native session acceptance require owner approval
 and are outside CI.
+
+After the Lead seals an approved plan with a verified version 2 cookbook, run
+`wranglr job run JOB_ID` for one read-only sandbox readiness turn. The helper
+reports a JSON outcome and retains private evidence in the job directory.
+Successful readiness includes confirmed cleanup of the disposable sandbox
+resources. See the [cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md)
+for the job inputs and evidence.
 
 ## Run the checks locally
 

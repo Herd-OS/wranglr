@@ -24,10 +24,14 @@ func (p project) verified() (verification, cookbook, error) {
 }
 
 func (p project) match(record verification) (cookbook, error) {
+	return p.matchCookbook(record, "")
+}
+
+func (p project) matchCookbook(record verification, pinnedSpecDir string) (cookbook, error) {
 	if record.Version != 1 || record.Root != p.root || !record.Proof.complete() {
 		return cookbook{}, errors.New("the verification record is incomplete or belongs to another project")
 	}
-	book, err := p.loadCookbook(record.Selection)
+	book, err := p.loadCookbookWithSpecDir(record.Selection, pinnedSpecDir)
 	if err != nil {
 		return cookbook{}, fmt.Errorf("inspect selected cookbook: %w", err)
 	}
