@@ -40,14 +40,23 @@ func stopRecordedJob(dir string, outcome jobOutcome) (jobOutcome, error) {
 	}
 	cleanup, err := record.readCleanup(dir)
 	if cleanup == nil && err != nil {
-		return blockedRecovery(outcome, err)
+		if record.Version != implementationRecordVersion {
+			return blockedRecovery(outcome, err)
+		}
+		// An all-attempt fence can safely replace damaged cleanup accounting
+		// after independently checking the recorded binding and stop inputs.
+		cleanup = &jobCleanup{}
 	}
 	if cleanup != nil && cleanup.Confirmed || cleanup == nil && record.Version == 1 && record.legacyRemoved() {
 		return record.stopSummary(dir, cleanup), nil
 	}
 	book, err := record.frozenCookbook(true)
 	if err != nil {
-		return blockedRecovery(record.summary(cleanup), fmt.Errorf("cannot verify stop inputs; %s: %w", record.inspectBoundary("job resources"), err))
+		summary := record.summary
+		if record.Version == implementationRecordVersion {
+			summary = func(cleanup *jobCleanup) jobOutcome { return record.stopSummary(dir, cleanup) }
+		}
+		return blockedRecovery(summary(cleanup), fmt.Errorf("cannot verify stop inputs; %s: %w", record.inspectBoundary("job resources"), err))
 	}
 	err = record.destroyJob(context.Background(), dir, book, nextStopEvidence(), cleanup)
 	cleanup, readErr := record.readCleanup(dir)
@@ -60,6 +69,19 @@ func stopRecordedJob(dir string, outcome jobOutcome) (jobOutcome, error) {
 }
 
 func (r jobExecution) stopSummary(dir string, cleanup *jobCleanup) jobOutcome {
+	if r.Version == implementationRecordVersion {
+		out := jobOutcome{
+			jobRecordedOutcome: jobRecordedOutcome{
+				JobID: r.Binding.JobID, EvidenceDir: r.EvidenceDir, Outcome: "ambiguous", CleanupPending: true,
+			},
+			Kind: "implementation", BoundaryState: "unknown", NextAction: "inspect the exact boundary and retry stop",
+		}
+		if cleanup != nil && cleanup.Confirmed {
+			out.Outcome, out.BoundaryState, out.CleanupPending = "stopped", "removed", false
+			out.NextAction = "inspect the saved job evidence"
+		}
+		return out
+	}
 	outcome := r.summary(cleanup)
 	if err := requireAbsent(dir, publicationMarker(jobRecordTemp)); err != nil {
 		outcome.Outcome, outcome.PriorOutcome = "unresolved", r.Outcome
@@ -89,10 +111,10 @@ func readStopAuthority(data []byte) (jobExecution, error) {
 	var authority struct {
 		Version           int             `json:"version"`
 		JobID             string          `json:"job_id"`
-		Outcome           string          `json:"outcome"`
-		CleanupPending    *bool           `json:"cleanup_pending"`
+		Outcome           json.RawMessage `json:"outcome"`
+		CleanupPending    json.RawMessage `json:"cleanup_pending"`
 		EvidenceDir       string          `json:"evidence_dir"`
-		Stage             string          `json:"stage"`
+		Stage             json.RawMessage `json:"stage"`
 		CookbookDir       string          `json:"cookbook_dir"`
 		CookbookAgreement int             `json:"cookbook_agreement"`
 		Binding           json.RawMessage `json:"binding"`
@@ -101,12 +123,7 @@ func readStopAuthority(data []byte) (jobExecution, error) {
 			Cookbook, Boundary string
 			Files              []json.RawMessage
 		} `json:"setup"`
-		Checkpoint *struct {
-			Attempts []struct {
-				Kind    string `json:"kind"`
-				Ordinal int    `json:"ordinal"`
-			} `json:"attempts"`
-		} `json:"checkpoint"`
+		Checkpoint json.RawMessage `json:"checkpoint"`
 	}
 	if err := json.Unmarshal(data, &authority); err != nil {
 		return jobExecution{}, err
@@ -114,9 +131,8 @@ func readStopAuthority(data []byte) (jobExecution, error) {
 	err := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(data)))
 	record := jobExecution{Version: authority.Version,
 		Setup:       verification{Version: authority.Setup.Version, Cookbook: authority.Setup.Cookbook, Boundary: authority.Setup.Boundary},
-		CookbookDir: authority.CookbookDir, CookbookAgreement: authority.CookbookAgreement, Stage: authority.Stage,
-		jobRecordedOutcome: jobRecordedOutcome{JobID: authority.JobID, EvidenceDir: authority.EvidenceDir,
-			Outcome: authority.Outcome, CleanupPending: authority.CleanupPending == nil || *authority.CleanupPending}}
+		CookbookDir: authority.CookbookDir, CookbookAgreement: authority.CookbookAgreement,
+		jobRecordedOutcome: jobRecordedOutcome{JobID: authority.JobID, EvidenceDir: authority.EvidenceDir, CleanupPending: true}}
 	err = errors.Join(err, decodeJobJSON(authority.Binding, &record.Binding))
 	for _, raw := range authority.Setup.Files {
 		var key struct{ Path string }
@@ -131,10 +147,33 @@ func readStopAuthority(data []byte) (jobExecution, error) {
 		}
 		record.Setup.Files = append(record.Setup.Files, file)
 	}
-	if authority.Checkpoint != nil {
-		record.Checkpoint = &checkpointExecution{}
-		for _, attempt := range authority.Checkpoint.Attempts {
-			record.Checkpoint.Attempts = append(record.Checkpoint.Attempts, checkpointAttempt{Kind: attempt.Kind, Ordinal: attempt.Ordinal})
+	if record.Version == implementationRecordVersion {
+		return record, err
+	}
+	var pending *bool
+	if len(authority.CleanupPending) != 0 {
+		err = errors.Join(err, json.Unmarshal(authority.CleanupPending, &pending))
+	}
+	record.CleanupPending = pending == nil || *pending
+	if len(authority.Outcome) != 0 {
+		err = errors.Join(err, json.Unmarshal(authority.Outcome, &record.Outcome))
+	}
+	if len(authority.Stage) != 0 {
+		err = errors.Join(err, json.Unmarshal(authority.Stage, &record.Stage))
+	}
+	if len(authority.Checkpoint) != 0 {
+		var checkpoint *struct {
+			Attempts []struct {
+				Kind    string `json:"kind"`
+				Ordinal int    `json:"ordinal"`
+			} `json:"attempts"`
+		}
+		err = errors.Join(err, json.Unmarshal(authority.Checkpoint, &checkpoint))
+		if checkpoint != nil {
+			record.Checkpoint = &checkpointExecution{}
+			for _, attempt := range checkpoint.Attempts {
+				record.Checkpoint.Attempts = append(record.Checkpoint.Attempts, checkpointAttempt{Kind: attempt.Kind, Ordinal: attempt.Ordinal})
+			}
 		}
 	}
 	return record, err
@@ -167,7 +206,7 @@ func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
 		return cookbook{}, err
 	}
 	if conf.Version != jobAgreement || conf.Boundary != r.Setup.Boundary ||
-		(r.Version == 2 && !conf.checkpointEnabled()) || (!stopOnly && !slices.Equal(conf.Prerequisites, r.Setup.Prerequisites)) {
+		(r.Version == 2 && !conf.checkpointEnabled()) || (r.Version == implementationRecordVersion && !conf.implementationEnabled()) || (!stopOnly && !slices.Equal(conf.Prerequisites, r.Setup.Prerequisites)) {
 		return cookbook{}, errors.New("frozen configuration does not match recorded boundary and agreement")
 	}
 	inputs, err := conf.fileInputs(base, stopOnly)
@@ -217,6 +256,9 @@ func (r jobExecution) frozenIdentity(base, path string) (fileIdentity, error) {
 
 func (r jobExecution) destroyJob(ctx context.Context, dir string, book cookbook, name string, old *jobCleanup) error {
 	attempt := r.latestAttempt()
+	if r.Version == implementationRecordVersion {
+		attempt = 0
+	}
 	intent := jobCleanup{Version: 1, Binding: r.Binding, Attempt: attempt,
 		Receipt: name}
 	pending, err := hasPublicationMarker(dir, jobCleanupTemp)
@@ -240,14 +282,16 @@ func (r jobExecution) destroyJob(ctx context.Context, dir string, book cookbook,
 		return fmt.Errorf("persist destructive stop intent: %w", err)
 	}
 	req := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir}
-	if intent.Attempt != 0 {
+	if r.Version == implementationRecordVersion {
+		req.Mode = "implementation_destroy"
+	} else if intent.Attempt != 0 {
 		req.Mode, req.Attempt = "destroy", intent.Attempt
 	}
 	evidence, status, err := book.invokeJobOperation(ctx, recipeOperation{"stop", book.Config.Stop}, stopTimeout, req, filepath.Join(r.EvidenceDir, name))
 	if err != nil {
 		return fmt.Errorf("cleanup unconfirmed; %s: %w", r.inspectBoundary("job execution and resources"), invocationFailure(status, err))
 	}
-	if err := checkDestroyed(evidence, r.JobID, intent.Attempt); err != nil {
+	if err := r.verifyDestruction(evidence, intent.Attempt); err != nil {
 		return fmt.Errorf("cleanup unconfirmed; %s: %w", r.inspectBoundary("job execution and resources"), err)
 	}
 	intent.Confirmed = true
@@ -269,10 +313,9 @@ func (r jobExecution) readCleanup(dir string) (*jobCleanup, error) {
 		}
 		return nil, err
 	}
-	if cleanup.Version != 1 || cleanup.Binding != r.Binding || cleanup.Attempt < r.latestAttempt() ||
-		cleanup.Attempt > 2 || (r.Version == 1 && cleanup.Attempt != 0) ||
+	if cleanup.Version != 1 || cleanup.Binding != r.Binding || !r.validCleanupAttempt(cleanup.Attempt) ||
 		(cleanup.Receipt != "stop" && !validJobStopName(cleanup.Receipt)) ||
-		(r.Version == 2 && cleanup.Receipt == "stop") {
+		(r.Version != 1 && cleanup.Receipt == "stop") {
 		return nil, errors.New("inconsistent destructive stop record")
 	}
 	// A failed resume intent write can leave an earlier execution record.
@@ -287,7 +330,7 @@ func (r jobExecution) readCleanup(dir string) (*jobCleanup, error) {
 			err = checkWrapperSuccess(evidence)
 		}
 		if err == nil {
-			err = checkDestroyed(evidence, r.JobID, cleanup.Attempt)
+			err = r.verifyDestruction(evidence, cleanup.Attempt)
 		}
 		if err != nil {
 			cleanup.Confirmed = false
@@ -295,6 +338,28 @@ func (r jobExecution) readCleanup(dir string) (*jobCleanup, error) {
 		}
 	}
 	return &cleanup, nil
+}
+
+func (r jobExecution) validCleanupAttempt(attempt int) bool {
+	if r.Version == implementationRecordVersion {
+		return attempt == 0
+	}
+	return attempt >= r.latestAttempt() && attempt <= 2 && (r.Version != 1 || attempt == 0)
+}
+
+func (r jobExecution) verifyDestruction(dir string, attempt int) error {
+	if r.Version != implementationRecordVersion {
+		return checkDestroyed(dir, r.JobID, attempt)
+	}
+	var receipt implementationDestroyed
+	if err := readImplementationJSON(dir, "stopped.json", &receipt); err != nil {
+		return err
+	}
+	if receipt.jobStopped != (jobStopped{r.JobID, true, true}) ||
+		receipt.Mode != "implementation_destroy" || !receipt.Fenced {
+		return errors.New("implementation destroy did not confirm permanent fencing, quiescence and removal")
+	}
+	return nil
 }
 
 func checkDestroyed(dir, id string, attempt int) error {

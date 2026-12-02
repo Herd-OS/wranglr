@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -281,7 +282,8 @@ func fakeCheckpointActor(args []string) int {
 		result := "writer-ran"
 		_, destroyed := os.Stat(f.ownership("destroy-fence"))
 		_, retained := os.Stat(f.ownership("retain-fence"))
-		if destroyed == nil || (attempt == "1" && retained == nil) {
+		if destroyed == nil || (attempt == "1" && retained == nil) ||
+			f.implementationFenced("writer-fence", fixtureValue(strconv.Atoi(attempt))) {
 			result = "fenced"
 		} else {
 			fixtureOK(os.WriteFile(filepath.Join(job, "delayed-write"), nil, 0600))

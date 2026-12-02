@@ -1,0 +1,265 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+)
+
+func (r *jobExecution) finishImplementation(ctx context.Context, dir string, book cookbook, step, outcome string, failure error) (jobOutcome, error) {
+	attempt := &r.Implementation.Attempts[len(r.Implementation.Attempts)-1]
+	var cleanup *jobCleanup
+	// A verified collection already established no work remained solely in
+	// the boundary. For other results, obtain a non-destructive observation.
+	canDestroy := outcome != "repair_pending" && outcome != "ambiguous" && r.Stage == "collect" && attempt.CollectionSHA256 != ""
+	cleanupFailed := false
+	if (outcome == "ready" || outcome == "repair_pending") && ctx.Err() != nil {
+		outcome, failure = "interrupted", ctx.Err()
+	}
+	if outcome == "repair_pending" {
+		_, hash, err := r.retainImplementation(context.Background(), book, "retain", "")
+		switch {
+		case err != nil:
+			outcome, cleanupFailed = "ambiguous", true
+			failure = errors.Join(failure, fmt.Errorf("implementation retention unconfirmed: %w", err))
+		case ctx.Err() != nil:
+			attempt.RetainSHA256 = hash
+			outcome, failure = "interrupted", ctx.Err()
+		default:
+			attempt.RetainSHA256 = hash
+		}
+	}
+	if !canDestroy && outcome != "repair_pending" && !cleanupFailed {
+		receipt, hash, err := r.retainImplementation(context.Background(), book, "terminal-retain", "")
+		if err != nil {
+			outcome, cleanupFailed = "ambiguous", true
+			failure = errors.Join(failure, fmt.Errorf("implementation retention unconfirmed: %w", err))
+		} else {
+			r.Implementation.TerminalRetainSHA256 = hash
+			canDestroy = !*receipt.SandboxWork
+		}
+	}
+	if canDestroy {
+		err := r.destroyJob(context.Background(), dir, book, nextStopEvidence(), nil)
+		cleanup, _ = r.readCleanup(dir)
+		if err != nil || cleanup == nil || !cleanup.Confirmed {
+			outcome, cleanupFailed = "ambiguous", true
+			failure = errors.Join(failure, err, errors.New("implementation resource removal is unconfirmed"))
+		}
+	}
+	r.Implementation.BoundaryDisposition = "unknown"
+	if cleanup != nil && cleanup.Confirmed {
+		r.Implementation.BoundaryDisposition = "removed"
+	} else if !cleanupFailed {
+		r.Implementation.BoundaryDisposition = "quiescent_retained"
+	}
+	r.Stage, r.Outcome, r.FailedStep, r.CleanupPending = "finished", outcome, step, cleanupFailed
+	if failure != nil {
+		r.Diagnostic = failure.Error()
+	}
+	if err := r.publish(dir); err != nil {
+		return r.recordFailure(failure, err)
+	}
+	return r.implementationSummary(cleanup), failure
+}
+
+func (r jobExecution) retainImplementation(ctx context.Context, book cookbook, operation, integrity string) (implementationRetained, string, error) {
+	ordinal := len(r.Implementation.Attempts)
+	req := r.implementationRetainRequest(ordinal, operation, integrity)
+	parent, err := r.openImplementationAttempt(ordinal)
+	if err != nil {
+		return implementationRetained{}, "", err
+	}
+	dir, status, err := book.invokeJobOperation(ctx, recipeOperation{"stop", book.Config.Stop}, stopTimeout, req, filepath.Join(parent, operation))
+	if err != nil {
+		return implementationRetained{}, "", invocationFailure(status, err)
+	}
+	return r.verifyImplementationRetain(ctx, dir, req)
+}
+
+func (r jobExecution) implementationRetainRequest(ordinal int, operation, integrity string) jobRequest {
+	mode := "implementation_retain"
+	if operation == "recheck" {
+		mode = "implementation_recheck"
+	}
+	attempt := r.Implementation.Attempts[ordinal-1]
+	req := r.implementationRequest(ordinal)
+	req.Mode, req.SessionID, req.Integrity = mode, r.NativeSessionID, integrity
+	req.Implementation.Head = attempt.Candidate
+	if operation == "terminal-retain" {
+		// Terminal retention requires only the job-owned cleanup facts. Send
+		// a candidate when it is already durable, to help establish whether
+		// edits would be lost on destroy.
+		req.SessionID = ""
+		req.Implementation.Context = nil
+		if attempt.Candidate == "" {
+			req.Implementation.Head = r.implementationRequest(ordinal).Implementation.Head
+		}
+	}
+	return req
+}
+
+func (r jobExecution) verifyImplementationRetain(ctx context.Context, dir string, req jobRequest) (implementationRetained, string, error) {
+	var evidence implementationRetained
+	if err := checkWrapperSuccess(dir); err != nil {
+		return evidence, "", err
+	}
+	if err := readImplementationJSON(dir, "stopped.json", &evidence); err != nil {
+		return evidence, "", err
+	}
+	if evidence.JobID != req.JobID || evidence.Mode != req.Mode || evidence.Attempt != req.Attempt ||
+		evidence.ClosedThrough != req.Attempt || !evidence.Quiescent || !evidence.ServicesGone ||
+		!evidence.AuthGone || evidence.PermanentlyFenced == nil || *evidence.PermanentlyFenced != (req.SessionID == "") || evidence.Removed == nil || *evidence.Removed || evidence.SandboxWork == nil {
+		return evidence, "", errors.New("retain did not confirm the job fence, quiescence, auth removal and preservation")
+	}
+	if req.SessionID != "" {
+		if evidence.Observation == nil || *evidence.Observation != r.Implementation.Prepared.jobObservation ||
+			evidence.Context == nil || *evidence.Context != *req.Implementation.Context ||
+			evidence.Root != req.SessionID || evidence.Candidate != req.Implementation.Head ||
+			evidence.Codex != req.Codex || !reflect.DeepEqual(evidence.Skill, req.Skill) ||
+			!proposalDigest.MatchString(evidence.Integrity) || req.Integrity != "" && req.Integrity != evidence.Integrity ||
+			*evidence.SandboxWork {
+			return evidence, "", errors.New("retained repair candidate, root or private context could not be verified")
+		}
+	}
+	digest, err := implementationEvidenceDigest(ctx, dir, "invocation.json", "exit.json", "stopped.json")
+	return evidence, digest, err
+}
+
+func (r jobExecution) implementationSummary(cleanup *jobCleanup) jobOutcome {
+	out := jobOutcome{jobRecordedOutcome: r.jobRecordedOutcome, Kind: "implementation", CurrentStage: r.Stage,
+		BoundaryState: "unknown", Reason: r.Diagnostic, NextAction: "inspect the job evidence and recorded boundary"}
+	out.CleanupPending = true
+	if cleanup != nil && cleanup.Confirmed {
+		out.CleanupPending, out.BoundaryState = false, "removed"
+	}
+	if r.Implementation == nil || len(r.Implementation.Attempts) == 0 {
+		return out
+	}
+	last := len(r.Implementation.Attempts)
+	a := r.Implementation.Attempts[last-1]
+	out.LastAttempt, out.AttemptKind = last, "implement"
+	if last > 1 {
+		out.AttemptKind = "repair"
+	}
+	corrections := last - 1
+	out.ValidationCorrections, out.Candidate, out.Validation = &corrections, a.Candidate, a.Validation
+	if cleanup == nil && r.Implementation.BoundaryDisposition == "quiescent_retained" &&
+		!r.CleanupPending && r.Stage == "finished" {
+		out.CleanupPending, out.BoundaryState = false, "quiescent_retained"
+		out.NextAction = "inspect the retained work; job stop can discard sandbox-only work"
+	}
+	if r.Outcome == "ready" && out.BoundaryState == "removed" {
+		out.NextAction = "inspect the verified local candidate and validation evidence"
+	}
+	if r.Outcome == "repair_pending" && out.BoundaryState == "quiescent_retained" {
+		out.NextAction = "run job resume for one bounded validation correction"
+	}
+	remaining, reserved := r.implementationBalance()
+	out.Consumption = &planningConsumption{Corrections: r.CarriedConsumption.Corrections}
+	if reserved == 0 && remaining >= 0 && r.Limits.ActiveSeconds != nil && r.CarriedConsumption.ActiveSeconds != nil {
+		active := *r.Limits.ActiveSeconds - remaining
+		out.Consumption.ActiveSeconds, out.RemainingSeconds = &active, &remaining
+	}
+	out.ReservedSeconds = reserved
+	return out
+}
+
+func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, expected jobOutcome, command string) (jobOutcome, error) {
+	if !r.validAuthority(expected) {
+		return blockedRecovery(expected, errors.New("invalid implementation job binding"))
+	}
+	cleanup, err := r.readCleanup(dir)
+	if err != nil {
+		return blockedRecovery(expected, err)
+	}
+	if err := checkRecordTemps(dir); err != nil {
+		return blockedRecovery(expected, err)
+	}
+	if err := r.checkImplementationLedger(); err != nil {
+		return blockedRecovery(expected, err)
+	}
+	out := r.implementationSummary(cleanup)
+	if r.Stage != "finished" {
+		out.Outcome, out.FailedStep = "ambiguous", r.Stage
+		out.Reason = "an implementation intent has no durable result; further dispatch is fenced"
+		if command == "resume" {
+			return out, errors.New(out.Reason)
+		}
+		return out, nil
+	}
+
+	approved, inputs, err := r.recordedImplementationInputs(dir)
+	if err != nil {
+		return blockedRecovery(expected, err)
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	retained, err := r.verifyImplementationHistory(verifyCtx, approved, cleanup)
+	if err != nil {
+		return blockedRecovery(expected, err)
+	}
+	if cleanup != nil && r.Outcome == "repair_pending" {
+		out = r.stopSummary(dir, cleanup)
+	}
+	if command == "status" {
+		return out, nil
+	}
+	if r.Outcome != "repair_pending" || cleanup != nil {
+		return out, errors.New("only a verified implementation repair_pending result can resume")
+	}
+	return r.resumeImplementation(ctx, dir, approved, inputs, retained.Integrity)
+}
+
+func (r jobExecution) recordedImplementationInputs(dir string) (approvedPlan, jobInputs, error) {
+	approved, err := readSealedJob(dir)
+	var inputs jobInputs
+	if err != nil {
+		return approved, inputs, err
+	}
+	if handoffDigest(approved) != r.Implementation.HandoffSHA256 || approved.binding() != r.Binding ||
+		!reflect.DeepEqual(approved.Setup, r.Setup) || !reflect.DeepEqual(approved.Limits, r.Limits) ||
+		approved.Approval.Decision != r.Decision || !reflect.DeepEqual(approved.Approval.Consumption, r.CarriedConsumption) {
+		return approved, inputs, errors.New("sealed approval differs from the recorded implementation binding")
+	}
+	inputs.Book, err = r.frozenCookbook(false)
+	if err != nil {
+		return approved, inputs, err
+	}
+	inputs.Bundle, inputs.BundleHash = filepath.Join(r.EvidenceDir, "approved.bundle"), r.BundleSHA256
+	inputs.SkillDir, inputs.Skill = filepath.Join(r.EvidenceDir, "codex", "skills", executionSkillName), r.Skill
+	if err := validateStagedSkill(r.Skill); err != nil {
+		return approved, inputs, err
+	}
+	return approved, inputs, errors.Join(inputs.verify(r.EvidenceDir),
+		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role),
+		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, r.Implementation.Checks))
+}
+
+func (r *jobExecution) resumeImplementation(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs, integrity string) (jobOutcome, error) {
+	out := r.implementationSummary(nil)
+	if err := approved.checkSealedCheckout(); err != nil {
+		return blockedRecovery(out, err)
+	}
+	if _, err := approved.currentCookbook(); err != nil {
+		return blockedRecovery(out, err)
+	}
+	if err := checkJobReadiness(ctx, dir, r.EvidenceDir, approved, inputs); err != nil {
+		return blockedRecovery(out, err)
+	}
+	r.Stage, r.Outcome, r.CleanupPending, r.Diagnostic = "verify_retained", "pending", true, ""
+	r.Implementation.BoundaryDisposition = ""
+	if err := r.save(dir); err != nil {
+		return r.recordFailure(nil, fmt.Errorf("persist retained verification intent: %w", err))
+	}
+	_, hash, err := r.retainImplementation(ctx, inputs.Book, "recheck", integrity)
+	if err != nil {
+		return r.finishImplementation(ctx, dir, inputs.Book, "verify_retained", "ambiguous", err)
+	}
+
+	r.Implementation.Attempts[len(r.Implementation.Attempts)-1].RecheckSHA256 = hash
+	step, result, err := r.runImplementationAttempt(ctx, dir, approved, inputs, integrity)
+	return r.finishImplementation(ctx, dir, inputs.Book, step, result, err)
+}

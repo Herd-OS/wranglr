@@ -37,7 +37,7 @@ requirements apply. In a prompt, type `$` and select the skill by name, or use
 | --- | --- |
 | `$wranglr:wranglr-lead` | Discuss scope, review approved inputs, and assess whether the next step is ready. |
 | `$wranglr:wranglr-setup` | Create, repair, or verify the selected cookbook through the setup launcher. |
-| `$wranglr:wranglr-execution` | Check readiness or checkpoint continuity when explicitly invoked by an approved job in its sandbox. |
+| `$wranglr:wranglr-execution` | Run the explicitly approved sandbox readiness, checkpoint, or implementation assignment. |
 
 ## Set up and launch a project
 
@@ -90,9 +90,17 @@ with a verified cookbook that explicitly enables checkpoints. Once the job
 reports `paused`, `wranglr job resume JOB_ID` continues the exact saved root
 once and attempts removal.
 
+Use `wranglr job run JOB_ID --implement` with a verified cookbook that opts
+into sandbox implementation. It runs one native writer, verifies its
+committed candidate and the approved checks, and saves the bundle, diff and
+logs in private job evidence. `repair_pending` authorizes one bounded check
+correction through `wranglr job resume JOB_ID`. `ready` means the candidate
+is ready for Lead inspection after verified cleanup.
+
 `wranglr job status JOB_ID` reads local evidence and reports the recorded state
 and allowance. Use `wranglr job stop JOB_ID` to discard a paused checkpoint or
-reconcile uncertain cleanup. Each command returns a JSON summary and keeps
+reconcile uncertain cleanup. Stopping a retained implementation can discard
+sandbox-only work. Each command returns a JSON summary and keeps
 evidence in the private job directory. See the
 [cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md)
 for inputs, boundary obligations and receipts.

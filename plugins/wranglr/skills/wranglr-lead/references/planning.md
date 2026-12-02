@@ -73,7 +73,9 @@ Quiesce the planner before taking a review copy. Run `wranglr plan review JOB_ID
 Lead-review the returned `copy` for scope, behavior, feasibility and validation.
 Present that exact readable copy, its `binding` (including SHA-256), the
 checkout-relative destination, a short scope and validation summary, and any
-open decisions. Ask the owner explicitly to approve that version. The owner
+open decisions. For sandbox implementation, include the verified cookbook's
+exact literal argv and deterministic failure exits for each ordered
+`required_checks` entry. Ask the owner explicitly to approve that version. The owner
 can take as long as needed. Planning permission, design approval, Lead review
 and silence grant no spec approval.
 

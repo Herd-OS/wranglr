@@ -197,3 +197,204 @@ On an authentication refusal before native launch, exit nonzero and write
 `blocked.json` with the exact `job_id`, `mode`, `attempt`, and
 `reason: "authentication"`. Keep auth messages and values out of this receipt.
 A blocker cannot reconcile a turn's reserved time.
+
+## Approved sandbox implementation
+
+Enable `implementation = true` in a verified version 2 cookbook only after
+implementing the contract below. Reverify the selected files whenever the
+cookbook changes. The existing version 1 setup proof exercises the four
+entry points with its original request shapes. Verify this implementation
+path separately with the inert acceptance below.
+
+```toml
+implementation = true
+
+[[implementation_checks]]
+name = "verify project"
+argv = ["./scripts/check-project", "--strict"]
+failure_exits = [1]
+```
+
+Each `required_checks` string in the approved brief selects one exact
+distinct name. Run only those entries, in brief order, from the candidate
+check checkout's root. The Lead shows this mapping, literal arguments and
+failure exits before approval. Specify an explicit `failure_exits` array
+for every mapping. An empty array classifies every normal nonzero exit as
+infrastructure failure. If a tool uses one exit for test and prerequisite
+failures, use a fail-closed, verified wrapper to distinguish them. Pin the
+wrapper and its dependencies as cookbook inputs and make it available in the
+boundary without relying on candidate-controlled capture code. An explicitly
+approved empty list permits collection with no checks run.
+
+Dispatch implementation operations by the version 2 `mode` and the
+`implementation` object when present. Ordinary readiness and checkpoints
+retain their original request and receipt shapes. Implementation starts in
+`implement` mode at ordinal 1 and repairs use `repair` at subsequent
+ordinals. Git receipt binding fields remain those of the sealed approval.
+Observe the current candidate HEAD separately.
+
+### Prepare and native turn
+
+Prepare receives the usual bundle and skill inputs. Its `implementation`
+object supplies `head` (the sealed OID), `role_file` (private host input),
+`role` (relative staged path and SHA-256), and `git_identity` (the approved
+author and committer names and emails). Before effects, register disposable
+resources to the exact job. Import the bundle into independent Git metadata.
+Pin raw checkout behavior, configure the approved Git identity and stage the
+skill and single role in the private Codex state. The role path is
+`codex/agents/wranglr-implementer.toml` in the staged layout, corresponding
+to `agents/wranglr-implementer.toml` inside the private Codex state.
+
+Write `prepared.json` with the usual prepared Git and package facts plus
+`mode`, `attempt` and `context`. Use the checkpoint context identity fields
+with effective `sandbox_policy: "danger-full-access"`, plus
+`isolation_verified: true`, `skill_resolution_verified: true` and
+`discovered_role` (the observed relative path and SHA-256), and
+`check_log_directory` (a stable absolute path inside the job boundary,
+separate from both the checkout and transport state). Verify the actual
+native skill and role resolution for the
+private state and working directory and refuse substitutions or ambiguity.
+Use full permissions only inside the explicitly approved isolation boundary.
+Keep host working copies, SSH credentials and agent, credential helpers,
+publication credentials, broad mounts, Docker socket and Lead Codex state
+outside the boundary. Give the native processes the spec path and approved
+assignment without exposing host request, transport or approval files.
+
+Turn receives `checkout`, `codex_version`, `skill`, `result_schema`,
+`turn_seconds`, the complete fixed `prompt`, and its
+`implementation.context`, `implementation.role` and `implementation.head`.
+A repair also receives `session_id` and `context_integrity`. Register the
+attempt exclusively before launching. Immediately observe the direct topic
+and exact HEAD, raw spec blob and mode, clean index and complete worktree
+including ignored files, isolation, runtime, identities and native skill and
+role resolution. Use exactly one fresh `codex exec`, or one
+`codex exec resume` with the given UUID in the exact retained private state.
+Use native JSONL stdout, stderr, schema and last-message channels as in
+readiness. Pass the prompt as supplied. For repairs, preserve the exact
+failed check streams under the observed `check_log_directory`, in
+`attempt-N/check-NNNN.stdout` and `attempt-N/check-NNNN.stderr`. Use the
+actual prior attempt ordinal and the one-based, zero-padded check position.
+The prompt supplies these paths, the check name and the observed exit code.
+Keep these streams available for read-only diagnostic use. Keep host
+evidence and other transport files outside model context. Confirm
+the retained digest first. Provision only the same approved auth source if
+needed. Apply `turn_seconds` where Codex and the writer run, including on
+transport loss. The host invocation allows a separate short acknowledgment
+window.
+
+Return the native last message as `result.json`. Return observed pre-turn
+facts as `turn.json` with the same fields as implementation prepare plus
+`head`, `native_root_id`, `native_status`, `native_exit`, measured
+`elapsed_milliseconds` and, on repair, the observed `context_integrity`.
+A candidate requires complete native events and zero native and wrapper
+exits. Use `native_status: "exit"` and the observed numeric exit for a
+normal termination. For a known deadline, signal or cancellation, return
+`"timeout"`, `"signal"` or `"canceled"` with null `native_exit`, a nonzero
+wrapper exit and elapsed evidence. The host can distinguish such
+outcomes from loss of transport or an unobserved termination. A known
+pre-launch failure can return a nonzero wrapper exit and a
+`blocked.json` with `job_id`, `mode`, `attempt`, `kind`, a concise nonsecret
+`reason` and `no_work_started: true`. Produce this receipt only when native
+or check execution was never launched. Native stdout remains empty on a
+turn launch refusal. Allowed kinds are `prerequisite`, `authentication`,
+`process_start`, `infrastructure` and `isolation`. Once an effect is
+uncertain, report the transport or execution failure without retrying it.
+
+### Collection
+
+Collect receives the expected `session_id`, context, role, proposed
+`implementation.head`, ordered `implementation.checks` and
+`implementation.check_seconds`. Each check has `name`, `argv` and
+`failure_exits`. Claim collection once under the same job-owned fence used
+by turn and stop. Fence the attempt's writer launches and observe all writer
+activity has ended before inspecting the candidate or starting checks.
+Register the collector and checks under the same stop authority. A wrapper
+exit, model assertion or clean checkout cannot establish quiescence.
+
+Observe the direct topic and actual candidate OID independently. Export
+`candidate.bundle` with exactly that topic ref and the sealed commit as
+its sole prerequisite. Transfer only the bundle bytes and receipts, using
+the approved host transport. Keep host delivery Git and credentials outside
+the sandbox. Bound the transfer in the wrapper. The host admits only the
+fixed regular artifact files. The limits are 1 MiB per JSON artifact,
+512 MiB per raw stream or bundle, and 2 GiB across an invocation. A resource
+limit or truncation fails collection.
+
+Run checks in the same boundary at the exact candidate OID using a disposable
+check worktree or equivalent checkout, with logs and transport outside it.
+Use a controlled Git and process environment without copied auth, host Git
+config, hooks or filters. Verify the check revision and tracked inputs before
+and after each check, and independently recheck authoritative HEAD, topic,
+raw spec and cleanliness after execution. Do not return a successful wrapper
+receipt if inputs changed or any process remains. Enforce the check deadline
+in the boundary even when the transport is lost. Only the actual check run
+counts toward active time. Export and transfer have separate bounded time.
+Report observed native and check execution time in milliseconds. A confirmed
+boundary timeout may include shutdown and reaping that extend beyond the
+execution deadline. Wranglr charges at most the reservation for that timeout
+and corroborates the full observation against wrapper wall time.
+The wrapper captures the ordered argv, statuses and streams itself, even for
+empty streams. Run checks fail-fast.
+
+Write `collected.json` with the usual observed Git binding fields plus
+`mode`, `attempt`, `context`, `native_root_id`, `candidate`,
+`bundle_sha256`, `attempt_fenced: true`, `writer_quiescent_before_checks: true`,
+`quiescent: true`,
+`check_elapsed_milliseconds`, `checks` and the ordered `unrun` names.
+With no required checks, return zero elapsed and two empty lists. Each
+completed check has `name`, exact `argv`, `revision`,
+`tracked_inputs_verified: true`, `status`, `exit`, `stdout` and
+`stderr`. Use `status: "exit"` with the normal numeric exit, or
+`"launch"`, `"signal"`, or `"timeout"` with null exit. Report a timeout as
+a timeout even when the deadline tool uses a conventional numeric exit.
+For each stream report `bytes` and `sha256` and transfer the original
+regular file as `check-NNNN.stdout` or `check-NNNN.stderr` using the
+one-based, zero-padded position. Even a zero-byte log requires a file.
+
+### Retain and stop
+
+Stop also dispatches `implementation_retain`, `implementation_recheck`
+or `implementation_destroy`. Retain fences prior attempts against delayed
+turn or collect, quiesces all owned processes and services, removes copied
+auth and preserves native state and checkout. Retain or recheck with
+`session_id` also verifies fresh effective policy, role and skill resolution,
+runtime, exact candidate HEAD, context and the retained native snapshot.
+For a terminal retain without a root, permanently fence launches and
+collection and inspect the boundary for any work
+that would be lost if destroyed. Treat unknown work as worth preserving and
+report uncertainty if quiescence or retention cannot be confirmed. These
+operations must use the same job ownership and fencing as turn and collect.
+
+For retain or recheck, write `stopped.json` with `job_id`, `mode`,
+`attempt`, `closed_through` (the exact current ordinal),
+`quiescent: true`, `job_resources_removed: false`,
+`owned_services_stopped: true`, `copied_auth_removed: true`,
+`permanently_fenced` (true for terminal retain), and `sandbox_only_work`. When a root is supplied, also return `git`
+(the observed Git binding and clean checkout facts), `context`,
+`native_root_id`, `candidate`, `codex_version`, `skill` and `context_integrity` (a SHA-256 identity
+bound to the candidate, root and retained state). A recheck must confirm the
+same identity and protect it through the next dispatch.
+
+Implementation destroy uses the exact job binding and a permanent
+all-attempt fence, independent of the result and time ledger. After
+confirming removal return `stopped.json` with `job_id`,
+`mode: "implementation_destroy"`, `permanently_fenced: true`,
+`quiescent: true`, and `job_resources_removed: true`. A retry of explicit
+stop can confirm already removed resources behind the same fence. Stop runs
+with only the verified stop inputs. Keep all host evidence.
+
+### Inert native acceptance
+
+The Lead uses a disposable local Git fixture and an owner-reviewed Compose
+cookbook with a distinct project name, separate private Codex state and the
+already approved isolated auth method. Seal a small fixture spec that
+requires an intermediate committed text value and a final value on repair.
+Use a frozen literal check that logs the observed value, exits 1 for the
+intermediate value, exits 0 for the final value, and has a distinct exit for
+environmental errors. Set active time at 600 seconds and validation
+corrections at one. Observe the initial native writer and failed check before
+resuming. Observe the same root and original native child on repair, an
+extending candidate, final logs and confirmed removal of disposable
+resources and auth. Record OIDs, nonsecret evidence references, active time
+and any unexercised path. Stop on a refusal, lost evidence or timeout.
+Keep Git local and do not provision publication credentials.

@@ -24,12 +24,16 @@ type jobContext struct {
 }
 
 func (c jobContext) valid() bool {
+	return c.validIdentities() && c.Policy == "read-only"
+}
+
+func (c jobContext) validIdentities() bool {
 	for _, value := range []string{c.Boundary, c.Checkout, c.Private, c.Workdir} {
 		if strings.TrimSpace(value) == "" {
 			return false
 		}
 	}
-	return c.Policy == "read-only"
+	return true
 }
 
 type checkpointPrepared struct {

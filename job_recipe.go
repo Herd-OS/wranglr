@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,8 @@ import (
 )
 
 type jobRequest struct {
-	Version int `json:"version"`
+	Implementation *implementationDispatch `json:"implementation,omitempty"`
+	Version        int                     `json:"version"`
 	jobBinding
 	EvidenceDir string      `json:"evidence_dir"`
 	ArtifactDir string      `json:"artifact_dir"`
@@ -208,7 +210,9 @@ func (b cookbook) invokeJobOperation(ctx context.Context, operation recipeOperat
 	if operation.name == "turn" {
 		request.Schema = filepath.Join(dir, "result.schema.json")
 		schema := jobResultSchema
-		if request.Attempt != 0 {
+		if request.Implementation != nil {
+			schema = implementationResultSchema
+		} else if request.Attempt != 0 {
 			schema = checkpointResultSchema
 		}
 		if err := writeSyncedFile(request.Schema, []byte(schema)); err != nil {
@@ -231,7 +235,17 @@ func (b cookbook) invokeJobOperation(ctx context.Context, operation recipeOperat
 		}
 	}
 	defer func() {
-		evidenceErr := syncEvidence(dir)
+		var evidenceErr error
+		if request.Implementation != nil || request.Mode == "implementation_destroy" {
+			evidenceErr = syncImplementationArtifacts(dir, operation.name, request)
+			saved, readErr := readJobBytes(dir, "invocation.json")
+			evidenceErr = errors.Join(evidenceErr, readErr)
+			if readErr == nil && !bytes.Equal(saved, invocation) {
+				evidenceErr = errors.Join(evidenceErr, errors.New("implementation invocation changed"))
+			}
+		} else {
+			evidenceErr = syncEvidence(dir)
+		}
 		data, encodeErr := encodeRecipeRequest(status)
 		writeErr := errors.Join(encodeErr, writeSyncedFile(filepath.Join(dir, "exit.json"), data), syncDirectory(dir))
 		status.persisted = evidenceErr == nil && writeErr == nil

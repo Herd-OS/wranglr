@@ -17,7 +17,7 @@ const executionSkillName = "wranglr-execution"
 
 const jobAgreement = 2
 
-//go:embed plugins/wranglr/.codex-plugin/plugin.json plugins/wranglr/skills/wranglr-execution/SKILL.md plugins/wranglr/skills/wranglr-execution/agents/openai.yaml
+//go:embed plugins/wranglr/agents/wranglr-implementer.toml plugins/wranglr/.codex-plugin/plugin.json plugins/wranglr/skills/wranglr-execution/SKILL.md plugins/wranglr/skills/wranglr-execution/agents/openai.yaml
 var jobPackage embed.FS
 
 type jobBinding struct {

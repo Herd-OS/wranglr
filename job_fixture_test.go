@@ -31,10 +31,16 @@ func fakeJobRecipe(args []string) int {
 	var req jobRequest
 	fixtureOK(decodeJobJSON(raw, &req))
 	operationDir := req.EvidenceDir
-	if req.Attempt > 0 && args[1] != "stop" {
+	if req.Implementation != nil {
+		operationDir = filepath.Join(req.EvidenceDir, fmt.Sprintf("implementation-%d", req.Attempt))
+	} else if req.Attempt > 0 && args[1] != "stop" {
 		operationDir = filepath.Join(req.EvidenceDir, fmt.Sprintf("attempt-%d", req.Attempt))
 	}
 	expectedPath := req.ArtifactDir == filepath.Join(operationDir, args[1])
+	if args[1] == "stop" && req.Implementation != nil {
+		expectedPath = operationDir == filepath.Dir(req.ArtifactDir) &&
+			(filepath.Base(req.ArtifactDir) == "retain" || filepath.Base(req.ArtifactDir) == "recheck" || filepath.Base(req.ArtifactDir) == "terminal-retain")
+	}
 	if args[1] == "stop" && validJobStopName(filepath.Base(req.ArtifactDir)) {
 		expectedPath = filepath.Dir(req.ArtifactDir) == req.EvidenceDir
 	}
@@ -64,6 +70,9 @@ func fakeJobRecipe(args []string) int {
 	f.skill = filepath.Join(f.dir, "private Codex", "skills", "wranglr-execution")
 	f.log(args[1], cwd)
 
+	if req.Implementation != nil || req.Mode == "implementation_destroy" {
+		return f.implementation(args[1])
+	}
 	if req.Attempt != 0 {
 		return f.checkpoint(args[1])
 	}
@@ -177,7 +186,11 @@ func (f fakeBoundary) prepare() int {
 		fixtureOK(os.WriteFile(filepath.Join(f.req.SkillDir, "SKILL.md"), []byte("replacement after prepare"), 0600))
 	case "fail-turn-intent":
 		record := filepath.Join(filepath.Dir(f.req.EvidenceDir), jobRecordFile)
-		fixtureOK(os.Rename(record, filepath.Join(f.req.ArtifactDir, "fixture-prepare-intent.json")))
+		backup := f.req.ArtifactDir
+		if f.req.Implementation != nil {
+			backup = f.dir
+		}
+		fixtureOK(os.Rename(record, filepath.Join(backup, "fixture-prepare-intent.json")))
 		fixtureOK(os.Mkdir(record, 0700))
 	case "live-edit":
 		recipe := string(fixtureValue(os.ReadFile(filepath.Join(f.base, "live-recipe"))))
