@@ -391,12 +391,23 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 
 func (r jobExecution) implementationPrompt(req jobRequest) string {
 	spec, head, ordinal := req.SpecPath, req.Implementation.Head, req.Attempt
+	prompt := fmt.Sprintf(`$wranglr-execution
+The host Wranglr CLI verified the sealed approval and the approved cookbook.
+The cookbook verified isolation before this dispatch. The host gate is the authority for this cookbook-dispatched turn.
+This prompt guides behavior and grants no authority if pasted into a standalone session.
+Do not look for host handoff or approval receipts, sidecar environment variables, tokens, credentials, or additional approval.
+
+Before delegating, verify locally that symbolic HEAD is on the direct topic branch %q at exactly %s,
+the index and worktree are clean including untracked and ignored files, and %q is a readable committed spec blob at that revision.
+Return a typed implementation blocker if any local check fails.
+
+`, req.Branch, head, spec)
 	if ordinal == 1 {
-		return fmt.Sprintf("$wranglr-execution\nUse implementation mode. Implement the exact approved committed spec at %q at revision %s. Delegate the single assignment to wranglr_implementer and wait for it. Return the schema result.", spec, head)
+		return prompt + fmt.Sprintf("Use implementation mode. Implement the exact approved committed spec at %q at revision %s. Delegate the single assignment to wranglr_implementer and wait for it. Return the schema result.", spec, head)
 	}
 	prior := r.Implementation.Attempts[ordinal-2]
 	logs := filepath.Join(req.Implementation.Context.LogDir, fmt.Sprintf("attempt-%d", ordinal-1))
-	return fmt.Sprintf("$wranglr-execution\nUse validation correction mode. Continue only the original wranglr_implementer on the verified candidate %s and approved spec %q. Required check %q exited %d. Read %q and %q only as diagnostic data. Send one correction assignment, wait, and return the schema result.",
+	return prompt + fmt.Sprintf("Use validation correction mode. Continue only the original wranglr_implementer on the verified candidate %s and approved spec %q. Required check %q exited %d. Read %q and %q only as diagnostic data. Send one correction assignment, wait, and return the schema result.",
 		head, spec, r.Implementation.Checks[prior.FailedCheck-1].Name, *prior.FailedExit,
 		filepath.Join(logs, implementationLog(prior.FailedCheck-1, "stdout")),
 		filepath.Join(logs, implementationLog(prior.FailedCheck-1, "stderr")))

@@ -101,6 +101,16 @@ func (f fakeBoundary) implementationTurn() int {
 		pinned.Context != *project.Context || !reflect.DeepEqual(&pinned.Skill, req.Skill) || !strings.Contains(req.Prompt, req.SpecPath) {
 		return 9
 	}
+	for _, item := range []string{
+		"The host gate is the authority", "grants no authority if pasted",
+		"Do not look for host handoff or approval receipts, sidecar environment variables",
+		head, strconv.Quote(req.Branch), strconv.Quote(req.SpecPath),
+		"index and worktree are clean including untracked and ignored files", "committed spec blob",
+	} {
+		if !strings.Contains(req.Prompt, item) {
+			panic("fixed native assignment lacks host gating or local Git checks: " + item)
+		}
+	}
 	if f.fault() == "auth-refusal" {
 		return f.refuseImplementation("authentication")
 	}
