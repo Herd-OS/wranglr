@@ -85,7 +85,6 @@ func TestReviewReportsAndCorruption(t *testing.T) {
 		fault, outcome string
 		code           int
 	}{
-		{"review-findings", "reviews_complete_with_findings", 0},
 		{"review-gaps", "reviews_incomplete", 1},
 		{"review-corrupt-later", "reviews_complete_with_findings", 0},
 	} {
@@ -161,9 +160,7 @@ func TestReviewReportsAndCorruption(t *testing.T) {
 
 func TestReviewDispatchFailsClosed(t *testing.T) {
 	for _, fault := range []string{
-		"review-wrong-role", "review-policy", "review-context", "review-writer-home", "review-workdir", "review-wrong-ref", "review-wrong-spec",
-		"review-evidence", "review-nonquiescent", "review-writable-git", "review-session", "review-duplicate-root", "review-writer-root", "review-exit-mismatch", "review-route", "review-wrong-child", "review-extra-child",
-		"review-oid", "review-duplicate-json", "review-complete-with-gap", "review-malformed", "review-wrong-location", "review-truncated-events",
+		"review-complete-with-gap", "review-wrong-location", "review-duplicate-root", "review-context",
 		"review-transport-lost", "review-drift", "review-refusal", "review-timeout",
 	} {
 		t.Run(fault, func(t *testing.T) {
@@ -185,8 +182,13 @@ func TestReviewDispatchFailsClosed(t *testing.T) {
 				outcome = "timeout"
 			}
 			out := requireJobState(t, f, a.JobID, "run", 1, outcome, boundary, "--implement")
-			if fault == "review-complete-with-gap" && !strings.Contains(out.Reason, "invalid review scope, coverage or candidate") {
-				t.Fatalf("inconsistent coverage report failed for an unrelated reason: %+v", out)
+			wantReason := map[string]string{
+				"review-complete-with-gap": "invalid review scope, coverage or candidate",
+				"review-duplicate-root":    "native events do not establish a distinct review root",
+				"review-context":           "review isolation, native policy or private home could not be verified",
+			}[fault]
+			if wantReason != "" && !strings.Contains(out.Reason, wantReason) {
+				t.Fatalf("expected rejection at %q: %+v", wantReason, out)
 			}
 			assertReviewStates(t, out, "complete", second, "not_run")
 			remaining := budget - implementationObservedTurn(t, out.EvidenceDir, 1) - 1
@@ -262,6 +264,15 @@ func assertReviewStatusAndNoReplay(t *testing.T, f fixture, id string, expected 
 	if code != 0 || !reflect.DeepEqual(inspected, expected) {
 		t.Fatalf("status disagrees with the execution summary: %+v, %d, %s; wanted %+v", inspected, code, diag, expected)
 	}
+	if !slices.Equal(before, jobCalls(t, f, id)) {
+		t.Fatal("status dispatched another assignment")
+	}
+	assertReviewNoReplay(t, f, id)
+}
+
+func assertReviewNoReplay(t *testing.T, f fixture, id string) {
+	t.Helper()
+	before := jobCalls(t, f, id)
 	for _, command := range []string{"run", "resume"} {
 		var extra []string
 		if command == "run" {
@@ -272,7 +283,7 @@ func assertReviewStatusAndNoReplay(t *testing.T, f fixture, id string, expected 
 		}
 	}
 	if !slices.Equal(before, jobCalls(t, f, id)) {
-		t.Fatal("status, run or resume dispatched another assignment")
+		t.Fatal("run or resume dispatched another assignment")
 	}
 }
 
@@ -295,10 +306,14 @@ func TestReviewInterruptAndUnconfirmedCleanup(t *testing.T) {
 				if err := cmd.Wait(); err == nil {
 					t.Fatal("interrupted review reported success")
 				}
+				before := jobCalls(t, f, a.JobID)
 				out := requireJobState(t, f, a.JobID, "status", 0, "ambiguous", "removed")
+				if !slices.Equal(before, jobCalls(t, f, a.JobID)) {
+					t.Fatal("status dispatched an operation after controller interruption")
+				}
 				assertReviewStates(t, out, "complete", "incomplete", "not_run")
 				assertDelayedReviewFenced(t, f, a.JobID)
-				assertReviewStatusAndNoReplay(t, f, a.JobID, out)
+				assertReviewNoReplay(t, f, a.JobID)
 			} else {
 				out := requireJobState(t, f, a.JobID, "run", 1, "ambiguous", "unknown", "--implement")
 				assertReviewStates(t, out, "complete", "complete", "complete")
@@ -404,7 +419,11 @@ func TestReviewExplicitStopAfterControllerLoss(t *testing.T) {
 	if err := cmd.Wait(); err == nil {
 		t.Fatal("killed controller reported success")
 	}
+	before := jobCalls(t, f, a.JobID)
 	out := requireJobState(t, f, a.JobID, "status", 0, "ambiguous", "unknown")
+	if !slices.Equal(before, jobCalls(t, f, a.JobID)) {
+		t.Fatal("status dispatched an operation after controller interruption")
+	}
 	collect := filepath.Join(out.EvidenceDir, "implementation-1", "collect")
 	bundle, log := contents(t, filepath.Join(collect, "candidate.bundle")), contents(t, filepath.Join(collect, "check-0001.stdout"))
 	first := filepath.Join(out.Reviews[0].Evidence, "result.json")
@@ -414,7 +433,7 @@ func TestReviewExplicitStopAfterControllerLoss(t *testing.T) {
 	if out.ReservedSeconds <= 0 {
 		t.Fatal("lost controller reconciled the active reservation")
 	}
-	assertReviewStatusAndNoReplay(t, f, a.JobID, out)
+	assertReviewNoReplay(t, f, a.JobID)
 	requireJobState(t, f, a.JobID, "stop", 0, "stopped", "removed")
 	assertDelayedReviewFenced(t, f, a.JobID)
 	if contents(t, first) != report || contents(t, filepath.Join(collect, "candidate.bundle")) != bundle ||

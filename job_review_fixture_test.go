@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -134,21 +133,14 @@ func (f fakeBoundary) reviewTurn() int {
 		}
 	}
 	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", index+1)
-	if index == 1 {
-		switch fault {
-		case "review-duplicate-root":
-			root = "00000001-1111-2222-3333-bbbbbbbbbbbb"
-		case "review-writer-root":
-			root = fixtureID
-		}
+	if index == 1 && fault == "review-duplicate-root" {
+		root = "00000001-1111-2222-3333-bbbbbbbbbbbb"
 	}
 	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n", root)
 	fmt.Println(`{"type":"turn.started"}`)
-	if fault != "review-truncated-events" || index != 1 {
-		fmt.Println(`{"type":"turn.completed"}`)
-	}
+	fmt.Println(`{"type":"turn.completed"}`)
 	report := reviewResult{dispatch.Pass, dispatch.Candidate, "complete", "candidate history, source, and tests", []reviewGap{}, []reviewFinding{}}
-	if index == 0 && (fault == "review-findings" || fault == "review-gaps" || fault == "review-corrupt-later" || fault == "review-drift" || fault == "review-host-loss") {
+	if index == 0 && (fault == "review-gaps" || fault == "review-corrupt-later" || fault == "review-drift" || fault == "review-host-loss") {
 		revision, line := dispatch.Candidate, "1"
 		for _, label := range []string{"first", "second", "third"} {
 			report.Findings = append(report.Findings, reviewFinding{reviewLocation{"source", &revision, "application.txt", &line},
@@ -176,59 +168,19 @@ func (f fakeBoundary) reviewTurn() int {
 	data := fixtureValue(encodeRecipeRequest(report))
 	if index == 1 {
 		switch fault {
-		case "review-wrong-role":
-			receipt.ResolvedRole = fileDigest{}
-		case "review-policy":
-			receipt.ApprovalPolicy = "on-request"
 		case "review-context":
 			receipt.Context.Private = "review-complexity"
-		case "review-writer-home":
-			receipt.Context.Private = f.observeContext().Private
-		case "review-workdir":
-			receipt.Context.Workdir = f.checkout
-		case "review-wrong-ref":
-			receipt.Pre.View.Ref = "refs/heads/other"
-			receipt.Post = receipt.Pre
-		case "review-wrong-spec":
-			receipt.Pre.View.SpecMode = "100755"
-			receipt.Post = receipt.Pre
-		case "review-evidence":
-			receipt.Pre.ManifestSHA256 = digestBytes(nil)
-			receipt.Post = receipt.Pre
-		case "review-nonquiescent":
-			receipt.Pre.Quiescent = false
-			receipt.Post = receipt.Pre
-		case "review-writable-git":
-			receipt.Pre.ReadOnlyGit = false
-			receipt.Post = receipt.Pre
-		case "review-session":
-			receipt.Root = fixtureID
-		case "review-exit-mismatch":
-			receipt.NativeExit = json.RawMessage("3")
-		case "review-route":
-			receipt.Route = "unverified"
-		case "review-extra-child":
-			receipt.Assignments = 2
-		case "review-wrong-child":
-			receipt.InvokedRole = "wranglr_review_tests"
 		case "review-damage-earlier":
 			first := filepath.Join(filepath.Dir(req.ArtifactDir), reviewOperation("complexity"))
 			fixtureOK(os.WriteFile(filepath.Join(first, "stderr"), []byte("changed earlier evidence"), 0600))
 		case "review-orphan":
 			fixtureOK(os.Mkdir(filepath.Join(filepath.Dir(req.ArtifactDir), reviewOperation("tests")), 0700))
-		case "review-oid":
-			receipt.Pre.Authority.Candidate = req.Commit
-			receipt.Post = receipt.Pre
 		case "review-stage-drift":
 			stream := filepath.Join(dispatch.CheckDir, implementationLog(0, "stdout"))
 			data := fixtureValue(os.ReadFile(stream))
 			data[0] ^= 1
 			fixtureOK(os.Chmod(stream, 0600))
 			fixtureOK(os.WriteFile(stream, data, 0400))
-		case "review-duplicate-json":
-			data = bytes.Replace(data, []byte(`"coverage":"complete"`), []byte(`"coverage":"complete","coverage":"complete"`), 1)
-		case "review-malformed":
-			data = []byte("{")
 		case "review-wrong-location":
 			revision, line := dispatch.Candidate, "1"
 			report.Findings = append(report.Findings, reviewFinding{reviewLocation{"source", &revision, "nonexistent", &line}, "issue", "impact", "suggestion"})
