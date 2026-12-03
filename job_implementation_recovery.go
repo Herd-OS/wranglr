@@ -273,7 +273,13 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 		return out, nil
 	}
 	if cleanup != nil && r.Outcome == "repair_pending" {
-		out = r.stopSummary(dir, cleanup)
+		stopped := r.stopSummary(dir, cleanup)
+		if cleanup.Confirmed {
+			stopped.CurrentStage, stopped.Consumption = out.CurrentStage, out.Consumption
+			stopped.ValidationCorrections, stopped.Resolution = out.ValidationCorrections, out.Resolution
+			stopped.RemainingSeconds, stopped.ReservedSeconds = out.RemainingSeconds, out.ReservedSeconds
+		}
+		out = stopped
 	}
 	if command == "status" {
 		return out, nil

@@ -184,9 +184,15 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	refusePrepare("duplicate repair reservation or trigger")
 	second.Head, second.Input = selected.Candidate, input
 	record.Attempts[1] = second
+	record.Attempts[0].Category = "revalidate"
+	if err := record.verifySpending(t.Context(), original.directory(), original); err == nil ||
+		!strings.Contains(err.Error(), "original prepared binding") {
+		t.Fatalf("relabeling a closed CI correction restored its allowance: %v", err)
+	}
+	record.Attempts[0].Category = "ci"
 	closed := record.Attempts[0].Closed
 	closed.Consumption.ActiveSeconds = new(*status.Consumption.ActiveSeconds - 1)
-	if err := verifyClosedRepair(t.Context(), record.Attempts[0], original.JobID); err == nil ||
+	if err := record.verifySpending(t.Context(), original.directory(), original); err == nil ||
 		!strings.Contains(err.Error(), "does not reconcile verified native consumption") {
 		t.Fatalf("close reset verified usage: %v", err)
 	}

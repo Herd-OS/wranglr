@@ -484,6 +484,11 @@ func TestImplementationFencesDelayedWriterBeforeChecks(t *testing.T) {
 		t.Fatal("collection did not fence a delayed writer before checking the candidate")
 	}
 	requireJobState(t, f, a.JobID, "stop", 0, "stopped", "removed")
+	closed := fixtureValue(verifiedRepairUsage(t.Context(), a.directory(), a.JobID))
+	if closed.Outcome != "stopped" || !reflect.DeepEqual(closed.Consumption, out.Consumption) ||
+		*closed.ValidationCorrections != *out.ValidationCorrections {
+		t.Fatalf("verified stopped usage differs from the retained job: %+v", closed)
+	}
 }
 
 func TestImplementationChargesEachRepairUntilAllowanceIsExhausted(t *testing.T) {

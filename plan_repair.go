@@ -274,6 +274,7 @@ func verifiedRepairUsage(ctx context.Context, dir, id string) (jobOutcome, error
 	if out.Kind != "implementation" || out.CurrentStage != "finished" || out.CleanupPending ||
 		(out.BoundaryState != "removed" && out.BoundaryState != "quiescent_retained") || out.ReservedSeconds != 0 ||
 		out.Outcome == "ambiguous" || out.Outcome == "repair_pending" ||
+		(out.Resolution != nil && out.Resolution.UnresolvedEffect != "") ||
 		out.Consumption == nil || out.Consumption.ActiveSeconds == nil || out.Consumption.Corrections == nil ||
 		out.ValidationCorrections == nil {
 		return out, errors.New("repair requires reconciled native consumption and a known quiescent outcome")
@@ -303,18 +304,18 @@ func (r repairRecord) verifySpending(ctx context.Context, originalDir string, or
 		*first.ReviewRemaining > *original.Limits.CorrectionsPerCategory-repairReviewUsage(out) {
 		return errors.New("repair reservation resets verified original consumption")
 	}
-	for _, prior := range r.Attempts[:len(r.Attempts)-1] {
+	for i, prior := range r.Attempts[:len(r.Attempts)-1] {
 		if prior.Job == "" {
 			continue
 		}
-		if err := verifyClosedRepair(ctx, prior, original.JobID); err != nil {
+		if err := verifyClosedRepair(ctx, prior, original.JobID, r.intentDigest(i)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func verifyClosedRepair(ctx context.Context, prior repairAttempt, originalID string) error {
+func verifyClosedRepair(ctx context.Context, prior repairAttempt, originalID, intentSHA256 string) error {
 	if prior.Job == originalID {
 		return errors.New("closed repair job refers to the original delivery")
 	}
@@ -323,12 +324,19 @@ func verifyClosedRepair(ctx context.Context, prior repairAttempt, originalID str
 		return err
 	}
 	defer unlock()
+	prepared, err := readJobPreparation(dir)
+	if err != nil || prepared.Repair == nil || prepared.Repair.OriginalJob != originalID ||
+		prepared.Repair.Reservation != prior.ID || prepared.RepairProof.IntentSHA256 != intentSHA256 ||
+		preparedDigest(prepared) != prior.PreparedSHA256 {
+		return errors.New("closed repair intent differs from its original prepared binding")
+	}
 	if prior.Claim == "" {
 		return errors.Join(requireAbsent(dir, jobRecordFile), requireAbsent(dir, jobAttemptDir), checkRecordTemps(dir))
 	}
 	approved, err := readSealedJob(dir)
 	if err != nil || approved.Repair == nil || approved.Repair.OriginalJob != originalID ||
-		approved.Repair.Reservation != prior.ID || handoffDigest(approved) != prior.Claim {
+		approved.Repair.Reservation != prior.ID || approved.RepairProof.IntentSHA256 != intentSHA256 ||
+		handoffDigest(approved) != prior.Claim {
 		return errors.New("closed repair does not match its sealed native claim")
 	}
 	out, err := verifiedRepairUsage(ctx, dir, prior.Job)

@@ -255,13 +255,9 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 		t.Fatal("stale CI authorized a repair")
 	}
 
-	var work planningGit
-	if !reserve(rec, original, before, func() {
-		work.dir = t.TempDir()
-		fixtureValue(work.output("init", "--template="))
-	}) {
-		t.Fatal("qualified repair did not reach private seed preparation")
-	}
+	// Establish the fixture's external actor separately from Lead repair.
+	work := planningGit{dir: t.TempDir()}
+	fixtureValue(work.output("init", "--template="))
 	fixtureValue(work.input("", []string{"GIT_ALLOW_PROTOCOL=file"}, "fetch", "--no-tags", f.store, "refs/heads/topic:refs/heads/topic"))
 	fixtureValue(work.output("checkout", "topic"))
 	commit := func(name, data, message string) string {
@@ -292,6 +288,28 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 	fixtureValue(work.output("checkout", "-b", "main", f.oid["B"]))
 	commit("T", "base addition\n", "Advance base")
 	fixtureValue(work.input("", local, "push", f.remote, f.oid["T"]+":refs/heads/main"))
+	if reserve(rec, original, before, func() { t.Fatal("old F/B CI authorized work after ref movement") }) {
+		t.Fatal("stale CI survived real ref movement")
+	}
+	repair := transcript["repaired draft"]
+	if len(repair) != 6 || repair[0].Event != "adopt" || repair[0].Revision != "H" || repair[0].Topic != "T" ||
+		repair[0].PR == nil || repair[0].Detail != "Owner approved exact H and T, their conflict resolution and correction of the locally reproduced failure" ||
+		!fixtureDraftAt(t, f, "T", "H", *repair[0].PR) {
+		t.Fatal("integration lacks a new decision bound to the observed H/T draft")
+	}
+	integration := rec
+	integration.Attempts = []repairAttempt{{repairIntent: repairIntent{
+		ID: strings.Repeat("b", 64), repairTrigger: repairTrigger{f.oid["H"], f.oid["T"], "integration"},
+		Decision: repair[0].Detail, Evidence: "scoped external history and exact H/T observation",
+		Carried: original.Approval.Consumption, ValidationRemaining: &zero, ReviewRemaining: &cap,
+	}}}
+	fixtureOK(integration.check(original))
+	// The observed input is the approved remote history. The Lead starts a
+	// fresh snapshot only after the new integration reservation.
+	work = planningGit{dir: t.TempDir()}
+	fixtureValue(work.output("init", "--template="))
+	fixtureValue(work.input("", local, "fetch", "--no-tags", f.remote,
+		"refs/heads/topic:refs/heads/topic", "refs/heads/main:refs/heads/main"))
 	fixtureValue(work.output("checkout", "topic"))
 	if _, err := work.input("", identity.environment(), "merge", "--no-commit", f.oid["T"]); !gitExited(err, 1) {
 		t.Fatalf("expected ordinary merge conflict: %v", err)
@@ -315,16 +333,20 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 		fixtureValue(work.output("ls-tree", f.oid["Sr"], "--", deliverySpecPath)) != leadFixtureGit(t, f.store, "ls-tree", f.oid["S"], "--", deliverySpecPath) {
 		t.Fatal("linked seal did not restore exact bytes and mode")
 	}
-	if strings.Contains(leadFixtureGit(t, f.store, "show", f.oid["M"]+":application.txt"), "fixed") {
-		t.Fatal("fixture prior revision does not reproduce failure")
+	check := func(repo planningGit, revision string) bool {
+		value := fixtureValue(repo.output("show", revision+":application.txt"))
+		return strings.HasSuffix(value, "\nfixed\n")
+	}
+	if check(g, f.oid["M"]) || check(work, f.oid["Q"]) {
+		t.Fatal("fixture check did not reproduce the failure on the bound merge and approved seed")
 	}
 	commit("Cr", "base addition\nexternal addition\nfixed\n", "Repair the project check")
 	f.oid["Fr"] = fixtureRepairDeletion(t, work.dir, f.oid["Cr"], deliverySpecPath, identity.environment())
 	if got := fixtureValue(work.output("diff-tree", "-r", "--no-commit-id", "--name-status", "-z", f.oid["Cr"], f.oid["Fr"])); got != "D\x00"+deliverySpecPath+"\x00" {
 		t.Fatalf("incorrect final delta %q", got)
 	}
-	repair := transcript["repaired draft"]
-	if len(repair) != 5 || repair[0].PR == nil || repair[1].PR == nil || repair[3].PR == nil || repair[4].PR == nil ||
+	repair = repair[1:]
+	if repair[0].PR == nil || repair[1].PR == nil || repair[3].PR == nil || repair[4].PR == nil ||
 		repair[0].Event != "prepush" || repair[1].Event != "postpush" || repair[2].Event != "edit" ||
 		repair[3].Event != "postedit" || repair[4].Event != "handoff" {
 		t.Fatal("transcript missing repaired draft effect boundaries")
@@ -347,7 +369,7 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 	fixtureValue(g.input("", local, "fetch", "--no-tags", f.remote, f.oid["Fr"]))
 	fixtureValue(g.output("update-ref", "--no-deref", ref, f.oid["Fr"], f.oid["F"]))
 	f.oid["Mr"] = makeCommit(g, "Repaired synthetic merge", tree(g, "Fr"), f.oid["T"], f.oid["Fr"])
-	if got := leadFixtureGit(t, f.store, "show", f.oid["Mr"]+":application.txt"); got != "base addition\nexternal addition\nfixed\n" {
+	if got := leadFixtureGit(t, f.store, "show", f.oid["Mr"]+":application.txt"); got != "base addition\nexternal addition\nfixed\n" || !check(g, f.oid["Mr"]) {
 		t.Fatalf("repaired merge lost approved content: %q", got)
 	}
 	if got := observeFixtureCI(t, f, "T", "Fr", *repair[3].PR, *repair[4].PR, *rows[2].CI); got != "passed" {
