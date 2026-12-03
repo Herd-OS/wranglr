@@ -7,7 +7,8 @@ if [ -n "$unformatted" ]; then
   exit 1
 fi
 go vet ./...
-go test ./...
+# The subprocess-heavy suite can exceed Go's default timeout on hosted macOS.
+go test -timeout 20m ./...
 out=$(mktemp -d /tmp/wranglr-cli.XXXXXXXX)
 trap 'rm -rf "$out"' EXIT
 go build -o "$out/wranglr" .
