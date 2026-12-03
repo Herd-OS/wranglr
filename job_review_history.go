@@ -230,7 +230,7 @@ func (r jobExecution) checkReviewSlots(a implementationAttempt, last bool, remai
 	return nil
 }
 
-func (r *jobExecution) verifyReviews(ctx context.Context, approved approvedPlan, cleanup *jobCleanup) error {
+func (r *jobExecution) verifyReviews(ctx context.Context, approved approvedPlan, cleanup *jobCleanup, delivery *deliveryImport) error {
 	ordinal := len(r.Implementation.Attempts)
 	a := r.Implementation.Attempts[ordinal-1]
 	if a.ReviewManifestSHA256 != "" {
@@ -242,22 +242,22 @@ func (r *jobExecution) verifyReviews(ctx context.Context, approved approvedPlan,
 		if err != nil {
 			return err
 		}
-		var collection implementationCollection
-		if err := readImplementationJSON(collect, "collected.json", &collection); err != nil {
+		collection, err := readCollectionReceipt(collect)
+		if err != nil {
 			return err
 		}
 		if err := r.verifyReviewInputs(ctx, ordinal, collection); err != nil {
 			return err
 		}
 		previous := r.implementationRequest(ordinal).Implementation.Head
-		if err := inspectImplementationBundle(ctx, r.EvidenceDir, collect, approved, previous, a.Candidate, func(store, mode string) error {
+		if err := delivery.inspect(ctx, r.EvidenceDir, collect, approved, previous, collection, a.Validation, func(store, mode string) error {
 			slots := r.Implementation.Attempts[ordinal-1].Reviews
 			identities := r.reviewIdentities()
 			if err := r.verifyReviewSlots(ctx, store, mode, parent, ordinal, collection, slots, identities); err != nil {
 				return err
 			}
 			return r.verifyResolutionHistory(ctx, approved, store, mode, filepath.Join(parent, "resolution"),
-				ordinal, collection, cleanup)
+				ordinal, collection, cleanup, delivery)
 		}); err != nil {
 			return err
 		}

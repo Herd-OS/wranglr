@@ -44,13 +44,13 @@ func (r jobExecution) reviewCollection(ctx context.Context, ordinal int, collect
 	if err != nil {
 		return reviewManifest{}, "", err
 	}
-	hash, err := digestImplementationCollection(ctx, dir)
+	observed, err := readCollectionReceipt(dir)
+	if err != nil || !reflect.DeepEqual(observed, collection) {
+		return reviewManifest{}, "", errors.New("validated check receipt changed before review verification")
+	}
+	hash, err := observed.digest(ctx, dir)
 	if err != nil || hash != a.CollectionSHA256 {
 		return reviewManifest{}, "", errors.New("validated collection changed before review verification")
-	}
-	var observed implementationCollection
-	if err := readImplementationJSON(dir, "collected.json", &observed); err != nil || !reflect.DeepEqual(observed, collection) {
-		return reviewManifest{}, "", errors.New("validated check receipt changed before review verification")
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,12 +12,11 @@ import (
 
 func (r jobExecution) readImplementationCollection(ctx context.Context, dir string, req jobRequest, status jobProcessStatus) (implementationCollection, string, error) {
 	var result implementationCollection
-	if req.Resolution != nil {
-		if err := requireAbsent(dir, "blocked.json"); err != nil {
-			return result, "", err
-		}
+	if err := requireAbsent(dir, "blocked.json"); err != nil {
+		return result, "", err
 	}
-	if err := readImplementationJSON(dir, "collected.json", &result); err != nil {
+	result, err := readCollectionReceipt(dir)
+	if err != nil {
 		return result, "", err
 	}
 	limit := *req.Implementation.CheckSeconds
@@ -105,8 +105,26 @@ func verifyImplementationCheck(ctx context.Context, root *os.Root, i int, check 
 	}
 }
 
-func digestImplementationCollection(ctx context.Context, dir string) (string, error) {
+func readCollectionReceipt(dir string) (implementationCollection, error) {
+	var result implementationCollection
+	data, err := readJobBytes(dir, "collected.json")
+	if err != nil {
+		return result, err
+	}
+	if err := decodeJobJSONWithKeys(data, &result, true); err != nil {
+		return result, fmt.Errorf("invalid collected.json: %w", err)
+	}
+	result.rawReceipt = data
+	return result, nil
+}
+
+func (c implementationCollection) digest(ctx context.Context, dir string) (string, error) {
 	// The verified receipt binds the raw bundle and streams by digest. Hash
-	// it and the independent dispatch, wrapper status and inspection diff.
-	return implementationEvidenceDigest(ctx, dir, "collected.json", "invocation.json", "exit.json", "candidate.diff")
+	// the bytes actually decoded alongside the remaining collection evidence.
+	var evidence bytes.Buffer
+	fmt.Fprintf(&evidence, "collected.json %d %s\n", len(c.rawReceipt), digestBytes(c.rawReceipt))
+	if err := appendImplementationEvidence(ctx, dir, &evidence, "invocation.json", "exit.json", "candidate.diff"); err != nil {
+		return "", err
+	}
+	return digestBytes(evidence.Bytes()), nil
 }

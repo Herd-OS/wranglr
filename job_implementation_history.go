@@ -184,7 +184,7 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 					return retained, fmt.Errorf("repair refused with orphaned %s evidence: %w", name, err)
 				}
 			}
-			if err := r.checkImplementationOrphans(last); err != nil {
+			if err := r.checkImplementationOrphans(last, ""); err != nil {
 				return retained, err
 			}
 		}
@@ -260,7 +260,7 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, approved 
 			return errors.New("recorded check failure exit differs from the collection receipt")
 		}
 	}
-	digest, err := digestImplementationCollection(ctx, collect)
+	digest, err := observation.digest(ctx, collect)
 	if err != nil || digest != attempt.CollectionSHA256 {
 		return errors.New("candidate or check evidence changed")
 	}
@@ -284,7 +284,7 @@ func (r jobExecution) verifySavedImplementationRetain(ctx context.Context, ordin
 	return receipt, nil
 }
 
-func (r jobExecution) checkImplementationOrphans(last int) error {
+func (r jobExecution) checkImplementationOrphans(last int, stopReceipt string) error {
 	expected := make(map[string]bool, last)
 	for ordinal := 1; ordinal <= last; ordinal++ {
 		expected[filepath.Base(r.implementationAttemptDir(ordinal))] = true
@@ -295,7 +295,7 @@ func (r jobExecution) checkImplementationOrphans(last int) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if validJobStopName(name) ||
+		if validJobStopName(name) && name != stopReceipt ||
 			strings.HasPrefix(name, "implementation-") && name != "implementation-role.toml" && (!expected[name] || !entry.IsDir()) {
 			return fmt.Errorf("orphaned implementation attempt or stop artifacts at %q", name)
 		}

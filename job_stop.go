@@ -290,13 +290,7 @@ func (r jobExecution) destroyJob(ctx context.Context, dir string, book cookbook,
 	if err := replaceJSON(dir, jobCleanupFile, jobCleanupTemp, intent, true); err != nil {
 		return fmt.Errorf("persist destructive stop intent: %w", err)
 	}
-	req := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir}
-	if r.Version == implementationRecordVersion {
-		req.Mode = "implementation_destroy"
-		req.ReviewFence = book.Config.ImplementationReviews
-	} else if intent.Attempt != 0 {
-		req.Mode, req.Attempt = "destroy", intent.Attempt
-	}
+	req := r.destructionRequest(intent.Attempt, book.Config.ImplementationReviews)
 	evidence, status, err := book.invokeJobOperation(ctx, recipeOperation{"stop", book.Config.Stop}, stopTimeout, req, filepath.Join(r.EvidenceDir, name))
 	if err != nil {
 		return fmt.Errorf("cleanup unconfirmed; %s: %w", r.inspectBoundary("job execution and resources"), invocationFailure(status, err))
@@ -306,6 +300,16 @@ func (r jobExecution) destroyJob(ctx context.Context, dir string, book cookbook,
 	}
 	intent.Confirmed = true
 	return publishJobJSON(dir, jobCleanupFile, jobCleanupTemp, intent)
+}
+
+func (r jobExecution) destructionRequest(attempt int, reviewFence bool) jobRequest {
+	req := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir}
+	if r.Version == implementationRecordVersion {
+		req.Mode, req.ReviewFence = "implementation_destroy", reviewFence
+	} else if attempt != 0 {
+		req.Mode, req.Attempt = "destroy", attempt
+	}
+	return req
 }
 
 func (r jobExecution) readCleanup(dir string) (*jobCleanup, error) {

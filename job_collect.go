@@ -1,0 +1,225 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+)
+
+type deliveryResult struct {
+	JobID          string `json:"job_id"`
+	DeliveryGitDir string `json:"delivery_git_dir"`
+	TopicRef       string `json:"topic_ref"`
+	BaseID         string `json:"base_id"`
+	SpecCommit     string `json:"spec_commit"`
+	SpecPath       string `json:"spec_path"`
+	SpecSHA256     string `json:"spec_sha256"`
+	Candidate      string `json:"candidate"`
+	Validation     string `json:"validation"`
+	Outcome        string `json:"outcome"`
+	EvidenceDir    string `json:"evidence_dir"`
+	CollectionDir  string `json:"collection_dir"`
+}
+
+type deliveryGitKey struct{}
+
+type deliveryImport struct {
+	scratch, approvedBundleSHA256 string
+	selected                      inspectedDelivery
+}
+
+type inspectedDelivery struct {
+	candidate, collectionDir, bundleSHA256 string
+	store, validation                      string
+}
+
+func collectJob(ctx context.Context, id string) (deliveryResult, error) {
+	dir, unlock, err := lockJob(id)
+	if err != nil {
+		return deliveryResult{}, err
+	}
+	defer unlock()
+	result, err := collectLockedJob(ctx, dir, id)
+	if err != nil {
+		return deliveryResult{}, fmt.Errorf("collect job %s: %w", id, err)
+	}
+	return result, nil
+}
+
+func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, error) {
+	destination := filepath.Join(dir, "delivery.git")
+	if err := requireAbsent(dir, filepath.Base(destination)); err != nil {
+		return deliveryResult{}, fmt.Errorf("delivery destination %s must be absent: %w", destination, err)
+	}
+	evidence := filepath.Join(dir, jobAttemptDir)
+	var record jobExecution
+	if err := readJobJSON(dir, jobRecordFile, &record); err != nil {
+		return deliveryResult{}, err
+	}
+	expected := jobOutcome{jobRecordedOutcome: jobRecordedOutcome{JobID: id, EvidenceDir: evidence}}
+	if record.Version != implementationRecordVersion || !record.validAuthority(expected) {
+		return deliveryResult{}, errors.New("a bound implementation job record is required")
+	}
+	if err := errors.Join(checkRecordTemps(dir), record.checkImplementationLedger()); err != nil {
+		return deliveryResult{}, err
+	}
+	if record.Stage != "finished" || record.CleanupPending || record.Implementation.BoundaryDisposition != "removed" {
+		return deliveryResult{}, errors.New("delivery requires a finished implementation with confirmed removal")
+	}
+	if !record.Implementation.ReviewsEnabled {
+		return deliveryResult{}, errors.New("the recorded cookbook must support focused implementation reviews for delivery")
+	}
+	if record.Outcome != "reviews_complete_no_findings" && record.Outcome != resolutionDone {
+		return deliveryResult{}, fmt.Errorf("implementation outcome %q has no deliverable reviewed candidate", record.Outcome)
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	approved, inputs, err := record.recordedImplementationInputs(dir)
+	if err != nil {
+		return deliveryResult{}, err
+	}
+	cleanup, err := checkDeliveryCleanup(dir, record)
+	if err != nil {
+		return deliveryResult{}, err
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return deliveryResult{}, err
+	}
+	git, err = filepath.EvalSymlinks(git)
+	if err != nil {
+		return deliveryResult{}, err
+	}
+	ctx = context.WithValue(ctx, deliveryGitKey{}, git)
+	scratch, err := os.MkdirTemp(dir, ".delivery-")
+	if err != nil {
+		return deliveryResult{}, err
+	}
+	defer os.RemoveAll(scratch)
+	delivery := deliveryImport{scratch: scratch, approvedBundleSHA256: inputs.BundleHash}
+	_, historyErr, reviewErr := record.verifyImplementationEvidence(ctx, approved, cleanup, &delivery)
+	if err := errors.Join(historyErr, reviewErr); err != nil {
+		return deliveryResult{}, err
+	}
+	selected := delivery.selected
+	want := "passed"
+	if len(approved.RequiredChecks) == 0 {
+		want = "no_checks_required"
+	}
+	if selected.store == "" || selected.validation != want {
+		return deliveryResult{}, errors.New("delivery requires verified validation at the selected revision")
+	}
+	if err := publishDeliveryStore(ctx, selected, approved.branchRef(), destination); err != nil {
+		return deliveryResult{}, err
+	}
+	return deliveryResult{
+		JobID: id, DeliveryGitDir: destination, TopicRef: approved.branchRef(), BaseID: approved.BaseID,
+		SpecCommit: approved.CommitID, SpecPath: approved.SpecPath, SpecSHA256: approved.binding().SpecSHA256,
+		Candidate: selected.candidate, Validation: selected.validation, Outcome: record.Outcome,
+		EvidenceDir: evidence, CollectionDir: selected.collectionDir,
+	}, nil
+}
+
+func checkDeliveryCleanup(dir string, record jobExecution) (*jobCleanup, error) {
+	cleanup, err := record.readCleanup(dir)
+	if err != nil {
+		return nil, err
+	}
+	if cleanup == nil || !cleanup.Confirmed {
+		return nil, errors.New("delivery requires confirmed destructive cleanup")
+	}
+	req := record.destructionRequest(cleanup.Attempt, record.Implementation.ReviewsEnabled)
+	evidence, _, err := verifyImplementationInvocation(record.EvidenceDir, cleanup.Receipt, req)
+	if err != nil {
+		return nil, fmt.Errorf("verify destructive cleanup invocation: %w", err)
+	}
+	return cleanup, errors.Join(syncImplementationInventory(evidence, "stop", req, true),
+		record.checkImplementationOrphans(len(record.Implementation.Attempts), cleanup.Receipt))
+}
+
+func (d *deliveryImport) inspect(ctx context.Context, evidence, dir string, approved approvedPlan, previous string,
+	collection implementationCollection, validation string, inspect func(store, specMode string) error) error {
+	if d == nil {
+		return inspectImplementationBundle(ctx, evidence, dir, approved, previous, collection.Candidate, inspect)
+	}
+	approval := filepath.Join(d.scratch, "approved.bundle")
+	if d.selected.store == "" {
+		if err := snapshotDeliveryBundle(ctx, evidence, approval, d.approvedBundleSHA256); err != nil {
+			return err
+		}
+	}
+	transfer, err := os.MkdirTemp(d.scratch, "transfer-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(transfer)
+	if err := snapshotDeliveryBundle(ctx, dir, filepath.Join(transfer, "candidate.bundle"), collection.BundleSHA256); err != nil {
+		return err
+	}
+	store, err := os.MkdirTemp(d.scratch, "store-")
+	if err != nil {
+		return err
+	}
+	return inspectImplementationStore(ctx, store, approval, transfer, approved, previous, collection.Candidate, func(store, mode string) error {
+		// A verified correction may replace this selection while replaying resolution.
+		d.selected = inspectedDelivery{collection.Candidate, dir, collection.BundleSHA256, store, validation}
+		return inspect(store, mode)
+	})
+}
+
+func snapshotDeliveryBundle(ctx context.Context, parent, destination, expectedSHA256 string) error {
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	name := filepath.Base(destination)
+	in, size, err := openImplementationFile(root, name)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(contextReader{ctx, in}, size+1))
+	if err := errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+	if n != size || fmt.Sprintf("%x", hash.Sum(nil)) != expectedSHA256 {
+		return fmt.Errorf("%s changed before import", name)
+	}
+	return nil
+}
+
+func publishDeliveryStore(ctx context.Context, selected inspectedDelivery, ref, destination string) error {
+	get := func(args ...string) (string, error) { return implementationGitOutput(ctx, selected.store, args...) }
+	if _, err := get("update-ref", "--no-deref", ref, selected.candidate); err != nil {
+		return err
+	}
+	if _, err := get("symbolic-ref", "HEAD", ref); err != nil {
+		return err
+	}
+	refs, err := get("for-each-ref", "--format=%(objectname) %(refname) %(symref)")
+	if err != nil || refs != selected.candidate+" "+ref+" \n" {
+		return errors.Join(err, errors.New("delivery store must contain only the exact direct topic ref"))
+	}
+	head, err := get("symbolic-ref", "--no-recurse", "HEAD")
+	if err != nil || head != ref+"\n" {
+		return errors.Join(err, errors.New("delivery HEAD must point to the verified topic"))
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := renameDeliveryStore(selected.store, destination); err != nil {
+		return fmt.Errorf("install delivery repository at %s: %w", destination, err)
+	}
+	return nil
+}

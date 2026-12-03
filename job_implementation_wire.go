@@ -157,6 +157,7 @@ type implementationStream struct {
 }
 
 type implementationCollection struct {
+	rawReceipt       []byte
 	ResolutionSHA256 string `json:"review_resolution_sha256,omitempty"`
 	jobObservation
 	Mode            string                       `json:"mode"`

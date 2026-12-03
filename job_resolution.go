@@ -301,6 +301,7 @@ var errResolutionPending = errors.New("review resolution has no durable result; 
 // Only the foreground runner has live set and can cross the boundary.
 type resolutionRun struct {
 	inspectedCollection      *string
+	delivery                 *deliveryImport
 	job                      *jobExecution
 	dir, parent, store, mode string
 	ordinal                  int
@@ -423,7 +424,10 @@ func (w resolutionRun) timed(ctx context.Context, op string, req jobRequest, eff
 		}
 	}
 
-	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
+	if w.live {
+		ctx = context.WithoutCancel(ctx)
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	if (!w.live && effect.RefusalSHA256 != "") || (w.live && invokeErr != nil) {
 		_, hash, refusal := readImplementationRefusal(verifyCtx, dir, req, status)
@@ -657,13 +661,13 @@ func (w resolutionRun) collect(ctx context.Context, assessment jobRequest, candi
 		}
 		elapsed := implementationCharge(*collection.ElapsedMS, c.Seconds)
 		if !w.live && w.inspectedCollection != nil {
-			hash, err := digestImplementationCollection(ctx, dir)
+			hash, err := collection.digest(ctx, dir)
 			if err == nil && hash != *w.inspectedCollection {
 				err = errors.New("previously inspected correction collection changed")
 			}
 			return elapsed, hash, err
 		}
-		err = inspectImplementationBundle(ctx, r.EvidenceDir, dir, w.approved, assessment.Resolution.Baseline, candidate, func(store, mode string) error {
+		err = w.delivery.inspect(ctx, r.EvidenceDir, dir, w.approved, assessment.Resolution.Baseline, collection, validation, func(store, mode string) error {
 			if err := inspectCorrection(ctx, store, assessment.Resolution.Baseline, candidate); err != nil {
 				return err
 			}
@@ -675,7 +679,7 @@ func (w resolutionRun) collect(ctx context.Context, assessment jobRequest, candi
 		if err != nil {
 			return 0, "", err
 		}
-		hash, err := digestImplementationCollection(ctx, dir)
+		hash, err := collection.digest(ctx, dir)
 		if err == nil && w.live {
 			c.Candidate, c.Validation = candidate, validation
 			*w.inspectedCollection = hash

@@ -242,11 +242,11 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 	}
 	verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	retained, historyErr := r.verifyImplementationHistory(verifyCtx, approved, cleanup)
+	retained, historyErr, reviewErr := r.verifyImplementationEvidence(verifyCtx, approved, cleanup, nil)
 	if historyErr != nil && (!r.Implementation.ReviewsEnabled || !errors.Is(historyErr, errImplementationRemoval)) {
 		return blockedRecovery(expected, errors.Join(cleanupErr, historyErr))
 	}
-	if err := errors.Join(cleanupErr, historyErr, r.verifyReviews(verifyCtx, approved, cleanup)); err != nil {
+	if err := errors.Join(cleanupErr, historyErr, reviewErr); err != nil {
 		out = r.implementationSummary(cleanup)
 		out.Outcome, out.Reason = "blocked", err.Error()
 		if out.Resolution != nil {
@@ -282,6 +282,14 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 		return out, errors.New("only a verified implementation repair_pending result can resume")
 	}
 	return r.resumeImplementation(ctx, dir, approved, inputs, retained.Integrity)
+}
+
+func (r *jobExecution) verifyImplementationEvidence(ctx context.Context, approved approvedPlan, cleanup *jobCleanup, delivery *deliveryImport) (implementationRetained, error, error) {
+	retained, err := r.verifyImplementationHistory(ctx, approved, cleanup)
+	if err != nil && (!r.Implementation.ReviewsEnabled || !errors.Is(err, errImplementationRemoval)) {
+		return retained, err, nil
+	}
+	return retained, err, r.verifyReviews(ctx, approved, cleanup, delivery)
 }
 
 func (r jobExecution) recordedImplementationInputs(dir string) (approvedPlan, jobInputs, error) {

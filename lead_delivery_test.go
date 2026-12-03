@@ -1,0 +1,315 @@
+package main
+
+import (
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	deliverySpecPath = "docs/specs/review #%.md"
+	deliveryPlanPath = "plans/affected.md"
+)
+
+type leadDeliveryFixture struct {
+	store, remote string
+	oid           map[string]string
+	approvedBytes string
+	index         string
+}
+
+func newLeadDeliveryFixture(t *testing.T, amended bool) leadDeliveryFixture {
+	t.Helper()
+	source := t.TempDir()
+	store := t.TempDir()
+	remote := t.TempDir()
+	format := "sha1"
+	if amended {
+		format = "sha256"
+	}
+	git(t, source, "init", "--initial-branch=topic", "--object-format="+format, "--template=")
+	for _, d := range []string{"docs", "docs/specs", "plans"} {
+		mkdir(t, filepath.Join(source, d))
+	}
+	for path, data := range map[string]string{
+		deliveryPlanPath:      "downstream has an older prerequisite\n",
+		"plans/stale-spec.md": "approved older assumptions\n",
+		"plans/unrelated.md":  "separate plan\n",
+		"docs/design.md":      "approved design\n",
+		"docs/specs/other.md": "another approved spec\n",
+	} {
+		write(t, filepath.Join(source, path), data, 0600)
+	}
+	identity := planningIdentity{AuthorName: "Fixture Lead", AuthorEmail: "lead@fixture.invalid",
+		CommitterName: "Fixture Lead", CommitterEmail: "lead@fixture.invalid"}
+	commit := func(message string) string {
+		git(t, source, "add", "--all")
+		fixtureValue((planningGit{dir: source}).input("", identity.environment(), "commit", "--no-gpg-sign", "-qm", message))
+		return strings.TrimSpace(git(t, source, "rev-parse", "HEAD"))
+	}
+	oids := map[string]string{"B": commit("Base")}
+	approved := "# Approved fixture\r\nRaw bytes"
+	write(t, filepath.Join(source, deliverySpecPath), approved, 0600)
+	oids["S"] = commit("Add approved spec")
+	write(t, filepath.Join(source, "application.txt"), "fixture behavior\n", 0600)
+	oids["C"] = commit("Implement fixture")
+	if amended {
+		approved = "# Independently approved amendment\r\nNew raw bytes"
+		write(t, filepath.Join(source, deliverySpecPath), approved, 0600)
+		commit("Record the synthetic approved amendment")
+	}
+	write(t, filepath.Join(source, deliveryPlanPath), "downstream requires a verified delivery store\n", 0600)
+	oids["P"] = commit("Reconcile the affected plan")
+	git(t, source, "update-ref", "refs/heads/main", oids["B"])
+	git(t, store, "init", "--bare", "--template=", "--object-format="+format)
+	git(t, remote, "init", "--bare", "--template=", "--object-format="+format)
+	local := func(dir string, args ...string) string {
+		return fixtureValue((planningGit{dir: dir}).input("", []string{"GIT_ALLOW_PROTOCOL=file"}, args...))
+	}
+	local(source, "push", store, oids["P"]+":refs/heads/topic")
+	local(source, "push", remote, oids["B"]+":refs/heads/main")
+	git(t, store, "symbolic-ref", "HEAD", "refs/heads/topic")
+	git(t, store, "update-ref", "refs/heads/topic", oids["C"], oids["P"])
+	git(t, remote, "symbolic-ref", "HEAD", "refs/heads/main")
+
+	// Prepare the appendix object's history from the exact approved fixture
+	// bytes. The replay controls when the local and remote refs advance.
+	index := filepath.Join(t.TempDir(), "appendix-index")
+	g := planningGit{dir: store, index: index}
+	approvalDigest := digestBytes([]byte(approved))
+	raw := git(t, store, "cat-file", "blob", oids["P"]+":"+deliverySpecPath)
+	if digestBytes([]byte(raw)) != approvalDigest {
+		t.Fatal("fixture parent does not contain the approved raw bytes")
+	}
+	fixtureValue(g.output("read-tree", oids["P"]))
+	zeros := strings.Repeat("0", len(oids["P"]))
+	fixtureValue(g.input(fmt.Sprintf("0 %s\t%s\x00", zeros, deliverySpecPath), nil, "update-index", "-z", "--index-info"))
+	tree := strings.TrimSpace(fixtureValue(g.output("write-tree")))
+	oids["F"] = strings.TrimSpace(fixtureValue(g.input("", identity.environment(), "commit-tree", tree, "-p", oids["P"], "-m", "Remove approved spec")))
+	return leadDeliveryFixture{store, remote, oids, approved, index}
+}
+
+func TestLeadBareAppendix(t *testing.T) {
+	for _, amended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("amended=%t", amended), func(t *testing.T) {
+			f := newLeadDeliveryFixture(t, amended)
+			oids := f.oid
+			parent := strings.TrimSpace(git(t, f.store, "rev-parse", oids["F"]+"^"))
+			if parent != oids["P"] || git(t, f.store, "rev-list", "--parents", "-1", oids["F"]) != oids["F"]+" "+parent+"\n" {
+				t.Fatal("cleanup is not one commit with the exact appendix parent")
+			}
+			if got := git(t, f.store, "diff-tree", "-r", "--raw", "--no-renames", "--no-abbrev", "--no-commit-id", "-z", parent, oids["F"]); !regexp.MustCompile(`^:100644 000000 [a-f0-9]+ 0+ D\x00` + regexp.QuoteMeta(deliverySpecPath) + `\x00$`).MatchString(got) {
+				t.Fatalf("cleanup delta: %q", got)
+			}
+			raw := git(t, f.store, "cat-file", "blob", oids["F"]+"^:"+deliverySpecPath)
+			sealed := git(t, f.store, "cat-file", "blob", oids["S"]+":"+deliverySpecPath)
+			if raw != f.approvedBytes || amended == (raw == sealed) {
+				t.Fatal("appendix did not select the exact approval at the cleanup parent")
+			}
+			git(t, f.store, "merge-base", "--is-ancestor", oids["C"], oids["F"])
+			got := git(t, f.store, "diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-only", "-z", oids["C"], oids["F"])
+			if got != deliverySpecPath+"\x00"+deliveryPlanPath+"\x00" {
+				t.Fatalf("changed unrelated paths: %q", got)
+			}
+			assertAbsent(t, filepath.Join(f.store, "index"))
+			if git(t, f.store, "rev-parse", "--is-bare-repository") != "true\n" {
+				t.Fatal("appendix did not use a bare store")
+			}
+		})
+	}
+}
+
+type leadTranscriptEvent struct {
+	Event    string `json:"event"`
+	Revision string `json:"revision,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	Lease    string `json:"lease,omitempty"`
+}
+
+func TestLeadDeliveryTranscript(t *testing.T) {
+	skill := contents(t, "plugins/wranglr/skills/wranglr-lead/SKILL.md")
+	if !strings.Contains(skill, "(references/delivery.md)") || strings.Contains(skill, "gh pr create") {
+		t.Fatal("Lead skill must delegate the delivery workflow to its reference")
+	}
+	reference := contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")
+	for _, step := range []string{
+		"wranglr job collect JOB_ID", "git diff --no-ext-diff --no-textconv B C",
+		"sealed `publication_authorized: true`", "skip all publication-side Git operations",
+		"approved endpoint", "URL rewrites", "topic ref is absent", "no existing PR",
+		`--force-with-lease="$topic_ref:"`, "gh pr create --repo HOST/OWNER/REPO --draft --base BASE --head TOPIC",
+		"before full Lead", "stop\npublication effects", "P:<spec_path>", "git update-index -z --index-info",
+		"renewed explicit approval", "handoff only", "Keep unaffected plans",
+		`--force-with-lease="$topic_ref:$candidate"`, "same draft", "appendix permalink derived from `F`'s parent",
+		"Report checks at `C` and `F` separately", "readiness, review requests and merging to the owner",
+	} {
+		if !strings.Contains(strings.ReplaceAll(reference, "approved\nendpoint", "approved endpoint"), step) {
+			t.Errorf("delivery reference missing transcript checklist item %q", step)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	var transcript map[string][]leadTranscriptEvent
+	fixtureOK(decodeJobJSON([]byte(contents(t, "testdata/lead-delivery-transcript.json")), &transcript))
+	for _, tc := range []struct {
+		name, remote, effects, terminal string
+	}{
+		{"unpublished", "", "", "handoff"},
+		{"unavailable", "", "", "blocker"},
+		{"published", "F", "push C,gh create,gh view,gh view,push F,gh edit,gh view", "handoff"},
+		{"ambiguous create", "C", "push C,gh create", "blocker"},
+		{"ambiguous edit", "F", "push C,gh create,gh view,gh view,push F,gh edit", "blocker"},
+		{"unexpected head", "P", "push C,gh create,gh view,gh view", "blocker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLeadDeliveryFixture(t, false)
+			events := transcript[tc.name]
+			if len(events) == 0 || events[len(events)-1].Event != tc.terminal {
+				t.Fatal("transcript has the wrong handoff or blocker")
+			}
+			effects := replayLeadDeliveryTranscript(t, f, events)
+			if strings.Join(effects, ",") != tc.effects {
+				t.Fatalf("unexpected publication calls %v", effects)
+			}
+			if f.oid[tc.remote] != bareTopic(t, f.remote) ||
+				git(t, f.remote, "rev-parse", "refs/heads/main") != f.oid["B"]+"\n" {
+				t.Fatal("remote refs disagree with the recorded effects")
+			}
+			if tc.name == "unpublished" {
+				for _, text := range []string{"update plans/affected.md", "handoff only: planning/roadmap.md", "needs the new collection prerequisite", "plans/stale-spec.md requires revised contents and renewed approval"} {
+					if !slices.ContainsFunc(events, func(row leadTranscriptEvent) bool {
+						return row.Event == "reconcile" && strings.Contains(row.Detail, text)
+					}) {
+						t.Errorf("reconciliation record missing %q", text)
+					}
+				}
+				if bareTopic(t, f.store) != f.oid["F"] {
+					t.Fatal("unpublished handoff lost the final local ref")
+				}
+			}
+			if tc.name == "unavailable" && !strings.Contains(events[len(events)-1].Detail, "identities differ") {
+				t.Fatal("unavailable publication lacks a specific blocker")
+			}
+		})
+	}
+}
+
+func bareTopic(t *testing.T, repository string) string {
+	t.Helper()
+	got := git(t, repository, "for-each-ref", "--format=%(objectname)", "refs/heads/topic")
+	return strings.TrimSpace(got)
+}
+
+// Replay only the pre-recorded calls. The fixture never makes a publication
+// decision or invokes gh, credentials or network transports.
+func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []leadTranscriptEvent) []string {
+	t.Helper()
+	var effects []string
+	accepted := false
+	for _, row := range events {
+		revision := f.oid[row.Revision]
+		switch row.Event {
+		case "collect", "inspect":
+			if row.Revision != "C" || bareTopic(t, f.store) != revision {
+				t.Fatal("preflight used the wrong local candidate")
+			}
+		case "preflight":
+			got := fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
+				"ls-remote", "--refs", f.remote, "refs/heads/main", "refs/heads/topic"))
+			want := f.oid["B"] + "\trefs/heads/main\n"
+			if strings.Contains(row.Detail, "topic is C") {
+				want += f.oid["C"] + "\trefs/heads/topic\n"
+			}
+			if got != want || row.Revision != "B" {
+				t.Fatalf("remote discovery = %q, want %q", got, want)
+			}
+		case "push":
+			if (row.Revision != "C" || accepted || row.Lease != "") &&
+				(row.Revision != "F" || !accepted || row.Lease != "C") {
+				t.Fatalf("invalid push timing or lease: %+v", row)
+			}
+			if bareTopic(t, f.store) != revision {
+				t.Fatalf("local topic did not name recorded push %s", row.Revision)
+			}
+			ref := "refs/heads/topic"
+			fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"}, "push",
+				"--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+f.oid[row.Lease], f.remote, revision+":"+ref))
+			effects = append(effects, "push "+row.Revision)
+			if bareTopic(t, f.remote) != revision {
+				t.Fatalf("push did not set exact remote revision %s", row.Revision)
+			}
+		case "gh":
+			if !strings.Contains(row.Detail, "--repo fixture.invalid/owner/repo") || bareTopic(t, f.remote) != revision {
+				t.Fatalf("recorded GitHub call lacks expected repository/head: %+v", row)
+			}
+			switch {
+			case strings.HasPrefix(row.Detail, "pr create "):
+				if accepted || row.Revision != "C" || !strings.Contains(row.Detail, "--draft --base main --head topic") ||
+					!strings.Contains(row.Detail, "--title \"Ship fixture changes\" --body-file draft-body") {
+					t.Fatalf("invalid initial draft call: %+v", row)
+				}
+				effects = append(effects, "gh create")
+			case row.Detail == "pr view 17 --repo fixture.invalid/owner/repo":
+				effects = append(effects, "gh view")
+			case row.Detail == "pr edit 17 --repo fixture.invalid/owner/repo --body-file final-body" && row.Revision == "F":
+				effects = append(effects, "gh edit")
+			default:
+				t.Fatalf("unexpected GitHub effect: %+v", row)
+			}
+		case "draft-body":
+			var parts []string
+			for _, component := range strings.Split(deliverySpecPath, "/") {
+				parts = append(parts, url.PathEscape(component))
+			}
+			link := "https://fixture.invalid/owner/repo/blob/" + revision + "/" + strings.Join(parts, "/")
+			assertFixturePermalink(t, f, link)
+			if (!accepted && row.Revision != "S") || (accepted && row.Revision != "P") ||
+				!strings.Contains(row.Detail, "Add application.txt") || !strings.Contains(row.Detail, "passed at C") ||
+				!strings.Contains(row.Detail, "pending") || strings.Contains(row.Detail, "passed at F") {
+				t.Fatalf("body has wrong appendix, summary or check evidence: %+v", row)
+			}
+		case "accept":
+			accepted = row.Revision == "C" && bareTopic(t, f.store) == revision
+			if !accepted {
+				t.Fatal("acceptance was not at C")
+			}
+		case "cleanup":
+			if !accepted || row.Revision != "F" {
+				t.Fatal("cleanup before Lead acceptance")
+			}
+			git(t, f.store, "update-ref", "--no-deref", "refs/heads/topic", f.oid["P"], f.oid["C"])
+			git(t, f.store, "update-ref", "--no-deref", "refs/heads/topic", revision, f.oid["P"])
+		case "external-fixture":
+			// The test fixture inserts another actor's unexpected head.
+			fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
+				"push", f.remote, revision+":refs/heads/topic"))
+		case "decision", "reconcile", "blocker":
+		case "handoff":
+			if row.Revision != "F" || !strings.Contains(row.Detail, "passed at C") || !strings.Contains(row.Detail, "final-head gates pending") {
+				t.Fatal("handoff does not distinguish exact checked and final revisions")
+			}
+		default:
+			t.Fatalf("unrecognized transcript event %+v", row)
+		}
+	}
+	return effects
+}
+
+func assertFixturePermalink(t *testing.T, f leadDeliveryFixture, link string) {
+	t.Helper()
+	u := fixtureValue(url.Parse(link))
+	if !strings.HasSuffix(u.EscapedPath(), "/docs/specs/review%20%23%25.md") || u.Host != "fixture.invalid" {
+		t.Fatalf("spec permalink path was not encoded: %s", link)
+	}
+	oid, path, found := strings.Cut(strings.TrimPrefix(u.Path, "/owner/repo/blob/"), "/")
+	if !found || len(oid) != len(f.oid["S"]) || path != deliverySpecPath {
+		t.Fatalf("bad commit permalink %s", link)
+	}
+	if got := git(t, f.store, "cat-file", "blob", oid+":"+path); got != f.approvedBytes {
+		t.Fatal("fixture permalink resolves to different spec bytes")
+	}
+}

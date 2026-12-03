@@ -118,6 +118,15 @@ evidence in the private job directory. See the
 [cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md)
 for inputs, boundary obligations and receipts.
 
+`wranglr job collect JOB_ID` verifies a finished job's sealed inputs, validation,
+focused review and destructive cleanup evidence, then imports the selected
+revision into a new private `delivery.git` in the job directory. Its JSON
+identifies the exact local revision and evidence for the Lead. Collection
+requires complete reviews with no findings or verified resolution, and an
+existing delivery repository is preserved. See the
+[Lead delivery procedure](plugins/wranglr/skills/wranglr-lead/references/delivery.md)
+for acceptance and the separate publication decision.
+
 ## Run the checks locally
 
 From the repository root, run the Go formatting, vet, test, and build checks.

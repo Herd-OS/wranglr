@@ -18,6 +18,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job status JOB_ID
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID
+       wranglr job collect JOB_ID
 
 Run sandbox readiness, a resumable read-only checkpoint, or approved implementation.
 Results are JSON on stdout.
@@ -28,6 +29,14 @@ func (c cli) job(args []string) int {
 	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
 		fmt.Fprint(c.out, jobUsage)
 		return 0
+	case len(args) == 2 && args[0] == "collect":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		result, err := collectJob(ctx, args[1])
+		if err == nil {
+			err = json.NewEncoder(c.out).Encode(result)
+		}
+		return c.report(err)
 	case len(args) == 2 && (args[0] == "run" || args[0] == "status" || args[0] == "resume" || args[0] == "stop"),
 		len(args) == 3 && args[0] == "run" && (args[2] == "--checkpoint" || args[2] == "--implement"):
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
