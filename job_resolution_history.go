@@ -98,7 +98,7 @@ func checkResolutionEffect(e *resolutionEffect, remaining *int64, emptyCheck boo
 	return nil
 }
 
-func resolutionBalance(a implementationAttempt, remaining int64) (int64, int64) {
+func resolutionAccount(a implementationAttempt, remaining int64) (int64, int64) {
 	batch := a.Resolution
 	if batch == nil {
 		return remaining, 0

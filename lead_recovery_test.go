@@ -196,6 +196,10 @@ func TestLeadPublicationRecoveryTranscript(t *testing.T) {
 		leadFixtureGit(t, f.store, "update-ref", ref, f.oid["C"])
 		job := t.TempDir()
 		var writes []string
+		type disposition struct {
+			Intent        recoveryFixtureIntent
+			Before, After recoveryFixtureView
+		}
 		attempt := func(i recoveryFixtureIntent, effect func()) bool {
 			if requireAbsent(job, "open-intent.json") != nil ||
 				requireAbsent(job, i.Operation+"-disposition.json") != nil {
@@ -220,7 +224,7 @@ func TestLeadPublicationRecoveryTranscript(t *testing.T) {
 				if got != "observed" {
 					t.Fatal("unknown effect reached a durable disposition")
 				}
-				fixtureOK(publishJobJSON(job, claimed.Operation+"-disposition.json", ".publication-", before))
+				fixtureOK(publishJobJSON(job, claimed.Operation+"-disposition.json", ".publication-", disposition{claimed, before, after}))
 				fixtureOK(os.Remove(filepath.Join(job, "open-intent.json")))
 			}
 		}
@@ -252,6 +256,12 @@ func TestLeadPublicationRecoveryTranscript(t *testing.T) {
 			t.Fatal("lost create ran a second time")
 		}
 		recover("observed", created, api, true)
+		var saved disposition
+		fixtureOK(readJobJSON(job, "create-disposition.json", &saved))
+		if saved.Intent != create || !slices.Equal(saved.After.Rows, []recoveryFixturePR{created}) ||
+			saved.Before.GitRefs != saved.After.GitRefs {
+			t.Fatal("durable adoption lost its original intent or observed identity")
+		}
 		if attempt(create, func() { api = append(api, multiple) }) || len(api) != 1 ||
 			!slices.Equal(writes, []string{"push", "create"}) {
 			t.Fatalf("publication receipt reopened a write: %v, rows %v", writes, api)

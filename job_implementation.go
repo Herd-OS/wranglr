@@ -531,7 +531,7 @@ func (r jobExecution) implementationAccount() (remaining, reserved int64) {
 			}
 		}
 		if a.Resolution != nil {
-			return resolutionBalance(a, remaining)
+			return resolutionAccount(a, remaining)
 		}
 	}
 	return remaining, 0
