@@ -128,6 +128,8 @@ type leadTranscriptEvent struct {
 	Revision string `json:"revision,omitempty"`
 	Detail   string `json:"detail,omitempty"`
 	Lease    string `json:"lease,omitempty"`
+	Link     string `json:"link,omitempty"`
+	Topic    string `json:"topic,omitempty"`
 }
 
 func TestLeadDeliveryTranscript(t *testing.T) {
@@ -135,18 +137,18 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	if !strings.Contains(skill, "(references/delivery.md)") || strings.Contains(skill, "gh pr create") {
 		t.Fatal("Lead skill must delegate the delivery workflow to its reference")
 	}
-	reference := contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")
+	reference := strings.Join(strings.Fields(contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")), " ")
 	for _, step := range []string{
 		"wranglr job collect JOB_ID", "git diff --no-ext-diff --no-textconv B C",
 		"sealed `publication_authorized: true`", "skip all publication-side Git operations",
 		"approved endpoint", "URL rewrites", "topic ref is absent", "no existing PR",
 		`--force-with-lease="$topic_ref:"`, "gh pr create --repo HOST/OWNER/REPO --draft --base BASE --head TOPIC",
-		"before full Lead", "stop\npublication effects", "P:<spec_path>", "git update-index -z --index-info",
+		"before full Lead", "stop publication effects", "P:<spec_path>", "git update-index -z --index-info",
 		"renewed explicit approval", "handoff only", "Keep unaffected plans",
 		`--force-with-lease="$topic_ref:$candidate"`, "same draft", "appendix permalink derived from `F`'s parent",
 		"Report checks at `C` and `F` separately", "readiness, review requests and merging to the owner",
 	} {
-		if !strings.Contains(strings.ReplaceAll(reference, "approved\nendpoint", "approved endpoint"), step) {
+		if !strings.Contains(reference, step) {
 			t.Errorf("delivery reference missing transcript checklist item %q", step)
 		}
 	}
@@ -160,10 +162,10 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	}{
 		{"unpublished", "", "", "handoff"},
 		{"unavailable", "", "", "blocker"},
-		{"published", "F", "push C,gh create,gh view,gh view,push F,gh edit,gh view", "handoff"},
-		{"ambiguous create", "C", "push C,gh create", "blocker"},
-		{"ambiguous edit", "F", "push C,gh create,gh view,gh view,push F,gh edit", "blocker"},
-		{"unexpected head", "P", "push C,gh create,gh view,gh view", "blocker"},
+		{"published", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh edit,gh view", "handoff"},
+		{"ambiguous create", "C", "discover,push C,gh create", "blocker"},
+		{"ambiguous edit", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh edit", "blocker"},
+		{"unexpected head", "P", "discover,push C,gh create,gh view,gh view", "blocker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLeadDeliveryFixture(t, false)
@@ -221,12 +223,13 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 			got := fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
 				"ls-remote", "--refs", f.remote, "refs/heads/main", "refs/heads/topic"))
 			want := f.oid["B"] + "\trefs/heads/main\n"
-			if strings.Contains(row.Detail, "topic is C") {
-				want += f.oid["C"] + "\trefs/heads/topic\n"
+			if row.Topic != "" {
+				want += f.oid[row.Topic] + "\trefs/heads/topic\n"
 			}
 			if got != want || row.Revision != "B" {
 				t.Fatalf("remote discovery = %q, want %q", got, want)
 			}
+			effects = append(effects, "discover")
 		case "push":
 			if (row.Revision != "C" || accepted || row.Lease != "") &&
 				(row.Revision != "F" || !accepted || row.Lease != "C") {
@@ -261,12 +264,8 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 				t.Fatalf("unexpected GitHub effect: %+v", row)
 			}
 		case "draft-body":
-			var parts []string
-			for _, component := range strings.Split(deliverySpecPath, "/") {
-				parts = append(parts, url.PathEscape(component))
-			}
-			link := "https://fixture.invalid/owner/repo/blob/" + revision + "/" + strings.Join(parts, "/")
-			assertFixturePermalink(t, f, link)
+			link := strings.NewReplacer("{S}", f.oid["S"], "{P}", f.oid["P"]).Replace(row.Link)
+			assertFixturePermalink(t, f, link, revision)
 			if (!accepted && row.Revision != "S") || (accepted && row.Revision != "P") ||
 				!strings.Contains(row.Detail, "Add application.txt") || !strings.Contains(row.Detail, "passed at C") ||
 				!strings.Contains(row.Detail, "pending") || strings.Contains(row.Detail, "passed at F") {
@@ -299,14 +298,14 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 	return effects
 }
 
-func assertFixturePermalink(t *testing.T, f leadDeliveryFixture, link string) {
+func assertFixturePermalink(t *testing.T, f leadDeliveryFixture, link, expectedOID string) {
 	t.Helper()
 	u := fixtureValue(url.Parse(link))
 	if !strings.HasSuffix(u.EscapedPath(), "/docs/specs/review%20%23%25.md") || u.Host != "fixture.invalid" {
 		t.Fatalf("spec permalink path was not encoded: %s", link)
 	}
 	oid, path, found := strings.Cut(strings.TrimPrefix(u.Path, "/owner/repo/blob/"), "/")
-	if !found || len(oid) != len(f.oid["S"]) || path != deliverySpecPath {
+	if !found || oid != expectedOID || path != deliverySpecPath {
 		t.Fatalf("bad commit permalink %s", link)
 	}
 	if got := git(t, f.store, "cat-file", "blob", oid+":"+path); got != f.approvedBytes {

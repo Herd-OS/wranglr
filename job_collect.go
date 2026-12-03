@@ -29,8 +29,8 @@ type deliveryResult struct {
 type deliveryGitKey struct{}
 
 type deliveryImport struct {
-	scratch, approvedBundleSHA256 string
-	selected                      inspectedDelivery
+	scratch, approvalBundle string
+	selected                inspectedDelivery
 }
 
 type inspectedDelivery struct {
@@ -79,10 +79,6 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	approved, inputs, err := record.recordedImplementationInputs(dir)
-	if err != nil {
-		return deliveryResult{}, err
-	}
 	cleanup, err := checkDeliveryCleanup(dir, record)
 	if err != nil {
 		return deliveryResult{}, err
@@ -101,7 +97,14 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 		return deliveryResult{}, err
 	}
 	defer os.RemoveAll(scratch)
-	delivery := deliveryImport{scratch: scratch, approvedBundleSHA256: inputs.BundleHash}
+	delivery := deliveryImport{scratch: scratch, approvalBundle: filepath.Join(scratch, "approved.bundle")}
+	if err := snapshotDeliveryBundle(ctx, evidence, delivery.approvalBundle, record.BundleSHA256); err != nil {
+		return deliveryResult{}, err
+	}
+	approved, _, err := record.recordedImplementationInputs(dir)
+	if err != nil {
+		return deliveryResult{}, err
+	}
 	_, historyErr, reviewErr := record.verifyImplementationEvidence(ctx, approved, cleanup, &delivery)
 	if err := errors.Join(historyErr, reviewErr); err != nil {
 		return deliveryResult{}, err
@@ -147,12 +150,6 @@ func (d *deliveryImport) inspect(ctx context.Context, evidence, dir string, appr
 	if d == nil {
 		return inspectImplementationBundle(ctx, evidence, dir, approved, previous, collection.Candidate, inspect)
 	}
-	approval := filepath.Join(d.scratch, "approved.bundle")
-	if d.selected.store == "" {
-		if err := snapshotDeliveryBundle(ctx, evidence, approval, d.approvedBundleSHA256); err != nil {
-			return err
-		}
-	}
 	transfer, err := os.MkdirTemp(d.scratch, "transfer-")
 	if err != nil {
 		return err
@@ -165,7 +162,7 @@ func (d *deliveryImport) inspect(ctx context.Context, evidence, dir string, appr
 	if err != nil {
 		return err
 	}
-	return inspectImplementationStore(ctx, store, approval, transfer, approved, previous, collection.Candidate, func(store, mode string) error {
+	return inspectImplementationStore(ctx, store, d.approvalBundle, transfer, approved, previous, collection.Candidate, func(store, mode string) error {
 		// A verified correction may replace this selection while replaying resolution.
 		d.selected = inspectedDelivery{collection.Candidate, dir, collection.BundleSHA256, store, validation}
 		return inspect(store, mode)
