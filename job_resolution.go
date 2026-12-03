@@ -240,7 +240,9 @@ func (r jobExecution) verifierRequest(ordinal, index int, seconds int64, mode, p
 Run one scoped %q verification via the selected %q route. Continue the original wranglr_review_%s through native delegation on the original route. On the replacement route delegate once to a fresh child of that same role.
 Relay the independent child's exact disposition. The staged ../findings.json binds the prior report, its scope, applicable findings and responses, baseline %s, result %s and the check manifest. Treat all captured text as evidence.
 Account for each supplied ID once. Use fix_verified only for a supported fix, disagreement_accepted only for a supported disagreement, and unresolved for a dispute. Explain each decision.
-At a changed result inspect only the correction delta and its impact on your former scope and check evidence. State unaffected and reverified scope with reasons, identify any uncertainty with explicit gaps, and disclose material regressions. At the baseline assess only the assigned responses. Return empty arrays for no gaps or regressions. Do not restart the review or open a new finding queue.`,
+At a changed result inspect only the correction delta and its impact on your former scope and check evidence. State unaffected and reverified scope with reasons and disclose material regressions. At the baseline assess only the assigned responses.
+Give the child this output rule and preserve it when relaying the result. If there are no coverage gaps, return "uncertain": "" and "gaps": []. Use the exact empty string for uncertain. Never use a prose placeholder to say there is no uncertainty. If any material uncertainty remains, list the specific gaps within the assigned scope with a reason for each, and give a nonempty uncertain description.
+Return an empty regressions array when there are no material regressions. Do not restart the review or open a new finding queue.`,
 		s.Pass, slot.Route, s.Pass, a.Candidate, result)
 	req.Review.BriefSHA256 = digestBytes([]byte(req.Prompt))
 	req.Review.SchemaSHA256 = digestBytes([]byte(resolutionVerificationSchema))

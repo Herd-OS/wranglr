@@ -229,7 +229,13 @@ func TestResolutionVerificationDispositionCoverage(t *testing.T) {
 		{"missing", func(v *resolutionVerification) { v.Dispositions = v.Dispositions[:1] }, false, false},
 		{"wrong-revision", func(v *resolutionVerification) { v.Result = base }, false, false},
 		{"gap", func(v *resolutionVerification) { v.Uncertain, v.Gaps = &gap, []reviewGap{{"cleanup", gap}} }, true, false},
-		{"uncertainty-without-gap", func(v *resolutionVerification) { v.Uncertain = &gap }, false, false},
+		{"prose-placeholder-without-gap", func(v *resolutionVerification) {
+			placeholder := "No material uncertainty within the assigned scope."
+			v.Uncertain = &placeholder
+		}, false, false},
+		{"gap-without-uncertainty-description", func(v *resolutionVerification) {
+			v.Gaps = []reviewGap{{"cleanup", gap}}
+		}, false, false},
 		{"regression", func(v *resolutionVerification) { v.Regressions = []string{"behavior regressed"} }, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
