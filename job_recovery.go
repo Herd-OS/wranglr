@@ -166,8 +166,8 @@ func (r *jobExecution) frozenResumeInputs(ctx context.Context, dir string) (appr
 	if err := inputs.Book.prerequisites(); err != nil {
 		return approved, inputs, err
 	}
-	if err := inputs.Book.checkReadiness(ctx, approved.Source, true); err != nil {
-		return approved, inputs, fmt.Errorf("frozen cookbook readiness: %w", err)
+	if err := inputs.Book.checkApprovedReadiness(ctx, approved); err != nil {
+		return approved, inputs, err
 	}
 	current, err := readSealedJob(dir)
 	if err == nil && handoffDigest(current) != r.Checkpoint.HandoffSHA256 {

@@ -15,8 +15,9 @@ func (f fakeBoundary) reviewTurn() int {
 	req, dispatch := f.req, f.req.Review
 	index := slices.Index(reviewPasses[:], dispatch.Pass)
 	fault := f.fault()
+	followup := req.Mode == resolutionVerify
 	if requireAbsent(f.base, filepath.Base(f.ownership("destroy-fence"))) != nil ||
-		f.implementationFenced("retain-fence", req.Attempt) {
+		!followup && f.implementationFenced("retain-fence", req.Attempt) {
 		f.log("review-fenced", dispatch.Pass)
 		return 9
 	}
@@ -24,7 +25,9 @@ func (f fakeBoundary) reviewTurn() int {
 	fixtureOK(readJobJSON(filepath.Dir(req.EvidenceDir), jobRecordFile, &record))
 	fixtureOK(record.checkImplementationLedger())
 	a := record.Implementation.Attempts[req.Attempt-1]
-	if index < 0 || record.Stage != "review" || len(a.Reviews) != index+1 || a.Reviews[index].Seconds != req.Seconds ||
+	if followup {
+		f.checkVerifierIntent(record)
+	} else if index < 0 || record.Stage != "review" || len(a.Reviews) != index+1 || a.Reviews[index].Seconds != req.Seconds ||
 		a.Reviews[index].Identity != dispatch.reviewIdentity || a.Reviews[index].Elapsed != nil || !record.Implementation.ReviewsEnabled ||
 		req.Mode != "review" || req.SessionID != "" || req.Implementation != nil || req.Integrity != "" ||
 		!f.implementationFenced("writer-fence", req.Attempt) {
@@ -49,32 +52,44 @@ func (f fakeBoundary) reviewTurn() int {
 	if digestBytes([]byte(req.Prompt)) != dispatch.BriefSHA256 || !strings.Contains(req.Prompt, "wranglr_review_"+dispatch.Pass) {
 		panic("wrong review brief")
 	}
-	for _, instruction := range []string{
-		"complete requires gaps exactly []",
-		"incomplete requires one or more actual unreviewed parts of the applicable scope, each with a reason",
-		"Put out-of-scope observations and curated check limitations that did not leave applicable scope unreviewed in scope_covered or relevant findings",
-		"Preserve the child's coverage and gaps",
-		"Do not promote it to complete, drop gaps, or retry",
-	} {
-		if !strings.Contains(req.Prompt, instruction) {
-			panic("review brief lacks coverage instruction: " + instruction)
+	if !followup {
+		for _, instruction := range []string{
+			"complete requires gaps exactly []",
+			"incomplete requires one or more actual unreviewed parts of the applicable scope, each with a reason",
+			"Put out-of-scope observations and curated check limitations that did not leave applicable scope unreviewed in scope_covered or relevant findings",
+			"Preserve the child's coverage and gaps",
+			"Do not promote it to complete, drop gaps, or retry",
+		} {
+			if !strings.Contains(req.Prompt, instruction) {
+				panic("review brief lacks coverage instruction: " + instruction)
+			}
 		}
 	}
 
 	home := filepath.Join(f.dir, reviewOperation(dispatch.Pass))
+	original := followup && req.Resolution.Route == "original"
+	if followup && !original {
+		home = filepath.Join(f.dir, "replacement-"+dispatch.Pass)
+	}
 	checks, view := filepath.Join(home, "checks"), filepath.Join(home, "source")
-	fixtureOK(os.Mkdir(home, 0700))
+	if original {
+		fixtureOK(os.RemoveAll(checks))
+	} else {
+		fixtureOK(os.Mkdir(home, 0700))
+		fixtureOK(os.Mkdir(view, 0700))
+	}
 	fixtureOK(os.Mkdir(checks, 0700))
-	fixtureOK(os.Mkdir(view, 0700))
 	var collection implementationCollection
-	fixtureOK(readImplementationJSON(filepath.Join(filepath.Dir(req.ArtifactDir), "collect"), "collected.json", &collection))
+	fixtureOK(readImplementationJSON(filepath.Dir(dispatch.CandidateBundle.Path), "collected.json", &collection))
 	manifest := reviewManifest{dispatch.Candidate, dispatch.CollectionSHA256, collection.Checks, collection.Unrun}
 	entries := fixtureValue(os.ReadDir(dispatch.CheckDir))
 	for _, entry := range entries {
 		copyFixtureFile(filepath.Join(dispatch.CheckDir, entry.Name()), filepath.Join(checks, entry.Name()))
 	}
 	g := planningGit{dir: view}
-	fixtureValue(g.output("init", "--quiet", "--template=", "--object-format="+fixtureObjectFormat(req.Commit)))
+	if !original {
+		fixtureValue(g.output("init", "--quiet", "--template=", "--object-format="+fixtureObjectFormat(req.Commit)))
+	}
 	ref := "refs/heads/" + req.Branch
 	for _, file := range []fileDigest{dispatch.ApprovedBundle, dispatch.CandidateBundle} {
 		list := strings.Fields(fixtureValue(g.output("bundle", "unbundle", file.Path)))
@@ -102,16 +117,26 @@ func (f fakeBoundary) reviewTurn() int {
 			}
 			return nil
 		}))
-		return reviewObservation{
+		observed := reviewObservation{
 			Boundary:     ctx.Boundary,
 			Authority:    f.reviewGitFacts(f.checkout, f.observeContext().Checkout),
 			View:         f.reviewGitFacts(view, ctx.Checkout),
 			WriterFenced: f.implementationFenced("writer-fence", req.Attempt), Quiescent: true,
 			ReadOnlyTree: true, ReadOnlyGit: true, ReadOnlyChecks: true, ManifestSHA256: digestBytes(manifestBytes),
 		}
+		if followup {
+			d := req.Resolution
+			fixtureValue(g.output("cat-file", "-e", d.Baseline+"^{commit}"))
+			observed.Baseline, observed.PacketSHA256 = d.Baseline, d.Packet.SHA256
+		}
+		return observed
 	}
 	pre := observe()
-	f.log("native-review-"+dispatch.Pass, dispatch.Candidate)
+	kind := "native-review-"
+	if followup {
+		kind = "native-verify-"
+	}
+	f.log(kind+dispatch.Pass, dispatch.Candidate)
 	if index == 1 {
 		switch fault {
 		case "review-transport-lost", "review-interrupt", "review-host-loss":
@@ -133,6 +158,9 @@ func (f fakeBoundary) reviewTurn() int {
 		}
 	}
 	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", index+1)
+	if followup && !original {
+		root = fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", index+11)
+	}
 	if index == 1 && fault == "review-duplicate-root" {
 		root = "00000001-1111-2222-3333-bbbbbbbbbbbb"
 	}
@@ -164,6 +192,20 @@ func (f fakeBoundary) reviewTurn() int {
 		NativeExit: json.RawMessage("0"), NativeStatus: "exit", Pre: pre, Post: observe(), Context: ctx,
 		ApprovalPolicy: "never", FreshHome: true, IsolatedInputs: true,
 		ResolvedRole: dispatch.Role, ResolvedSkill: dispatch.Skill, InvokedRole: "wranglr_review_" + dispatch.Pass, Assignments: 1, Route: "native_no_history",
+	}
+	if dispatch.SaveContext {
+		receipt.AuthRemoved = true
+		receipt.Saved = &savedReviewer{root, ctx, digestBytes([]byte(ctx.Private)), digestBytes([]byte(root + " child"))}
+		if index == 0 {
+			line := "1"
+			for _, observation := range []string{"fixture finding to fix", "fixture finding to reject"} {
+				report.Findings = append(report.Findings, reviewFinding{reviewLocation{"source", &dispatch.Candidate, "application.txt", &line},
+					observation, "observed effect", "suggested change"})
+			}
+		}
+	}
+	if followup {
+		return f.finishReviewVerification(receipt)
 	}
 	data := fixtureValue(encodeRecipeRequest(report))
 	if index == 1 {

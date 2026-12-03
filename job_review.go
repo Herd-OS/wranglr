@@ -13,6 +13,8 @@ import (
 )
 
 type reviewSummary struct {
+	rawSHA256      string
+	saved          *savedReviewer
 	Pass           string        `json:"pass"`
 	State          string        `json:"state"`
 	Reason         string        `json:"reason,omitempty"`
@@ -22,11 +24,14 @@ type reviewSummary struct {
 }
 
 type reviewRun struct {
-	Summary reviewSummary
-	Root    string
-	Private string
-	Elapsed int64
-	Outcome string
+	Summary      reviewSummary
+	Root         string
+	Private      string
+	Elapsed      int64
+	Outcome      string
+	Verification *resolutionVerification
+	OutputError  error
+	Association  string
 }
 
 func (r jobExecution) reviewCollection(ctx context.Context, ordinal int, collection implementationCollection) (reviewManifest, string, error) {
@@ -164,7 +169,7 @@ func verifyReviewManifest(ctx context.Context, parent, digest string, expected r
 func (r jobExecution) reviewRequest(ordinal, index int, seconds int64, specMode string, collection implementationCollection) (jobRequest, error) {
 	a := r.Implementation.Attempts[ordinal-1]
 	pass := reviewPasses[index]
-	role, skill, err := reviewAssets(r.EvidenceDir, pass)
+	role, skill, err := reviewAssets(r.EvidenceDir, pass, r.Implementation.ResolutionEnabled)
 	if err != nil {
 		return jobRequest{}, err
 	}
@@ -184,7 +189,8 @@ Use the review skill and relay the child report under the supplied schema. Prese
 		Review: &reviewDispatch{
 			reviewIdentity: reviewIdentity{pass, a.Candidate, specMode, a.CollectionSHA256, a.ReviewManifestSHA256,
 				role, skill, digestBytes([]byte(prompt)), digestBytes([]byte(reviewResultSchema))},
-			RoleFile: filepath.Join(assets, reviewAsset(pass)), SkillFile: filepath.Join(assets, "SKILL.md"),
+			SaveContext: r.Implementation.ResolutionEnabled,
+			RoleFile:    filepath.Join(assets, reviewAsset(pass)), SkillFile: filepath.Join(assets, "SKILL.md"),
 			CheckDir:        filepath.Join(attempt, "review-checks"),
 			ApprovedBundle:  fileDigest{filepath.Join(r.EvidenceDir, "approved.bundle"), r.BundleSHA256},
 			CandidateBundle: fileDigest{filepath.Join(attempt, "collect", "candidate.bundle"), collection.BundleSHA256},
@@ -193,7 +199,7 @@ Use the review skill and relay the child report under the supplied schema. Prese
 	return req, nil
 }
 
-func (r *jobExecution) runReviews(ctx context.Context, dir, store, mode string, book cookbook, collection implementationCollection) (string, string, error) {
+func (r *jobExecution) runReviews(ctx context.Context, dir, store, mode string, approved approvedPlan, inputs jobInputs, collection implementationCollection) (string, string, error) {
 	ordinal := len(r.Implementation.Attempts)
 	a := &r.Implementation.Attempts[ordinal-1]
 	r.Stage = "review"
@@ -210,7 +216,10 @@ func (r *jobExecution) runReviews(ctx context.Context, dir, store, mode string, 
 	if err != nil {
 		return "review", "ambiguous", err
 	}
-	outcome, err := r.dispatchReviews(ctx, dir, store, mode, book, ordinal, collection)
+	outcome, err := r.dispatchReviews(ctx, dir, store, mode, inputs.Book, ordinal, collection)
+	if err == nil && outcome == "reviews_complete_with_findings" && r.Implementation.ResolutionEnabled {
+		return r.resolveReviews(ctx, dir, store, mode, approved, inputs, collection)
+	}
 	return "review", outcome, err
 }
 
@@ -242,8 +251,8 @@ func (r *jobExecution) dispatchReviews(ctx context.Context, dir, store, mode str
 		}
 		verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 		r.reviewSummaries = nil
-		roots, homes := r.reviewIdentities()
-		err = r.verifyReviewSlots(verifyCtx, store, mode, parent, ordinal, collection, a.Reviews, roots, homes)
+		identities := r.reviewIdentities()
+		err = r.verifyReviewSlots(verifyCtx, store, mode, parent, ordinal, collection, a.Reviews, identities)
 		cancel()
 		if err != nil {
 			return "ambiguous", err
@@ -262,8 +271,8 @@ func (r *jobExecution) dispatchReviews(ctx context.Context, dir, store, mode str
 		}
 		verifyCtx, cancel = context.WithTimeout(context.Background(), operationTimeout)
 		r.reviewSummaries = nil
-		roots, homes = r.reviewIdentities()
-		prefixErr := r.verifyReviewSlots(verifyCtx, store, mode, parent, ordinal, collection, a.Reviews[:index], roots, homes)
+		identities = r.reviewIdentities()
+		prefixErr := r.verifyReviewSlots(verifyCtx, store, mode, parent, ordinal, collection, a.Reviews[:index], identities)
 		if err := errors.Join(prefixErr, r.checkReviewOrphans()); err != nil {
 			cancel()
 			return "ambiguous", errors.Join(invokeErr, err)
@@ -281,7 +290,7 @@ func (r *jobExecution) dispatchReviews(ctx context.Context, dir, store, mode str
 				return outcome, errors.Join(invokeErr, refusal)
 			}
 		}
-		run, err := r.readReviewRun(verifyCtx, evidence, store, req, status, roots, homes)
+		run, err := r.readReviewRun(verifyCtx, evidence, store, req, status, identities)
 		if err == nil && (index == len(reviewPasses)-1 || run.Outcome != "") {
 			err = r.verifyReviewInputs(verifyCtx, ordinal, collection)
 		}

@@ -14,7 +14,7 @@ func (r *jobExecution) finishImplementation(ctx context.Context, dir string, boo
 	// A verified collection already established no work remained solely in
 	// the boundary. For other results, obtain a non-destructive observation.
 	canDestroy := outcome != "repair_pending" && outcome != "ambiguous" && r.Stage == "collect" && attempt.CollectionSHA256 != ""
-	canDestroy = canDestroy || reviewOutcome(outcome)
+	canDestroy = canDestroy || reviewOutcome(outcome) || outcome == resolutionDone
 	cleanupFailed := false
 	if (outcome == "ready" || outcome == "repair_pending") && ctx.Err() != nil {
 		outcome, failure = "interrupted", ctx.Err()
@@ -32,6 +32,16 @@ func (r *jobExecution) finishImplementation(ctx context.Context, dir string, boo
 			attempt.RetainSHA256 = hash
 		}
 	}
+	if step == "resolution" && !canDestroy {
+		if err := r.recheckResolution(ctx, dir, outcome, nil); err != nil {
+			r.Implementation.TerminalRetainPreserve = true
+			failure = errors.Join(failure, fmt.Errorf("published collection or resolution evidence could not be reverified: %w", err))
+			if err := r.save(dir); err != nil {
+				outcome, cleanupFailed = "ambiguous", true
+				failure = errors.Join(failure, err)
+			}
+		}
+	}
 	if !canDestroy && outcome != "repair_pending" && !cleanupFailed {
 		receipt, hash, err := r.retainImplementation(context.Background(), book, "terminal-retain", "")
 		if err != nil {
@@ -40,6 +50,12 @@ func (r *jobExecution) finishImplementation(ctx context.Context, dir string, boo
 		} else {
 			r.Implementation.TerminalRetainSHA256 = hash
 			canDestroy = !*receipt.SandboxWork
+			if step == "resolution" && canDestroy {
+				if err := r.recheckResolution(ctx, dir, outcome, nil); err != nil {
+					canDestroy = false
+					failure = errors.Join(failure, fmt.Errorf("preserved candidate after retention evidence changed: %w", err))
+				}
+			}
 		}
 	}
 	if canDestroy {
@@ -48,6 +64,11 @@ func (r *jobExecution) finishImplementation(ctx context.Context, dir string, boo
 		if err != nil || cleanup == nil || !cleanup.Confirmed {
 			outcome, cleanupFailed = "ambiguous", true
 			failure = errors.Join(failure, err, errors.New("implementation resource removal is unconfirmed"))
+		}
+	}
+	if outcome == resolutionDone {
+		if err := r.recheckResolution(ctx, dir, outcome, cleanup); err != nil {
+			outcome, failure = resolutionBlocked, fmt.Errorf("resolution evidence did not verify after cleanup: %w", err)
 		}
 	}
 	r.Implementation.BoundaryDisposition = "unknown"
@@ -96,6 +117,13 @@ func (r jobExecution) implementationRetainRequest(ordinal int, operation, integr
 		req.SessionID = ""
 		req.ReviewFence = r.Implementation.ReviewsEnabled
 		req.Implementation.Context = nil
+		if r.Implementation.TerminalRetainPreserve {
+			req.Implementation.Head = ""
+			return req
+		}
+		if attempt.Resolution != nil && attempt.Resolution.Collection != nil && attempt.Resolution.Collection.Candidate != "" {
+			req.Implementation.Head = attempt.Resolution.Collection.Candidate
+		}
 		if attempt.Candidate == "" {
 			req.Implementation.Head = r.implementationRequest(ordinal).Implementation.Head
 		}
@@ -111,10 +139,13 @@ func (r jobExecution) verifyImplementationRetain(ctx context.Context, dir string
 	if err := readImplementationJSON(dir, "stopped.json", &evidence); err != nil {
 		return evidence, "", err
 	}
-	if evidence.JobID != req.JobID || evidence.Mode != req.Mode || evidence.Attempt != req.Attempt ||
+	if req.Resolution == nil && evidence.Resolution != nil || evidence.JobID != req.JobID || evidence.Mode != req.Mode || evidence.Attempt != req.Attempt ||
 		evidence.ClosedThrough != req.Attempt || !evidence.Quiescent || !evidence.ServicesGone ||
 		!evidence.AuthGone || req.ReviewFence && !evidence.ReviewsRemoved || evidence.PermanentlyFenced == nil || *evidence.PermanentlyFenced != (req.SessionID == "") || evidence.Removed == nil || *evidence.Removed || evidence.SandboxWork == nil {
 		return evidence, "", errors.New("retain did not confirm the job fence, quiescence, auth removal and preservation")
+	}
+	if req.SessionID == "" && req.Implementation.Head == "" && !*evidence.SandboxWork {
+		return evidence, "", errors.New("terminal retention did not confirm preservation of unverified work")
 	}
 	if req.SessionID != "" {
 		if evidence.Observation == nil || *evidence.Observation != r.Implementation.Prepared.jobObservation ||
@@ -159,7 +190,10 @@ func (r jobExecution) implementationSummary(cleanup *jobCleanup) jobOutcome {
 			out.NextAction = r.inspectBoundary("the saved execution and job-owned resources") + ", then reconcile with job stop"
 		}
 	}
-	if (r.Outcome == "ready" || reviewOutcome(r.Outcome)) && out.BoundaryState == "removed" {
+	if r.Implementation.ResolutionEnabled {
+		r.summarizeResolution(&out, a)
+	}
+	if (r.Outcome == "ready" || reviewOutcome(r.Outcome) || r.Outcome == resolutionDone) && out.BoundaryState == "removed" {
 		out.NextAction = "inspect the verified local candidate and validation evidence"
 	}
 	if r.Outcome == "repair_pending" && out.BoundaryState == "quiescent_retained" {
@@ -193,7 +227,7 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 		return blockedRecovery(expected, err)
 	}
 	out := r.implementationSummary(cleanup)
-	if r.Stage != "finished" && r.Stage != "review" {
+	if r.Stage != "finished" && r.Stage != "review" && r.Stage != "resolution" {
 		out.Outcome, out.FailedStep = "ambiguous", r.Stage
 		out.Reason = "an implementation intent has no durable result; further dispatch is fenced"
 		if command == "resume" {
@@ -215,12 +249,24 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 	if err := errors.Join(cleanupErr, historyErr, r.verifyReviews(verifyCtx, approved, cleanup)); err != nil {
 		out = r.implementationSummary(cleanup)
 		out.Outcome, out.Reason = "blocked", err.Error()
+		if out.Resolution != nil {
+			if out.Resolution.State == "resolved" {
+				out.Resolution.State = "unverified"
+			}
+			clearSummaryTiming(&out, out.ReservedSeconds)
+		}
 		return out, err
 	}
 	out = r.implementationSummary(cleanup)
 	if r.Stage != "finished" {
 		out.Outcome, out.FailedStep = "ambiguous", r.Stage
 		out.Reason = "a review intent has no durable terminal result; further dispatch is fenced"
+		if r.Stage == "resolution" {
+			out.Reason = errResolutionPending.Error()
+			if out.Resolution != nil && out.Resolution.UnresolvedEffect != "" {
+				out.FailedStep = out.Resolution.UnresolvedEffect
+			}
+		}
 		if command == "resume" {
 			return out, errors.New(out.Reason)
 		}
@@ -253,7 +299,8 @@ func (r jobExecution) recordedImplementationInputs(dir string) (approvedPlan, jo
 	if err != nil {
 		return approved, inputs, err
 	}
-	if inputs.Book.Config.ImplementationReviews != r.Implementation.ReviewsEnabled {
+	if inputs.Book.Config.ImplementationReviews != r.Implementation.ReviewsEnabled ||
+		inputs.Book.Config.ImplementationReviewResolution != r.Implementation.ResolutionEnabled {
 		return approved, inputs, errors.New("frozen review selection differs from the implementation record")
 	}
 	inputs.Bundle, inputs.BundleHash = filepath.Join(r.EvidenceDir, "approved.bundle"), r.BundleSHA256
@@ -262,7 +309,7 @@ func (r jobExecution) recordedImplementationInputs(dir string) (approvedPlan, jo
 		return approved, inputs, err
 	}
 	return approved, inputs, errors.Join(inputs.verify(r.EvidenceDir),
-		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role),
+		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, r.Implementation.Checks))
 }
 
@@ -275,7 +322,7 @@ func (r *jobExecution) resumeImplementation(ctx context.Context, dir string, app
 		return blockedRecovery(out, err)
 	}
 	if r.Implementation.ReviewsEnabled {
-		if err := verifyReviewAssets(r.EvidenceDir); err != nil {
+		if err := verifyReviewAssets(r.EvidenceDir, r.Implementation.ResolutionEnabled); err != nil {
 			return blockedRecovery(out, err)
 		}
 	}

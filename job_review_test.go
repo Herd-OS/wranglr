@@ -99,6 +99,10 @@ func TestReviewReportsAndCorruption(t *testing.T) {
 				want = "incomplete"
 			}
 			assertReviewStates(t, out, want, "complete", "complete")
+			invocation := contents(t, filepath.Join(out.Reviews[0].Evidence, "invocation.json"))
+			if out.Resolution != nil || strings.Contains(invocation, `"save_context"`) || strings.Contains(invocation, `"review_resolution"`) {
+				t.Fatal("reports-only review changed its wire shape")
+			}
 			if out.Validation != "no_checks_required" || out.ReviewCoverage != want || out.Reviews[0].Report == nil {
 				t.Fatalf("missing report or coverage: %+v", out)
 			}

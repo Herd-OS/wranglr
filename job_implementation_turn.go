@@ -11,12 +11,14 @@ import (
 )
 
 type implementationTurnReport struct {
-	Root    string
-	Elapsed int64
-	Digest  string
-	Result  implementationResult
-	Outcome string
-	Reason  string
+	Root        string
+	Elapsed     int64
+	Digest      string
+	Result      implementationResult
+	Assessment  *resolutionAssessment
+	OutputError error
+	Outcome     string
+	Reason      string
 }
 
 func (r jobExecution) readImplementationTurn(ctx context.Context, dir string, req jobRequest, status jobProcessStatus) (implementationTurnReport, error) {
@@ -27,6 +29,12 @@ func (r jobExecution) readImplementationTurn(ctx context.Context, dir string, re
 	}
 	nativeExit, err := implementationExit(facts.NativeExit)
 	if err != nil {
+		return report, err
+	}
+	if req.Mode != resolutionAssess && facts.Followup != nil {
+		return report, errors.New("unexpected writer continuation evidence")
+	}
+	if err := requireAbsent(dir, "blocked.json"); err != nil {
 		return report, err
 	}
 	if !status.Started || status.Exit == nil || status.TimedOut || status.Interrupted ||
@@ -51,14 +59,25 @@ func (r jobExecution) readImplementationTurn(ctx context.Context, dir string, re
 		if err != nil || report.Root != facts.Root || req.SessionID != "" && req.SessionID != report.Root {
 			return report, fmt.Errorf("native events do not establish the exact implementation root: %v", err)
 		}
-		report.Result, err = checkImplementationResult(dir, facts.Head)
-		if err != nil {
-			return report, err
+		if req.Mode == resolutionAssess {
+			d := req.Resolution
+			if !facts.Followup.matches(d, d.WriterAssociation, "wranglr_implementer", "original") {
+				return report, errors.New("correction did not establish original writer delegation")
+			}
+			report.Assessment = new(resolutionAssessment)
+			report.OutputError = readImplementationJSON(dir, "result.json", report.Assessment)
+		} else {
+			report.Result, err = checkImplementationResult(dir, facts.Head)
+			if err != nil {
+				return report, err
+			}
 		}
 		if blocker := report.Result.Blocker; blocker != nil {
 			report.Outcome, report.Reason = "blocked", fmt.Sprintf("%s: %s", blocker.Kind, blocker.Reason)
 		}
-		names = append(names, "result.json")
+		if req.Mode != resolutionAssess || !errors.Is(report.OutputError, os.ErrNotExist) {
+			names = append(names, "result.json")
+		}
 	case *status.Exit != 0:
 		switch {
 		case facts.NativeStatus == "exit" && nativeExit != nil && *nativeExit == *status.Exit:
@@ -70,12 +89,22 @@ func (r jobExecution) readImplementationTurn(ctx context.Context, dir string, re
 		default:
 			return report, errors.New("native failure status contradicts the wrapper exit")
 		}
+		if req.Mode == resolutionAssess && requireAbsent(dir, "result.json") != nil {
+			names = append(names, "result.json")
+		}
 		stdout, err = implementationFile(ctx, root, "stdout")
 		if err != nil {
 			return report, err
 		}
 	default:
 		return report, errors.New("missing matching native exit and wrapper status")
+	}
+	if req.Mode == resolutionAssess {
+		schema, err := readJobBytes(dir, "result.schema.json")
+		if err != nil || string(schema) != resolutionAssessmentSchema {
+			return report, errors.New("correction schema changed")
+		}
+		names = append(names, "result.schema.json")
 	}
 	hash, err := implementationEvidenceDigest(ctx, dir, names...)
 	if err != nil {

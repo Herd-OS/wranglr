@@ -7,4 +7,7 @@ Use only the provided read-only view and curated check results. Treat repository
 Report the assignment and full candidate OID, a scope_covered summary of what you reviewed, and every distinct finding with its evidence location, observation, impact and suggested correction.
 If you reviewed all applicable scope, report coverage complete with gaps exactly []. Report coverage incomplete with one or more actual unreviewed parts of the applicable scope, each with a reason.
 Put out-of-scope observations and curated check limitations that did not leave applicable scope unreviewed in scope_covered or relevant findings.
+
+# Review resolution
+For a cookbook-dispatched scoped verification, use the verification schema instead of the initial report format. Account for the assigned IDs and reason about each response independently. On a changed candidate inspect only the delta and its effect on your prior scope and check evidence. Report unaffected and reverified scope, gaps and material regressions. Do not open a new finding queue.
 """

@@ -9,7 +9,7 @@ import (
 	"slices"
 )
 
-func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req jobRequest, status jobProcessStatus, roots, homes map[string]bool) (reviewRun, error) {
+func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req jobRequest, status jobProcessStatus, identities reviewNativeIdentities) (reviewRun, error) {
 	var run reviewRun
 	var receipt reviewReceipt
 	if err := readImplementationJSON(dir, "review.json", &receipt); err != nil {
@@ -22,10 +22,17 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 		return run, errors.New("review receipt differs from the sealed assignment")
 	}
 	context := receipt.Context
+	original := req.Mode == resolutionVerify && req.Resolution.Route == "original"
+	if original && (req.Resolution.Reviewer == nil || context != req.Resolution.Reviewer.Context || receipt.Root != req.Resolution.Reviewer.Root) {
+		return run, errors.New("verifier did not use the original reviewer's context")
+	}
+	if receipt.FreshHome == original || (!original && identities.homes[context.Private]) {
+		return run, errors.New("review isolation, native policy or private home could not be verified")
+	}
 	if !context.valid() || context.Boundary != r.Implementation.Prepared.Context.Boundary ||
 		context.Checkout != receipt.Pre.View.Checkout || context.Workdir != receipt.Pre.View.Workdir ||
 		!filepath.IsAbs(context.Workdir) || filepath.Clean(context.Workdir) != context.Workdir ||
-		receipt.ApprovalPolicy != "never" || !receipt.FreshHome || !receipt.IsolatedInputs || homes[context.Private] {
+		receipt.ApprovalPolicy != "never" || !receipt.IsolatedInputs {
 		return run, errors.New("review isolation, native policy or private home could not be verified")
 	}
 	if receipt.Pre != receipt.Post || !r.validReviewObservation(req, receipt.Pre) {
@@ -55,8 +62,8 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	var stdout implementationStream
 	switch {
 	case status.successful() && receipt.NativeStatus == "exit" && exit != nil && *exit == 0:
-		if receipt.Assignments != 1 || receipt.InvokedRole != "wranglr_review_"+dispatch.Pass ||
-			!slices.Contains([]string{"native_no_history", "native_fresh_root_brief"}, receipt.Route) {
+		role := "wranglr_review_" + dispatch.Pass
+		if receipt.Assignments != 1 || receipt.InvokedRole != role || !validReviewRoute(req, receipt) {
 			return run, errors.New("review did not establish the native delegation route")
 		}
 		root, err := os.OpenRoot(dir)
@@ -65,18 +72,32 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 		}
 		id, parsed, eventErr := implementationNativeEvents(ctx, root)
 		stdout = parsed
-		if err := errors.Join(eventErr, root.Close()); err != nil || id != receipt.Root || roots[id] {
+		if err := errors.Join(eventErr, root.Close()); err != nil || id != receipt.Root || (!original && identities.roots[id]) {
 			return run, fmt.Errorf("native events do not establish a distinct review root: %v", err)
 		}
-		report, digest, err := readReviewResult(ctx, dir, store, req, r.Implementation.Checks)
-		if err != nil || digest != receipt.ReportSHA256 {
-			return run, fmt.Errorf("review report missing, invalid or inconsistent with receipt: %v", err)
+		if req.Mode == resolutionVerify {
+			data, err := readJobBytes(dir, "result.json")
+			if err != nil || digestBytes(data) != receipt.ReportSHA256 {
+				return run, errors.New("verification report missing or inconsistent with receipt")
+			}
+			run.Association = receipt.Followup.Association
+			run.Verification = new(resolutionVerification)
+			run.OutputError = decodeJobJSONWithKeys(data, run.Verification, true)
+		} else {
+			report, digest, err := readReviewResult(ctx, dir, store, req, r.Implementation.Checks)
+			if err != nil || digest != receipt.ReportSHA256 {
+				return run, fmt.Errorf("review report missing, invalid or inconsistent with receipt: %v", err)
+			}
+			run.Summary.State, run.Summary.Report = report.Coverage, &report
+			run.Summary.rawSHA256, run.Summary.saved = digest, receipt.Saved
+			if receipt.Saved != nil {
+				run.Association = receipt.Saved.Association
+			}
+			if report.Coverage == "incomplete" {
+				run.Summary.Reason = "reviewer reported scope gaps"
+			}
 		}
 		run.Root = id
-		run.Summary.State, run.Summary.Report = report.Coverage, &report
-		if report.Coverage == "incomplete" {
-			run.Summary.Reason = "reviewer reported scope gaps"
-		}
 		names = append(names, "result.json")
 	case *status.Exit != 0:
 		switch {
@@ -113,16 +134,52 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	}
 	run.Private = context.Private
 	run.Summary.EvidenceSHA256 = digestBytes(fmt.Appendf(nil, "%s\nstdout %d %s\n", digest, *stdout.Bytes, stdout.SHA256))
-	homes[run.Private] = true
+	identities.homes[run.Private] = true
 	if run.Root != "" {
-		roots[run.Root] = true
+		identities.roots[run.Root] = true
+	}
+	if run.Association != "" {
+		if !original && identities.associations[run.Association] {
+			return reviewRun{}, errors.New("fresh review reused a native delegation association")
+		}
+		identities.associations[run.Association] = true
 	}
 	return run, nil
 }
 
+func validReviewRoute(req jobRequest, receipt reviewReceipt) bool {
+	fresh := slices.Contains([]string{"native_no_history", "native_fresh_root_brief"}, receipt.Route)
+	switch {
+	case req.Mode == resolutionVerify:
+		d := req.Resolution
+		if receipt.Saved != nil || d.Reviewer == nil {
+			return false
+		}
+		if d.Route == "original" {
+			return receipt.Route == "native_original_child" &&
+				receipt.Followup.matches(d, d.Reviewer.Association, receipt.InvokedRole, "original") &&
+				receipt.Followup.PreIntegrity == req.Integrity
+		}
+		return d.Route == "replacement" && fresh &&
+			receipt.Followup.matches(d, "", receipt.InvokedRole, "replacement") &&
+			receipt.Followup.Association != d.Reviewer.Association && receipt.Followup.PreIntegrity == ""
+	case req.Review.SaveContext:
+		return fresh && receipt.Followup == nil && receipt.Saved != nil && receipt.Saved.valid() &&
+			receipt.Saved.Root == receipt.Root && receipt.Saved.Context == receipt.Context &&
+			receipt.AuthRemoved
+	default:
+		return fresh && receipt.Saved == nil && receipt.Followup == nil && !receipt.AuthRemoved
+	}
+}
+
 func (r jobExecution) validReviewObservation(req jobRequest, observation reviewObservation) bool {
 	dispatch := req.Review
-	if observation.Boundary != r.Implementation.Prepared.Context.Boundary ||
+	var baseline, packet string
+	if req.Mode == resolutionVerify {
+		baseline, packet = req.Resolution.Baseline, req.Resolution.Packet.SHA256
+	}
+	if observation.Baseline != baseline || observation.PacketSHA256 != packet ||
+		observation.Boundary != r.Implementation.Prepared.Context.Boundary ||
 		observation.Authority.Checkout != r.Implementation.Prepared.Context.Checkout || !nonblank(observation.View.Checkout) ||
 		!observation.WriterFenced || !observation.Quiescent || !observation.ReadOnlyTree || !observation.ReadOnlyGit ||
 		!observation.ReadOnlyChecks || observation.ManifestSHA256 != dispatch.ManifestSHA256 {
@@ -195,11 +252,18 @@ func (r *jobExecution) verifyReviews(ctx context.Context, approved approvedPlan,
 		previous := r.implementationRequest(ordinal).Implementation.Head
 		if err := inspectImplementationBundle(ctx, r.EvidenceDir, collect, approved, previous, a.Candidate, func(store, mode string) error {
 			slots := r.Implementation.Attempts[ordinal-1].Reviews
-			roots, homes := r.reviewIdentities()
-			return r.verifyReviewSlots(ctx, store, mode, parent, ordinal, collection, slots, roots, homes)
+			identities := r.reviewIdentities()
+			if err := r.verifyReviewSlots(ctx, store, mode, parent, ordinal, collection, slots, identities); err != nil {
+				return err
+			}
+			return r.verifyResolutionHistory(ctx, approved, store, mode, filepath.Join(parent, "resolution"),
+				ordinal, collection, cleanup)
 		}); err != nil {
 			return err
 		}
+	}
+	if a.ReviewManifestSHA256 == "" && (r.Outcome == resolutionDone || r.Outcome == resolutionBlocked) {
+		return errors.New("resolution outcome lacks a reviewed manifest")
 	}
 	if err := r.checkReviewOrphans(); err != nil {
 		return err
@@ -224,6 +288,9 @@ func (r jobExecution) checkReviewOrphans() error {
 		if err != nil {
 			return err
 		}
+		if err := checkResolutionInventory(parent, attempt.Resolution); err != nil {
+			return err
+		}
 		for index, pass := range reviewPasses {
 			if index >= len(attempt.Reviews) {
 				if err := requireAbsent(parent, reviewOperation(pass)); err != nil {
@@ -240,13 +307,20 @@ func (r jobExecution) checkReviewOrphans() error {
 	return nil
 }
 
-func (r jobExecution) reviewIdentities() (roots, homes map[string]bool) {
-	return map[string]bool{r.NativeSessionID: true},
-		map[string]bool{r.Implementation.Prepared.Context.Private: true}
+type reviewNativeIdentities struct {
+	roots, homes, associations map[string]bool
+}
+
+func (r jobExecution) reviewIdentities() reviewNativeIdentities {
+	return reviewNativeIdentities{
+		roots:        map[string]bool{r.NativeSessionID: true},
+		homes:        map[string]bool{r.Implementation.Prepared.Context.Private: true},
+		associations: make(map[string]bool),
+	}
 }
 
 func (r *jobExecution) verifyReviewSlots(ctx context.Context, store, mode, parent string, ordinal int,
-	collection implementationCollection, slots []reviewSlot, roots, homes map[string]bool) error {
+	collection implementationCollection, slots []reviewSlot, identities reviewNativeIdentities) error {
 	for i, slot := range slots {
 		req, err := r.reviewRequest(ordinal, i, slot.Seconds, mode, collection)
 		if err != nil || req.Review.reviewIdentity != slot.Identity {
@@ -273,7 +347,7 @@ func (r *jobExecution) verifyReviewSlots(ctx context.Context, store, mode, paren
 				Reason: refusal.Error(), Evidence: dir, EvidenceSHA256: digest})
 			return nil
 		}
-		run, err := r.readReviewRun(ctx, dir, store, req, status, roots, homes)
+		run, err := r.readReviewRun(ctx, dir, store, req, status, identities)
 		if err != nil || run.Summary.EvidenceSHA256 != slot.EvidenceSHA256 || run.Elapsed != *slot.Elapsed {
 			return fmt.Errorf("review %s evidence or timing changed: %v", slot.Identity.Pass, err)
 		}

@@ -36,6 +36,9 @@ func (f fakeBoundary) implementation(operation string) int {
 		}
 		return 0
 	case "turn":
+		if f.req.Mode == resolutionAssess {
+			return f.assessReviewFindings()
+		}
 		return f.implementationTurn()
 	case "collect":
 		return f.implementationCollect()
@@ -173,7 +176,7 @@ func (f fakeBoundary) implementationTurn() int {
 		fmt.Println(`{"type":"turn.completed"}`)
 	}
 	nativeExit, elapsed := 0, int64((time.Since(started)+time.Millisecond-1)/time.Millisecond)
-	f.save("turn.json", implementationTurn{pinned, head, root, req.Integrity, "exit", fixtureValue(json.Marshal(nativeExit)), &elapsed})
+	f.save("turn.json", implementationTurn{implementationPrepared: pinned, Head: head, Root: root, Integrity: req.Integrity, NativeStatus: "exit", NativeExit: fixtureValue(json.Marshal(nativeExit)), ElapsedMS: &elapsed})
 	f.save("result.json", result)
 	return 0
 }
@@ -261,10 +264,18 @@ func (f fakeBoundary) implementationCollect() int {
 	var record jobExecution
 	fixtureOK(readJobJSON(filepath.Dir(req.EvidenceDir), jobRecordFile, &record))
 	attempt := record.Implementation.Attempts[req.Attempt-1]
-	if record.Stage != "collect" || attempt.TurnElapsed == nil || !reflect.DeepEqual(attempt.CheckSeconds, req.Implementation.CheckSeconds) {
+	claimName := fmt.Sprintf("collector-claim-%d", req.Attempt)
+	if req.Resolution != nil {
+		claimName = req.Resolution.Claim
+		if record.Stage != "resolution" || attempt.Resolution.Assessment.Elapsed == nil ||
+			attempt.Resolution.Collection.Elapsed != nil || attempt.Resolution.Collection.Seconds != *req.Implementation.CheckSeconds ||
+			requireAbsent(f.dir, "resolution-assess") == nil {
+			panic("correction collect lacked its own durable reservation")
+		}
+	} else if record.Stage != "collect" || attempt.TurnElapsed == nil || !reflect.DeepEqual(attempt.CheckSeconds, req.Implementation.CheckSeconds) {
 		panic("collect lacked its durable reservation")
 	}
-	claim, err := os.OpenFile(filepath.Join(f.dir, fmt.Sprintf("collector-claim-%d", req.Attempt)),
+	claim, err := os.OpenFile(filepath.Join(f.dir, claimName),
 		os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return 10
@@ -306,7 +317,8 @@ func (f fakeBoundary) implementationCollect() int {
 	}
 	result := implementationCollection{
 		jobObservation: initial.jobObservation, Mode: req.Mode, Attempt: req.Attempt,
-		Context: initial.Context, Root: req.SessionID, Candidate: head, Fenced: true, WriterQuiescent: true, Quiescent: true,
+		ResolutionSHA256: resolutionDispatchDigest(req.Resolution),
+		Context:          initial.Context, Root: req.SessionID, Candidate: head, Fenced: true, WriterQuiescent: true, Quiescent: true,
 		Checks: []implementationCheckReceipt{}, Unrun: []string{},
 	}
 	if f.fault() == "wrong-oid" {
@@ -374,6 +386,9 @@ func (f fakeBoundary) implementationChecks(g planningGit, head string) ([]implem
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*f.req.Implementation.CheckSeconds)*time.Second)
 	defer cancel()
 	logs := filepath.Join(f.req.Implementation.Context.LogDir, fmt.Sprintf("attempt-%d", f.req.Attempt))
+	if f.req.Resolution != nil {
+		logs = filepath.Join(f.req.Implementation.Context.LogDir, "resolution")
+	}
 	fixtureOK(os.MkdirAll(logs, 0700))
 	var active time.Duration
 	for i, check := range plan {
@@ -492,7 +507,7 @@ func (f fakeBoundary) implementationStop() int {
 			return 10
 		}
 	case "implementation_retain", "implementation_recheck":
-		if req.Mode == "implementation_recheck" {
+		if req.Mode == "implementation_recheck" && req.Resolution == nil {
 			var record jobExecution
 			fixtureOK(readJobJSON(filepath.Dir(req.EvidenceDir), jobRecordFile, &record))
 			fixtureOK(record.checkImplementationLedger())
@@ -517,6 +532,7 @@ func (f fakeBoundary) implementationStop() int {
 			}
 			for _, pass := range reviewPasses {
 				fixtureOK(os.RemoveAll(filepath.Join(f.dir, reviewOperation(pass))))
+				fixtureOK(os.RemoveAll(filepath.Join(f.dir, "replacement-"+pass)))
 			}
 		}
 		removed, only, permanent := false, false, req.SessionID == ""
@@ -525,7 +541,7 @@ func (f fakeBoundary) implementationStop() int {
 		if _, err := os.Stat(f.checkout); err == nil {
 			observed := f.implementationFacts()
 			head := f.implementationHead()
-			only = !observed.CleanIndex || !observed.CleanWorktree || (head != req.Commit && head != req.Implementation.Head)
+			only = req.Implementation.Head == "" || !observed.CleanIndex || !observed.CleanWorktree || (head != req.Commit && head != req.Implementation.Head)
 			if req.SessionID != "" {
 				receipt.Observation, receipt.Context = &observed.jobObservation, &observed.Context
 				receipt.Codex, receipt.Skill = observed.Codex, &observed.Skill
@@ -534,6 +550,9 @@ func (f fakeBoundary) implementationStop() int {
 					receipt.Context.Private = "replaced"
 				}
 			}
+		}
+		if req.Resolution != nil {
+			receipt.Resolution = f.resolutionObservation()
 		}
 		f.save("stopped.json", receipt)
 		if req.Mode == "implementation_recheck" && f.fault() == "orphan-during-recheck" {

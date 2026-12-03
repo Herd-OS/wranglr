@@ -11,13 +11,18 @@ import (
 
 func (r jobExecution) readImplementationCollection(ctx context.Context, dir string, req jobRequest, status jobProcessStatus) (implementationCollection, string, error) {
 	var result implementationCollection
+	if req.Resolution != nil {
+		if err := requireAbsent(dir, "blocked.json"); err != nil {
+			return result, "", err
+		}
+	}
 	if err := readImplementationJSON(dir, "collected.json", &result); err != nil {
 		return result, "", err
 	}
 	limit := *req.Implementation.CheckSeconds
 	if !status.successful() || result.jobObservation != r.Implementation.Prepared.jobObservation ||
 		result.Attempt != req.Attempt || result.Mode != req.Mode || result.Root != req.SessionID ||
-		result.Context != *req.Implementation.Context || result.Candidate != req.Implementation.Head ||
+		result.Context != *req.Implementation.Context || result.Candidate != req.Implementation.Head || result.ResolutionSHA256 != resolutionDispatchDigest(req.Resolution) ||
 		!result.Fenced || !result.WriterQuiescent || !result.Quiescent || result.ElapsedMS == nil ||
 		*result.ElapsedMS < 0 || *result.ElapsedMS > status.WallMilliseconds {
 		return result, "", errors.New("collection did not verify the exact implementation dispatch, Git, fence, quiescence and timing")

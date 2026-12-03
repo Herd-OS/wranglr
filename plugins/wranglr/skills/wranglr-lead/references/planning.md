@@ -74,7 +74,7 @@ Lead-review the returned `copy` for scope, behavior, feasibility and validation.
 Present that exact readable copy, its `binding` (including SHA-256), the
 checkout-relative destination, a short scope and validation summary, and any
 open decisions. For sandbox implementation, show whether the selected verified cookbook
-enables focused reviews and include its
+enables focused reviews and review finding resolution. Include its
 exact literal argv and deterministic failure exits for each ordered
 `required_checks` entry. Ask the owner explicitly to approve that version. The owner
 can take as long as needed. Planning permission, design approval, Lead review

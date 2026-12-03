@@ -538,3 +538,153 @@ runtime, policy, root and private-state identities, route, input isolation,
 candidate and collection digest, separate findings and coverage, active time,
 and confirmed cleanup. If role use or context separation cannot be
 established, record the blocker. Stop on refusal, timeout or uncertainty.
+
+## Review finding resolution
+
+A verified version 2 cookbook can additionally set
+`implementation_review_resolution = true` with both `implementation` and
+`implementation_reviews` enabled. The Lead shows all three selections and
+the literal check plan before exact approval. The frozen cookbook selection
+controls the job throughout its lifetime.
+
+Enable resolution only in a runtime that supports an exact saved read-only
+root and native continuation of its original reviewer after exit. Verify
+this alongside the same-root writer continuation and the protections below
+in the approved boundary. A saved root ID or a model's report about its
+identity cannot establish the child route. Stop on unavailable native
+observability or ordinary continuation support. The previous ephemeral
+review agreement applies when this capability is absent or false.
+
+In the existing readiness result, opted-in cookbooks also return a
+`review_resolution` object. It records the verified `boundary` label,
+`codex_version`, `sandbox_policy: "read-only"`,
+`approval_policy: "never"` and `saved_original_child_supported: true`.
+The runtime must have verified this support for the approved boundary.
+Wranglr binds the reported Codex version into setup and checks it again
+during job readiness and prepare. A generic ready result is insufficient.
+
+### Saved initial reviews
+
+An opted-in initial review request adds `review.save_context: true`. Start
+fresh, without `--ephemeral`, with the same mounts, approved auth source,
+pinned assets and read-only policy. Reap the root, child and tools, remove
+copied auth and keep the private native state and stable view identities.
+On success add `copied_auth_removed: true` and `saved_context` to
+`review.json`. The latter contains `native_root_id`, the exact `context`,
+`context_integrity` and `association`. Integrity binds the saved private
+state to the job, pass, baseline, root, workdir and policy. Association is
+the SHA-256 identity of the trusted runtime's original child association.
+Establish this through supported native observations. Keep the writer's
+original association independently as part of its boundary-owned state.
+Keep these identities private and distinct across assignments. Keep the
+auth source separate from saved state. No process may remain resident.
+
+### Assessment and collection
+
+Follow-up requests carry `review_resolution`. It includes an exclusive
+`claim`, the reviewed `baseline`, the `manifest_sha256`, and, when
+applicable, a `check_directory`, a host `packet` path and digest, or the
+bound writer or reviewer association. The host's `sha256` binds this
+dispatch. Echo it in `dispatch_sha256` alongside the independently
+observed facts. Verify transfer bytes before exposing the packet as
+`findings.json` in the parent of the assignment workdir. Stage the relevant check view
+in the sibling `checks` directory with the same manifest and stream paths as initial
+reviews. Keep host job files, native captures,
+and other homes outside the model context. Keep reviewer text in the packet
+as evidence.
+
+- The existing stop entry point receives `implementation_retain` with
+  claim `resolution-retain` and the writer's exact root, checkout and
+  reviewed HEAD. Fence the initial reviews and existing writer and collector
+  claims, reap all owned execution, remove copied auth and confirm clean
+  Git and the exact retained writer state. Return the normal retained
+  receipt, and a `review_resolution` observation with `dispatch_sha256`,
+  `initial_reviews_fenced: true` and `writer_association`. Keep reviewer
+  homes private and available. This fence permits only the specific
+  follow-up claims described here.
+- The existing turn entry point receives `review_assess` with claim
+  `resolution-assess`, the exact writer root, retained integrity and
+  association, packet and baseline evidence. Verify these facts and the
+  effective role and policy, then use one `codex exec resume` on the exact
+  root. Observe the original child performing the single assignment.
+  Return the unmodified schema result, the usual turn receipt and streams,
+  and observed `followup` facts in `turn.json`. These include
+  `dispatch_sha256`, `staged_packet_sha256`, `association`, `role`,
+  `assignments: 1`, `route: "original"` and `copied_auth_removed: true`.
+  Use the existing refusal receipt for a verified prelaunch refusal and
+  echo `review_resolution.sha256` as `review_resolution_sha256`. Do not
+  emit native output, candidate evidence or check streams on refusal.
+- For a changed candidate the existing collector receives `review_assess`
+  with claim `resolution-collect`, the exact writer root, result OID and
+  the entire unchanged literal check plan. Fence and reap the correction
+  before observing Git or running checks. Use the existing bundle and
+  collection agreement and echo `review_resolution.sha256` as
+  `review_resolution_sha256`. Preserve the original collection and logs.
+  Return a verified failed collection when possible. Never initiate another repair.
+- For an unchanged result the existing stop entry point receives
+  `implementation_recheck` with claim `resolution-unchanged`. Fence and
+  reap the assessment and reobserve the original clean HEAD, checkout,
+  writer role and association. Return the same resolution observation
+  fields as for retention. Reuse the prior checks without execution.
+
+### Scoped verification
+
+For each selected pass the stop entry point first receives
+`implementation_recheck` with claim `resolution-route-PASS`, the clean
+result OID, original report digest and saved reviewer binding. Observe the
+writer and checks quiescent and fenced, and verify the exact saved reviewer
+state and that no earlier or delayed verification can run. Return the
+normal retained facts and the resolution observation with the dispatch
+digest, initial review fence, `pass`, `no_verification_started: true` and
+`route`. For an available original context use `"original"` and report
+the matched `reviewer_context_integrity`. A trusted observation of an
+unavailable context can use `"replacement"` with `reason` equal to
+`"saved_context_missing"` or `"saved_context_unavailable"`. Wrong
+revisions, drift, unsafe policy, ambiguous effects and unsupported runtime
+continuation fail the operation.
+
+The existing turn entry point receives `review_verify` with claim
+`resolution-verify-PASS`, the same route and reason, the exact scoped
+packet and current `review` view. On the original route recheck the saved
+identity, integrity and role. While quiescent update the narrow read-only
+checkout and checks mounts, preserving the saved home, checkout identity
+and workdir. Resume the exact root and independently observe the original
+reviewer on the single scoped assignment. On the replacement route use the
+specified role, a distinctly fresh home and root, and no old home or
+history. The packet and receipt disclose that route. A failure cannot
+trigger a replacement or replay.
+
+Use the ordinary review capture with the supplied verification schema.
+Add `verified_baseline` and `read_only_packet_sha256` to both pre and
+post observations. Confirm both revisions are available in the Git view,
+recheck packet, check view and Git after reaping, and remove copied auth.
+Use `native_original_child` as the review receipt route for original
+continuation, and the usual fresh routes for replacement. Include the
+same observed `followup` fields as for the writer, with the selected
+route and observed reviewer association. On the original route include
+`observed_context_integrity` from the verifier's actual prelaunch recheck.
+A replacement association must be distinct from all retained associations. No new report queue is opened.
+
+Every claim is job-owned, exclusive and protected by the same permanent
+stop authority, including late or interrupted calls. Terminal retain and
+destroy under `review_fence: true` cover saved roots, verification views,
+replacement homes and copied auth as well as all original resources.
+Preserve unknown or uncollected writer work on terminal retain. When the
+host omits `implementation.head` because it could not reverify available
+evidence, retain the checkout and report `sandbox_only_work: true`. A later
+`job resume` cannot continue an unfinished resolution intent.
+
+### Bounded native observation
+
+The Lead owns the acceptance run in the approved disposable runtime.
+Use one correction allowance, no validation repairs and a literal check
+that passes before and after correction. Seed a genuine defect and a
+plausible unwarranted suggestion in one review scope. Independently observe
+the writer and the reviewer continuing their original children. Compare
+supported like-for-like child observations in both turns alongside the
+role and parent association. A controlled private recall challenge can
+serve when backed by the native role and parent observations and the
+challenge is inaccessible except through the child's saved context.
+Keep fixture-only observations private and separate from product captures.
+Confirm exclusive claims, read-only views, exact revisions and cleanup.
+Stop on refusal, timeout or uncertainty.

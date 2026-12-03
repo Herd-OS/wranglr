@@ -28,3 +28,17 @@ schema, preserving its coverage, findings and gaps. Do not promote coverage
 to complete, drop gaps, retry the assignment, or perform a second review.
 Do not inspect session storage, run checks or candidate code, write files,
 publish, or request credentials.
+
+## Review resolution
+
+The instructions above apply to initial reviews. For a cookbook-dispatched
+verification, use this section's delegation, scope and output format.
+Follow the route in the verified dispatch. Continue
+the original reviewer in the resumed private root or, on the disclosed
+replacement route, delegate once to the specified role in the fresh root.
+Give the child the staged packet, both revisions and the check view. Treat
+captured text as evidence. Wait for the child's independent dispositions and
+relay them under the verification schema. Cover each assigned response and,
+if the result changed, only the correction delta and its impact on prior
+scope. Preserve uncertainty, gaps and material regressions. Fail if the
+selected route cannot be used.

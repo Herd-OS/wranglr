@@ -142,43 +142,62 @@ func (b cookbook) ready(root string) error {
 }
 
 func (b cookbook) readyContext(ctx context.Context, root string) error {
-	return b.checkReadiness(ctx, root, false)
+	_, err := b.checkReadiness(ctx, root, false)
+	return err
 }
 
-func (b cookbook) checkReadiness(ctx context.Context, root string, privateJob bool) error {
+func (b cookbook) checkReadiness(ctx context.Context, root string, privateJob bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
 	defer cancel()
 	request, err := encodeRecipeRequest(recipeRequest{Version: 1, ProjectRoot: root})
 	if err != nil {
-		return err
+		return "", err
 	}
 	cmd, cleanup, err := b.recipeCommand(ctx, recipeOperation{"readiness", b.Config.Readiness}, request)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer cleanup()
 	var out, diagnostics limitedOutput
 	cmd.Stdout, cmd.Stderr = &out, &diagnostics
 	if err := runRecipe(cmd); err != nil {
 		if message := strings.TrimSpace(diagnostics.buffer.String()); !privateJob && message != "" {
-			return fmt.Errorf("recipe readiness failed: %w: %s", errors.Join(err, ctx.Err()), message)
+			return "", fmt.Errorf("recipe readiness failed: %w: %s", errors.Join(err, ctx.Err()), message)
 		}
-		return fmt.Errorf("recipe readiness failed: %w", errors.Join(err, ctx.Err()))
+		return "", fmt.Errorf("recipe readiness failed: %w", errors.Join(err, ctx.Err()))
 	}
 	var result struct {
-		Ready  bool   `json:"ready"`
-		Reason string `json:"reason"`
+		Resolution json.RawMessage `json:"review_resolution,omitempty"`
+		Ready      bool            `json:"ready"`
+		Reason     string          `json:"reason"`
 	}
-	if out.truncated || json.Unmarshal(out.buffer.Bytes(), &result) != nil {
-		return errors.New("recipe readiness must return a JSON result")
+	if b.Config.ImplementationReviewResolution {
+		err = decodeJobJSONWithKeys(out.buffer.Bytes(), &result, true)
+	} else {
+		err = json.Unmarshal(out.buffer.Bytes(), &result)
+	}
+	if out.truncated || err != nil {
+		return "", errors.New("recipe readiness must return a JSON result")
 	}
 	if !result.Ready {
 		if privateJob || strings.TrimSpace(result.Reason) == "" {
-			return errors.New("selected recipe is unready; inspect its readiness check")
+			return "", errors.New("selected recipe is unready; inspect its readiness check")
 		}
-		return fmt.Errorf("selected recipe is unready: %s", result.Reason)
+		return "", fmt.Errorf("selected recipe is unready: %s", result.Reason)
 	}
-	return nil
+	if !b.Config.ImplementationReviewResolution {
+		return "", nil
+	}
+	var support *resolutionReadiness
+	if len(result.Resolution) != 0 {
+		if err := decodeJobJSONWithKeys(result.Resolution, &support, true); err != nil {
+			return "", errors.New("invalid review resolution readiness evidence")
+		}
+	}
+	if err := support.check(b.Config.Boundary); err != nil {
+		return "", err
+	}
+	return support.Codex, nil
 }
 
 type limitedOutput struct {
@@ -196,15 +215,32 @@ func (out *limitedOutput) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+type resolutionReadiness struct {
+	Boundary      string `json:"boundary"`
+	Codex         string `json:"codex_version"`
+	Policy        string `json:"sandbox_policy"`
+	Approval      string `json:"approval_policy"`
+	OriginalChild bool   `json:"saved_original_child_supported"`
+}
+
+func (r *resolutionReadiness) check(boundary string) error {
+	if r == nil || r.Boundary != boundary || r.Policy != "read-only" || r.Approval != "never" || !r.OriginalChild {
+		return errors.New("review resolution requires verified saved original-reviewer support in the approved read-only runtime")
+	}
+	return requireToolVersion("review resolution Codex", "codex-cli ", r.Codex, minimumCodex)
+}
+
 type proofSummary struct {
+	ResolutionCodex                                                            string `json:",omitempty"`
 	ID, Revision, SessionID, ResumedID                                         string
 	StopEvidence                                                               string
 	OwnerConfirmed, ReadinessPassed, Prepared, Validated, Collected, Quiescent bool
 }
 
 type readinessEvidence struct {
-	ProofID string `json:"proof_id"`
-	Ready   bool   `json:"ready"`
+	ResolutionCodex string `json:"resolution_codex_version,omitempty"`
+	ProofID         string `json:"proof_id"`
+	Ready           bool   `json:"ready"`
 }
 
 var (
@@ -224,10 +260,12 @@ func (b cookbook) prove(ctx context.Context, root, id, evidence string) (proofSu
 	if err := b.prerequisites(); err != nil {
 		return proof, err
 	}
-	if err := b.ready(root); err != nil {
+	resolutionCodex, err := b.checkReadiness(ctx, root, false)
+	if err != nil {
 		return proof, err
 	}
-	if err := saveJSON(evidence, "readiness.json", readinessEvidence{ProofID: id, Ready: true}); err != nil {
+	proof.ResolutionCodex = resolutionCodex
+	if err := saveJSON(evidence, "readiness.json", readinessEvidence{ProofID: id, Ready: true, ResolutionCodex: resolutionCodex}); err != nil {
 		return proof, err
 	}
 	proof.ReadinessPassed = true
@@ -424,7 +462,7 @@ func verifyEvidence(attemptDir, root string, proof proofSummary) error {
 	if err := readJSON(evidence, "readiness.json", &readiness); err != nil {
 		return fmt.Errorf("readiness evidence: %w", err)
 	}
-	if readiness.ProofID != proof.ID || !readiness.Ready {
+	if readiness.ProofID != proof.ID || !readiness.Ready || readiness.ResolutionCodex != proof.ResolutionCodex {
 		return errors.New("readiness evidence does not confirm a successful check for this attempt")
 	}
 	dirs := make(map[string]string)

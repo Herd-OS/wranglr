@@ -100,7 +100,15 @@ also enables `implementation_reviews = true`, the same command runs focused
 complexity, correctness and test-effectiveness reviews of the validated
 candidate. Status shows each report and its coverage. Complete coverage with
 findings is a handoff for Lead inspection. Incomplete review coverage returns
-a nonzero exit during execution.
+a nonzero exit during execution. An approved cookbook can opt in to
+`implementation_review_resolution = true` after verifying that the runtime
+can continue original reviewers in saved read-only contexts. With complete
+review evidence, Wranglr can dispatch one assessment of the findings, check
+a changed candidate, and verify only the applicable responses and correction
+delta. Status records the reviewed baseline, current collected candidate,
+validation, resolution and cleanup. The original reports and their coverage
+stay tied to the reviewed baseline. Blocked resolution returns the preserved
+evidence to the Lead.
 
 `wranglr job status JOB_ID` reads local evidence and reports the recorded state
 and allowance. Use `wranglr job stop JOB_ID` to discard a paused checkpoint or

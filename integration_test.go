@@ -215,7 +215,13 @@ func fakeRecipe(args []string, input io.Reader) int {
 		} else if string(behavior) == "oversized-readiness" {
 			fmt.Println(`{"ready":true,"reason":"` + strings.Repeat("x", 20000) + `"}`)
 		} else {
-			fmt.Println(`{"ready":true}`)
+			config := fixtureValue(parseCookbookConfig(fixtureValue(os.ReadFile("wranglr.toml"))))
+			if config.ImplementationReviewResolution && string(behavior) != "job:unsupported-resolution" {
+				fmt.Printf(`{"ready":true,"review_resolution":{"boundary":%q,"codex_version":%q,"sandbox_policy":"read-only","approval_policy":"never","saved_original_child_supported":true}}`+"\n",
+					config.Boundary, fixtureJobCodex)
+			} else {
+				fmt.Println(`{"ready":true}`)
+			}
 		}
 	case "prepare":
 		if in.SourceCheckout == "" || in.ProofID == "" {
@@ -313,12 +319,18 @@ type fixture struct {
 	p                          project
 }
 
-func newFixture(t *testing.T) fixture {
+func canonicalTempDir(t *testing.T) string {
 	t.Helper()
-	base, err := filepath.EvalSymlinks(t.TempDir())
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	base := canonicalTempDir(t)
 	root := filepath.Join(base, "project with spaces")
 	mkdir(t, root)
 	t.Chdir(root)

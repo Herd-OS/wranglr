@@ -121,8 +121,8 @@ func preflightJob(ctx context.Context, dir, evidence string, approved approvedPl
 }
 
 func checkJobReadiness(ctx context.Context, dir, evidence string, approved approvedPlan, inputs jobInputs) error {
-	if err := inputs.Book.checkReadiness(ctx, approved.Source, true); err != nil {
-		return fmt.Errorf("frozen cookbook readiness: %w", err)
+	if err := inputs.Book.checkApprovedReadiness(ctx, approved); err != nil {
+		return err
 	}
 	current, _, err := admitJob(dir)
 	if err != nil {
@@ -135,6 +135,17 @@ func checkJobReadiness(ctx context.Context, dir, evidence string, approved appro
 		return err
 	}
 	return ctx.Err()
+}
+
+func (b cookbook) checkApprovedReadiness(ctx context.Context, approved approvedPlan) error {
+	codex, err := b.checkReadiness(ctx, approved.Source, true)
+	if err != nil {
+		return fmt.Errorf("frozen cookbook readiness: %w", err)
+	}
+	if codex != approved.Setup.Proof.ResolutionCodex {
+		return errors.New("review resolution runtime differs from the approved setup")
+	}
+	return nil
 }
 
 func (r *jobExecution) run(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs) (jobOutcome, error) {
