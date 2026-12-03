@@ -165,9 +165,6 @@ func (g planningGit) objectFormat() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err != nil {
-		return "", err
-	}
 	format = strings.TrimSpace(format)
 	if format != "sha1" && format != "sha256" {
 		return "", errors.New("planning requires Git with object-format support")

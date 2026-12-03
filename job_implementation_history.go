@@ -15,6 +15,7 @@ import (
 func (r jobExecution) checkImplementationLedger() error {
 	body := r.Implementation
 	if body == nil || len(body.Attempts) == 0 || !proposalDigest.MatchString(body.HandoffSHA256) ||
+		(body.RepairIntentSHA256 != "" && !proposalDigest.MatchString(body.RepairIntentSHA256)) ||
 		(r.NativeSessionID != "" && !sessionPattern.MatchString(r.NativeSessionID)) ||
 		r.Limits.CorrectionsPerCategory == nil || *r.Limits.CorrectionsPerCategory < int64(len(body.Attempts)-1) ||
 		r.CarriedConsumption.Corrections == nil || *r.CarriedConsumption.Corrections < 0 ||

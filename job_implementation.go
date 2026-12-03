@@ -17,6 +17,7 @@ type implementationExecution struct {
 	ReviewsEnabled         bool                    `json:"reviews_enabled,omitempty"`
 	BoundaryDisposition    string                  `json:"boundary_disposition,omitempty"`
 	HandoffSHA256          string                  `json:"handoff_sha256"`
+	RepairIntentSHA256     string                  `json:"repair_intent_sha256,omitempty"`
 	Role                   fileDigest              `json:"role"`
 	Checks                 []implementationCheck   `json:"checks"`
 	Prepared               *implementationPrepared `json:"prepared,omitempty"`
@@ -58,7 +59,7 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 		if !book.Config.ImplementationReviews {
 			return outcome, errors.New("linked repair requires focused implementation reviews")
 		}
-		if err := approved.repairAdmission(true, true); err != nil {
+		if err := approved.repairAdmission(true); err != nil {
 			return outcome, err
 		}
 	}
@@ -74,6 +75,9 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 	record.Version, record.Outcome, record.Stage, record.CleanupPending = implementationRecordVersion, "pending", "prepare", true
 	record.Implementation = &implementationExecution{
 		ReviewsEnabled: inputs.Book.Config.ImplementationReviews, ResolutionEnabled: inputs.Book.Config.ImplementationReviewResolution, HandoffSHA256: handoffDigest(approved), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
+	}
+	if approved.RepairProof != nil {
+		record.Implementation.RepairIntentSHA256 = approved.RepairProof.IntentSHA256
 	}
 	if err := record.checkImplementationOrphans(0, ""); err != nil {
 		return record.recordFailure(nil, err)
@@ -295,7 +299,7 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	if handoffDigest(current) != r.Implementation.HandoffSHA256 {
 		return "turn", "blocked", errors.New("sealed approval changed before native dispatch")
 	}
-	if err := current.repairAdmission(false, true); err != nil {
+	if err := current.repairAdmission(false); err != nil {
 		return "turn", "blocked", err
 	}
 	if err := errors.Join(checkRecordTemps(dir), requireAbsent(dir, jobCleanupFile)); err != nil {

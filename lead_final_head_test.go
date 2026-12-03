@@ -3,26 +3,36 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 )
 
 type leadCIObservation struct {
-	Workflow     string       `json:"workflow"`
-	WorkflowID   int          `json:"workflow_id"`
-	App          string       `json:"app"`
-	Event        string       `json:"event"`
-	RepositoryID int          `json:"repository_id"`
-	Suite        int          `json:"suite"`
-	Run          int          `json:"run"`
-	Attempt      int          `json:"attempt"`
-	AfterAttempt int          `json:"after_attempt"`
-	Source       string       `json:"source"`
-	Associations []int        `json:"associations"`
-	Required     []string     `json:"required"`
-	Gates        []leadCIGate `json:"gates"`
+	Workflow     string              `json:"workflow"`
+	WorkflowID   int                 `json:"workflow_id"`
+	App          string              `json:"app"`
+	Event        string              `json:"event"`
+	RepositoryID int                 `json:"repository_id"`
+	Suite        int                 `json:"suite"`
+	Run          int                 `json:"run"`
+	Attempt      int                 `json:"attempt"`
+	AfterAttempt int                 `json:"after_attempt"`
+	Source       string              `json:"source"`
+	RunPRs       []leadCIAssociation `json:"run_pull_requests"`
+	SuitePRs     []leadCIAssociation `json:"suite_pull_requests"`
+	Required     []string            `json:"required"`
+	Gates        []leadCIGate        `json:"gates"`
+}
+
+type leadCIAssociation struct {
+	Number         int    `json:"number"`
+	BaseRepository int    `json:"base_repository"`
+	HeadRepository int    `json:"head_repository"`
+	BaseRef        string `json:"base_ref"`
+	HeadRef        string `json:"head_ref"`
+	Base           string `json:"base"`
+	Head           string `json:"head"`
 }
 
 type leadCIGate struct {
@@ -44,21 +54,33 @@ type leadCIGate struct {
 
 // The transcript models structured evidence for the Lead's manual workflow.
 // Git object and remote-ref observations come from disposable local stores.
-func observeFixtureCI(t *testing.T, f leadDeliveryFixture, base, head string, before, after leadTranscriptPR, ci leadCIObservation) string {
+func fixtureDraftAt(t *testing.T, f leadDeliveryFixture, base, head string, pr leadTranscriptPR) bool {
 	t.Helper()
 	ref := "refs/heads/topic"
 	got := fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
 		"ls-remote", "--refs", f.remote, "refs/heads/main", ref))
-	if before != after || !before.Draft || before.Number != 17 || before.URL != "https://"+fixtureGitHubRepo+"/pull/17" ||
-		before.Base != base || before.Head != head || before.BaseRef != "refs/heads/main" || before.HeadRef != ref ||
-		before.BaseRepository != fixtureGitHubRepo || before.HeadRepository != fixtureGitHubRepo ||
-		got != f.oid[base]+"\trefs/heads/main\n"+f.oid[head]+"\t"+ref+"\n" || bareTopic(t, f.store) != f.oid[head] {
+	return pr.Draft && pr.Number == 17 && pr.URL == "https://"+fixtureGitHubRepo+"/pull/17" &&
+		pr.Base == base && pr.Head == head && pr.BaseRef == "refs/heads/main" && pr.HeadRef == ref &&
+		pr.BaseRepository == fixtureGitHubRepo && pr.HeadRepository == fixtureGitHubRepo &&
+		got == f.oid[base]+"\trefs/heads/main\n"+f.oid[head]+"\t"+ref+"\n"
+}
+
+func observeFixtureCI(t *testing.T, f leadDeliveryFixture, base, head string, before, after leadTranscriptPR, ci leadCIObservation) string {
+	t.Helper()
+	if before != after || !fixtureDraftAt(t, f, base, head, before) || bareTopic(t, f.store) != f.oid[head] {
 		return "changed"
 	}
 	if ci.Workflow != ".github/workflows/checks.yml" || ci.WorkflowID != 9 || ci.App != "github-actions" ||
 		ci.Event != "pull_request" || ci.RepositoryID != 99 || ci.Source != head || ci.Suite <= 0 || ci.Run <= 0 ||
-		ci.Attempt <= 0 || ci.Attempt != ci.AfterAttempt || slices.ContainsFunc(ci.Associations, func(pr int) bool { return pr != before.Number }) {
+		ci.Attempt <= 0 || ci.Attempt != ci.AfterAttempt {
 		return "unbound"
+	}
+	for _, surface := range [][]leadCIAssociation{ci.RunPRs, ci.SuitePRs} {
+		for _, pr := range surface {
+			if pr != (leadCIAssociation{before.Number, ci.RepositoryID, ci.RepositoryID, before.BaseRef, before.HeadRef, base, head}) {
+				return "unbound"
+			}
+		}
 	}
 
 	gates := []string{"go (ubuntu-latest)", "go (macos-latest)", "plugin-check"}
@@ -168,7 +190,12 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 				c.Gates[i].Checkout = "wrong merge"
 			}
 		}},
-		{"contradictory association", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Associations = []int{18} }},
+		{"contradictory suite association", "unbound", func(c *leadCIObservation, p *leadTranscriptPR) {
+			c.SuitePRs = []leadCIAssociation{{p.Number, 99, 99, p.BaseRef, p.HeadRef, p.Base, "C"}}
+		}},
+		{"contradictory run association", "unbound", func(c *leadCIObservation, p *leadTranscriptPR) {
+			c.RunPRs = []leadCIAssociation{{p.Number, 98, 99, p.BaseRef, p.HeadRef, p.Base, p.Head}}
+		}},
 		{"unrelated check run", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[2].JobCheck++ }},
 		{"changed draft", "changed", func(_ *leadCIObservation, p *leadTranscriptPR) { p.Draft = false }},
 		{"changed ref", "changed", func(_ *leadCIObservation, p *leadTranscriptPR) { p.HeadRef = "refs/heads/other" }},
@@ -196,26 +223,45 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 	if got := observeFixtureCI(t, f, "B", "F", before, before, mixed); got != "pending" {
 		t.Fatalf("project failure bypassed a pending gate: %s", got)
 	}
-	// Exhaustion is enforced by the same original-record validator used by prepare and claim.
+	reserve := func(rec repairRecord, original approvedPlan, pr leadTranscriptPR, effect func()) bool {
+		if observeFixtureCI(t, f, "B", "F", before, pr, *rows[1].CI) != "actionable" || rec.check(original) != nil {
+			return false
+		}
+		effect()
+		return true
+	}
+	cap, time, zero := int64(1), int64(20), int64(0)
+	original := approvedPlan{preparedPlan: preparedPlan{planningBrief: planningBrief{PublicationAuthorized: true,
+		BaseID: f.oid["B"], Limits: planningLimits{&cap, &time}}},
+		Approval: planningApproval{Consumption: planningConsumption{&zero, &zero}}}
+	rec := repairRecord{1, handoffDigest(original), fixtureGitHubRepo, 99, 17, "node", before.URL, "grant",
+		[]repairAttempt{{repairIntent: repairIntent{ID: strings.Repeat("a", 64), repairTrigger: repairTrigger{f.oid["F"], f.oid["B"], "ci"},
+			Decision: "exact approval", Evidence: "bound failure", Carried: original.Approval.Consumption,
+			ValidationRemaining: &zero, ReviewRemaining: &zero}}}}
 	t.Run("exhausted budget", func(t *testing.T) {
-		cap, time := int64(0), int64(20)
-		original := approvedPlan{preparedPlan: preparedPlan{planningBrief: planningBrief{PublicationAuthorized: true,
-			BaseID: f.oid["B"], Limits: planningLimits{&cap, &time}}},
-			Approval: planningApproval{Consumption: planningConsumption{&cap, &cap}}}
-		rec := repairRecord{1, handoffDigest(original), fixtureGitHubRepo, 99, 17, "node", before.URL, "grant",
-			[]repairAttempt{{repairIntent: repairIntent{ID: strings.Repeat("a", 64), repairTrigger: repairTrigger{f.oid["F"], f.oid["B"], "ci"},
-				Decision: "exact approval", Evidence: "bound failure", Carried: original.Approval.Consumption,
-				ValidationRemaining: &cap, ReviewRemaining: &cap}}}}
-		if err := rec.check(original); err == nil || !strings.Contains(err.Error(), "exceeds the original allowance") {
-			t.Fatalf("spent ledger accepted a repair: %v", err)
+		exhausted, exhaustedRecord := original, rec
+		exhausted.Limits.CorrectionsPerCategory = &zero
+		exhaustedRecord.HandoffSHA256 = handoffDigest(exhausted)
+		if reserve(exhaustedRecord, exhausted, before, func() { t.Fatal("exhausted ledger reached a repair effect") }) {
+			t.Fatal("exhausted reservation admitted")
 		}
 		if bareTopic(t, f.remote) != f.oid["F"] {
 			t.Fatal("refusal changed the draft head")
 		}
 	})
+	changed := before
+	changed.Draft = false
+	if reserve(rec, original, changed, func() { t.Fatal("changed draft reached a repair effect") }) {
+		t.Fatal("stale CI authorized a repair")
+	}
 
-	work := planningGit{dir: t.TempDir()}
-	fixtureValue(work.output("init", "--template="))
+	var work planningGit
+	if !reserve(rec, original, before, func() {
+		work.dir = t.TempDir()
+		fixtureValue(work.output("init", "--template="))
+	}) {
+		t.Fatal("qualified repair did not reach private seed preparation")
+	}
 	fixtureValue(work.input("", []string{"GIT_ALLOW_PROTOCOL=file"}, "fetch", "--no-tags", f.store, "refs/heads/topic:refs/heads/topic"))
 	fixtureValue(work.output("checkout", "topic"))
 	commit := func(name, data, message string) string {
@@ -273,12 +319,30 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 		t.Fatal("fixture prior revision does not reproduce failure")
 	}
 	commit("Cr", "base addition\nexternal addition\nfixed\n", "Repair the project check")
-	f.oid["Fr"] = fixtureRepairDeletion(t, work.dir, f.oid["Cr"], deliverySpecPath, identity)
+	f.oid["Fr"] = fixtureRepairDeletion(t, work.dir, f.oid["Cr"], deliverySpecPath, identity.environment())
 	if got := fixtureValue(work.output("diff-tree", "-r", "--no-commit-id", "--name-status", "-z", f.oid["Cr"], f.oid["Fr"])); got != "D\x00"+deliverySpecPath+"\x00" {
 		t.Fatalf("incorrect final delta %q", got)
 	}
+	repair := transcript["repaired draft"]
+	if len(repair) != 5 || repair[0].PR == nil || repair[1].PR == nil || repair[3].PR == nil || repair[4].PR == nil ||
+		repair[0].Event != "prepush" || repair[1].Event != "postpush" || repair[2].Event != "edit" ||
+		repair[3].Event != "postedit" || repair[4].Event != "handoff" {
+		t.Fatal("transcript missing repaired draft effect boundaries")
+	}
+	if !fixtureDraftAt(t, f, "T", "H", *repair[0].PR) || repair[0].PR.BodyAppendix != "P" {
+		t.Fatal("repair push lacks the adopted H/T draft binding")
+	}
 	if !push(work, f.oid["H"], f.oid["Fr"]) {
 		t.Fatal("repair did not fast-forward the adopted head")
+	}
+	if !fixtureDraftAt(t, f, "T", "Fr", *repair[1].PR) || repair[1].PR.BodyAppendix != "P" ||
+		repair[2].Detail != "pr edit 17 --repo "+fixtureGitHubRepo+" --body-file repair-body" {
+		t.Fatal("repair body edit used the wrong draft or occurred before confirmation of Fr")
+	}
+	link := strings.ReplaceAll(repair[2].Link, "{Cr}", f.oid["Cr"])
+	assertFixturePermalink(t, f, link, f.oid["Cr"])
+	if !fixtureDraftAt(t, f, "T", "Fr", *repair[3].PR) || repair[3].PR.BodyAppendix != "Cr" {
+		t.Fatal("same draft did not confirm the revised appendix")
 	}
 	fixtureValue(g.input("", local, "fetch", "--no-tags", f.remote, f.oid["Fr"]))
 	fixtureValue(g.output("update-ref", "--no-deref", ref, f.oid["Fr"], f.oid["F"]))
@@ -286,10 +350,7 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 	if got := leadFixtureGit(t, f.store, "show", f.oid["Mr"]+":application.txt"); got != "base addition\nexternal addition\nfixed\n" {
 		t.Fatalf("repaired merge lost approved content: %q", got)
 	}
-	after := before
-	after.Base, after.Head, after.BodyAppendix = "T", "Fr", "Cr"
-	assertFixturePermalink(t, f, "https://"+fixtureGitHubRepo+"/blob/"+f.oid["Cr"]+"/docs/specs/review%20%23%25.md", f.oid["Cr"])
-	if got := observeFixtureCI(t, f, "T", "Fr", after, after, *rows[2].CI); got != "passed" || reflect.DeepEqual(*rows[2].CI, passing) {
+	if got := observeFixtureCI(t, f, "T", "Fr", *repair[3].PR, *repair[4].PR, *rows[2].CI); got != "passed" {
 		t.Fatalf("repaired draft lacks independent final-head CI: %s", got)
 	}
 }

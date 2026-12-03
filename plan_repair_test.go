@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -26,43 +27,65 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	fixtureOK(os.Chmod(seed, 0700))
 	fixtureValue(g.input("", []string{"GIT_ALLOW_PROTOCOL=file"}, "fetch", "--no-tags", old.DeliveryGitDir, old.Candidate))
 	// Use a private one-path normalization before restoring the approved blob.
-	q := fixtureRepairDeletion(t, seed, old.Candidate, original.SpecPath, original.GitIdentity)
+	q := fixtureRepairDeletion(t, seed, old.Candidate, original.SpecPath, original.GitIdentity.environment())
 	fixtureValue(g.output("update-ref", original.branchRef(), q))
 	digest := strings.Repeat("a", 64)
-	input := repairInput{original.JobID, digest, seed, original.branchRef(), "Revalidate the accepted topic at " + q, true}
+	input := repairInput{original.JobID, digest, seed, original.branchRef(), "Repair the bound check failure at " + q, false}
 	grant := "fixture owner approved exact restoration"
 	record := repairRecord{
 		Version: 1, HandoffSHA256: handoffDigest(original), Repository: fixtureGitHubRepo,
 		RepositoryID: 99, PRNumber: 17, PRID: "fixture-node", PRURL: "https://" + fixtureGitHubRepo + "/pull/17",
 		Publication: "fixture owner authorization",
 		Attempts: []repairAttempt{{repairIntent: repairIntent{
-			ID: digest, repairTrigger: repairTrigger{old.Candidate, original.BaseID, "revalidate"},
-			Decision: grant, Evidence: "fixture acceptance observation", Carried: *originalStatus.Consumption,
-			ValidationRemaining: new(int64(3)), ReviewRemaining: new(int64(2)), Seed: q, Input: input, SpecMode: "100644",
+			ID: digest, repairTrigger: repairTrigger{q, original.BaseID, "ci"},
+			Decision: grant, Evidence: "fixture bound check failure", Carried: *originalStatus.Consumption,
+			ValidationRemaining: new(int64(3)), ReviewRemaining: new(int64(2)), Seed: q, Input: input,
+			Appendix: old.Candidate, AppendixDecision: original.Approval.Decision,
+			SpecSHA256: original.Approval.Binding.SHA256, SpecMode: "100644",
 		}}},
 	}
-	fixtureOK(saveJSON(original.directory(), repairRecordFile, record))
+	saveRecord := func() { fixtureOK(saveJSON(original.directory(), repairRecordFile, record)) }
 	brief = original.planningBrief
 	brief.Repair, brief.BaseID, brief.PublicationAuthorized = &input, q, false
 	brief.Limits.CorrectionsPerCategory = new(int64(2))
+	refusePrepare := func(want string) {
+		t.Helper()
+		if _, err := preparePlan(brief); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("prepare error %v, want %q", err, want)
+		}
+	}
+
+	record.Attempts[0].Category = "revalidate"
+	saveRecord()
+	refusePrepare("reserved correction category")
+	record.Attempts[0].Category = "ci"
+	saveRecord()
 
 	// An incomplete or redirected seed cannot become the linked job.
 	fixtureValue(g.output("config", "remote.fixture.url", old.DeliveryGitDir))
-	if _, err := preparePlan(brief); err == nil || !strings.Contains(err.Error(), "unsupported local Git configuration") {
-		t.Fatalf("remote seed was not refused: %v", err)
-	}
+	refusePrepare("unsupported local Git configuration")
 	fixtureValue(g.output("config", "--remove-section", "remote.fixture"))
 	fixtureValue(g.output("symbolic-ref", input.Ref, "refs/heads/indirect"))
-	if _, err := preparePlan(brief); err == nil || !strings.Contains(err.Error(), "must be direct") {
-		t.Fatalf("indirect seed was not refused: %v", err)
-	}
+	refusePrepare("must be direct")
+	fixtureValue(g.output("update-ref", "--no-deref", input.Ref, old.Candidate))
+	refusePrepare("exact full commit ID")
 	fixtureValue(g.output("update-ref", "--no-deref", input.Ref, q))
+	write(t, filepath.Join(seed, "shallow"), q+"\n", 0600)
+	refusePrepare("external or incomplete Git metadata")
+	fixtureOK(os.Remove(filepath.Join(seed, "shallow")))
+	record.Attempts[0].SpecSHA256 = strings.Repeat("b", 64)
+	saveRecord()
+	refusePrepare("approved raw spec bytes")
+	record.Attempts[0].SpecSHA256 = original.Approval.Binding.SHA256
+	record.Attempts[0].Carried = original.Approval.Consumption
+	saveRecord()
+	refusePrepare("resets verified original consumption")
+	record.Attempts[0].Carried = *originalStatus.Consumption
+	saveRecord()
 
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
-	if _, err := preparePlan(brief); err == nil || !strings.Contains(err.Error(), "exact unused reservation") {
-		t.Fatalf("second linked prepare was not refused: %v", err)
-	}
+	refusePrepare("exact unused reservation")
 	writeDraft(t, prepared, fixtureSpec)
 	path := filepath.Join(prepared.Checkout, prepared.SpecPath)
 	fixtureOK(os.Chmod(path, 0700))
@@ -72,6 +95,11 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	fixtureOK(os.Chmod(path, 0600))
 	approval := reviewDraft(t, prepared)
 	approval.Decision, approval.Consumption = grant, *originalStatus.Consumption
+	understated := approval
+	understated.Consumption.ActiveSeconds = new(*approval.Consumption.ActiveSeconds - 1)
+	if _, err := prepared.seal(understated); err == nil || !strings.Contains(err.Error(), "carried consumption") {
+		t.Fatalf("seal accepted reset active time: %v", err)
+	}
 	fixtureOK(os.Chmod(path, 0700))
 	if _, err := prepared.seal(approval); err == nil || !strings.Contains(err.Error(), "bytes and mode") {
 		t.Fatalf("seal accepted a changed mode after review: %v", err)
@@ -103,9 +131,18 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 		len(jobCalls(t, f, fresh.JobID)) != 0 {
 		t.Fatalf("incorrect admission mode reached dispatch: %d %s", code, stderr)
 	}
-	implementationFault(t, f, fresh, "linked-revalidation")
+	func() {
+		lock := fixtureValue(os.Open(original.directory()))
+		defer lock.Close()
+		fixtureOK(syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+		_, code, stderr := runSandboxCLI(t, f, fresh.JobID, "run", "--implement")
+		if code == 0 || !strings.Contains(stderr, "busy") || len(jobCalls(t, f, fresh.JobID)) != 0 {
+			t.Fatalf("linked run bypassed original lock: %d %s", code, stderr)
+		}
+	}()
+	implementationFault(t, f, fresh, "linked-correction")
 	status := requireJobState(t, f, fresh.JobID, "run", 0, "reviews_complete_no_findings", "removed", "--implement")
-	if err := fresh.repairAdmission(true, true); err == nil || !strings.Contains(err.Error(), "already claimed") {
+	if err := fresh.repairAdmission(true); err == nil || !strings.Contains(err.Error(), "already claimed") {
 		t.Fatalf("replayed native claim: %v", err)
 	}
 	var turnRequest jobRequest
@@ -114,7 +151,13 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 		strings.Contains(turnRequest.Prompt, input.GitDir) || strings.Contains(turnRequest.Prompt, digest) {
 		t.Fatalf("unexpected native prompt: %s", turnRequest.Prompt)
 	}
-	selected := fixtureValue(collectJob(t.Context(), fresh.JobID))
+	// Historical collection uses the sealed claim witness even if a different
+	// Lead operation holds the original directory lock.
+	lock := fixtureValue(os.Open(original.directory()))
+	fixtureOK(syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	selected, collectErr := collectJob(t.Context(), fresh.JobID)
+	fixtureOK(lock.Close())
+	fixtureOK(collectErr)
 	expected := deliveryResult{fresh.JobID, filepath.Join(fresh.directory(), "delivery.git"), fresh.branchRef(), q, fresh.CommitID, original.SpecPath,
 		original.Approval.Binding.SHA256, status.Candidate, "passed", "reviews_complete_no_findings", status.EvidenceDir,
 		filepath.Join(status.EvidenceDir, "implementation-1", "collect")}
@@ -125,10 +168,10 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 		selected.Candidate+" "+fresh.CommitID+"\n"+fresh.CommitID+" "+q+"\n" {
 		t.Fatalf("wrong linked history %q", got)
 	}
-	if a, b := leadFixtureGit(t, selected.DeliveryGitDir, "rev-parse", fresh.CommitID+"^{tree}"),
-		leadFixtureGit(t, selected.DeliveryGitDir, "rev-parse", selected.Candidate+"^{tree}"); a != b {
-		t.Fatal("revalidation modified the tree")
+	if got := leadFixtureGit(t, selected.DeliveryGitDir, "show", selected.Candidate+":application.txt"); got != "final\n" {
+		t.Fatalf("linked CI correction did not implement the fix: %q", got)
 	}
+	checkLinkedCandidateModes(t, fresh, selected)
 
 	fixtureOK(readJobJSON(original.directory(), repairRecordFile, &record))
 	record.Attempts[0].Closed = &repairClosure{"verified fixture closure", *status.Consumption, new(int64(0)), new(int64(0))}
@@ -136,10 +179,27 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	second.ID = strings.Repeat("b", 64)
 	second.Carried = *status.Consumption
 	record.Attempts = append(record.Attempts, second)
-	fixtureOK(saveJSON(original.directory(), repairRecordFile, record))
+	saveRecord()
 	input.Reservation = second.ID
-	if _, err := preparePlan(brief); err == nil || !strings.Contains(err.Error(), "duplicate repair reservation or trigger") {
-		t.Fatalf("used trigger reopened under a fresh ID: %v", err)
+	refusePrepare("duplicate repair reservation or trigger")
+	second.Head, second.Input = selected.Candidate, input
+	record.Attempts[1] = second
+	closed := record.Attempts[0].Closed
+	closed.Consumption.ActiveSeconds = new(*status.Consumption.ActiveSeconds - 1)
+	if err := verifyClosedRepair(t.Context(), record.Attempts[0], original.JobID); err == nil ||
+		!strings.Contains(err.Error(), "does not reconcile verified native consumption") {
+		t.Fatalf("close reset verified usage: %v", err)
+	}
+	closed.Consumption = *status.Consumption
+	for _, edit := range []func(*repairAttempt){
+		func(a *repairAttempt) { a.Carried.ActiveSeconds = new(*status.Consumption.ActiveSeconds - 1) },
+		func(a *repairAttempt) { a.ReviewRemaining = new(*a.ReviewRemaining + 1) },
+		func(a *repairAttempt) { a.ValidationRemaining = new(*a.ValidationRemaining + 1) },
+	} {
+		record.Attempts[1] = second
+		edit(&record.Attempts[1])
+		saveRecord()
+		refusePrepare("exceeds the original allowance")
 	}
 	if !reflect.DeepEqual(source, deliveryCheckoutState(t, original.Source)) ||
 		!slices.Equal(originalCalls, jobCalls(t, f, original.JobID)) || old.Candidate != bareRepairTopic(t, old) ||
@@ -153,11 +213,48 @@ func bareRepairTopic(t *testing.T, d deliveryResult) string {
 	return strings.TrimSpace(leadFixtureGit(t, d.DeliveryGitDir, "show-ref", "--verify", "--hash", d.TopicRef))
 }
 
-func fixtureRepairDeletion(t *testing.T, store, parent, path string, id planningIdentity) string {
+func fixtureRepairDeletion(t *testing.T, store, parent, path string, identityEnv []string) string {
 	t.Helper()
 	g := planningGit{dir: store, index: filepath.Join(t.TempDir(), "index")}
 	fixtureValue(g.output("read-tree", parent))
 	fixtureValue(g.input("0 "+strings.Repeat("0", len(parent))+"\t"+path+"\x00", nil, "update-index", "-z", "--index-info"))
 	tree := strings.TrimSpace(fixtureValue(g.output("write-tree")))
-	return strings.TrimSpace(fixtureValue(g.input("", id.environment(), "commit-tree", tree, "-p", parent, "-m", "Remove approved fixture spec")))
+	return strings.TrimSpace(fixtureValue(g.input("", identityEnv, "commit-tree", tree, "-p", parent, "-m", "Remove approved fixture spec")))
+}
+
+func checkLinkedCandidateModes(t *testing.T, approved approvedPlan, collected deliveryResult) {
+	t.Helper()
+	g := planningGit{dir: t.TempDir(), bare: true}
+	fixtureValue(g.output("init", "--bare", "--template="))
+	fixtureValue(g.input("", []string{"GIT_ALLOW_PROTOCOL=file"}, "fetch", "--no-tags", collected.DeliveryGitDir, collected.Candidate))
+	tree := strings.TrimSpace(fixtureValue(g.output("rev-parse", approved.CommitID+"^{tree}")))
+	empty := func(parent string) string {
+		return strings.TrimSpace(fixtureValue(g.input("", approved.GitIdentity.environment(), "commit-tree",
+			tree, "-p", parent, "-m", "Revalidation only")))
+	}
+	one := empty(approved.CommitID)
+	for _, tc := range []struct {
+		name, candidate, want string
+		revalidation          bool
+	}{
+		{"single empty revalidation", one, "", true},
+		{"empty CI correction", one, "no delta", false},
+		{"edited revalidation", collected.Candidate, "preserving the sealed tree", true},
+		{"multiple commits in revalidation", empty(one), "requires one commit", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := *approved.Repair
+			input.RevalidateOnly = tc.revalidation
+			p := approved
+			p.Repair = &input
+			folder := t.TempDir()
+			fixtureValue(g.output("update-ref", approved.branchRef(), tc.candidate))
+			fixtureValue(g.output("bundle", "create", filepath.Join(folder, "candidate.bundle"), approved.branchRef(), "^"+approved.CommitID))
+			err := inspectImplementationBundle(t.Context(), collected.EvidenceDir, folder, p, approved.CommitID, tc.candidate,
+				func(_, _ string) error { return nil })
+			if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want))) {
+				t.Fatalf("candidate mode verification: got %v, want %q", err, tc.want)
+			}
+		})
+	}
 }

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -40,13 +43,14 @@ type repairProof struct {
 	SpecPath     string              `json:"spec_path"`
 	SpecSHA256   string              `json:"spec_sha256"`
 	SpecMode     string              `json:"spec_mode"`
+	Appendix     string              `json:"appendix"`
 	Decision     string              `json:"decision"`
 	Carried      planningConsumption `json:"carried"`
 }
 
 func (p repairProof) valid(path string) bool {
 	return p.SpecPath == path && proposalDigest.MatchString(p.IntentSHA256) && proposalDigest.MatchString(p.SpecSHA256) &&
-		(p.SpecMode == "100644" || p.SpecMode == "100755") && strings.TrimSpace(p.Decision) != "" &&
+		(p.SpecMode == "100644" || p.SpecMode == "100755") && revisionPattern.MatchString(p.Appendix) && strings.TrimSpace(p.Decision) != "" &&
 		p.Carried.ActiveSeconds != nil && *p.Carried.ActiveSeconds >= 0 &&
 		p.Carried.Corrections != nil && *p.Carried.Corrections >= 0
 }
@@ -79,6 +83,9 @@ type repairIntent struct {
 	ReviewRemaining     *int64              `json:"review_remaining"`
 	Seed                string              `json:"seed"`
 	Input               repairInput         `json:"input"`
+	Appendix            string              `json:"appendix"`
+	AppendixDecision    string              `json:"appendix_decision"`
+	SpecSHA256          string              `json:"spec_sha256"`
 	SpecMode            string              `json:"spec_mode"`
 }
 
@@ -157,9 +164,10 @@ func (r repairRecord) check(original approvedPlan) error {
 	return nil
 }
 
-func (r repairRecord) intentDigest(a *repairAttempt) string {
-	// Bind the draft envelope and exact immutable intent, independent of claim and close state.
-	r.Attempts = []repairAttempt{{repairIntent: a.repairIntent}}
+func (r repairRecord) intentDigest(index int) string {
+	// Bind the draft envelope, previous closed reservations and exact current intent.
+	r.Attempts = slices.Clone(r.Attempts[:index+1])
+	r.Attempts[index] = repairAttempt{repairIntent: r.Attempts[index].repairIntent}
 	data, _ := json.Marshal(r)
 	return digestBytes(data)
 }
@@ -198,9 +206,13 @@ func withRepairRecord(id string, use func(string, approvedPlan, repairRecord) er
 }
 
 func prepareRepair(dir string, original approvedPlan, record repairRecord, brief planningBrief, setup verification, book cookbook, format string) (planningGit, *repairProof, error) {
-	a := record.Attempts[len(record.Attempts)-1]
+	index := len(record.Attempts) - 1
+	a := record.Attempts[index]
 	if a.Closed != nil || a.ID != brief.Repair.Reservation || a.Job != "" || a.Input != *brief.Repair || a.Seed != brief.BaseID {
 		return planningGit{}, nil, errors.New("repair requires the exact unused reservation and bound private seed")
+	}
+	if (a.Category == "revalidate" && !a.Input.RevalidateOnly) || (a.Category == "ci" && a.Input.RevalidateOnly) {
+		return planningGit{}, nil, errors.New("linked repair mode differs from the reserved correction category")
 	}
 	want := original.planningBrief
 	want.BaseID, want.PublicationAuthorized, want.Repair = brief.BaseID, false, brief.Repair
@@ -209,19 +221,127 @@ func prepareRepair(dir string, original approvedPlan, record repairRecord, brief
 		book.Config.Version != jobAgreement || !book.Config.implementationEnabled() || !book.Config.ImplementationReviews {
 		return planningGit{}, nil, errors.New("repair brief or verified setup differs from the original approval and remaining allowance")
 	}
-	proof := &repairProof{record.intentDigest(&a), original.SpecPath, original.Approval.Binding.SHA256, a.SpecMode, a.Decision, a.Carried}
-	if !proof.valid(original.SpecPath) {
-		return planningGit{}, nil, errors.New("repair reservation must pin the approved appendix mode")
-	}
-	entry, err := original.git().output("ls-tree", "-z", original.CommitID, "--", original.SpecPath)
-	if err != nil || !strings.HasPrefix(entry, proof.SpecMode+" blob ") {
-		return planningGit{}, nil, errors.New("repair appendix mode differs from the original sealed spec")
-	}
+	proof := &repairProof{record.intentDigest(index), original.SpecPath, a.SpecSHA256, a.SpecMode, a.Appendix, a.Decision, a.Carried}
 	seed := planningGit{dir: brief.Repair.GitDir, bare: true}
 	if err := seed.checkRepairSnapshot(dir, brief, a.Head, format); err != nil {
 		return planningGit{}, nil, err
 	}
+	if err := verifyRepairAppendix(seed, original, a, *proof); err != nil {
+		return planningGit{}, nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+	defer cancel()
+	if err := record.verifySpending(ctx, dir, original); err != nil {
+		return planningGit{}, nil, err
+	}
 	return seed, proof, nil
+}
+
+func verifyRepairAppendix(seed planningGit, original approvedPlan, a repairAttempt, proof repairProof) error {
+	if !proof.valid(original.SpecPath) || len(a.Appendix) != len(a.Head) || strings.TrimSpace(a.AppendixDecision) == "" {
+		return errors.New("repair reservation must pin the approved appendix commit, digest, mode and owner decision")
+	}
+	if _, err := seed.output("merge-base", "--is-ancestor", a.Appendix, a.Head); err != nil {
+		return fmt.Errorf("repair appendix must be in the observed topic history: %w", err)
+	}
+	entry, err := seed.output("ls-tree", "-z", a.Appendix, "--", original.SpecPath)
+	if err != nil || !strings.HasPrefix(entry, a.SpecMode+" blob ") {
+		return errors.New("repair appendix must contain the approved regular blob mode")
+	}
+	hash := sha256.New()
+	if err := seed.run(nil, hash, nil, "cat-file", "blob", a.Appendix+":"+original.SpecPath); err != nil ||
+		fmt.Sprintf("%x", hash.Sum(nil)) != a.SpecSHA256 {
+		return errors.New("repair appendix does not contain the approved raw spec bytes")
+	}
+	delivery := planningGit{dir: filepath.Join(original.directory(), "delivery.git"), bare: true}
+	originalEntry, err := delivery.output("ls-tree", "-z", original.CommitID, "--", original.SpecPath)
+	if err != nil || (!strings.HasPrefix(originalEntry, "100644 blob ") && !strings.HasPrefix(originalEntry, "100755 blob ")) {
+		return errors.New("original delivery does not contain its sealed spec mode")
+	}
+	if (a.SpecSHA256 != original.Approval.Binding.SHA256 || !strings.HasPrefix(originalEntry, a.SpecMode+" blob ")) &&
+		a.AppendixDecision == original.Approval.Decision {
+		return errors.New("amended appendix requires a separate exact owner approval")
+	}
+	return nil
+}
+
+func verifiedRepairUsage(ctx context.Context, dir, id string) (jobOutcome, error) {
+	expected := jobOutcome{jobRecordedOutcome: jobRecordedOutcome{JobID: id, EvidenceDir: filepath.Join(dir, jobAttemptDir)}}
+	out, err := recoverJob(ctx, dir, expected, "status")
+	if err != nil {
+		return out, err
+	}
+	if out.Kind != "implementation" || out.CurrentStage != "finished" || out.CleanupPending ||
+		(out.BoundaryState != "removed" && out.BoundaryState != "quiescent_retained") || out.ReservedSeconds != 0 ||
+		out.Outcome == "ambiguous" || out.Outcome == "repair_pending" ||
+		out.Consumption == nil || out.Consumption.ActiveSeconds == nil || out.Consumption.Corrections == nil ||
+		out.ValidationCorrections == nil {
+		return out, errors.New("repair requires reconciled native consumption and a known quiescent outcome")
+	}
+	return out, nil
+}
+
+func repairReviewUsage(out jobOutcome) int64 {
+	if out.Resolution == nil {
+		return 0
+	}
+	return int64(out.Resolution.Used)
+}
+
+func (r repairRecord) verifySpending(ctx context.Context, originalDir string, original approvedPlan) error {
+	out, err := verifiedRepairUsage(ctx, originalDir, original.JobID)
+	if err != nil || out.BoundaryState != "removed" || (out.Outcome != "reviews_complete_no_findings" && out.Outcome != resolutionDone) {
+		return fmt.Errorf("verify original repair consumption and delivery: %w", errors.Join(err, errors.New("reviewed and removed original required")))
+	}
+	first := r.Attempts[0]
+	charge := int64(0)
+	if first.Category == "integration" {
+		charge = 1
+	}
+	if *first.Carried.ActiveSeconds < *out.Consumption.ActiveSeconds || *first.Carried.Corrections < *out.Consumption.Corrections ||
+		*first.ValidationRemaining > *original.Limits.CorrectionsPerCategory-int64(*out.ValidationCorrections)-charge ||
+		*first.ReviewRemaining > *original.Limits.CorrectionsPerCategory-repairReviewUsage(out) {
+		return errors.New("repair reservation resets verified original consumption")
+	}
+	for _, prior := range r.Attempts[:len(r.Attempts)-1] {
+		if prior.Job == "" {
+			continue
+		}
+		if err := verifyClosedRepair(ctx, prior, original.JobID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyClosedRepair(ctx context.Context, prior repairAttempt, originalID string) error {
+	if prior.Job == originalID {
+		return errors.New("closed repair job refers to the original delivery")
+	}
+	dir, unlock, err := lockJob(prior.Job)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if prior.Claim == "" {
+		return errors.Join(requireAbsent(dir, jobRecordFile), requireAbsent(dir, jobAttemptDir), checkRecordTemps(dir))
+	}
+	approved, err := readSealedJob(dir)
+	if err != nil || approved.Repair == nil || approved.Repair.OriginalJob != originalID ||
+		approved.Repair.Reservation != prior.ID || handoffDigest(approved) != prior.Claim {
+		return errors.New("closed repair does not match its sealed native claim")
+	}
+	out, err := verifiedRepairUsage(ctx, dir, prior.Job)
+	if err != nil {
+		return err
+	}
+	closed := prior.Closed
+	if *closed.Consumption.ActiveSeconds < *out.Consumption.ActiveSeconds ||
+		*closed.Consumption.Corrections < *out.Consumption.Corrections ||
+		*closed.Validation != int64(*out.ValidationCorrections) || *closed.Review != repairReviewUsage(out) {
+		return errors.New("closed repair does not reconcile verified native consumption")
+	}
+	return nil
 }
 
 func (g planningGit) checkRepairSnapshot(originalDir string, brief planningBrief, head, format string) error {
@@ -299,7 +419,7 @@ func preparedDigest(p preparedPlan) string {
 	return digestBytes(data)
 }
 
-func (p approvedPlan) repairAdmission(claim, active bool) error {
+func (p approvedPlan) repairAdmission(claim bool) error {
 	if p.Repair == nil {
 		return nil
 	}
@@ -312,8 +432,8 @@ func (p approvedPlan) repairAdmission(claim, active bool) error {
 			if a.ID != p.Repair.Reservation {
 				continue
 			}
-			if (active && a.Closed != nil) || a.Job != p.JobID || a.PreparedSHA256 != preparedDigest(p.preparedPlan) ||
-				record.intentDigest(a) != p.RepairProof.IntentSHA256 {
+			if a.Closed != nil || a.Job != p.JobID || a.PreparedSHA256 != preparedDigest(p.preparedPlan) ||
+				record.intentDigest(i) != p.RepairProof.IntentSHA256 {
 				return errors.New("repair handoff does not match its original reservation and carried consumption")
 			}
 			digest := handoffDigest(p)

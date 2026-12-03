@@ -187,16 +187,11 @@ func (f fakeBoundary) commitImplementation(record jobExecution, ordinal int) str
 	if approved.binding() != record.Binding {
 		panic("fixture approval mismatch")
 	}
-	if f.fault() == "linked-revalidation" {
-		g := planningGit{dir: f.checkout}
-		fixtureValue(g.input("", approved.GitIdentity.environment(), "commit", "--allow-empty", "--no-gpg-sign", "-qm", "Revalidation only"))
-		return f.implementationHead()
-	}
 	value := "final"
 	if ordinal == 1 {
 		value = "intermediate"
 		switch f.fault() {
-		case "lost-stop", "missing-empty-log":
+		case "lost-stop", "missing-empty-log", "linked-correction":
 			value = "final"
 		case "infrastructure":
 			value = "environment-error"

@@ -36,7 +36,8 @@ Before seed mutation, append a reservation with these fields:
 | `decision`, `evidence` | Exact covering decision and private locator for the trigger and inspection |
 | `carried` | Verified cumulative `active_seconds` and planning `corrections` before the new work |
 | `validation_remaining`, `review_remaining` | Counts remaining after charging this reservation |
-| `spec_mode` | Original approved appendix's Git blob mode, `100644` or `100755` |
+| `appendix`, `appendix_decision` | Immutable appendix commit and covering exact owner decision |
+| `spec_sha256`, `spec_mode` | Latest approved raw appendix digest and regular Git blob mode, `100644` or `100755` |
 
 Refuse a reservation if there is an open attempt or a prior attempt on the
 same PR, `H`, `T` and category. A re-run or different attempt ID cannot
@@ -56,6 +57,10 @@ local review and validation corrections in their respective categories once
 the native outcome is verified. If the smaller remaining validation/review
 count cannot accommodate prior planning corrections, stop. Use that smaller
 count as the native scalar limit and disclose the conservative cap.
+During preparation, the CLI verifies the original and prior linked job evidence
+against the consumption floors and closures. It checks the immutable appendix
+in the observed topic's history. If bytes or mode differ from the original
+seal, supply the separate exact owner approval for the amended appendix.
 
 Prepare the independent bare seed in a canonical private Git directory
 accessible only to the Lead. Keep that Git directory outside the owner's
@@ -95,7 +100,7 @@ verify exact restored bytes and mode.
 
 The CLI binds `job` and `prepared_sha256` during preparation and adds
 `claim` (exact sealed handoff digest) before any cookbook launch. The Lead
-does not write those fields. A competing job, changed seal or already claimed
+keeps those CLI-owned fields intact. A competing job, changed seal or already claimed
 dispatch blocks. Keep any interrupted reservation and evidence intact. Close
 under the same directory lock only on a known outcome with reconciled
 consumption and quiescent writers. Add `closed` with `evidence` (known

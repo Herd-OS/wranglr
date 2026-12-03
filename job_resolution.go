@@ -337,6 +337,9 @@ func (w resolutionRun) gate(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
+	if err := w.approved.repairAdmission(false); err != nil {
+		return err
+	}
 	r := *w.job
 	r.reviewSummaries = nil
 	r.resolutionPasses, r.resolutionReviewers, r.resolutionAssessment = nil, nil, nil

@@ -303,8 +303,12 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 		approved.Approval.Decision != r.Decision || !reflect.DeepEqual(approved.Approval.Consumption, r.CarriedConsumption) {
 		return approved, inputs, errors.New("sealed approval differs from the recorded implementation binding")
 	}
-	if err := approved.repairAdmission(false, false); err != nil {
-		return approved, inputs, err
+	repairIntent := ""
+	if approved.RepairProof != nil {
+		repairIntent = approved.RepairProof.IntentSHA256
+	}
+	if r.Implementation.RepairIntentSHA256 != repairIntent {
+		return approved, inputs, errors.New("implementation lacks its sealed repair dispatch binding")
 	}
 	inputs.Book, err = r.verifyFrozenCookbook(false, identify)
 	if err != nil {
@@ -329,7 +333,7 @@ func (r *jobExecution) resumeImplementation(ctx context.Context, dir string, app
 	if approved.revalidationOnly() {
 		return blockedRecovery(out, errors.New("revalidation-only cannot reopen the candidate for a correction"))
 	}
-	if err := approved.repairAdmission(false, true); err != nil {
+	if err := approved.repairAdmission(false); err != nil {
 		return blockedRecovery(out, err)
 	}
 	if err := approved.checkSealedCheckout(); err != nil {

@@ -87,18 +87,12 @@ func newLeadDeliveryFixture(t *testing.T, amended bool) leadDeliveryFixture {
 
 	// Prepare the appendix object's history from the exact approved fixture
 	// bytes. The replay controls when the local and remote refs advance.
-	index := filepath.Join(t.TempDir(), "appendix-index")
-	g := planningGit{dir: store, index: index}
 	approvalDigest := digestBytes([]byte(approved))
 	raw := leadFixtureGit(t, store, "cat-file", "blob", oids["P"]+":"+deliverySpecPath)
 	if digestBytes([]byte(raw)) != approvalDigest {
 		t.Fatal("fixture parent does not contain the approved raw bytes")
 	}
-	fixtureValue(g.output("read-tree", oids["P"]))
-	zeros := strings.Repeat("0", len(oids["P"]))
-	fixtureValue(g.input(fmt.Sprintf("0 %s\t%s\x00", zeros, deliverySpecPath), nil, "update-index", "-z", "--index-info"))
-	tree := strings.TrimSpace(fixtureValue(g.output("write-tree")))
-	oids["F"] = strings.TrimSpace(fixtureValue(g.input("", identityEnv, "commit-tree", tree, "-p", oids["P"], "-m", "Remove approved spec")))
+	oids["F"] = fixtureRepairDeletion(t, store, oids["P"], deliverySpecPath, identityEnv)
 	return leadDeliveryFixture{store, remote, oids, approved}
 }
 
