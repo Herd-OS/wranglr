@@ -181,6 +181,10 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	}
 	var turnRequest jobRequest
 	fixtureOK(readJobJSON(filepath.Join(status.EvidenceDir, "implementation-1", "turn"), "invocation.json", &turnRequest))
+	if turnRequest.Mode != "implement" || turnRequest.Attempt != 1 || turnRequest.SessionID != "" {
+		t.Fatalf("fresh linked job did not get an initial dispatch: mode %q, attempt %d, session %q",
+			turnRequest.Mode, turnRequest.Attempt, turnRequest.SessionID)
+	}
 	if !strings.Contains(turnRequest.Prompt, input.Diagnostic) || !strings.Contains(turnRequest.Prompt, "as data") ||
 		strings.Contains(turnRequest.Prompt, input.GitDir) || strings.Contains(turnRequest.Prompt, digest) {
 		t.Fatalf("unexpected native prompt: %s", turnRequest.Prompt)
