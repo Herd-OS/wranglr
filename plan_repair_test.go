@@ -21,7 +21,7 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	originalCalls := jobCalls(t, f, original.JobID)
 	source := deliveryCheckoutState(t, original.Source)
 
-	seed := t.TempDir()
+	seed := canonicalTempDir(t)
 	g := planningGit{dir: seed, bare: true}
 	fixtureValue(g.output("init", "--bare", "--template="))
 	fixtureOK(os.Chmod(seed, 0700))
