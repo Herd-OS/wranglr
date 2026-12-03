@@ -101,7 +101,7 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 	if err := snapshotDeliveryBundle(ctx, evidence, delivery.approvalBundle, record.BundleSHA256); err != nil {
 		return deliveryResult{}, err
 	}
-	approved, _, err := record.recordedImplementationInputs(dir)
+	approved, _, err := record.recordedImplementationInputs(dir, boundedInputs(ctx))
 	if err != nil {
 		return deliveryResult{}, err
 	}
@@ -142,7 +142,7 @@ func checkDeliveryCleanup(dir string, record jobExecution) (*jobCleanup, error) 
 		return nil, fmt.Errorf("verify destructive cleanup invocation: %w", err)
 	}
 	return cleanup, errors.Join(syncImplementationInventory(evidence, "stop", req, true),
-		record.checkImplementationOrphans(len(record.Implementation.Attempts), cleanup.Receipt))
+		record.checkDeliveryOrphans(cleanup.Receipt))
 }
 
 func (d *deliveryImport) inspect(ctx context.Context, evidence, dir string, approved approvedPlan, previous string,

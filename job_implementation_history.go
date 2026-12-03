@@ -90,7 +90,7 @@ func (r jobExecution) checkImplementationLedger() error {
 
 var errImplementationRemoval = errors.New("missing or unconfirmed implementation removal evidence")
 
-func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved approvedPlan, cleanup *jobCleanup) (implementationRetained, error) {
+func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved approvedPlan, cleanup *jobCleanup, delivery bool) (implementationRetained, error) {
 	body := r.Implementation
 	if body.Prepared != nil {
 		parent, err := r.openImplementationAttempt(1)
@@ -100,6 +100,14 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 		dir, err := jobEvidenceDirectory(parent, "prepare")
 		if err != nil {
 			return implementationRetained{}, err
+		}
+		if delivery {
+			if err := syncImplementationInventory(dir, "prepare", jobRequest{}, true); err != nil {
+				return implementationRetained{}, err
+			}
+			if err := requireAbsent(dir, "blocked.json"); err != nil {
+				return implementationRetained{}, err
+			}
 		}
 		var observed implementationPrepared
 		if err := errors.Join(checkWrapperSuccess(dir), readImplementationJSON(dir, "prepared.json", &observed)); err != nil {
@@ -121,19 +129,19 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 	var retained implementationRetained
 	for i, attempt := range body.Attempts {
 		ordinal := i + 1
-		if err := r.verifyImplementationAttempt(ctx, approved, ordinal, retained.Integrity); err != nil {
+		if err := r.verifyImplementationAttempt(ctx, ordinal, retained.Integrity, delivery); err != nil {
 			return implementationRetained{}, fmt.Errorf("attempt %d: %w", ordinal, err)
 		}
 		retained = implementationRetained{}
 		if attempt.RetainSHA256 != "" {
 			var err error
-			retained, err = r.verifySavedImplementationRetain(ctx, ordinal, "retain", "", attempt.RetainSHA256)
+			retained, err = r.verifySavedImplementationRetain(ctx, ordinal, "retain", "", attempt.RetainSHA256, delivery)
 			if err != nil {
 				return retained, err
 			}
 		}
 		if attempt.RecheckSHA256 != "" {
-			if _, err := r.verifySavedImplementationRetain(ctx, ordinal, "recheck", retained.Integrity, attempt.RecheckSHA256); err != nil {
+			if _, err := r.verifySavedImplementationRetain(ctx, ordinal, "recheck", retained.Integrity, attempt.RecheckSHA256, delivery); err != nil {
 				return retained, err
 			}
 		}
@@ -149,7 +157,7 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 	var terminal implementationRetained
 	if body.TerminalRetainSHA256 != "" {
 		var err error
-		terminal, err = r.verifySavedImplementationRetain(ctx, last, "terminal-retain", "", body.TerminalRetainSHA256)
+		terminal, err = r.verifySavedImplementationRetain(ctx, last, "terminal-retain", "", body.TerminalRetainSHA256, delivery)
 		if err != nil {
 			return retained, err
 		}
@@ -192,7 +200,7 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 	return retained, nil
 }
 
-func (r jobExecution) verifyImplementationAttempt(ctx context.Context, approved approvedPlan, ordinal int, integrity string) error {
+func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal int, integrity string, delivery bool) error {
 	attempt := r.Implementation.Attempts[ordinal-1]
 	if attempt.TurnElapsed == nil && attempt.TurnRefusalSHA256 == "" {
 		return nil
@@ -207,6 +215,11 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, approved 
 	turn, status, err := verifyImplementationInvocation(parent, "turn", req)
 	if err != nil {
 		return err
+	}
+	if delivery {
+		if err := syncImplementationInventory(turn, "turn", req, true); err != nil {
+			return err
+		}
 	}
 	if attempt.TurnRefusalSHA256 != "" {
 		_, digest, err := readImplementationRefusal(ctx, turn, req, status)
@@ -235,6 +248,11 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, approved 
 	collect, status, err := verifyImplementationInvocation(parent, "collect", req)
 	if err != nil {
 		return err
+	}
+	if delivery {
+		if err := syncImplementationInventory(collect, "collect", req, true); err != nil {
+			return err
+		}
 	}
 	if attempt.CheckRefusalSHA256 != "" {
 		_, digest, err := readImplementationRefusal(ctx, collect, req, status)
@@ -267,7 +285,7 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, approved 
 	return nil
 }
 
-func (r jobExecution) verifySavedImplementationRetain(ctx context.Context, ordinal int, operation, integrity, expectedHash string) (implementationRetained, error) {
+func (r jobExecution) verifySavedImplementationRetain(ctx context.Context, ordinal int, operation, integrity, expectedHash string, delivery bool) (implementationRetained, error) {
 	req := r.implementationRetainRequest(ordinal, operation, integrity)
 	parent, err := r.openImplementationAttempt(ordinal)
 	if err != nil {
@@ -276,6 +294,11 @@ func (r jobExecution) verifySavedImplementationRetain(ctx context.Context, ordin
 	dir, _, err := verifyImplementationInvocation(parent, operation, req)
 	if err != nil {
 		return implementationRetained{}, err
+	}
+	if delivery {
+		if err := syncImplementationInventory(dir, "stop", req, true); err != nil {
+			return implementationRetained{}, err
+		}
 	}
 	receipt, hash, err := r.verifyImplementationRetain(ctx, dir, req)
 	if err != nil || hash != expectedHash {
@@ -298,6 +321,32 @@ func (r jobExecution) checkImplementationOrphans(last int, stopReceipt string) e
 		if validJobStopName(name) && name != stopReceipt ||
 			strings.HasPrefix(name, "implementation-") && name != "implementation-role.toml" && (!expected[name] || !entry.IsDir()) {
 			return fmt.Errorf("orphaned implementation attempt or stop artifacts at %q", name)
+		}
+	}
+	return nil
+}
+
+func (r jobExecution) checkDeliveryOrphans(stopReceipt string) error {
+	if err := r.checkImplementationOrphans(len(r.Implementation.Attempts), stopReceipt); err != nil {
+		return err
+	}
+	for i, attempt := range r.Implementation.Attempts {
+		parent, err := r.openImplementationAttempt(i + 1)
+		if err != nil {
+			return err
+		}
+		for _, operation := range []struct {
+			name, digest string
+		}{
+			{"retain", attempt.RetainSHA256},
+			{"recheck", attempt.RecheckSHA256},
+			{"terminal-retain", r.Implementation.TerminalRetainSHA256},
+		} {
+			if operation.digest == "" {
+				if err := requireAbsent(parent, operation.name); err != nil {
+					return fmt.Errorf("orphaned implementation %s evidence in attempt %d: %w", operation.name, i+1, err)
+				}
+			}
 		}
 	}
 	return nil

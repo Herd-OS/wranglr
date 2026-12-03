@@ -20,7 +20,10 @@ Work from the private bare delivery repository. Use object commands, a clean
 Git environment with system/global config, hooks, replacement objects, grafts,
 lazy fetching and submodule recursion disabled, and literal pathspecs.
 Use `git diff --no-ext-diff --no-textconv B C` with the actual OIDs, and inspect
-raw path and mode changes and history. Verify the direct topic ref and symbolic
+raw path and mode changes. Inspect every introduced commit's patch and message
+for scope and exposure, including content added and later reverted. All
+history reachable from `C` and absent from `B` can leave the host. Verify the
+direct topic ref and symbolic
 HEAD name the intended topic at `C`. Before any publication effect, verify the
 bindings and compare the inspected changes with the approved brief and spec
 for scope and exposure. Stop on unexpected changes, suspected private material
@@ -143,10 +146,13 @@ Advance the direct topic ref with `update-ref --no-deref <topic-ref> F P`
 using the full OIDs and confirm the result. Retain `P:<spec_path>` with its
 approved digest as the immutable appendix locator.
 
-On the authorized draft path, recheck the recorded PR's identity, draft
-status, pinned base and remote topic at `C`. Push only `F` using the explicit
+On the authorized draft path, recheck that the topic differs from the base and
+the current default branch. Confirm the recorded PR's identity, draft status,
+base and head repositories and refs, pinned base `B` and remote topic and PR
+head at `C`. Push only `F` using the explicit
 endpoint, topic refspec and exact `--force-with-lease="$topic_ref:$candidate"`
-lease for `C`. Verify the remote ref and actual head of the same draft equal
+lease for `C`. Verify the remote ref and recheck that the same draft still
+has the approved repositories, refs and pinned base, with actual PR head at
 `F`. Update that draft's body by recorded identity with the final summary,
 pending checks/limits and the appendix permalink derived from `F`'s parent.
 Confirm the body on the same draft and that the permalink still resolves to

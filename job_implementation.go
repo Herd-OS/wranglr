@@ -100,7 +100,7 @@ func stageImplementationInputs(ctx context.Context, dir, evidence string, approv
 	if err := checkJobReadiness(ctx, dir, evidence, approved, inputs); err != nil {
 		return inputs, role, err
 	}
-	return inputs, role, errors.Join(verifyImplementationRole(evidence, role, inputs.Book.Config.ImplementationReviewResolution),
+	return inputs, role, errors.Join(verifyImplementationRole(evidence, role, inputs.Book.Config.ImplementationReviewResolution, identifyFile),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, checks), syncEvidence(evidence), ctx.Err())
 }
 
@@ -276,7 +276,7 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 }
 
 func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs, integrity string) (string, string, error) {
-	if err := errors.Join(inputs.verify(r.EvidenceDir), verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled),
+	if err := errors.Join(inputs.verify(r.EvidenceDir), verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, identifyFile),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, r.Implementation.Checks), ctx.Err()); err != nil {
 		return "turn", "blocked", err
 	}

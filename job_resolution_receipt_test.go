@@ -179,7 +179,7 @@ func TestResolutionUnchangedHistory(t *testing.T) {
 				slot := resolutionSlot{Pass: pass.Pass, Route: "original", ObservationSHA256: hash}
 				scope := packet.scope(pass, result, packet.ManifestSHA256, slot)
 				slot.PacketSHA256 = fixtureValue(stageResolutionPacket(filepath.Join(w.parent, pass.Pass+".json"), scope))
-				req := fixtureValue(r.verifierRequest(1, 1, 9, w.mode, w.parent, result.Result,
+				req := fixtureValue(r.verifierRequest(context.Background(), 1, 1, 9, w.mode, w.parent, result.Result,
 					r.Implementation.Attempts[0].CollectionSHA256, w.baseline, w.baseline, slot))
 				req.Resolution.bind()
 				_, _, example, _ := fixtureReviewRun(r.EvidenceDir)

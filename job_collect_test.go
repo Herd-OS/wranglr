@@ -65,10 +65,14 @@ func TestJobCollectReviewedCandidates(t *testing.T) {
 	}{
 		{"clean empty plan", reviewFixtureConfig, "", "reviews_complete_no_findings", ""},
 		{"unchanged resolution", resolutionFixtureConfig, "resolution-unchanged", resolutionDone, "intermediate\n"},
-		{"changed resolution", resolutionFixtureConfig, "", resolutionDone, "corrected\n"},
+		{"changed resolution after repair", resolutionFixtureConfig, "", resolutionDone, "corrected\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := strings.Replace(tc.config, "intermediate) exit 1;; final)", "intermediate|corrected|final)", 1)
+			repair := tc.name == "changed resolution after repair"
+			if repair {
+				config = strings.Replace(tc.config, "final) exit 0", "final|corrected) exit 0", 1)
+			}
 			f, brief := sandboxFixture(t, "2", "success", config)
 			brief.RequiredChecks = []string{}
 			if tc.checkOutput != "" {
@@ -77,12 +81,18 @@ func TestJobCollectReviewedCandidates(t *testing.T) {
 			a := approveImplementation(t, brief, 60, 2)
 			logResolutionFailures(t, a)
 			implementationFault(t, f, a, tc.fault)
-			status := requireJobState(t, f, a.JobID, "run", 0, tc.outcome, "removed", "--implement")
+			var status jobOutcome
+			if repair {
+				requireJobState(t, f, a.JobID, "run", 0, "repair_pending", "quiescent_retained", "--implement")
+				status = requireJobState(t, f, a.JobID, "resume", 0, tc.outcome, "removed")
+			} else {
+				status = requireJobState(t, f, a.JobID, "run", 0, tc.outcome, "removed", "--implement")
+			}
 			collection := filepath.Join(status.EvidenceDir, "implementation-1", "collect")
-			if tc.name == "changed resolution" {
+			if repair {
 				collection = filepath.Join(status.Resolution.Evidence, "resolution-collect")
-				baseline := filepath.Join(status.EvidenceDir, "implementation-1", "collect")
-				if contents(t, filepath.Join(baseline, "check-0001.stdout")) != "intermediate\n" ||
+				baseline := filepath.Join(status.EvidenceDir, "implementation-2", "collect")
+				if contents(t, filepath.Join(baseline, "check-0001.stdout")) != "final\n" ||
 					status.Candidate == status.Resolution.Baseline {
 					t.Fatal("fixture did not establish distinct checked revisions")
 				}
@@ -216,6 +226,11 @@ func TestJobCollectRejectsUnboundOrCorruptEvidence(t *testing.T) {
 		write(t, path, value, mode)
 		t.Cleanup(func() { write(t, path, original, mode) })
 	}
+	sparseReplacement := func(t *testing.T, path string) {
+		t.Helper()
+		replace(t, path, "")
+		fixtureOK(os.Truncate(path, implementationByteLimit+1))
+	}
 	for _, tc := range []struct {
 		name, diag string
 		change     func(*testing.T)
@@ -237,6 +252,25 @@ func TestJobCollectRejectsUnboundOrCorruptEvidence(t *testing.T) {
 		{"cleanup invocation", "destructive cleanup invocation", func(t *testing.T) {
 			replace(t, filepath.Join(cleanDir, "invocation.json"), "{}")
 		}},
+		{"orphaned recheck", "orphaned implementation recheck", func(t *testing.T) {
+			orphan := filepath.Join(filepath.Dir(collection), "recheck")
+			fixtureOK(os.Mkdir(orphan, 0700))
+			t.Cleanup(func() { fixtureOK(os.Remove(orphan)) })
+		}},
+		{"unexpected collection artifact", "unexpected or oversized implementation artifact", func(t *testing.T) {
+			extra := filepath.Join(collection, "unexpected")
+			write(t, extra, "unexpected capture", 0600)
+			t.Cleanup(func() { fixtureOK(os.Remove(extra)) })
+		}},
+		{"oversized writer stream", "unexpected or oversized implementation artifact", func(t *testing.T) {
+			sparseReplacement(t, filepath.Join(filepath.Dir(collection), "turn", "stderr"))
+		}},
+		{"oversized frozen cookbook input", "within the transfer limit", func(t *testing.T) {
+			sparseReplacement(t, filepath.Join(record.CookbookDir, "recipe"))
+		}},
+		{"oversized frozen review asset", "within the transfer limit", func(t *testing.T) {
+			sparseReplacement(t, filepath.Join(record.EvidenceDir, "review-assets", "SKILL.md"))
+		}},
 		{"missing check receipts", "approved check sequence", func(t *testing.T) {
 			observed := fixtureValue(readCollectionReceipt(collection))
 			observed.Checks = []implementationCheckReceipt{}
@@ -256,7 +290,7 @@ func TestJobCollectRejectsUnboundOrCorruptEvidence(t *testing.T) {
 		{"mismatched bundle", "bundle receipt", func(t *testing.T) {
 			replace(t, bundle, "substituted bytes")
 		}},
-		{"linked bundle", "bundle receipt", func(t *testing.T) {
+		{"linked bundle", "unexpected or oversized implementation artifact", func(t *testing.T) {
 			target := filepath.Join(t.TempDir(), "fixture")
 			fixtureOK(os.Rename(bundle, target))
 			fixtureOK(os.Symlink(target, bundle))

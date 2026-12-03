@@ -180,6 +180,10 @@ func readStopAuthority(data []byte) (jobExecution, error) {
 }
 
 func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
+	return r.verifyFrozenCookbook(stopOnly, identifyFile)
+}
+
+func (r jobExecution) verifyFrozenCookbook(stopOnly bool, identify inputIdentifier) (cookbook, error) {
 	base, err := jobEvidenceDirectory(r.EvidenceDir, "cookbook")
 	if err != nil || base != r.CookbookDir || !filepath.IsAbs(r.Setup.Cookbook) {
 		return cookbook{}, errors.New("unexpected frozen cookbook directory")
@@ -189,7 +193,7 @@ func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
 		return cookbook{}, err
 	}
 	defer root.Close()
-	conf, config, err := r.frozenCookbookConfig(root)
+	conf, config, err := r.frozenCookbookConfig(root, identify)
 	if err != nil {
 		return cookbook{}, err
 	}
@@ -209,7 +213,7 @@ func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
 			if err != nil {
 				return cookbook{}, err
 			}
-			if err := file.verify(root); err != nil {
+			if err := file.verifyWith(root, identify); err != nil {
 				return cookbook{}, err
 			}
 		}
@@ -224,7 +228,7 @@ func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
 	return book, nil
 }
 
-func (r jobExecution) frozenCookbookConfig(root *os.Root) (cookbookConfig, fileIdentity, error) {
+func (r jobExecution) frozenCookbookConfig(root *os.Root, identify inputIdentifier) (cookbookConfig, fileIdentity, error) {
 	base := root.Name()
 	config, err := r.frozenIdentity(base, "wranglr.toml")
 	if err != nil {
@@ -234,7 +238,7 @@ func (r jobExecution) frozenCookbookConfig(root *os.Root) (cookbookConfig, fileI
 	if err != nil {
 		return cookbookConfig{}, fileIdentity{}, err
 	}
-	actual, err := identifyFile(root, config.Path, data)
+	actual, err := identify(root, config.Path, data)
 	if err != nil || actual != config {
 		return cookbookConfig{}, fileIdentity{}, errors.New("frozen configuration differs from verified configuration")
 	}
@@ -379,7 +383,7 @@ func (r jobExecution) verifyDestruction(dir string, attempt int) error {
 			return err
 		}
 		defer root.Close()
-		config, _, err := r.frozenCookbookConfig(root)
+		config, _, err := r.frozenCookbookConfig(root, identifyFile)
 		if err != nil {
 			return err
 		}

@@ -251,14 +251,14 @@ func stageReviewAssets(evidence string, resolution bool) error {
 
 func verifyReviewAssets(evidence string, resolution bool) error {
 	for _, pass := range reviewPasses {
-		if _, _, err := reviewAssets(evidence, pass, resolution); err != nil {
+		if _, _, err := reviewAssets(evidence, pass, resolution, identifyFile); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func reviewAssets(evidence, pass string, resolution bool) (role, skill fileDigest, err error) {
+func reviewAssets(evidence, pass string, resolution bool, identify inputIdentifier) (role, skill fileDigest, err error) {
 	roleName := reviewAsset(pass)
 	roleData, err := jobInstruction("plugins/wranglr/agents/"+roleName, resolution)
 	if err != nil {
@@ -274,5 +274,5 @@ func reviewAssets(evidence, pass string, resolution bool) (role, skill fileDiges
 	if err != nil {
 		return role, skill, err
 	}
-	return role, skill, verifyStagedFiles(dir, []fileDigest{{roleName, role.SHA256}, {"SKILL.md", skill.SHA256}})
+	return role, skill, verifyStagedFiles(dir, []fileDigest{{roleName, role.SHA256}, {"SKILL.md", skill.SHA256}}, identify)
 }

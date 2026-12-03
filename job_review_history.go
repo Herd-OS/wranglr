@@ -322,7 +322,7 @@ func (r jobExecution) reviewIdentities() reviewNativeIdentities {
 func (r *jobExecution) verifyReviewSlots(ctx context.Context, store, mode, parent string, ordinal int,
 	collection implementationCollection, slots []reviewSlot, identities reviewNativeIdentities) error {
 	for i, slot := range slots {
-		req, err := r.reviewRequest(ordinal, i, slot.Seconds, mode, collection)
+		req, err := r.reviewRequest(ctx, ordinal, i, slot.Seconds, mode, collection)
 		if err != nil || req.Review.reviewIdentity != slot.Identity {
 			return fmt.Errorf("stored review intent differs from pinned inputs: %v", err)
 		}

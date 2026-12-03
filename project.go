@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -346,7 +347,19 @@ func regularFile(root *os.Root, path string) (*os.File, error) {
 	return root.Open(path)
 }
 
+type inputIdentifier func(*os.Root, string, []byte) (fileIdentity, error)
+
 func identifyFile(root *os.Root, path string, expected []byte) (fileIdentity, error) {
+	return identifyInputFile(nil, root, path, expected)
+}
+
+func boundedInputs(ctx context.Context) inputIdentifier {
+	return func(root *os.Root, path string, expected []byte) (fileIdentity, error) {
+		return identifyInputFile(ctx, root, path, expected)
+	}
+}
+
+func identifyInputFile(ctx context.Context, root *os.Root, path string, expected []byte) (fileIdentity, error) {
 	target, err := confinedPath(root.Name(), path)
 	if err != nil {
 		return fileIdentity{}, err
@@ -355,7 +368,13 @@ func identifyFile(root *os.Root, path string, expected []byte) (fileIdentity, er
 	if err != nil {
 		return fileIdentity{}, err
 	}
-	file, err := regularFile(root, targetPath)
+	var file *os.File
+	var size int64
+	if ctx == nil {
+		file, err = regularFile(root, targetPath)
+	} else {
+		file, size, err = openImplementationFile(root, targetPath)
+	}
 	if err != nil {
 		return fileIdentity{}, err
 	}
@@ -365,8 +384,16 @@ func identifyFile(root *os.Root, path string, expected []byte) (fileIdentity, er
 		return fileIdentity{}, err
 	}
 	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
+	var input io.Reader = file
+	if ctx != nil {
+		input = io.LimitReader(contextReader{ctx, file}, size+1)
+	}
+	n, err := io.Copy(hash, input)
+	if err != nil {
 		return fileIdentity{}, err
+	}
+	if ctx != nil && n != size {
+		return fileIdentity{}, fmt.Errorf("input %q changed size during inspection", path)
 	}
 	digest := hash.Sum(nil)
 	if expected != nil {
@@ -379,7 +406,11 @@ func identifyFile(root *os.Root, path string, expected []byte) (fileIdentity, er
 }
 
 func (file fileIdentity) verify(root *os.Root) error {
-	actual, err := identifyFile(root, file.Path, nil)
+	return file.verifyWith(root, identifyFile)
+}
+
+func (file fileIdentity) verifyWith(root *os.Root, identify inputIdentifier) error {
+	actual, err := identify(root, file.Path, nil)
 	if err != nil {
 		return err
 	}

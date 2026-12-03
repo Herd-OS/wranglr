@@ -209,9 +209,9 @@ func (r jobExecution) correctionCollectionRequest(assessment jobRequest, result 
 	return req
 }
 
-func (r jobExecution) verifierRequest(ordinal, index int, seconds int64, mode, parent, result, digest string,
+func (r jobExecution) verifierRequest(ctx context.Context, ordinal, index int, seconds int64, mode, parent, result, digest string,
 	base, current implementationCollection, slot resolutionSlot) (jobRequest, error) {
-	req, err := r.reviewRequest(ordinal, index, seconds, mode, base)
+	req, err := r.reviewRequest(ctx, ordinal, index, seconds, mode, base)
 	if err != nil {
 		return req, err
 	}
@@ -285,7 +285,7 @@ func (r *jobExecution) verifyResolutionGate(ctx context.Context, dir, store, mod
 		return errors.New("sealed approval changed during resolution")
 	}
 	if err := errors.Join(checkRecordTemps(dir), requireAbsent(dir, jobCleanupFile), inputs.verify(r.EvidenceDir),
-		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled), r.checkReviewOrphans(),
+		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, identifyFile), r.checkReviewOrphans(),
 		r.verifyReviewInputs(ctx, ordinal, collection)); err != nil {
 		return err
 	}
@@ -473,7 +473,7 @@ func (w resolutionRun) run(ctx context.Context) error {
 	a := &r.Implementation.Attempts[w.ordinal-1]
 	if w.live {
 		verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
-		_, historyErr := r.verifyImplementationHistory(verifyCtx, w.approved, nil)
+		_, historyErr := r.verifyImplementationHistory(verifyCtx, w.approved, nil, false)
 		cancel()
 		if err := errors.Join(historyErr, w.gate(ctx)); err != nil {
 			return err
@@ -771,7 +771,7 @@ func (w resolutionRun) verifyPass(ctx context.Context, packet resolutionPacket, 
 	if err := checkResolutionPacket(w.parent, name, proposed.PacketSHA256, scoped); err != nil {
 		return err
 	}
-	req, err = r.verifierRequest(w.ordinal, passIndex, proposed.Turn.Seconds, w.mode, w.parent, assessment.Result, digest, w.baseline, current, proposed)
+	req, err = r.verifierRequest(ctx, w.ordinal, passIndex, proposed.Turn.Seconds, w.mode, w.parent, assessment.Result, digest, w.baseline, current, proposed)
 	if err != nil {
 		return err
 	}

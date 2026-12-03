@@ -258,7 +258,7 @@ func stageImplementationRole(dir string, resolution bool) (fileDigest, error) {
 	return fileDigest{implementerFile, digestBytes(data)}, nil
 }
 
-func verifyImplementationRole(dir string, role fileDigest, resolution bool) error {
+func verifyImplementationRole(dir string, role fileDigest, resolution bool, identify inputIdentifier) error {
 	data, err := jobInstruction(implementerSource, resolution)
 	if err != nil {
 		return err
@@ -266,7 +266,7 @@ func verifyImplementationRole(dir string, role fileDigest, resolution bool) erro
 	if role != (fileDigest{implementerFile, digestBytes(data)}) {
 		return errors.New("unsupported frozen native implementer role")
 	}
-	return verifyStagedFiles(dir, []fileDigest{{"implementation-role.toml", role.SHA256}})
+	return verifyStagedFiles(dir, []fileDigest{{"implementation-role.toml", role.SHA256}}, identify)
 }
 
 func checkImplementationResult(dir string, head string) (implementationResult, error) {

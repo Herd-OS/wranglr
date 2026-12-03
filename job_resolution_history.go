@@ -265,7 +265,7 @@ func (e *resolutionEffect) unresolved() bool {
 // Check the recorded chain before treating a blocked candidate as safely
 // collected, and after removal before reporting a completed resolution.
 func (r *jobExecution) recheckResolution(ctx context.Context, dir, outcome string, cleanup *jobCleanup) error {
-	approved, _, err := r.recordedImplementationInputs(dir)
+	approved, _, err := r.recordedImplementationInputs(dir, identifyFile)
 	r.resolutionCollected = nil
 	if err != nil {
 		return err
@@ -275,7 +275,7 @@ func (r *jobExecution) recheckResolution(ctx context.Context, dir, outcome strin
 	copy := *r
 	copy.Outcome = outcome
 	copy.reviewSummaries, copy.resolutionPasses, copy.resolutionReviewers, copy.resolutionAssessment = nil, nil, nil, nil
-	if _, err := copy.verifyImplementationHistory(verifyCtx, approved, cleanup); err != nil {
+	if _, err := copy.verifyImplementationHistory(verifyCtx, approved, cleanup, false); err != nil {
 		return err
 	}
 	err = copy.verifyReviews(verifyCtx, approved, cleanup, nil)
