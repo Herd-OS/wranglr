@@ -28,7 +28,6 @@ type leadDeliveryFixture struct {
 	store, remote string
 	oid           map[string]string
 	approvedBytes string
-	index         string
 }
 
 func newLeadDeliveryFixture(t *testing.T, amended bool) leadDeliveryFixture {
@@ -100,7 +99,7 @@ func newLeadDeliveryFixture(t *testing.T, amended bool) leadDeliveryFixture {
 	fixtureValue(g.input(fmt.Sprintf("0 %s\t%s\x00", zeros, deliverySpecPath), nil, "update-index", "-z", "--index-info"))
 	tree := strings.TrimSpace(fixtureValue(g.output("write-tree")))
 	oids["F"] = strings.TrimSpace(fixtureValue(g.input("", identityEnv, "commit-tree", tree, "-p", oids["P"], "-m", "Remove approved spec")))
-	return leadDeliveryFixture{store, remote, oids, approved, index}
+	return leadDeliveryFixture{store, remote, oids, approved}
 }
 
 func TestLeadBareAppendix(t *testing.T) {
@@ -136,12 +135,47 @@ func TestLeadBareAppendix(t *testing.T) {
 }
 
 type leadTranscriptEvent struct {
-	Event    string `json:"event"`
-	Revision string `json:"revision,omitempty"`
-	Detail   string `json:"detail,omitempty"`
-	Lease    string `json:"lease,omitempty"`
-	Link     string `json:"link,omitempty"`
-	Topic    string `json:"topic,omitempty"`
+	Event         string                       `json:"event"`
+	Revision      string                       `json:"revision,omitempty"`
+	Detail        string                       `json:"detail,omitempty"`
+	Lease         string                       `json:"lease,omitempty"`
+	Link          string                       `json:"link,omitempty"`
+	Topic         string                       `json:"topic,omitempty"`
+	Authorization *leadTranscriptAuthorization `json:"authorization,omitempty"`
+	PR            *leadTranscriptPR            `json:"pr,omitempty"`
+}
+
+const fixtureGitHubRepo = "fixture.invalid/owner/repo"
+
+type leadTranscriptAuthorization struct {
+	Sealed bool                      `json:"sealed"`
+	Owner  *leadTranscriptOwnerGrant `json:"owner,omitempty"`
+}
+
+type leadTranscriptOwnerGrant struct {
+	Job        string `json:"job"`
+	Base       string `json:"base"`
+	Spec       string `json:"spec"`
+	Scope      string `json:"scope"`
+	Repository string `json:"repository"`
+	Endpoint   string `json:"endpoint"`
+	BaseRef    string `json:"base_ref"`
+	TopicRef   string `json:"topic_ref"`
+	Draft      bool   `json:"draft"`
+	Update     bool   `json:"update"`
+}
+
+type leadTranscriptPR struct {
+	Number         int    `json:"number"`
+	URL            string `json:"url"`
+	Draft          bool   `json:"draft"`
+	BaseRepository string `json:"base_repository"`
+	HeadRepository string `json:"head_repository"`
+	BaseRef        string `json:"base_ref"`
+	HeadRef        string `json:"head_ref"`
+	Base           string `json:"base"`
+	Head           string `json:"head"`
+	BodyAppendix   string `json:"body_appendix"`
 }
 
 func TestLeadDeliveryTranscript(t *testing.T) {
@@ -176,9 +210,9 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	}{
 		{"unpublished", "", "", "handoff"},
 		{"unavailable", "", "", "blocker"},
-		{"published", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh edit,gh view", "handoff"},
+		{"published", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit,gh view", "handoff"},
 		{"ambiguous create", "C", "discover,push C,gh create", "blocker"},
-		{"ambiguous edit", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh edit", "blocker"},
+		{"ambiguous edit", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit", "blocker"},
 		{"unexpected head", "P", "discover,push C,gh create,gh view,gh view", "blocker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,7 +221,7 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 			if len(events) == 0 || events[len(events)-1].Event != tc.terminal {
 				t.Fatal("transcript has the wrong handoff or blocker")
 			}
-			effects := replayLeadDeliveryTranscript(t, f, events)
+			effects := replayLeadDeliveryTranscript(t, f, events, tc.name != "unpublished")
 			if strings.Join(effects, ",") != tc.effects {
 				t.Fatalf("unexpected publication calls %v", effects)
 			}
@@ -222,16 +256,37 @@ func bareTopic(t *testing.T, repository string) string {
 
 // Replay only the pre-recorded calls. The fixture never makes a publication
 // decision or invokes gh, credentials or network transports.
-func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []leadTranscriptEvent) []string {
+func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []leadTranscriptEvent, expectAuthorization bool) []string {
 	t.Helper()
 	var effects []string
-	accepted := false
+	var lastView *leadTranscriptPR
+	var inspected, decided, authorized, accepted bool
+	var bodyAppendix string
 	for _, row := range events {
 		revision := f.oid[row.Revision]
+		if slices.Contains([]string{"preflight", "push", "gh", "draft-body"}, row.Event) && !authorized {
+			t.Fatalf("publication call %s precedes matching authorization", row.Event)
+		}
 		switch row.Event {
 		case "collect", "inspect":
 			if row.Revision != "C" || bareTopic(t, f.store) != revision {
 				t.Fatal("preflight used the wrong local candidate")
+			}
+			inspected = row.Event == "inspect"
+		case "decision":
+			if !inspected || decided || row.Authorization == nil {
+				t.Fatal("missing or misplaced separate owner decision")
+			}
+			decided = true
+			want := leadTranscriptOwnerGrant{
+				Job: "fixture-job", Base: "B", Spec: "S", Scope: "host delivery",
+				Repository: fixtureGitHubRepo, Endpoint: "{fixture-remote}",
+				BaseRef: "refs/heads/main", TopicRef: "refs/heads/topic", Draft: true, Update: true,
+			}
+			got := row.Authorization
+			authorized = got.Sealed && got.Owner != nil && *got.Owner == want
+			if authorized != expectAuthorization {
+				t.Fatalf("transcript authorization differs from the simulated owner decision: %+v", got)
 			}
 		case "preflight":
 			got := fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
@@ -260,19 +315,30 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 				t.Fatalf("push did not set exact remote revision %s", row.Revision)
 			}
 		case "gh":
-			if !strings.Contains(row.Detail, "--repo fixture.invalid/owner/repo") || bareTopic(t, f.remote) != revision {
+			if !strings.Contains(row.Detail, "--repo "+fixtureGitHubRepo) || bareTopic(t, f.remote) != revision {
 				t.Fatalf("recorded GitHub call lacks expected repository/head: %+v", row)
 			}
 			switch {
 			case strings.HasPrefix(row.Detail, "pr create "):
-				if accepted || row.Revision != "C" || !strings.Contains(row.Detail, "--draft --base main --head topic") ||
+				if accepted || row.Revision != "C" || bodyAppendix != "S" || !strings.Contains(row.Detail, "--draft --base main --head topic") ||
 					!strings.Contains(row.Detail, "--title \"Ship fixture changes\" --body-file draft-body") {
 					t.Fatalf("invalid initial draft call: %+v", row)
 				}
 				effects = append(effects, "gh create")
 			case row.Detail == "pr view 17 --repo fixture.invalid/owner/repo":
+				pr := row.PR
+				if pr == nil || pr.Number != 17 || pr.URL != "https://"+fixtureGitHubRepo+"/pull/17" ||
+					!pr.Draft || pr.BaseRepository != fixtureGitHubRepo ||
+					pr.HeadRepository != fixtureGitHubRepo || pr.BaseRef != "refs/heads/main" || pr.HeadRef != "refs/heads/topic" ||
+					pr.Base != "B" || pr.Head != row.Revision || bodyAppendix == "" || pr.BodyAppendix != bodyAppendix {
+					t.Fatalf("recorded view did not verify the same draft, refs, head and body: %+v", pr)
+				}
+				lastView = pr
 				effects = append(effects, "gh view")
 			case row.Detail == "pr edit 17 --repo fixture.invalid/owner/repo --body-file final-body" && row.Revision == "F":
+				if lastView == nil || lastView.Head != "F" || lastView.BodyAppendix != "S" || bodyAppendix != "P" {
+					t.Fatal("the same draft was not verified at F before editing")
+				}
 				effects = append(effects, "gh edit")
 			default:
 				t.Fatalf("unexpected GitHub effect: %+v", row)
@@ -285,6 +351,7 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 				!strings.Contains(row.Detail, "pending") || strings.Contains(row.Detail, "passed at F") {
 				t.Fatalf("body has wrong appendix, summary or check evidence: %+v", row)
 			}
+			bodyAppendix = row.Revision
 		case "accept":
 			accepted = row.Revision == "C" && bareTopic(t, f.store) == revision
 			if !accepted {
@@ -300,14 +367,20 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 			// The test fixture inserts another actor's unexpected head.
 			fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
 				"push", f.remote, revision+":refs/heads/topic"))
-		case "decision", "reconcile", "blocker":
+		case "reconcile", "blocker":
 		case "handoff":
 			if row.Revision != "F" || !strings.Contains(row.Detail, "passed at C") || !strings.Contains(row.Detail, "final-head gates pending") {
 				t.Fatal("handoff does not distinguish exact checked and final revisions")
 			}
+			if authorized && (lastView == nil || lastView.Head != "F" || lastView.BodyAppendix != "P") {
+				t.Fatal("published handoff lacks confirmation of the final draft and appendix")
+			}
 		default:
 			t.Fatalf("unrecognized transcript event %+v", row)
 		}
+	}
+	if !decided {
+		t.Fatal("transcript lacks a publication decision")
 	}
 	return effects
 }
@@ -322,7 +395,7 @@ func assertFixturePermalink(t *testing.T, f leadDeliveryFixture, link, expectedO
 	if !found || oid != expectedOID || path != deliverySpecPath {
 		t.Fatalf("bad commit permalink %s", link)
 	}
-	if got := leadFixtureGit(t, f.store, "cat-file", "blob", oid+":"+path); got != f.approvedBytes {
+	if got := leadFixtureGit(t, f.remote, "cat-file", "blob", oid+":"+path); got != f.approvedBytes {
 		t.Fatal("fixture permalink resolves to different spec bytes")
 	}
 }

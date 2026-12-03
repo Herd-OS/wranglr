@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -89,11 +90,13 @@ func TestJobCollectReviewedCandidates(t *testing.T) {
 				status = requireJobState(t, f, a.JobID, "run", 0, tc.outcome, "removed", "--implement")
 			}
 			collection := filepath.Join(status.EvidenceDir, "implementation-1", "collect")
+			var baselineID string
 			if repair {
 				collection = filepath.Join(status.Resolution.Evidence, "resolution-collect")
 				baseline := filepath.Join(status.EvidenceDir, "implementation-2", "collect")
+				baselineID = fixtureValue(readCollectionReceipt(baseline)).Candidate
 				if contents(t, filepath.Join(baseline, "check-0001.stdout")) != "final\n" ||
-					status.Candidate == status.Resolution.Baseline {
+					status.Candidate == baselineID || status.Resolution.Baseline != baselineID {
 					t.Fatal("fixture did not establish distinct checked revisions")
 				}
 			} else if tc.name == "unchanged resolution" && (status.Candidate != status.Resolution.Baseline || len(status.Resolution.Verification) != 1) {
@@ -101,6 +104,17 @@ func TestJobCollectReviewedCandidates(t *testing.T) {
 			}
 			if tc.checkOutput != "" && contents(t, filepath.Join(collection, "check-0001.stdout")) != tc.checkOutput {
 				t.Fatalf("fixture collected the wrong check output at %s", collection)
+			}
+			selected := fixtureValue(readCollectionReceipt(collection))
+			if len(selected.Checks) != len(brief.RequiredChecks) {
+				t.Fatal("selected receipt lacks the sealed check plan")
+			}
+			validation := "no_checks_required"
+			for _, check := range selected.Checks {
+				validation = "passed"
+				if check.Revision != selected.Candidate {
+					t.Fatalf("check %q bound to %s, want selected revision %s", check.Name, check.Revision, selected.Candidate)
+				}
 			}
 
 			// The current setup is deliberately unusable. Collect has only frozen evidence.
@@ -126,13 +140,17 @@ func TestJobCollectReviewedCandidates(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := deliveryResult{a.JobID, store, a.branchRef(), a.BaseID, a.CommitID, a.SpecPath, digestBytes([]byte(fixtureSpec)),
-				status.Candidate, status.Validation, tc.outcome, status.EvidenceDir, collection}
+				selected.Candidate, validation, tc.outcome, status.EvidenceDir, collection}
 			if result != want {
 				t.Fatalf("delivery metadata %+v, want %+v", result, want)
 			}
 			assertAbsent(t, sentinel)
 			t.Setenv("GIT_CONFIG_COUNT", "0")
 			assertDeliveryGit(t, result, a)
+			if repair && (git(t, store, "rev-parse", result.Candidate+"^") != baselineID+"\n" ||
+				git(t, store, "cat-file", "blob", result.Candidate+":application.txt") != "corrected\n") {
+				t.Fatal("delivered correction did not extend the independently collected baseline")
+			}
 
 			// A Lead ref update is an independent object operation after import.
 			git(t, store, "update-ref", result.TopicRef, result.SpecCommit, result.Candidate)
@@ -362,6 +380,44 @@ done`)
 		t.Fatal("bundle substitution fixture did not exercise point of use")
 	}
 	assertDeliveryGit(t, result, a)
+}
+
+func TestSnapshotDeliveryBundleRejectsReplacementBytes(t *testing.T) {
+	source := t.TempDir()
+	for _, name := range []string{"approved.bundle", "candidate.bundle"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(source, name)
+			original := "original recorded bytes"
+			write(t, path, original, 0600)
+			expected := digestBytes([]byte(contents(t, path)))
+			write(t, path, "modified recorded bytes", 0600)
+			err := snapshotDeliveryBundle(context.Background(), source, filepath.Join(t.TempDir(), name), expected)
+			if err == nil || !strings.Contains(err.Error(), "changed before import") {
+				t.Fatalf("replacement accepted despite the original recorded digest: %v", err)
+			}
+		})
+	}
+}
+
+func TestJobCollectPreservesDestinationCreatedBeforePromotion(t *testing.T) {
+	f, brief := sandboxFixture(t, "2", "success", reviewFixtureConfig)
+	brief.RequiredChecks = []string{}
+	a := approveImplementation(t, brief, 60, 1)
+	requireJobState(t, f, a.JobID, "run", 0, "reviews_complete_no_findings", "removed", "--implement")
+	assertCollectIsolation(t, f, a)
+	empty := filepath.Join(a.directory(), "fixture-empty")
+	fixtureOK(os.Mkdir(empty, 0700))
+	before := fixtureValue(os.Stat(empty))
+	store := filepath.Join(a.directory(), "delivery.git")
+	installPlanGitShim(t, `
+case "$*" in
+  *"symbolic-ref --no-recurse HEAD") mv `+shellArg(empty)+` `+shellArg(store)+` || exit 1 ;;
+esac`)
+	requireCollectRefusal(t, f, a, "install delivery repository at "+store)
+	after := fixtureValue(os.Stat(store))
+	if !os.SameFile(before, after) || len(fixtureValue(os.ReadDir(store))) != 0 {
+		t.Fatal("promotion replaced the destination that appeared after the initial absence check")
+	}
 }
 
 func TestJobCollectUsage(t *testing.T) {
