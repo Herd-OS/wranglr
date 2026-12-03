@@ -58,9 +58,12 @@ the native outcome is verified. If the smaller remaining validation/review
 count cannot accommodate prior planning corrections, stop. Use that smaller
 count as the native scalar limit and disclose the conservative cap.
 During preparation, the CLI verifies the original and prior linked job evidence
-against the consumption floors and closures. It checks the immutable appendix
-in the observed topic's history. If bytes or mode differ from the original
-seal, supply the separate exact owner approval for the amended appendix.
+against the consumption floors and closures. It requires the original verified
+candidate, including the result of review corrections, to be an ancestor of
+`H` in the private seed. The Lead still checks ancestry from the last confirmed
+published head. The CLI also checks the immutable appendix in the observed
+topic's history. If bytes or mode differ from the original seal, supply the
+separate exact owner approval for the amended appendix.
 
 Prepare the independent bare seed in a canonical private Git directory
 accessible only to the Lead. Keep that Git directory outside the owner's

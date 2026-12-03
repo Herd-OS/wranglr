@@ -83,6 +83,40 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	record.Attempts[0].Carried = *originalStatus.Consumption
 	saveRecord()
 
+	t.Run("replacement head keeps the spec but drops the reviewed candidate", func(t *testing.T) {
+		// S still has the approved blob, so the replacement history passes
+		// appendix verification. A later Q can even reintroduce C without
+		// making the reserved H a descendant of it.
+		head := fixtureRepairDeletion(t, seed, original.CommitID, original.SpecPath, original.GitIdentity.environment())
+		tree := strings.TrimSpace(fixtureValue(g.output("rev-parse", head+"^{tree}")))
+		replacement := strings.TrimSpace(fixtureValue(g.input("", original.GitIdentity.environment(),
+			"commit-tree", tree, "-p", head, "-p", old.Candidate, "-m", "Join prior work only in the seed")))
+		fixtureValue(g.output("update-ref", input.Ref, replacement))
+		a := &record.Attempts[0]
+		accepted := *a
+		a.Head, a.Seed, a.Appendix = head, replacement, original.CommitID
+		brief.BaseID = replacement
+		saveRecord()
+		t.Cleanup(func() {
+			*a, brief.BaseID = accepted, q
+			saveRecord()
+			fixtureValue(g.output("update-ref", input.Ref, q))
+		})
+
+		beforeJobs := fixtureValue(os.ReadDir(filepath.Dir(original.directory())))
+		beforeRecord := contents(t, filepath.Join(original.directory(), repairRecordFile))
+		job, err := preparePlan(brief)
+		if job.JobID != "" || err == nil || !strings.Contains(err.Error(), "observed topic does not retain the original reviewed candidate") {
+			t.Fatalf("replacement history reached preparation: job %q, error %v", job.JobID, err)
+		}
+		afterJobs := fixtureValue(os.ReadDir(filepath.Dir(original.directory())))
+		if !slices.EqualFunc(beforeJobs, afterJobs, func(a, b os.DirEntry) bool { return a.Name() == b.Name() }) ||
+			contents(t, filepath.Join(original.directory(), repairRecordFile)) != beforeRecord ||
+			!slices.Equal(originalCalls, jobCalls(t, f, original.JobID)) {
+			t.Fatal("refused replacement history changed job, claim or dispatch state")
+		}
+	})
+
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
 	refusePrepare("exact unused reservation")
@@ -185,14 +219,14 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	second.Head, second.Input = selected.Candidate, input
 	record.Attempts[1] = second
 	record.Attempts[0].Category = "revalidate"
-	if err := record.verifySpending(t.Context(), original.directory(), original); err == nil ||
+	if _, err := record.verifySpending(t.Context(), original.directory(), original); err == nil ||
 		!strings.Contains(err.Error(), "original prepared binding") {
 		t.Fatalf("relabeling a closed CI correction restored its allowance: %v", err)
 	}
 	record.Attempts[0].Category = "ci"
 	closed := record.Attempts[0].Closed
 	closed.Consumption.ActiveSeconds = new(*status.Consumption.ActiveSeconds - 1)
-	if err := record.verifySpending(t.Context(), original.directory(), original); err == nil ||
+	if _, err := record.verifySpending(t.Context(), original.directory(), original); err == nil ||
 		!strings.Contains(err.Error(), "does not reconcile verified native consumption") {
 		t.Fatalf("close reset verified usage: %v", err)
 	}

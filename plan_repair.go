@@ -231,8 +231,12 @@ func prepareRepair(dir string, original approvedPlan, record repairRecord, brief
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
-	if err := record.verifySpending(ctx, dir, original); err != nil {
+	candidate, err := record.verifySpending(ctx, dir, original)
+	if err != nil {
 		return planningGit{}, nil, err
+	}
+	if _, err := seed.output("merge-base", "--is-ancestor", candidate, a.Head); err != nil {
+		return planningGit{}, nil, fmt.Errorf("observed topic does not retain the original reviewed candidate %s: %w", candidate, err)
 	}
 	return seed, proof, nil
 }
@@ -289,10 +293,13 @@ func repairReviewUsage(out jobOutcome) int64 {
 	return int64(out.Resolution.Used)
 }
 
-func (r repairRecord) verifySpending(ctx context.Context, originalDir string, original approvedPlan) error {
+func (r repairRecord) verifySpending(ctx context.Context, originalDir string, original approvedPlan) (string, error) {
 	out, err := verifiedRepairUsage(ctx, originalDir, original.JobID)
 	if err != nil || out.BoundaryState != "removed" || (out.Outcome != "reviews_complete_no_findings" && out.Outcome != resolutionDone) {
-		return fmt.Errorf("verify original repair consumption and delivery: %w", errors.Join(err, errors.New("reviewed and removed original required")))
+		return "", fmt.Errorf("verify original repair consumption and delivery: %w", errors.Join(err, errors.New("reviewed and removed original required")))
+	}
+	if !revisionPattern.MatchString(out.Candidate) || len(out.Candidate) != len(original.CommitID) {
+		return "", errors.New("original reviewed outcome must identify the exact candidate")
 	}
 	first := r.Attempts[0]
 	charge := int64(0)
@@ -302,17 +309,17 @@ func (r repairRecord) verifySpending(ctx context.Context, originalDir string, or
 	if *first.Carried.ActiveSeconds < *out.Consumption.ActiveSeconds || *first.Carried.Corrections < *out.Consumption.Corrections ||
 		*first.ValidationRemaining > *original.Limits.CorrectionsPerCategory-int64(*out.ValidationCorrections)-charge ||
 		*first.ReviewRemaining > *original.Limits.CorrectionsPerCategory-repairReviewUsage(out) {
-		return errors.New("repair reservation resets verified original consumption")
+		return "", errors.New("repair reservation resets verified original consumption")
 	}
 	for i, prior := range r.Attempts[:len(r.Attempts)-1] {
 		if prior.Job == "" {
 			continue
 		}
 		if err := verifyClosedRepair(ctx, prior, original.JobID, r.intentDigest(i)); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return nil
+	return out.Candidate, nil
 }
 
 func verifyClosedRepair(ctx context.Context, prior repairAttempt, originalID, intentSHA256 string) error {
