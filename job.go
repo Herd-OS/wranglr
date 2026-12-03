@@ -81,7 +81,7 @@ func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, 
 		return recoverJob(ctx, dir, outcome, command)
 	}
 	if err := checkPreviousJob(dir, &outcome); err != nil {
-		if outcome.PriorOutcome == "pending" && outcome.NativeSessionID == "" {
+		if outcome.Kind != "implementation" && outcome.PriorOutcome == "pending" && outcome.NativeSessionID == "" {
 			outcome.NativeSessionID, _ = readNativeEvents(filepath.Join(outcome.EvidenceDir, "turn"), true)
 		}
 		return outcome, err

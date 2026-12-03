@@ -177,7 +177,7 @@ job may use `job resume`. The prior destroyed job cannot reopen. Keep
 publication credentials, host auth/config, SSH agent, remote writers and
 broad host mounts outside this boundary.
 
-## Recollect, reaccept and observe the new final head
+## Recollect and reaccept the linked candidate
 
 - Verify the sealed handoff, native `turn.json`, unmodified JSONL/root and
   invocation/exit identity, schema `result.json`, `collected.json`,
@@ -204,6 +204,12 @@ broad host mounts outside this boundary.
   create `Fr` with sole parent `Pr` and exactly the spec deletion. Distinguish
   checks at `Cr` and `Fr`. Run affected non-CI gates at `Fr` in the
   approved environment or report a blocker.
+## Publish and verify the CI repair draft
+
+These steps cover the ordinary draft path. For later owner follow-up, use the
+separate [pinned PR publication and CI procedure](recovery.md#later-owner-follow-up)
+after linked acceptance above.
+
 - Follow the [publication intent procedure](recovery.md#publication-record)
   for each push and body edit. Immediately before push, repeat the exact draft binding with remote `H/T`.
   Require distinct `H` and `Fr` and `git merge-base --is-ancestor H Fr`.

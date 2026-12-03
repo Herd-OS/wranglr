@@ -86,8 +86,10 @@ repository, percent-encoding each path component. Compare the raw regular blob
 to the approved digest and use authorized read access to confirm the permalink
 resolves to those bytes. Keep private logs and agent branding out of the body.
 Verify the returned PR by its identity, including draft status, base and head
-repositories and refs, pinned base OID and head OID `C`. Keep its number,
-node ID, repository ID and full name, host and URL in the private handoff context and use only that identity.
+repositories and refs, pinned base OID and head OID `C`. Verify the same
+exact title, body, appendix and creation metadata from the intent before
+publishing the disposition. Keep its number, node ID, repository ID and full
+name, host and URL in the private handoff context and use only that identity.
 
 On an uncertain effect, preserve the open intent and stop further writes.
 Use the [bounded recovery procedure](recovery.md#reconcile-one-outstanding-effect)

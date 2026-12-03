@@ -407,12 +407,18 @@ does not establish readable work, turn completion or elapsed time.
 
 For recovery proof, supply a bounded read-only inspection over the verified
 boundary, without retrieving model or Git credentials. Recheck the fence,
-ownership and locator. With a hardened Git environment and optional locks
-disabled, report symbolic HEAD and the full direct topic/HEAD OIDs, index
-stages and names of staged, unstaged, untracked and ignored paths separately.
-Use literal paths and NUL-delimited output for filenames. Use object-only
-index/blob inspection and literal selected file reads in place. Disable
-external diff, text conversion, filters, hooks, lazy fetch and project code.
+ownership and locator. Verify the checkout's Git metadata and use a hardened
+Git environment with optional locks, fsmonitor, includes from untrusted
+config, external diff, text conversion, filters, hooks, lazy fetch and
+submodule recursion disabled. Observe symbolic HEAD with `symbolic-ref`
+and the full HEAD and direct topic OIDs with `rev-parse` and `show-ref`.
+Use `ls-files --stage -z` for index stages, `diff-index --cached --name-only -z HEAD`
+for staged paths, `diff-files --name-only -z` for unstaged paths and
+`ls-files --others --exclude-standard -z` for untracked paths. Add `--ignored`
+to the last command for ignored paths. Keep filenames NUL-delimited until
+safe display. Read only exact owner-selected index blobs or owner-selected
+relative regular files through a confined, no-symlink traversal of the
+retained checkout. Reject special files and paths that escape the checkout.
 Keep output private, bounded and free of secrets. Use existing approved
 transfer only for explicitly selected material. Whole checkouts, ignored
 files and private native context are excluded from default transfer. Make no

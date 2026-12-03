@@ -34,7 +34,7 @@ func (f fakeBoundary) implementation(operation string) int {
 		if f.fault() == "preserve-incomplete-prepare" {
 			return 12
 		}
-		if f.fault() == "preserve-dirty-turn" {
+		if f.fault() == "preserve-dirty-turn" || f.fault() == "preserve-lost-collect" {
 			locator := retainedCheckout{f.req.JobID, f.req.Attempt, f.checkout}
 			fixtureOK(replaceJSON(f.dir, "checkout-owner.json", ".fixture-", locator, false))
 		}
@@ -160,6 +160,8 @@ func (f fakeBoundary) implementationTurn() int {
 	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n", root)
 	fmt.Println(`{"type":"turn.started"}`)
 	if f.fault() == "preserve-dirty-turn" {
+		fixtureOK(os.WriteFile(filepath.Join(f.dir, "owned-service-running"), nil, 0600))
+		fixtureOK(os.Mkdir(filepath.Join(f.dir, reviewOperation(reviewPasses[0])), 0700))
 		git := planningGit{dir: f.checkout}
 		path := filepath.Join(f.checkout, "mixed")
 		fixtureOK(os.WriteFile(path, []byte("staged\x00bytes\n"), 0600))
@@ -325,7 +327,7 @@ func (f fakeBoundary) implementationCollect() int {
 	}
 	fixtureValue(g.output("bundle", "create", bundle, ref, "^"+prerequisite))
 	switch f.fault() {
-	case "drop-collect":
+	case "drop-collect", "preserve-lost-collect":
 		return 12
 	case "bad-pack":
 		file := fixtureValue(os.OpenFile(bundle, os.O_RDWR, 0))
@@ -525,10 +527,10 @@ func (f fakeBoundary) implementationStop() int {
 			return 10
 		}
 	case "implementation_retain", "implementation_recheck":
-		preserve := filepath.Base(filepath.Dir(req.ArtifactDir)) == jobPreservationDir
+		preserve := filepath.Base(filepath.Dir(filepath.Dir(req.ArtifactDir))) == jobPreservationDir
 		if preserve {
 			var intent jobPreservationIntent
-			fixtureOK(readImplementationJSON(filepath.Dir(req.ArtifactDir), "intent.json", &intent))
+			fixtureOK(readImplementationJSON(filepath.Dir(filepath.Dir(req.ArtifactDir)), "intent.json", &intent))
 			claimed := intent.request(req.EvidenceDir, req.ReviewFence)
 			claimed.ArtifactDir = req.ArtifactDir
 			if !reflect.DeepEqual(req, claimed) || req.SessionID != "" || req.Implementation.Head != "" {
@@ -543,8 +545,8 @@ func (f fakeBoundary) implementationStop() int {
 				panic("retained verification lacked its durable intent")
 			}
 		}
-		if f.fault() == "lost-retain" || !preserve &&
-			(f.fault() == "preserve-dirty-turn" || f.fault() == "preserve-incomplete-prepare") {
+		if f.fault() == "lost-retain" || f.fault() == "preserve-unreachable" || !preserve &&
+			(f.fault() == "preserve-dirty-turn" || f.fault() == "preserve-incomplete-prepare" || f.fault() == "preserve-lost-collect") {
 			return 11
 		}
 		f.implementationFence("retain-fence", req.Attempt)
@@ -571,6 +573,14 @@ func (f fakeBoundary) implementationStop() int {
 			// Exercise the all-attempt fence before any checkout observation.
 			if !f.implementationFenced("retain-fence", req.Attempt+1) {
 				panic("delayed claim would enter before observation")
+			}
+			if f.fault() == "preserve-dirty-turn" {
+				delayed := f
+				fixtureOK(readImplementationJSON(filepath.Join(req.EvidenceDir, "implementation-1", "turn"), "invocation.json", &delayed.req))
+				if delayed.implementationTurn() != 8 {
+					panic("delayed native turn reached the writer")
+				}
+				fixtureOK(os.Remove(filepath.Join(f.dir, "owned-service-running")))
 			}
 			only = true
 			var locator retainedCheckout

@@ -385,36 +385,72 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 	if got := observeFixtureCI(t, f, "T", "Fr", *repair[3].PR, *repair[4].PR, *rows[2].CI); got != "passed" {
 		t.Fatalf("repaired draft lacks independent final-head CI: %s", got)
 	}
-	t.Run("ready follow-up CI is read-only", func(t *testing.T) {
-		atReady := *repair[4].PR
-		atReady.Draft = false // only the synthetic owner changes the state
-		effects := []string{}
-		dispatch := func(pr leadTranscriptPR, pinnedDraft bool) {
-			if fixturePRAt(t, f, "T", "Fr", pr, pinnedDraft) {
+	t.Run("ready follow-up on its exact new head", func(t *testing.T) {
+		ready := *repair[4].PR
+		ready.Draft = false // only the synthetic owner changes the state
+		approvedReady := ready
+		var effects []string
+		prepare := func(observed leadTranscriptPR) {
+			if observed == approvedReady && fixturePRAt(t, f, "T", "Fr", observed, approvedReady.Draft) {
 				effects = append(effects, "dispatch")
 			}
 		}
-		dispatch(atReady, true)
-		if got := observeFixtureCIAtState(t, f, "T", "Fr", atReady, atReady, *rows[2].CI, false); got != "passed" {
+		changed := ready
+		changed.Draft = true
+		prepare(changed)
+		if len(effects) != 0 {
+			t.Fatalf("changed state reached dispatch: %v", effects)
+		}
+		prepare(ready)
+		if !slices.Equal(effects, []string{"dispatch"}) {
+			t.Fatal("explicit ready assignment did not reach the fixture dispatch")
+		}
+
+		fixtureValue(work.output("checkout", "--detach", f.oid["Fr"]))
+		commit("follow-up", "base addition\nexternal addition\nfixed\nowner follow-up\n", "Owner-approved follow-up")
+		pushFollowUp := func(observed leadTranscriptPR) {
+			if observed == approvedReady && fixturePRAt(t, f, "T", "Fr", observed, approvedReady.Draft) &&
+				push(work, f.oid["Fr"], f.oid["follow-up"]) {
+				effects = append(effects, "leased push")
+			}
+		}
+		pushFollowUp(changed)
+		if bareTopic(t, f.remote) != f.oid["Fr"] {
+			t.Fatal("changed state allowed the follow-up push")
+		}
+		pushFollowUp(ready)
+		ready.Head = "follow-up"
+		if !fixturePRAt(t, f, "T", "follow-up", ready, approvedReady.Draft) {
+			t.Fatal("follow-up effect failed to preserve exact ready PR identity")
+		}
+		fixtureValue(g.input("", local, "fetch", "--no-tags", f.remote, f.oid["follow-up"]))
+		fixtureValue(g.output("update-ref", "--no-deref", ref, f.oid["follow-up"], f.oid["Fr"]))
+		f.oid["follow-up merge"] = makeCommit(g, "Follow-up synthetic merge", tree(g, "follow-up"), f.oid["T"], f.oid["follow-up"])
+		ci := *rows[2].CI
+		ci.Source, ci.Gates = "follow-up", slices.Clone(ci.Gates)
+		ci.RunPRs, ci.SuitePRs = nil, nil
+		for i := range ci.Gates {
+			ci.Gates[i].Source, ci.Gates[i].Checkout = "follow-up", "follow-up merge"
+		}
+		if got := observeFixtureCIAtState(t, f, "T", "follow-up", ready, ready, ci, false); got != "passed" {
 			t.Fatalf("exact ready follow-up checks did not bind: %s", got)
 		}
-		failed := *rows[2].CI
-		failed.Gates = slices.Clone(failed.Gates)
-		boundFailure := (*rows[1].CI).Gates[0]
-		failed.Gates[0].Conclusion, failed.Gates[0].Step, failed.Gates[0].Diagnostic =
-			boundFailure.Conclusion, boundFailure.Step, boundFailure.Diagnostic
-		if got := observeFixtureCIAtState(t, f, "T", "Fr", atReady, atReady, failed, false); got != "actionable" {
+		failure := (*rows[1].CI).Gates[0]
+		ci.Gates[0].Conclusion, ci.Gates[0].Step, ci.Gates[0].Diagnostic = failure.Conclusion, failure.Step, failure.Diagnostic
+		if got := observeFixtureCIAtState(t, f, "T", "follow-up", ready, ready, ci, false); got != "actionable" {
 			t.Fatalf("exact follow-up failure did not bind: %s", got)
 		}
-		if reserve(rec, original, atReady, func() { effects = append(effects, "automatic repair") }) {
-			t.Fatal("ready failure entered automatic CI repair")
+		counterfactualDraft := ready
+		counterfactualDraft.Draft = true
+		if observeFixtureCI(t, f, "T", "follow-up", counterfactualDraft, counterfactualDraft, ci) != "actionable" ||
+			observeFixtureCI(t, f, "T", "follow-up", ready, ready, ci) != "changed" {
+			t.Fatal("ordinary automatic-repair observation failed to enforce draft state at the current exact refs")
 		}
-		if got := observeFixtureCIAtState(t, f, "T", "Fr", atReady, *repair[4].PR, failed, false); got != "changed" {
+		if got := observeFixtureCIAtState(t, f, "T", "follow-up", ready, counterfactualDraft, ci, false); got != "changed" {
 			t.Fatalf("changed review state survived the recheck: %s", got)
 		}
-		if len(effects) != 0 || bareTopic(t, f.remote) != f.oid["Fr"] || atReady.Draft {
+		if !slices.Equal(effects, []string{"dispatch", "leased push"}) || bareTopic(t, f.remote) != f.oid["follow-up"] || ready.Draft {
 			t.Fatalf("read-only CI or a stale decision caused effects: %v", effects)
 		}
 	})
-
 }

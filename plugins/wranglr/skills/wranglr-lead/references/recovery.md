@@ -24,8 +24,10 @@ uses the frozen stop binding to fence and retain the job. The terminal fence
 prevents later dispatch and collection. Inspect the separate preservation
 evidence and any unfinished execution ledger. A missing or damaged receipt,
 unreachable or incompatible boundary, changed inputs, or unresolved destroy
-requires inspection of the recorded exact binding. An existing preservation
-intent is inspected without replay. Plain `job stop` discards job resources.
+requires inspection of the recorded exact binding. After transport returns,
+an explicit preserve may reobserve the same permanent fence under the same
+immutable intent with a new private receipt. Keep earlier attempts intact.
+Changed or contradictory authority blocks another invocation. Plain `job stop` discards job resources.
 Explain what would be lost and get the owner's decision before using it on
 the only copy. Confirmed removal supersedes current retention.
 
@@ -99,7 +101,8 @@ Keep observations private and preserve the immutable intent.
   same-repo refs/commits with exact intended title/body/appendix. Compare
   creation metadata such as actor and creation interval to the intent.
   Unexpected metadata, multiple/zero matches, closed/merged or ready
-  matches are blockers. If identity was never durably captured, preserve
+  matches are blockers. If the identity was durably captured, match that
+  exact identity and keep it pinned. If identity was never durably captured, preserve
   the observations, release the lock and ask the owner to adopt the exact
   number, node ID, repository ID and URL. With that exact answer, reacquire
   the lock and repeat the observations before pinning the identity once.
@@ -177,7 +180,7 @@ quiescence, disposition and real consumption.
 
 Require confirmed destruction before recollection. Follow the linked
 candidate acceptance, complete outgoing history review, downstream
-reconciliation and exact appendix deletion in [final-head](final-head.md).
+reconciliation and exact appendix deletion in [linked acceptance](final-head.md#recollect-and-reaccept-the-linked-candidate).
 Reverify the pinned PR, state and exact refs before and after each separately
 granted publication effect and at handoff, using the intended head after
 push. Apply the same durable intent and fast-forward lease rules. State is

@@ -101,10 +101,6 @@ func newJobExecution(outcome jobOutcome, approved approvedPlan, inputs jobInputs
 }
 
 func checkPreviousJob(dir string, outcome *jobOutcome) error {
-	if err := requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)); err != nil {
-		outcome.Outcome, outcome.CleanupPending = "blocked", true
-		return fmt.Errorf("preservation evidence prevents a new run; inspect job status: %w", err)
-	}
 	if err := requireAbsent(dir, jobRecordFile); err != nil {
 		var record jobExecution
 		outcome.Outcome, outcome.CleanupPending = "blocked", true

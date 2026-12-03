@@ -182,12 +182,12 @@ func (r jobExecution) implementationSummary(cleanup *jobCleanup) jobOutcome {
 	if cleanup == nil && r.Implementation.BoundaryDisposition == "quiescent_retained" &&
 		!r.CleanupPending && r.Stage == "finished" {
 		out.CleanupPending, out.BoundaryState = false, "quiescent_retained"
-		out.NextAction = "inspect the retained work; job stop can discard sandbox-only work"
+		out.NextAction = "inspect the retained work; discard sandbox-only work only by explicit decision"
 	}
 	if r.Implementation.ReviewsEnabled {
 		r.summarizeReviews(&out, a)
 		if out.BoundaryState == "unknown" {
-			out.NextAction = r.inspectBoundary("the saved execution and job-owned resources") + ", then reconcile with job stop"
+			out.NextAction = r.inspectBoundary("the saved execution and job-owned resources") + "; use job stop --preserve for explicit terminal preservation"
 		}
 	}
 	if r.Implementation.ResolutionEnabled {
@@ -197,7 +197,7 @@ func (r jobExecution) implementationSummary(cleanup *jobCleanup) jobOutcome {
 		out.NextAction = "inspect the verified local candidate and validation evidence"
 	}
 	if r.Outcome == "repair_pending" && out.BoundaryState == "quiescent_retained" {
-		out.NextAction = "run job resume for one bounded validation correction"
+		out.NextAction = "recheck approval and pending decisions before job resume for one bounded validation correction"
 	}
 	remaining, reserved := r.implementationBalance()
 	out.Consumption = &planningConsumption{Corrections: r.CarriedConsumption.Corrections}
@@ -214,6 +214,10 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 		return blockedRecovery(expected, errors.New("invalid implementation job binding"))
 	}
 	cleanup, cleanupErr := r.readCleanup(dir)
+	return r.recoverImplementationWithCleanup(ctx, dir, expected, command, cleanup, cleanupErr)
+}
+
+func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir string, expected jobOutcome, command string, cleanup *jobCleanup, cleanupErr error) (jobOutcome, error) {
 	if cleanupErr != nil {
 		if r.Implementation == nil || !r.Implementation.ReviewsEnabled {
 			return blockedRecovery(expected, cleanupErr)

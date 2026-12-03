@@ -21,6 +21,21 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	originalCalls := jobCalls(t, f, original.JobID)
 	source := deliveryCheckoutState(t, original.Source)
 
+	t.Run("no preservation without confirmed removal receipt", func(t *testing.T) {
+		// A contradictory removal observation cannot start preservation even
+		// though its prior finished execution is still readable.
+		cleanupPath := filepath.Join(original.directory(), jobCleanupFile)
+		cleanup := contents(t, cleanupPath)
+		fixtureOK(os.Remove(cleanupPath))
+		out, code, stderr := runSandboxCLI(t, f, original.JobID, "stop", "--preserve")
+		if code != 1 || !strings.Contains(stderr, "without a verified cleanup receipt") ||
+			requireAbsent(out.EvidenceDir, jobPreservationDir) != nil || !slices.Equal(originalCalls, jobCalls(t, f, original.JobID)) {
+			t.Fatalf("contradictory removal reached stop: %d %s %+v", code, stderr, out)
+		}
+		write(t, cleanupPath, cleanup, 0600)
+
+	})
+
 	seed := canonicalTempDir(t)
 	g := planningGit{dir: seed, bare: true}
 	fixtureValue(g.output("init", "--bare", "--template="))
