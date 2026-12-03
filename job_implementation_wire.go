@@ -175,6 +175,7 @@ type implementationCollection struct {
 }
 
 type implementationRetained struct {
+	CheckoutLocator   *retainedCheckout      `json:"retained_checkout,omitempty"`
 	Resolution        *resolutionObservation `json:"review_resolution,omitempty"`
 	JobID             string                 `json:"job_id"`
 	Mode              string                 `json:"mode"`

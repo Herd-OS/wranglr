@@ -397,7 +397,7 @@ func TestReviewIntentWriteFailureFencesDispatch(t *testing.T) {
 	r.Stage, r.Outcome = "review", "pending"
 	balance, _ := r.implementationBalance()
 	calls := jobCalls(t, f, a.JobID)
-	state, err := r.dispatchReviews(context.Background(), dir, "", mode, book, 1, collection)
+	state, err := r.dispatchReviews(context.Background(), dir, "", mode, book, 1, collection, nil)
 	if state != "ambiguous" || err == nil || !strings.Contains(err.Error(), "persist complexity review intent") ||
 		!slices.Equal(calls, jobCalls(t, f, a.JobID)) {
 		t.Fatalf("failed intent did not prevent dispatch: %s, %v", state, err)

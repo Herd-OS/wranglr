@@ -10,6 +10,14 @@ blocker.
 
 ## Bind the check evidence
 
+For an explicitly authorized [owner follow-up](recovery.md#later-owner-follow-up),
+substitute the pinned open PR's observed draft/ready state for the draft check
+in step 1 and the corresponding rechecks. Use the exact follow-up final head
+as `F` for this read-only verification. Hand back all follow-up failures and
+verification gaps. The automatic repair path below applies only to the
+ordinary draft workflow. Apply [publication recovery](recovery.md) first
+whenever a pending effect would affect the observed binding.
+
 1. In the hardened delivery environment, read the exact base and topic refs
    from the approved endpoint using `git ls-remote --refs`. Require one exact
    row per full ref and the expected `T` and `F`. Match the direct local final
@@ -102,8 +110,8 @@ advance on the approved branch only after proving descent from the previous
 grant or exact decision pinning the new `T`. Keep `B` and `T` separate.
 Missing or recreated refs, replacements, lease rejection, changed draft
 identity/state, unknown push or edit and incompatible history require a
-blocker, preserved observations and owner reconciliation. This procedure
-never recovers an unknown effect.
+blocker, preserved observations and owner reconciliation. Use the original [publication intent](recovery.md#reconcile-one-outstanding-effect)
+for an uncertain write.
 
 The original delivery's Lead owns the private `repair.json` reservation
 described in [repair record and seed inputs](repair-record.md). Reserve
@@ -169,7 +177,7 @@ job may use `job resume`. The prior destroyed job cannot reopen. Keep
 publication credentials, host auth/config, SSH agent, remote writers and
 broad host mounts outside this boundary.
 
-## Recollect, reaccept and observe the new final head
+## Recollect and reaccept the linked candidate
 
 - Verify the sealed handoff, native `turn.json`, unmodified JSONL/root and
   invocation/exit identity, schema `result.json`, `collected.json`,
@@ -196,7 +204,14 @@ broad host mounts outside this boundary.
   create `Fr` with sole parent `Pr` and exactly the spec deletion. Distinguish
   checks at `Cr` and `Fr`. Run affected non-CI gates at `Fr` in the
   approved environment or report a blocker.
-- Immediately before push, repeat the exact draft binding with remote `H/T`.
+## Publish and verify the CI repair draft
+
+These steps cover the ordinary draft path. For later owner follow-up, use the
+separate [pinned PR publication and CI procedure](recovery.md#later-owner-follow-up)
+after linked acceptance above.
+
+- Follow the [publication intent procedure](recovery.md#publication-record)
+  for each push and body edit. Immediately before push, repeat the exact draft binding with remote `H/T`.
   Require distinct `H` and `Fr` and `git merge-base --is-ancestor H Fr`.
   Push only `Fr:TOPIC_REF` to the approved endpoint using the exact old-value
   lease for `H`, with follow-tags and submodules disabled. Verify remote

@@ -259,7 +259,7 @@ func TestResolutionEffectAccounting(t *testing.T) {
 		start, left, reservation int64
 		empty, invalid           bool
 	}{
-		{"unreconciled", resolutionEffect{Seconds: 4}, 4, 0, 4, false, false},
+		{"unreconciled", resolutionEffect{Seconds: 4}, 4, 4, 4, false, false},
 		{"refused", resolutionEffect{Seconds: 4, RefusalSHA256: hash}, 4, 4, 0, false, false},
 		{"charged", resolutionEffect{Seconds: 4, Elapsed: &one, EvidenceSHA256: hash}, 4, 3, 0, false, false},
 		{"zero-time", resolutionEffect{}, 0, 0, 0, false, true},
@@ -282,9 +282,18 @@ func TestResolutionEffectAccounting(t *testing.T) {
 				a.Resolution.Assessment = nil
 				a.Resolution.Collection = &resolutionCollection{resolutionEffect: c.effect}
 			}
-			left, reserved := resolutionBalance(a, c.start)
+			left, reserved := resolutionAccount(a, c.start)
 			if left != c.left || reserved != c.reservation {
 				t.Fatalf("balance = %d, %d; want %d, %d", left, reserved, c.left, c.reservation)
+			}
+			r := jobExecution{Implementation: &implementationExecution{Attempts: []implementationAttempt{a}},
+				Limits: planningLimits{ActiveSeconds: &c.start}, CarriedConsumption: planningConsumption{ActiveSeconds: &zero}}
+			want := c.left
+			if c.reservation != 0 {
+				want = 0
+			}
+			if available, outstanding := r.implementationBalance(); available != want || outstanding != c.reservation {
+				t.Fatalf("dispatch allowance = %d, %d; want %d, %d", available, outstanding, want, c.reservation)
 			}
 		})
 	}

@@ -210,8 +210,8 @@ func (r jobExecution) correctionCollectionRequest(assessment jobRequest, result 
 }
 
 func (r jobExecution) verifierRequest(ctx context.Context, ordinal, index int, seconds int64, mode, parent, result, digest string,
-	base, current implementationCollection, slot resolutionSlot) (jobRequest, error) {
-	req, err := r.reviewRequest(ctx, ordinal, index, seconds, mode, base)
+	base, current implementationCollection, slot resolutionSlot, repair *repairInput) (jobRequest, error) {
+	req, err := r.reviewRequest(ctx, ordinal, index, seconds, mode, base, repair)
 	if err != nil {
 		return req, err
 	}
@@ -243,7 +243,7 @@ Account for each supplied ID once. Use fix_verified only for a supported fix, di
 At a changed result inspect only the correction delta and its impact on your former scope and check evidence. State unaffected and reverified scope with reasons and disclose material regressions. At the baseline assess only the assigned responses.
 Give the child this output rule and preserve it when relaying the result. If there are no coverage gaps, return "uncertain": "" and "gaps": []. Use the exact empty string for uncertain. Never use a prose placeholder to say there is no uncertainty. If any material uncertainty remains, list the specific gaps within the assigned scope with a reason for each, and give a nonempty uncertain description.
 Return an empty regressions array when there are no material regressions. Do not restart the review or open a new finding queue.`,
-		s.Pass, slot.Route, s.Pass, a.Candidate, result)
+		s.Pass, slot.Route, s.Pass, a.Candidate, result) + linkedReviewScope(repair)
 	req.Review.BriefSHA256 = digestBytes([]byte(req.Prompt))
 	req.Review.SchemaSHA256 = digestBytes([]byte(resolutionVerificationSchema))
 	return req, nil
@@ -292,7 +292,7 @@ func (r *jobExecution) verifyResolutionGate(ctx context.Context, dir, store, mod
 	parent := r.implementationAttemptDir(ordinal)
 	a := r.Implementation.Attempts[ordinal-1]
 	identities := r.reviewIdentities()
-	return r.verifyReviewSlots(ctx, store, mode, parent, ordinal, collection, a.Reviews, identities)
+	return r.verifyReviewSlots(ctx, store, mode, parent, ordinal, collection, a.Reviews, identities, sealed.Repair)
 }
 
 var errResolutionPending = errors.New("review resolution has no durable result; further dispatch is fenced")
@@ -774,7 +774,7 @@ func (w resolutionRun) verifyPass(ctx context.Context, packet resolutionPacket, 
 	if err := checkResolutionPacket(w.parent, name, proposed.PacketSHA256, scoped); err != nil {
 		return err
 	}
-	req, err = r.verifierRequest(ctx, w.ordinal, passIndex, proposed.Turn.Seconds, w.mode, w.parent, assessment.Result, digest, w.baseline, current, proposed)
+	req, err = r.verifierRequest(ctx, w.ordinal, passIndex, proposed.Turn.Seconds, w.mode, w.parent, assessment.Result, digest, w.baseline, current, proposed, w.approved.Repair)
 	if err != nil {
 		return err
 	}

@@ -111,10 +111,12 @@ stay tied to the reviewed baseline. Blocked resolution returns the preserved
 evidence to the Lead.
 
 `wranglr job status JOB_ID` reads local evidence and reports the recorded state
-and allowance. Use `wranglr job stop JOB_ID` to discard a paused checkpoint or
-reconcile uncertain cleanup. Stopping a retained implementation can discard
-sandbox-only work. Each command returns a JSON summary and keeps
-evidence in the private job directory. See the
+and allowance. Use `wranglr job stop JOB_ID --preserve` for explicit terminal
+retention of an interrupted implementation. Check status for the verified
+fence, retained checkout locator when available, and unresolved execution.
+Use plain `wranglr job stop JOB_ID` only to discard the recorded job resources.
+Each command returns a JSON summary and keeps evidence in the private job
+directory. See the
 [cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md)
 for inputs, boundary obligations and receipts.
 

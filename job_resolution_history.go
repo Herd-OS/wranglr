@@ -98,7 +98,7 @@ func checkResolutionEffect(e *resolutionEffect, remaining *int64, emptyCheck boo
 	return nil
 }
 
-func resolutionBalance(a implementationAttempt, remaining int64) (int64, int64) {
+func resolutionAccount(a implementationAttempt, remaining int64) (int64, int64) {
 	batch := a.Resolution
 	if batch == nil {
 		return remaining, 0
@@ -116,7 +116,7 @@ func resolutionBalance(a implementationAttempt, remaining int64) (int64, int64) 
 		case effect.Elapsed != nil:
 			remaining -= *effect.Elapsed
 		case effect.RefusalSHA256 == "" && effect.Seconds > 0:
-			return 0, effect.Seconds
+			return remaining, effect.Seconds
 		}
 	}
 	return remaining, 0

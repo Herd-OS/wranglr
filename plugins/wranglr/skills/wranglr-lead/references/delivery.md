@@ -50,6 +50,9 @@ Use only capabilities and access already approved for this job.
 
 ## Open the authorized draft
 
+Use the [publication intent and reconciliation procedure](recovery.md#publication-record)
+for every remote write in this reference, including blocker summaries.
+
 Use ordinary host Git and `gh` in the delivery context. Supply the approved
 endpoint to Git and `--repo HOST/OWNER/REPO` to each PR command. Use
 `gh api --hostname HOST` with explicit repository-scoped paths for API reads. Establish that
@@ -83,14 +86,14 @@ repository, percent-encoding each path component. Compare the raw regular blob
 to the approved digest and use authorized read access to confirm the permalink
 resolves to those bytes. Keep private logs and agent branding out of the body.
 Verify the returned PR by its identity, including draft status, base and head
-repositories and refs, pinned base OID and head OID `C`. Keep its number,
-node ID, repository ID and full name, host and URL in the private handoff context and use only that identity.
+repositories and refs, pinned base OID and head OID `C`. Verify the same
+exact title, body, appendix and creation metadata from the intent before
+publishing the disposition. Keep its number, node ID, repository ID and full
+name, host and URL in the private handoff context and use only that identity.
 
-On an uncertain push, creation or edit, or unexpected PR/ref state, stop
-publication effects. Record the exact operation, intended and last observed
-state, candidate and any established PR identity. Preserve the delivery for
-handoff. Do not retry the effect, substitute or open a second PR, reset or
-delete a remote ref, or resume publication based on an assumption in a later turn.
+On an uncertain effect, preserve the open intent and stop further writes.
+Use the [bounded recovery procedure](recovery.md#reconcile-one-outstanding-effect)
+before continuing to any distinct authorized effect.
 
 ## Accept the implementation and reconcile plans
 

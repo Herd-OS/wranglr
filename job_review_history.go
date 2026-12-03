@@ -253,7 +253,7 @@ func (r *jobExecution) verifyReviews(ctx context.Context, approved approvedPlan,
 		if err := delivery.inspect(ctx, r.EvidenceDir, collect, approved, previous, collection, a.Validation, func(store, mode string) error {
 			slots := r.Implementation.Attempts[ordinal-1].Reviews
 			identities := r.reviewIdentities()
-			if err := r.verifyReviewSlots(ctx, store, mode, parent, ordinal, collection, slots, identities); err != nil {
+			if err := r.verifyReviewSlots(ctx, store, mode, parent, ordinal, collection, slots, identities, approved.Repair); err != nil {
 				return err
 			}
 			return r.verifyResolutionHistory(ctx, approved, store, mode, filepath.Join(parent, "resolution"),
@@ -320,9 +320,9 @@ func (r jobExecution) reviewIdentities() reviewNativeIdentities {
 }
 
 func (r *jobExecution) verifyReviewSlots(ctx context.Context, store, mode, parent string, ordinal int,
-	collection implementationCollection, slots []reviewSlot, identities reviewNativeIdentities) error {
+	collection implementationCollection, slots []reviewSlot, identities reviewNativeIdentities, repair *repairInput) error {
 	for i, slot := range slots {
-		req, err := r.reviewRequest(ctx, ordinal, i, slot.Seconds, mode, collection)
+		req, err := r.reviewRequest(ctx, ordinal, i, slot.Seconds, mode, collection, repair)
 		if err != nil || req.Review.reviewIdentity != slot.Identity {
 			return fmt.Errorf("stored review intent differs from pinned inputs: %v", err)
 		}

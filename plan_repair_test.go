@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestLinkedRepairHandoffAndCollection(t *testing.T) {
+func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	f, brief := sandboxFixture(t, "2", "success", reviewFixtureConfig)
 	brief.RequiredChecks = []string{"literal arguments"}
 	brief.PublicationAuthorized = true
@@ -21,6 +21,21 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	originalCalls := jobCalls(t, f, original.JobID)
 	source := deliveryCheckoutState(t, original.Source)
 
+	t.Run("no preservation without confirmed removal receipt", func(t *testing.T) {
+		// A contradictory removal observation cannot start preservation even
+		// though its prior finished execution is still readable.
+		cleanupPath := filepath.Join(original.directory(), jobCleanupFile)
+		cleanup := contents(t, cleanupPath)
+		fixtureOK(os.Remove(cleanupPath))
+		out, code, stderr := runSandboxCLI(t, f, original.JobID, "stop", "--preserve")
+		if code != 1 || !strings.Contains(stderr, "without a verified cleanup receipt") ||
+			requireAbsent(out.EvidenceDir, jobPreservationDir) != nil || !slices.Equal(originalCalls, jobCalls(t, f, original.JobID)) {
+			t.Fatalf("contradictory removal reached stop: %d %s %+v", code, stderr, out)
+		}
+		write(t, cleanupPath, cleanup, 0600)
+
+	})
+
 	seed := canonicalTempDir(t)
 	g := planningGit{dir: seed, bare: true}
 	fixtureValue(g.output("init", "--bare", "--template="))
@@ -30,15 +45,15 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	q := fixtureRepairDeletion(t, seed, old.Candidate, original.SpecPath, original.GitIdentity.environment())
 	fixtureValue(g.output("update-ref", original.branchRef(), q))
 	digest := strings.Repeat("a", 64)
-	input := repairInput{original.JobID, digest, seed, original.branchRef(), "Repair the bound check failure at " + q, false}
+	input := repairInput{original.JobID, digest, seed, original.branchRef(), "Owner assignment: complete the approved fixture value at " + q, false}
 	grant := "fixture owner approved exact restoration"
 	record := repairRecord{
 		Version: 1, HandoffSHA256: handoffDigest(original), Repository: fixtureGitHubRepo,
 		RepositoryID: 99, PRNumber: 17, PRID: "fixture-node", PRURL: "https://" + fixtureGitHubRepo + "/pull/17",
 		Publication: "fixture owner authorization",
 		Attempts: []repairAttempt{{repairIntent: repairIntent{
-			ID: digest, repairTrigger: repairTrigger{q, original.BaseID, "ci"},
-			Decision: grant, Evidence: "fixture bound check failure", Carried: *originalStatus.Consumption,
+			ID: digest, repairTrigger: repairTrigger{q, original.BaseID, "follow_up"},
+			Decision: grant, Evidence: "fixture exact open ready PR and owner task", Carried: *originalStatus.Consumption,
 			ValidationRemaining: new(int64(3)), ReviewRemaining: new(int64(2)), Seed: q, Input: input,
 			Appendix: old.Candidate, AppendixDecision: original.Approval.Decision,
 			SpecSHA256: original.Approval.Binding.SHA256, SpecMode: "100644",
@@ -58,7 +73,7 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	record.Attempts[0].Category = "revalidate"
 	saveRecord()
 	refusePrepare("reserved correction category")
-	record.Attempts[0].Category = "ci"
+	record.Attempts[0].Category = "follow_up"
 	saveRecord()
 
 	// An incomplete or redirected seed cannot become the linked job.
@@ -94,7 +109,7 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 		fixtureValue(g.output("update-ref", input.Ref, replacement))
 		a := &record.Attempts[0]
 		accepted := *a
-		a.Head, a.Seed, a.Appendix = head, replacement, original.CommitID
+		a.Category, a.Head, a.Seed, a.Appendix = "ci", head, replacement, original.CommitID
 		brief.BaseID = replacement
 		saveRecord()
 		t.Cleanup(func() {
@@ -116,6 +131,24 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 			t.Fatal("refused replacement history changed job, claim or dispatch state")
 		}
 	})
+
+	a := &record.Attempts[0]
+	a.Input.RevalidateOnly = true
+	saveRecord()
+	refusePrepare("follow-up requires an implementation assignment")
+	a.Input.RevalidateOnly = false
+	a.Seed = old.Candidate
+	saveRecord()
+	refusePrepare("seeded at the exact observed topic")
+	a.Seed = q
+	saveRecord()
+
+	// A recorded number cannot stand in for the original native receipt.
+	nativeReceipt := filepath.Join(originalStatus.EvidenceDir, "implementation-1", "turn", "turn.json")
+	recordedTurn := contents(t, nativeReceipt)
+	fixtureOK(os.Remove(nativeReceipt))
+	refusePrepare("verify original repair consumption")
+	write(t, nativeReceipt, recordedTurn, 0600)
 
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
@@ -189,6 +222,14 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 		strings.Contains(turnRequest.Prompt, input.GitDir) || strings.Contains(turnRequest.Prompt, digest) {
 		t.Fatalf("unexpected native prompt: %s", turnRequest.Prompt)
 	}
+	for _, pass := range reviewPasses {
+		var req jobRequest
+		fixtureOK(readJobJSON(filepath.Join(status.EvidenceDir, "implementation-1", reviewOperation(pass)), "invocation.json", &req))
+		if !strings.Contains(req.Prompt, input.Diagnostic) || !strings.Contains(req.Prompt, "Relay this bounded Lead diagnostic to the child") ||
+			strings.Contains(req.Prompt, input.GitDir) || strings.Contains(req.Prompt, digest) {
+			t.Fatalf("review %s received wrong linked scope: %s", pass, req.Prompt)
+		}
+	}
 	// Historical collection uses the sealed claim witness even if a different
 	// Lead operation holds the original directory lock.
 	lock := fixtureValue(os.Open(original.directory()))
@@ -207,7 +248,7 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 		t.Fatalf("wrong linked history %q", got)
 	}
 	if got := leadFixtureGit(t, selected.DeliveryGitDir, "show", selected.Candidate+":application.txt"); got != "final\n" {
-		t.Fatalf("linked CI correction did not implement the fix: %q", got)
+		t.Fatalf("linked follow-up did not implement the assignment: %q", got)
 	}
 	checkLinkedCandidateModes(t, fresh, selected)
 
@@ -220,14 +261,14 @@ func TestLinkedRepairHandoffAndCollection(t *testing.T) {
 	saveRecord()
 	input.Reservation = second.ID
 	refusePrepare("duplicate repair reservation or trigger")
-	second.Head, second.Input = selected.Candidate, input
+	second.Head, second.Seed, second.Input = selected.Candidate, selected.Candidate, input
 	record.Attempts[1] = second
 	record.Attempts[0].Category = "revalidate"
 	if _, err := record.verifySpending(t.Context(), original.directory(), original); err == nil ||
 		!strings.Contains(err.Error(), "original prepared binding") {
-		t.Fatalf("relabeling a closed CI correction restored its allowance: %v", err)
+		t.Fatalf("relabeling a closed follow-up restored its allowance: %v", err)
 	}
-	record.Attempts[0].Category = "ci"
+	record.Attempts[0].Category = "follow_up"
 	closed := record.Attempts[0].Closed
 	closed.Consumption.ActiveSeconds = new(*status.Consumption.ActiveSeconds - 1)
 	if _, err := record.verifySpending(t.Context(), original.directory(), original); err == nil ||

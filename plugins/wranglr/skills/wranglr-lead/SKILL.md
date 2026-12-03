@@ -67,10 +67,11 @@ agreement before using it for a real project.
 
 After sealing, use `wranglr job run JOB_ID --implement`. Inspect its private
 evidence with `wranglr job status JOB_ID`. A verified `repair_pending` allows
-a bounded `wranglr job resume JOB_ID` without another routine approval.
+a bounded `wranglr job resume JOB_ID` without another routine approval when no owner decision is pending.
 Respect the scope, time and correction limits. Report a blocker or ambiguous
-result with its evidence and boundary. A retained terminal result may contain
-sandbox-only work that explicit `wranglr job stop JOB_ID` can discard.
+result with its evidence and boundary. Use [interruption and publication
+recovery](references/recovery.md) for terminal preservation, durable decision
+waits, uncertain publication and later owner follow-up.
 A verified `ready` result is available for Lead inspection. For a setup with
 focused reviews enabled, inspect the separate reports and coverage for the
 validated candidate. `reviews_complete_no_findings` and

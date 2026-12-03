@@ -496,19 +496,29 @@ Return a typed implementation blocker if any local check fails.
 }
 
 func (r jobExecution) implementationBalance() (remaining, reserved int64) {
+	remaining, reserved = r.implementationAccount()
+	if reserved != 0 {
+		return 0, reserved
+	}
+	return remaining, 0
+}
+
+// implementationAccount separates verified charges from outstanding
+// reservations. Its balance before the reservation is not dispatch allowance.
+func (r jobExecution) implementationAccount() (remaining, reserved int64) {
 	if r.Implementation == nil || r.Limits.ActiveSeconds == nil || r.CarriedConsumption.ActiveSeconds == nil {
 		return 0, 0
 	}
 	remaining = *r.Limits.ActiveSeconds - *r.CarriedConsumption.ActiveSeconds
 	for _, a := range r.Implementation.Attempts {
 		if a.TurnSeconds > 0 && a.TurnElapsed == nil && a.TurnRefusalSHA256 == "" {
-			return 0, a.TurnSeconds
+			return remaining, a.TurnSeconds
 		}
 		if a.TurnElapsed != nil {
 			remaining -= *a.TurnElapsed
 		}
 		if a.CheckSeconds != nil && *a.CheckSeconds > 0 && a.CheckElapsed == nil && a.CheckRefusalSHA256 == "" {
-			return 0, *a.CheckSeconds
+			return remaining, *a.CheckSeconds
 		}
 		if a.CheckElapsed != nil {
 			remaining -= *a.CheckElapsed
@@ -517,11 +527,11 @@ func (r jobExecution) implementationBalance() (remaining, reserved int64) {
 			if slot.Elapsed != nil {
 				remaining -= *slot.Elapsed
 			} else if slot.RefusalSHA256 == "" {
-				return 0, slot.Seconds
+				return remaining, slot.Seconds
 			}
 		}
 		if a.Resolution != nil {
-			return resolutionBalance(a, remaining)
+			return resolutionAccount(a, remaining)
 		}
 	}
 	return remaining, 0

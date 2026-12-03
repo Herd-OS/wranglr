@@ -43,6 +43,14 @@ func recoverJob(ctx context.Context, dir string, outcome jobOutcome, command str
 		return stopRecordedJob(dir, outcome)
 	}
 
+	if requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)) != nil {
+		summary, err := inspectPreservation(ctx, dir, outcome)
+		if command == "resume" {
+			err = errors.Join(err, errors.New("preservation evidence prevents resume"))
+		}
+		return summary, err
+	}
+
 	var record jobExecution
 	if err := readJobJSON(dir, jobRecordFile, &record); err != nil {
 		return blockedRecovery(outcome, err)

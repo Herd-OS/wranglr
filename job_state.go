@@ -29,12 +29,13 @@ type jobRecordedOutcome struct {
 }
 
 type jobOutcome struct {
-	Resolution            *resolutionSummary `json:"review_resolution,omitempty"`
-	Reviews               []reviewSummary    `json:"reviews,omitempty"`
-	ReviewCoverage        string             `json:"review_coverage,omitempty"`
-	Candidate             string             `json:"candidate,omitempty"`
-	Validation            string             `json:"validation,omitempty"`
-	ValidationCorrections *int               `json:"validation_corrections,omitempty"`
+	Preservation          *jobPreservationSummary `json:"preservation,omitempty"`
+	Resolution            *resolutionSummary      `json:"review_resolution,omitempty"`
+	Reviews               []reviewSummary         `json:"reviews,omitempty"`
+	ReviewCoverage        string                  `json:"review_coverage,omitempty"`
+	Candidate             string                  `json:"candidate,omitempty"`
+	Validation            string                  `json:"validation,omitempty"`
+	ValidationCorrections *int                    `json:"validation_corrections,omitempty"`
 	jobRecordedOutcome
 	Kind             string               `json:"kind,omitempty"`
 	CurrentStage     string               `json:"stage_recorded,omitempty"`
