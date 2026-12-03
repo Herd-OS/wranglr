@@ -343,7 +343,7 @@ func TestResolutionReadinessRequiresBoundRuntime(t *testing.T) {
 		{"bound", `{"ready":true,"review_resolution":{"boundary":"fixture","codex_version":"codex-cli 0.172.0","sandbox_policy":"read-only","approval_policy":"never","saved_original_child_supported":true}}`, fixtureJobCodex, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := canonicalTempDir(t)
 			executable := filepath.Join(dir, "ready")
 			write(t, executable, "#!/bin/sh\nprintf '%s\\n' "+shellArg(tc.result)+"\n", 0700)
 			root := fixtureValue(os.OpenRoot(dir))

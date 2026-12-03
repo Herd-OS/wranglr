@@ -319,12 +319,18 @@ type fixture struct {
 	p                          project
 }
 
-func newFixture(t *testing.T) fixture {
+func canonicalTempDir(t *testing.T) string {
 	t.Helper()
-	base, err := filepath.EvalSymlinks(t.TempDir())
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	base := canonicalTempDir(t)
 	root := filepath.Join(base, "project with spaces")
 	mkdir(t, root)
 	t.Chdir(root)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ func writeResolutionCapture(t *testing.T, parent string, req jobRequest, schema,
 
 func fixtureResolutionBaseline(t *testing.T) (resolutionRun, resolutionPacket) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := canonicalTempDir(t)
 	r, req, capture, _ := fixtureReviewRun(dir)
 	r.EvidenceDir, r.Binding = dir, req.jobBinding
 	r.Implementation.Prepared.Codex = fixtureJobCodex
@@ -60,6 +61,22 @@ func fixtureResolutionBaseline(t *testing.T) (resolutionRun, resolutionPacket) {
 	w := resolutionRun{job: &r, parent: filepath.Join(dir, "resolution"), ordinal: 1, mode: "100644"}
 	packet := fixtureValue(r.assessmentPacket())
 	return w, packet
+}
+
+func TestResolutionReceiptFixtureWithAliasedTempDir(t *testing.T) {
+	base := canonicalTempDir(t)
+	target, alias := filepath.Join(base, "real"), filepath.Join(base, "alias")
+	mkdir(t, target)
+	if err := os.Symlink(target, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", alias)
+	t.Run("stage review assets", func(t *testing.T) {
+		w, _ := fixtureResolutionBaseline(t)
+		if !within(target, w.job.EvidenceDir) {
+			t.Fatalf("fixture evidence %q is outside canonical temp directory %q", w.job.EvidenceDir, target)
+		}
+	})
 }
 
 func writeResolutionObservation(t *testing.T, w resolutionRun, req jobRequest, edit func(*resolutionObservation)) (implementationRetained, string, error) {
