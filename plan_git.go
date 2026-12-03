@@ -25,12 +25,16 @@ func (id planningIdentity) identities() [2]string {
 
 type planningGit struct {
 	dir, index, executable string
+	bare                   bool
 }
 
 func (g planningGit) command(environment []string, args ...string) *exec.Cmd {
 	options := []string{"--no-optional-locks", "--no-replace-objects", "--literal-pathspecs",
 		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false",
 		"-c", "core.attributesFile=" + os.DevNull, "-c", "submodule.recurse=false"}
+	if g.bare {
+		options = append(options, "--git-dir="+g.dir)
+	}
 	executable := g.executable
 	if executable == "" {
 		executable = "git"
@@ -153,6 +157,10 @@ func (g planningGit) checkBase(brief planningBrief) (string, error) {
 	if _, err := g.output("merge-base", "--is-ancestor", brief.BaseID, strings.TrimSpace(tip)); err != nil {
 		return "", fmt.Errorf("approved base is not reachable from %q: %w", brief.PRBaseRef, err)
 	}
+	return g.objectFormat()
+}
+
+func (g planningGit) objectFormat() (string, error) {
 	format, err := g.output("rev-parse", "--show-object-format")
 	if err != nil {
 		return "", err

@@ -189,7 +189,11 @@ func (p preparedPlan) currentProposal() ([]byte, os.FileMode, error) {
 	if err := p.checkCheckout(p.BaseID, p.SpecPath); err != nil {
 		return nil, 0, err
 	}
-	return readPlanningFile(p.Checkout, p.SpecPath)
+	data, mode, err := readPlanningFile(p.Checkout, p.SpecPath)
+	if err == nil && p.RepairProof != nil && (digestBytes(data) != p.RepairProof.SpecSHA256 || regularGitMode(mode) != p.RepairProof.SpecMode) {
+		return nil, 0, errors.New("repair proposal must restore the exact approved spec bytes and mode")
+	}
+	return data, mode, err
 }
 
 func (p preparedPlan) proposalPath(digest string) string {
@@ -258,6 +262,10 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	}
 	if *corrections > *p.Limits.CorrectionsPerCategory || *seconds > *p.Limits.ActiveSeconds {
 		return errors.New("planning consumption exceeds the agreed limits")
+	}
+	if proof := p.RepairProof; proof != nil && (approval.Decision != proof.Decision || binding.SHA256 != proof.SpecSHA256 ||
+		*corrections < *proof.Carried.Corrections || *seconds < *proof.Carried.ActiveSeconds) {
+		return errors.New("repair approval must match the reservation decision, appendix and carried consumption")
 	}
 	return nil
 }
@@ -371,11 +379,7 @@ func (p preparedPlan) createSpecCommit(index planningGit, data []byte, mode os.F
 	if err != nil {
 		return "", err
 	}
-	gitMode := "100644"
-	if mode&0100 != 0 {
-		gitMode = "100755"
-	}
-	entry := strings.Join([]string{gitMode, strings.TrimSpace(blob), p.SpecPath}, ",")
+	entry := strings.Join([]string{regularGitMode(mode), strings.TrimSpace(blob), p.SpecPath}, ",")
 	if _, err := index.output("update-index", "--add", "--cacheinfo", entry); err != nil {
 		return "", err
 	}
@@ -386,6 +390,13 @@ func (p preparedPlan) createSpecCommit(index planningGit, data []byte, mode os.F
 	commit, err := g.input("", p.GitIdentity.environment(), "commit-tree", strings.TrimSpace(tree), "-p", p.BaseID,
 		"--no-gpg-sign", "-m", "docs: add approved spec for "+strconv.Quote(p.PhaseID))
 	return strings.TrimSpace(commit), err
+}
+
+func regularGitMode(mode os.FileMode) string {
+	if mode&0100 != 0 {
+		return "100755"
+	}
+	return "100644"
 }
 
 func (p preparedPlan) verifySpecCommit(commit, digest string) error {
@@ -404,6 +415,9 @@ func (p preparedPlan) verifySpecCommit(commit, digest string) error {
 	entry, err := g.output("ls-tree", "-z", commit, "--", p.SpecPath)
 	if err != nil || (!strings.HasPrefix(entry, "100644 blob ") && !strings.HasPrefix(entry, "100755 blob ")) {
 		return errors.New("committed spec must be a regular file")
+	}
+	if p.RepairProof != nil && !strings.HasPrefix(entry, p.RepairProof.SpecMode+" blob ") {
+		return errors.New("sealed repair spec mode differs from the approved appendix")
 	}
 	data, err := g.output("cat-file", "blob", commit+":"+p.SpecPath)
 	if err != nil || digestBytes([]byte(data)) != digest {

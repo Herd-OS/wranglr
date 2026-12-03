@@ -273,7 +273,13 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 		return out, nil
 	}
 	if cleanup != nil && r.Outcome == "repair_pending" {
-		out = r.stopSummary(dir, cleanup)
+		stopped := r.stopSummary(dir, cleanup)
+		if cleanup.Confirmed {
+			stopped.CurrentStage, stopped.Consumption = out.CurrentStage, out.Consumption
+			stopped.ValidationCorrections, stopped.Resolution = out.ValidationCorrections, out.Resolution
+			stopped.RemainingSeconds, stopped.ReservedSeconds = out.RemainingSeconds, out.ReservedSeconds
+		}
+		out = stopped
 	}
 	if command == "status" {
 		return out, nil
@@ -303,6 +309,13 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 		approved.Approval.Decision != r.Decision || !reflect.DeepEqual(approved.Approval.Consumption, r.CarriedConsumption) {
 		return approved, inputs, errors.New("sealed approval differs from the recorded implementation binding")
 	}
+	repairIntent := ""
+	if approved.RepairProof != nil {
+		repairIntent = approved.RepairProof.IntentSHA256
+	}
+	if r.Implementation.RepairIntentSHA256 != repairIntent {
+		return approved, inputs, errors.New("implementation lacks its sealed repair dispatch binding")
+	}
 	inputs.Book, err = r.verifyFrozenCookbook(false, identify)
 	if err != nil {
 		return approved, inputs, err
@@ -323,6 +336,12 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 
 func (r *jobExecution) resumeImplementation(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs, integrity string) (jobOutcome, error) {
 	out := r.implementationSummary(nil)
+	if approved.revalidationOnly() {
+		return blockedRecovery(out, errors.New("revalidation-only cannot reopen the candidate for a correction"))
+	}
+	if err := approved.repairAdmission(false); err != nil {
+		return blockedRecovery(out, err)
+	}
 	if err := approved.checkSealedCheckout(); err != nil {
 		return blockedRecovery(out, err)
 	}

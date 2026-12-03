@@ -15,6 +15,7 @@ import (
 func (r jobExecution) checkImplementationLedger() error {
 	body := r.Implementation
 	if body == nil || len(body.Attempts) == 0 || !proposalDigest.MatchString(body.HandoffSHA256) ||
+		(body.RepairIntentSHA256 != "" && !proposalDigest.MatchString(body.RepairIntentSHA256)) ||
 		(r.NativeSessionID != "" && !sessionPattern.MatchString(r.NativeSessionID)) ||
 		r.Limits.CorrectionsPerCategory == nil || *r.Limits.CorrectionsPerCategory < int64(len(body.Attempts)-1) ||
 		r.CarriedConsumption.Corrections == nil || *r.CarriedConsumption.Corrections < 0 ||
@@ -129,7 +130,7 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 	var retained implementationRetained
 	for i, attempt := range body.Attempts {
 		ordinal := i + 1
-		if err := r.verifyImplementationAttempt(ctx, ordinal, retained.Integrity, delivery); err != nil {
+		if err := r.verifyImplementationAttempt(ctx, ordinal, retained.Integrity, delivery, approved.Repair); err != nil {
 			return implementationRetained{}, fmt.Errorf("attempt %d: %w", ordinal, err)
 		}
 		retained = implementationRetained{}
@@ -200,14 +201,14 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 	return retained, nil
 }
 
-func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal int, integrity string, delivery bool) error {
+func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal int, integrity string, delivery bool, repair *repairInput) error {
 	attempt := r.Implementation.Attempts[ordinal-1]
 	if attempt.TurnElapsed == nil && attempt.TurnRefusalSHA256 == "" {
 		return nil
 	}
 	req := r.implementationRequest(ordinal)
 	req.Seconds, req.Integrity = attempt.TurnSeconds, integrity
-	req.Prompt = r.implementationPrompt(req)
+	req.Prompt = r.implementationPrompt(req, repair)
 	parent, err := r.openImplementationAttempt(ordinal)
 	if err != nil {
 		return err

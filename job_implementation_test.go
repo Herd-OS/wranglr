@@ -58,6 +58,44 @@ func implementationFault(t *testing.T, f fixture, approved approvedPlan, fault s
 	write(t, filepath.Join(f.base, "fault-"+approved.JobID), fault, 0600)
 }
 
+func TestExecutionSkillLinkedWriterContract(t *testing.T) {
+	r := jobExecution{}
+	req := jobRequest{Attempt: 1, Implementation: &implementationDispatch{}}
+	for _, resolution := range []bool{false, true} {
+		data := fixtureValue(jobInstruction(executionSkillDir+"/SKILL.md", resolution))
+		skill := strings.Join(strings.Fields(string(data)), " ")
+		_, initial, foundInitial := strings.Cut(skill, "### Initial turn")
+		initial, continued, foundContinued := strings.Cut(initial, "### Same-job validation correction")
+		continued, _, _ = strings.Cut(continued, "### Complete the turn")
+		if !foundInitial || !foundContinued ||
+			!strings.Contains(initial, "fresh linked CI repair, integration repair, or revalidation job") ||
+			!strings.Contains(initial, "Start exactly one new staged native custom agent") ||
+			!strings.Contains(continued, "handle saved by this job's initial turn") ||
+			!strings.Contains(continued, "return `original_writer_unavailable` without starting another agent") {
+			t.Fatalf("execution skill (resolution=%t) does not distinguish a fresh writer from same-job continuation", resolution)
+		}
+		for _, assignment := range []struct {
+			revalidate bool
+			lead       string
+		}{
+			{false, "Assign only the linked correction"},
+			{true, "Assign revalidation only"},
+		} {
+			prompt := r.implementationPrompt(req, &repairInput{RevalidateOnly: assignment.revalidate})
+			if !strings.Contains(initial, assignment.lead) || !strings.Contains(prompt, assignment.lead) {
+				t.Errorf("fresh linked prompt and execution skill disagree for revalidation=%t", assignment.revalidate)
+			}
+		}
+		if resolution {
+			_, review, _ := strings.Cut(skill, "## Review resolution")
+			if !strings.Contains(review, "original implementer saved by the initial turn of this same job") ||
+				!strings.Contains(review, "stop without starting another agent") {
+				t.Fatal("review assessment skill does not require the original writer of the same job")
+			}
+		}
+	}
+}
+
 func TestImplementationValidationAndExactRootRepair(t *testing.T) {
 	f, brief := implementationFixture(t)
 	a := approveImplementation(t, brief, 600, 2)
@@ -484,6 +522,11 @@ func TestImplementationFencesDelayedWriterBeforeChecks(t *testing.T) {
 		t.Fatal("collection did not fence a delayed writer before checking the candidate")
 	}
 	requireJobState(t, f, a.JobID, "stop", 0, "stopped", "removed")
+	closed := fixtureValue(verifiedRepairUsage(t.Context(), a.directory(), a.JobID))
+	if closed.Outcome != "stopped" || !reflect.DeepEqual(closed.Consumption, out.Consumption) ||
+		*closed.ValidationCorrections != *out.ValidationCorrections {
+		t.Fatalf("verified stopped usage differs from the retained job: %+v", closed)
+	}
 }
 
 func TestImplementationChargesEachRepairUntilAllowanceIsExhausted(t *testing.T) {

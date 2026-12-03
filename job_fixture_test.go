@@ -101,6 +101,16 @@ func fakeJobRecipe(args []string) int {
 }
 
 func fakeJobReadiness(base string) {
+	var sealed approvedPlan
+	fixtureOK(readJobJSON("../..", handoffFile, &sealed))
+	if sealed.Repair != nil {
+		var record repairRecord
+		fixtureOK(readJobJSON(filepath.Join("../../..", sealed.Repair.OriginalJob), repairRecordFile, &record))
+		reservation := record.Attempts[len(record.Attempts)-1]
+		if reservation.Job != sealed.JobID || reservation.Claim != handoffDigest(sealed) {
+			panic("linked job reached first cookbook launch without its exact durable claim")
+		}
+	}
 	switch fixtureJobBehavior() {
 	case "remove-staged-bundle":
 		fixtureOK(os.Remove("../approved.bundle"))

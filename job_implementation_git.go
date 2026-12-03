@@ -208,6 +208,10 @@ func inspectImplementationStore(ctx context.Context, store, staged, dir string, 
 	if err != nil || (!strings.HasPrefix(specEntry, "100644 blob ") && !strings.HasPrefix(specEntry, "100755 blob ")) {
 		return errors.New("sealed spec does not name a regular Git blob")
 	}
+	mode, _, _ := strings.Cut(specEntry, " ")
+	if approved.RepairProof != nil && mode != approved.RepairProof.SpecMode {
+		return errors.New("approval bundle changed the original spec mode")
+	}
 	hash := sha256.New()
 	if err := boundedImplementationGit(ctx, store, hash, "cat-file", "blob", binding.Commit+":"+binding.SpecPath); err != nil {
 		return err
@@ -242,7 +246,20 @@ func inspectImplementationStore(ctx context.Context, store, staged, dir string, 
 	if !extends || parent != candidate {
 		return errors.New("candidate does not strictly extend the previous verified revision")
 	}
-	mode, _, _ := strings.Cut(specEntry, " ")
+	if approved.Repair != nil {
+		trees, err := get("rev-parse", "--verify", candidate+"^{tree}")
+		baseline, baseErr := get("rev-parse", "--verify", binding.Commit+"^{tree}")
+		if err != nil || baseErr != nil {
+			return errors.New("linked candidate and sealed tree must be readable")
+		}
+		if approved.revalidationOnly() {
+			if trees != baseline || history != candidate+" "+binding.Commit+"\n" {
+				return errors.New("revalidation-only requires one commit preserving the sealed tree")
+			}
+		} else if trees == baseline {
+			return errors.New("linked correction has no delta from the sealed tree")
+		}
+	}
 	return inspect(store, mode)
 }
 
