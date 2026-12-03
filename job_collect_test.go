@@ -249,6 +249,12 @@ func TestJobCollectRejectsUnboundOrCorruptEvidence(t *testing.T) {
 			destroyed.Fenced = false
 			replace(t, filepath.Join(cleanDir, "stopped.json"), string(fixtureValue(encodeRecipeRequest(destroyed))))
 		}},
+		{"review cleanup receipt", "review resource removal", func(t *testing.T) {
+			var destroyed implementationDestroyed
+			fixtureOK(readImplementationJSON(cleanDir, "stopped.json", &destroyed))
+			destroyed.ReviewsRemoved = false
+			replace(t, filepath.Join(cleanDir, "stopped.json"), string(fixtureValue(encodeRecipeRequest(destroyed))))
+		}},
 		{"cleanup invocation", "destructive cleanup invocation", func(t *testing.T) {
 			replace(t, filepath.Join(cleanDir, "invocation.json"), "{}")
 		}},

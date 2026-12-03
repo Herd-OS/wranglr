@@ -299,7 +299,7 @@ func (r jobExecution) destroyJob(ctx context.Context, dir string, book cookbook,
 	if err != nil {
 		return fmt.Errorf("cleanup unconfirmed; %s: %w", r.inspectBoundary("job execution and resources"), invocationFailure(status, err))
 	}
-	if err := r.verifyDestruction(evidence, intent.Attempt); err != nil {
+	if err := r.verifyDestruction(evidence, intent.Attempt, identifyFile); err != nil {
 		return fmt.Errorf("cleanup unconfirmed; %s: %w", r.inspectBoundary("job execution and resources"), err)
 	}
 	intent.Confirmed = true
@@ -317,6 +317,10 @@ func (r jobExecution) destructionRequest(attempt int, reviewFence bool) jobReque
 }
 
 func (r jobExecution) readCleanup(dir string) (*jobCleanup, error) {
+	return r.readCleanupWith(dir, identifyFile)
+}
+
+func (r jobExecution) readCleanupWith(dir string, identify inputIdentifier) (*jobCleanup, error) {
 	pending, err := hasPublicationMarker(dir, jobCleanupTemp)
 	if err != nil {
 		return nil, err
@@ -348,7 +352,7 @@ func (r jobExecution) readCleanup(dir string) (*jobCleanup, error) {
 			err = checkWrapperSuccess(evidence)
 		}
 		if err == nil {
-			err = r.verifyDestruction(evidence, cleanup.Attempt)
+			err = r.verifyDestruction(evidence, cleanup.Attempt, identify)
 		}
 		if err != nil {
 			cleanup.Confirmed = false
@@ -365,7 +369,7 @@ func (r jobExecution) validCleanupAttempt(attempt int) bool {
 	return attempt >= r.latestAttempt() && attempt <= 2 && (r.Version != 1 || attempt == 0)
 }
 
-func (r jobExecution) verifyDestruction(dir string, attempt int) error {
+func (r jobExecution) verifyDestruction(dir string, attempt int, identify inputIdentifier) error {
 	if r.Version != implementationRecordVersion {
 		return checkDestroyed(dir, r.JobID, attempt)
 	}
@@ -383,7 +387,7 @@ func (r jobExecution) verifyDestruction(dir string, attempt int) error {
 			return err
 		}
 		defer root.Close()
-		config, _, err := r.frozenCookbookConfig(root, identifyFile)
+		config, _, err := r.frozenCookbookConfig(root, identify)
 		if err != nil {
 			return err
 		}

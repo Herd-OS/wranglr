@@ -79,7 +79,8 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	cleanup, err := checkDeliveryCleanup(dir, record)
+	identify := boundedInputs(ctx)
+	cleanup, err := checkDeliveryCleanup(dir, record, identify)
 	if err != nil {
 		return deliveryResult{}, err
 	}
@@ -101,7 +102,7 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 	if err := snapshotDeliveryBundle(ctx, evidence, delivery.approvalBundle, record.BundleSHA256); err != nil {
 		return deliveryResult{}, err
 	}
-	approved, _, err := record.recordedImplementationInputs(dir, boundedInputs(ctx))
+	approved, _, err := record.recordedImplementationInputs(dir, identify)
 	if err != nil {
 		return deliveryResult{}, err
 	}
@@ -128,8 +129,8 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 	}, nil
 }
 
-func checkDeliveryCleanup(dir string, record jobExecution) (*jobCleanup, error) {
-	cleanup, err := record.readCleanup(dir)
+func checkDeliveryCleanup(dir string, record jobExecution, identify inputIdentifier) (*jobCleanup, error) {
+	cleanup, err := record.readCleanupWith(dir, identify)
 	if err != nil {
 		return nil, err
 	}
