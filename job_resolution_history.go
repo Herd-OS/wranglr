@@ -167,8 +167,11 @@ func checkResolutionInventory(parent string, batch *reviewResolution) error {
 func (r *jobExecution) verifyResolutionHistory(ctx context.Context, approved approvedPlan, store, mode, parent string,
 	ordinal int, collection implementationCollection, cleanup *jobCleanup, delivery *deliveryImport) error {
 	a := r.Implementation.Attempts[ordinal-1]
-	if r.Implementation.ResolutionEnabled && r.Outcome == "reviews_complete_with_findings" {
+	if r.Implementation.ResolutionEnabled && r.Outcome == "reviews_complete_with_findings" && !approved.revalidationOnly() {
 		return errors.New("reports-only outcome conflicts with the approved resolution selection")
+	}
+	if approved.revalidationOnly() && a.Resolution != nil {
+		return errors.New("revalidation-only cannot contain review corrections")
 	}
 	if a.Resolution == nil {
 		if r.Outcome == resolutionDone || r.Outcome == resolutionBlocked &&

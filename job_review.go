@@ -221,7 +221,7 @@ func (r *jobExecution) runReviews(ctx context.Context, dir, store, mode string, 
 		return "review", "ambiguous", err
 	}
 	outcome, err := r.dispatchReviews(ctx, dir, store, mode, inputs.Book, ordinal, collection)
-	if err == nil && outcome == "reviews_complete_with_findings" && r.Implementation.ResolutionEnabled {
+	if err == nil && outcome == "reviews_complete_with_findings" && r.Implementation.ResolutionEnabled && !approved.revalidationOnly() {
 		return r.resolveReviews(ctx, dir, store, mode, approved, inputs, collection)
 	}
 	return "review", outcome, err

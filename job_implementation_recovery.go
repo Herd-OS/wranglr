@@ -303,6 +303,9 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 		approved.Approval.Decision != r.Decision || !reflect.DeepEqual(approved.Approval.Consumption, r.CarriedConsumption) {
 		return approved, inputs, errors.New("sealed approval differs from the recorded implementation binding")
 	}
+	if err := approved.repairAdmission(false, false); err != nil {
+		return approved, inputs, err
+	}
 	inputs.Book, err = r.verifyFrozenCookbook(false, identify)
 	if err != nil {
 		return approved, inputs, err
@@ -323,6 +326,12 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 
 func (r *jobExecution) resumeImplementation(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs, integrity string) (jobOutcome, error) {
 	out := r.implementationSummary(nil)
+	if approved.revalidationOnly() {
+		return blockedRecovery(out, errors.New("revalidation-only cannot reopen the candidate for a correction"))
+	}
+	if err := approved.repairAdmission(false, true); err != nil {
+		return blockedRecovery(out, err)
+	}
 	if err := approved.checkSealedCheckout(); err != nil {
 		return blockedRecovery(out, err)
 	}

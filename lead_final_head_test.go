@@ -1,0 +1,295 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type leadCIObservation struct {
+	Workflow     string       `json:"workflow"`
+	WorkflowID   int          `json:"workflow_id"`
+	App          string       `json:"app"`
+	Event        string       `json:"event"`
+	RepositoryID int          `json:"repository_id"`
+	Suite        int          `json:"suite"`
+	Run          int          `json:"run"`
+	Attempt      int          `json:"attempt"`
+	AfterAttempt int          `json:"after_attempt"`
+	Source       string       `json:"source"`
+	Associations []int        `json:"associations"`
+	Required     []string     `json:"required"`
+	Gates        []leadCIGate `json:"gates"`
+}
+
+type leadCIGate struct {
+	Name       string `json:"name"`
+	RollupJob  int    `json:"rollup_job"`
+	Job        int    `json:"job"`
+	Check      int    `json:"check"`
+	JobCheck   int    `json:"job_check"`
+	Suite      int    `json:"suite"`
+	Run        int    `json:"run"`
+	Attempt    int    `json:"attempt"`
+	Source     string `json:"source"`
+	Checkout   string `json:"checkout"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	Step       string `json:"step,omitempty"`
+	Diagnostic string `json:"diagnostic,omitempty"`
+}
+
+// The transcript models structured evidence for the Lead's manual workflow.
+// Git object and remote-ref observations come from disposable local stores.
+func observeFixtureCI(t *testing.T, f leadDeliveryFixture, base, head string, before, after leadTranscriptPR, ci leadCIObservation) string {
+	t.Helper()
+	ref := "refs/heads/topic"
+	got := fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
+		"ls-remote", "--refs", f.remote, "refs/heads/main", ref))
+	if before != after || !before.Draft || before.Number != 17 || before.URL != "https://"+fixtureGitHubRepo+"/pull/17" ||
+		before.Base != base || before.Head != head || before.BaseRef != "refs/heads/main" || before.HeadRef != ref ||
+		before.BaseRepository != fixtureGitHubRepo || before.HeadRepository != fixtureGitHubRepo ||
+		got != f.oid[base]+"\trefs/heads/main\n"+f.oid[head]+"\t"+ref+"\n" || bareTopic(t, f.store) != f.oid[head] {
+		return "changed"
+	}
+	if ci.Workflow != ".github/workflows/checks.yml" || ci.WorkflowID != 9 || ci.App != "github-actions" ||
+		ci.Event != "pull_request" || ci.RepositoryID != 99 || ci.Source != head || ci.Suite <= 0 || ci.Run <= 0 ||
+		ci.Attempt <= 0 || ci.Attempt != ci.AfterAttempt || slices.ContainsFunc(ci.Associations, func(pr int) bool { return pr != before.Number }) {
+		return "unbound"
+	}
+
+	gates := []string{"go (ubuntu-latest)", "go (macos-latest)", "plugin-check"}
+	for _, required := range ci.Required {
+		if !slices.Contains(gates, required) {
+			return "unbound required gate"
+		}
+	}
+	seen := make(map[string]bool)
+	jobs, checks := make(map[int]bool), make(map[int]bool)
+	var revision string
+	var pending, defect, infrastructure bool
+	for _, gate := range ci.Gates {
+		if !slices.Contains(gates, gate.Name) || seen[gate.Name] || jobs[gate.Job] || checks[gate.Check] ||
+			gate.Job <= 0 || gate.RollupJob != gate.Job || gate.Check <= 0 || gate.JobCheck != gate.Check ||
+			gate.Suite != ci.Suite || gate.Run != ci.Run || gate.Attempt != ci.Attempt || gate.Source != head {
+			return "unbound"
+		}
+		seen[gate.Name], jobs[gate.Job], checks[gate.Check] = true, true, true
+		if gate.Status != "completed" {
+			switch gate.Status {
+			case "queued", "in_progress":
+				pending = true
+			default:
+				infrastructure = true
+			}
+			continue
+		}
+		if gate.Checkout == "" && gate.Conclusion != "success" && gate.Step == "setup" {
+			infrastructure = true
+			continue
+		}
+		if gate.Checkout == "" || f.oid[gate.Checkout] == "" || (revision != "" && revision != gate.Checkout) {
+			return "unbound"
+		}
+		revision = gate.Checkout
+		switch gate.Conclusion {
+		case "success":
+		case "failure":
+			if gate.Step == "project check" && gate.Diagnostic != "" {
+				defect = true
+			} else {
+				infrastructure = true
+			}
+		default:
+			infrastructure = true
+		}
+	}
+	if revision != "" {
+		merge := f.oid[revision]
+		if got := leadFixtureGit(t, f.store, "rev-list", "--parents", "-n", "1", merge); got != merge+" "+f.oid[base]+" "+f.oid[head]+"\n" {
+			return "unbound"
+		}
+	}
+	switch {
+	case infrastructure:
+		return "infrastructure"
+	case pending || len(seen) != len(gates):
+		return "pending"
+	case defect:
+		return "actionable"
+	default:
+		return "passed"
+	}
+}
+
+func TestLeadFinalHeadTranscript(t *testing.T) {
+	var transcript map[string][]leadTranscriptEvent
+	fixtureOK(decodeJobJSON([]byte(contents(t, "testdata/lead-delivery-transcript.json")), &transcript))
+	f := newLeadDeliveryFixture(t, false)
+	published := transcript["published"]
+	replayLeadDeliveryTranscript(t, f, published, true)
+	before := *published[len(published)-2].PR
+	identity := planningIdentity{"Fixture Lead", "lead@fixture.invalid", "Fixture Lead", "lead@fixture.invalid"}
+	g := planningGit{dir: f.store}
+	makeCommit := func(repo planningGit, message, tree string, parents ...string) string {
+		args := []string{"commit-tree", strings.TrimSpace(tree), "-m", message}
+		for _, parent := range parents {
+			args = append(args, "-p", parent)
+		}
+		return strings.TrimSpace(fixtureValue(repo.input("", identity.environment(), args...)))
+	}
+	tree := func(repo planningGit, name string) string {
+		return fixtureValue(repo.output("rev-parse", f.oid[name]+"^{tree}"))
+	}
+	f.oid["M"] = makeCommit(g, "Synthetic merge", tree(g, "F"), f.oid["B"], f.oid["F"])
+	f.oid["wrong merge"] = makeCommit(g, "Synthetic merge with wrong parents", tree(g, "F"), f.oid["F"], f.oid["B"])
+	rows := transcript["final head"]
+	if len(rows) != 3 || rows[0].CI == nil || rows[1].CI == nil || rows[2].CI == nil {
+		t.Fatal("transcript missing final-head observations")
+	}
+	passing := *rows[0].CI
+	for _, tc := range []struct {
+		name, want string
+		edit       func(*leadCIObservation, *leadTranscriptPR)
+	}{
+		{"complete empty associations", "passed", func(*leadCIObservation, *leadTranscriptPR) {}},
+		{"pending", "pending", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[0].Status = "queued" }},
+		{"missing", "pending", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates = c.Gates[:2] }},
+		{"no checkout evidence", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[0].Checkout = "" }},
+		{"unbound required gate", "unbound required gate", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Required = []string{"another gate"} }},
+		{"attempt movement", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.AfterAttempt++ }},
+		{"old job attempt", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[2].Attempt-- }},
+		{"wrong head", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[2].Source = "C" }},
+		{"wrong parents", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) {
+			for i := range c.Gates {
+				c.Gates[i].Checkout = "wrong merge"
+			}
+		}},
+		{"contradictory association", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Associations = []int{18} }},
+		{"unrelated check run", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[2].JobCheck++ }},
+		{"changed draft", "changed", func(_ *leadCIObservation, p *leadTranscriptPR) { p.Draft = false }},
+		{"changed ref", "changed", func(_ *leadCIObservation, p *leadTranscriptPR) { p.HeadRef = "refs/heads/other" }},
+		{"infrastructure", "infrastructure", func(c *leadCIObservation, _ *leadTranscriptPR) {
+			c.Gates[0].Conclusion, c.Gates[0].Step, c.Gates[0].Checkout = "failure", "setup", ""
+		}},
+		{"failure without diagnosis", "infrastructure", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[0].Conclusion = "failure" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci, after := passing, before
+			ci.Gates = slices.Clone(ci.Gates)
+			tc.edit(&ci, &after)
+			if got := observeFixtureCI(t, f, "B", "F", before, after, ci); got != tc.want {
+				t.Fatalf("disposition %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	if got := observeFixtureCI(t, f, "B", "F", before, before, *rows[1].CI); got != "actionable" {
+		t.Fatalf("bound diagnostic not actionable: %s", got)
+	}
+	mixed := *rows[1].CI
+	mixed.Gates = slices.Clone(mixed.Gates)
+	mixed.Gates[1].Status = "in_progress"
+	if got := observeFixtureCI(t, f, "B", "F", before, before, mixed); got != "pending" {
+		t.Fatalf("project failure bypassed a pending gate: %s", got)
+	}
+	// Exhaustion is enforced by the same original-record validator used by prepare and claim.
+	t.Run("exhausted budget", func(t *testing.T) {
+		cap, time := int64(0), int64(20)
+		original := approvedPlan{preparedPlan: preparedPlan{planningBrief: planningBrief{PublicationAuthorized: true,
+			BaseID: f.oid["B"], Limits: planningLimits{&cap, &time}}},
+			Approval: planningApproval{Consumption: planningConsumption{&cap, &cap}}}
+		rec := repairRecord{1, handoffDigest(original), fixtureGitHubRepo, 99, 17, "node", before.URL, "grant",
+			[]repairAttempt{{repairIntent: repairIntent{ID: strings.Repeat("a", 64), repairTrigger: repairTrigger{f.oid["F"], f.oid["B"], "ci"},
+				Decision: "exact approval", Evidence: "bound failure", Carried: original.Approval.Consumption,
+				ValidationRemaining: &cap, ReviewRemaining: &cap}}}}
+		if err := rec.check(original); err == nil || !strings.Contains(err.Error(), "exceeds the original allowance") {
+			t.Fatalf("spent ledger accepted a repair: %v", err)
+		}
+		if bareTopic(t, f.remote) != f.oid["F"] {
+			t.Fatal("refusal changed the draft head")
+		}
+	})
+
+	work := planningGit{dir: t.TempDir()}
+	fixtureValue(work.output("init", "--template="))
+	fixtureValue(work.input("", []string{"GIT_ALLOW_PROTOCOL=file"}, "fetch", "--no-tags", f.store, "refs/heads/topic:refs/heads/topic"))
+	fixtureValue(work.output("checkout", "topic"))
+	commit := func(name, data, message string) string {
+		write(t, filepath.Join(work.dir, "application.txt"), data, 0600)
+		fixtureValue(work.output("add", "application.txt"))
+		fixtureValue(work.input("", identity.environment(), "commit", "-qm", message))
+		f.oid[name] = strings.TrimSpace(fixtureValue(work.output("rev-parse", "HEAD")))
+		return f.oid[name]
+	}
+	const ref = "refs/heads/topic"
+	local := []string{"GIT_ALLOW_PROTOCOL=file"}
+	push := func(from planningGit, old, new string) bool {
+		if old == new {
+			return false
+		}
+		if _, err := from.output("merge-base", "--is-ancestor", old, new); err != nil {
+			return false
+		}
+		fixtureValue(from.input("", local, "push", "--no-follow-tags", "--recurse-submodules=no",
+			"--force-with-lease="+ref+":"+old, f.remote, new+":"+ref))
+		return true
+	}
+	// External topic advance and an independently advanced base conflict at this path.
+	commit("H", "external addition\n", "External fast-forward")
+	if !push(work, f.oid["F"], f.oid["H"]) || push(work, f.oid["H"], f.oid["F"]) {
+		t.Fatal("external fast-forward or non-fast-forward refusal failed")
+	}
+	fixtureValue(work.output("checkout", "-b", "main", f.oid["B"]))
+	commit("T", "base addition\n", "Advance base")
+	fixtureValue(work.input("", local, "push", f.remote, f.oid["T"]+":refs/heads/main"))
+	fixtureValue(work.output("checkout", "topic"))
+	if _, err := work.input("", identity.environment(), "merge", "--no-commit", f.oid["T"]); !gitExited(err, 1) {
+		t.Fatalf("expected ordinary merge conflict: %v", err)
+	}
+	if stages := fixtureValue(work.output("ls-files", "--unmerged", "application.txt")); len(strings.Split(strings.TrimSpace(stages), "\n")) != 2 {
+		t.Fatalf("expected two add/add conflict stages: %s", stages)
+	}
+	commit("Q", "base addition\nexternal addition\n", "Integrate approved base and external additions")
+	if parents := fixtureValue(work.output("rev-list", "--parents", "-n", "1", f.oid["Q"])); parents != f.oid["Q"]+" "+f.oid["H"]+" "+f.oid["T"]+"\n" ||
+		fixtureValue(work.output("ls-files", "--unmerged")) != "" {
+		t.Fatalf("incorrect integration: %s", parents)
+	}
+	if _, err := os.Stat(filepath.Join(work.dir, deliverySpecPath)); !os.IsNotExist(err) {
+		t.Fatal("repair seed already contains spec")
+	}
+	write(t, filepath.Join(work.dir, deliverySpecPath), f.approvedBytes, 0600)
+	fixtureValue(work.output("add", "--", deliverySpecPath))
+	fixtureValue(work.input("", identity.environment(), "commit", "-qm", "Restore exact approved appendix"))
+	f.oid["Sr"] = strings.TrimSpace(fixtureValue(work.output("rev-parse", "HEAD")))
+	if entries := fixtureValue(work.output("diff-tree", "-r", "--no-commit-id", "--name-status", "-z", f.oid["Q"], f.oid["Sr"])); entries != "A\x00"+deliverySpecPath+"\x00" ||
+		fixtureValue(work.output("ls-tree", f.oid["Sr"], "--", deliverySpecPath)) != leadFixtureGit(t, f.store, "ls-tree", f.oid["S"], "--", deliverySpecPath) {
+		t.Fatal("linked seal did not restore exact bytes and mode")
+	}
+	if strings.Contains(leadFixtureGit(t, f.store, "show", f.oid["M"]+":application.txt"), "fixed") {
+		t.Fatal("fixture prior revision does not reproduce failure")
+	}
+	commit("Cr", "base addition\nexternal addition\nfixed\n", "Repair the project check")
+	f.oid["Fr"] = fixtureRepairDeletion(t, work.dir, f.oid["Cr"], deliverySpecPath, identity)
+	if got := fixtureValue(work.output("diff-tree", "-r", "--no-commit-id", "--name-status", "-z", f.oid["Cr"], f.oid["Fr"])); got != "D\x00"+deliverySpecPath+"\x00" {
+		t.Fatalf("incorrect final delta %q", got)
+	}
+	if !push(work, f.oid["H"], f.oid["Fr"]) {
+		t.Fatal("repair did not fast-forward the adopted head")
+	}
+	fixtureValue(g.input("", local, "fetch", "--no-tags", f.remote, f.oid["Fr"]))
+	fixtureValue(g.output("update-ref", "--no-deref", ref, f.oid["Fr"], f.oid["F"]))
+	f.oid["Mr"] = makeCommit(g, "Repaired synthetic merge", tree(g, "Fr"), f.oid["T"], f.oid["Fr"])
+	if got := leadFixtureGit(t, f.store, "show", f.oid["Mr"]+":application.txt"); got != "base addition\nexternal addition\nfixed\n" {
+		t.Fatalf("repaired merge lost approved content: %q", got)
+	}
+	after := before
+	after.Base, after.Head, after.BodyAppendix = "T", "Fr", "Cr"
+	assertFixturePermalink(t, f, "https://"+fixtureGitHubRepo+"/blob/"+f.oid["Cr"]+"/docs/specs/review%20%23%25.md", f.oid["Cr"])
+	if got := observeFixtureCI(t, f, "T", "Fr", after, after, *rows[2].CI); got != "passed" || reflect.DeepEqual(*rows[2].CI, passing) {
+		t.Fatalf("repaired draft lacks independent final-head CI: %s", got)
+	}
+}

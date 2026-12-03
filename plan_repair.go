@@ -1,0 +1,331 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"unicode"
+)
+
+const repairRecordFile = "repair.json"
+
+func (p preparedPlan) revalidationOnly() bool { return p.Repair != nil && p.Repair.RevalidateOnly }
+
+type repairInput struct {
+	OriginalJob    string `json:"original_job"`
+	Reservation    string `json:"reservation"`
+	GitDir         string `json:"git_dir"`
+	Ref            string `json:"ref"`
+	Diagnostic     string `json:"diagnostic"`
+	RevalidateOnly bool   `json:"revalidate_only"`
+}
+
+func (r repairInput) validate(publication bool) error {
+	if publication || !proposalDigest.MatchString(r.Reservation) || !filepath.IsAbs(r.GitDir) ||
+		!strings.HasPrefix(r.Ref, "refs/heads/") || len(r.Diagnostic) > 4096 || strings.TrimSpace(r.Diagnostic) == "" ||
+		strings.ContainsFunc(r.Diagnostic, func(c rune) bool {
+			return c != '\n' && c != '\t' && (unicode.IsControl(c) || unicode.Is(unicode.Cf, c))
+		}) {
+		return errors.New("repair needs a reservation, private Git seed, bounded diagnostic and no independent publication authority")
+	}
+	return nil
+}
+
+type repairProof struct {
+	IntentSHA256 string              `json:"intent_sha256"`
+	SpecPath     string              `json:"spec_path"`
+	SpecSHA256   string              `json:"spec_sha256"`
+	SpecMode     string              `json:"spec_mode"`
+	Decision     string              `json:"decision"`
+	Carried      planningConsumption `json:"carried"`
+}
+
+func (p repairProof) valid(path string) bool {
+	return p.SpecPath == path && proposalDigest.MatchString(p.IntentSHA256) && proposalDigest.MatchString(p.SpecSHA256) &&
+		(p.SpecMode == "100644" || p.SpecMode == "100755") && strings.TrimSpace(p.Decision) != "" &&
+		p.Carried.ActiveSeconds != nil && *p.Carried.ActiveSeconds >= 0 &&
+		p.Carried.Corrections != nil && *p.Carried.Corrections >= 0
+}
+
+type repairRecord struct {
+	Version       int             `json:"version"`
+	HandoffSHA256 string          `json:"handoff_sha256"`
+	Repository    string          `json:"repository"`
+	RepositoryID  int64           `json:"repository_id"`
+	PRNumber      int64           `json:"pr_number"`
+	PRID          string          `json:"pr_id"`
+	PRURL         string          `json:"pr_url"`
+	Publication   string          `json:"publication_decision"`
+	Attempts      []repairAttempt `json:"attempts"`
+}
+
+type repairTrigger struct {
+	Head     string `json:"head"`
+	Base     string `json:"base"`
+	Category string `json:"category"`
+}
+
+type repairIntent struct {
+	ID string `json:"id"`
+	repairTrigger
+	Decision            string              `json:"decision"`
+	Evidence            string              `json:"evidence"`
+	Carried             planningConsumption `json:"carried"`
+	ValidationRemaining *int64              `json:"validation_remaining"`
+	ReviewRemaining     *int64              `json:"review_remaining"`
+	Seed                string              `json:"seed"`
+	Input               repairInput         `json:"input"`
+	SpecMode            string              `json:"spec_mode"`
+}
+
+type repairAttempt struct {
+	repairIntent
+	Job            string         `json:"job,omitempty"`
+	PreparedSHA256 string         `json:"prepared_sha256,omitempty"`
+	Claim          string         `json:"claim,omitempty"`
+	Closed         *repairClosure `json:"closed,omitempty"`
+}
+
+type repairClosure struct {
+	Evidence    string              `json:"evidence"`
+	Consumption planningConsumption `json:"consumption"`
+	Validation  *int64              `json:"validation_corrections"`
+	Review      *int64              `json:"review_corrections"`
+}
+
+func (r repairRecord) check(original approvedPlan) error {
+	if r.Version != 1 || !original.PublicationAuthorized || original.Repair != nil ||
+		r.HandoffSHA256 != handoffDigest(original) || r.Repository == "" || r.RepositoryID <= 0 ||
+		r.PRNumber <= 0 || r.PRID == "" || r.PRURL == "" || strings.TrimSpace(r.Publication) == "" || len(r.Attempts) == 0 {
+		return errors.New("repair record does not bind an original published delivery and draft")
+	}
+	ids := make(map[string]bool)
+	triggers := make(map[repairTrigger]bool)
+	cap := *original.Limits.CorrectionsPerCategory
+	ci, validation, review := cap, cap, cap
+	active, planning := *original.Approval.Consumption.ActiveSeconds, *original.Approval.Consumption.Corrections
+	for i, a := range r.Attempts {
+		switch a.Category {
+		case "ci":
+			ci--
+		case "integration":
+			validation--
+		case "revalidate":
+		default:
+			return errors.New("unknown repair correction category")
+		}
+		if ids[a.ID] || triggers[a.repairTrigger] || !proposalDigest.MatchString(a.ID) {
+			return errors.New("duplicate repair reservation or trigger")
+		}
+		ids[a.ID], triggers[a.repairTrigger] = true, true
+		if ci < 0 || validation < 0 || (a.Closed == nil && i != len(r.Attempts)-1) ||
+			!revisionPattern.MatchString(a.Head) || !revisionPattern.MatchString(a.Base) ||
+			len(a.Head) != len(original.BaseID) || len(a.Base) != len(original.BaseID) ||
+			strings.TrimSpace(a.Decision) == "" || strings.TrimSpace(a.Evidence) == "" ||
+			a.ValidationRemaining == nil || *a.ValidationRemaining < 0 || *a.ValidationRemaining > validation ||
+			a.ReviewRemaining == nil || *a.ReviewRemaining < 0 || *a.ReviewRemaining > review ||
+			a.Carried.ActiveSeconds == nil || *a.Carried.ActiveSeconds < active ||
+			*a.Carried.ActiveSeconds >= *original.Limits.ActiveSeconds ||
+			a.Carried.Corrections == nil || *a.Carried.Corrections < planning ||
+			*a.Carried.Corrections > min(*a.ValidationRemaining, *a.ReviewRemaining) ||
+			(a.Claim != "" && (a.Job == "" || !proposalDigest.MatchString(a.Claim))) ||
+			(a.Job != "" && !proposalDigest.MatchString(a.PreparedSHA256)) ||
+			(a.Job == "" && a.PreparedSHA256 != "") {
+			return errors.New("repair reservation is incomplete, ambiguous or exceeds the original allowance")
+		}
+		validation, review = *a.ValidationRemaining, *a.ReviewRemaining
+		active, planning = *a.Carried.ActiveSeconds, *a.Carried.Corrections
+		if closed := a.Closed; closed != nil {
+			if strings.TrimSpace(closed.Evidence) == "" ||
+				closed.Consumption.ActiveSeconds == nil || *closed.Consumption.ActiveSeconds < active ||
+				*closed.Consumption.ActiveSeconds > *original.Limits.ActiveSeconds ||
+				closed.Consumption.Corrections == nil || *closed.Consumption.Corrections < planning ||
+				*closed.Consumption.Corrections > min(validation, review) ||
+				closed.Validation == nil || *closed.Validation < 0 || *closed.Validation > min(validation, review) ||
+				closed.Review == nil || *closed.Review < 0 || *closed.Review > min(validation, review) ||
+				(a.Claim == "" && (*closed.Validation != 0 || *closed.Review != 0)) {
+				return errors.New("closed repair has unknown or excessive consumption")
+			}
+			active, planning = *closed.Consumption.ActiveSeconds, *closed.Consumption.Corrections
+			validation, review = validation-*closed.Validation, review-*closed.Review
+		}
+	}
+	return nil
+}
+
+func (r repairRecord) intentDigest(a *repairAttempt) string {
+	// Bind the draft envelope and exact immutable intent, independent of claim and close state.
+	r.Attempts = []repairAttempt{{repairIntent: a.repairIntent}}
+	data, _ := json.Marshal(r)
+	return digestBytes(data)
+}
+
+func withRepairRecord(id string, use func(string, approvedPlan, repairRecord) error) error {
+	dir, unlock, err := lockJob(id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	original, err := readSealedJob(dir)
+	if err != nil {
+		return err
+	}
+	delivery, err := os.Lstat(filepath.Join(dir, "delivery.git"))
+	if err != nil || !delivery.IsDir() {
+		return errors.New("repair requires the original collected delivery")
+	}
+	var record repairRecord
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".repair-") {
+			return errors.New("unfinished repair record update; preserve the reservation for inspection")
+		}
+	}
+	if err := readJobJSON(dir, repairRecordFile, &record); err != nil {
+		return fmt.Errorf("read original repair reservation: %w", err)
+	}
+	if err := record.check(original); err != nil {
+		return err
+	}
+	return use(dir, original, record)
+}
+
+func prepareRepair(dir string, original approvedPlan, record repairRecord, brief planningBrief, setup verification, book cookbook, format string) (planningGit, *repairProof, error) {
+	a := record.Attempts[len(record.Attempts)-1]
+	if a.Closed != nil || a.ID != brief.Repair.Reservation || a.Job != "" || a.Input != *brief.Repair || a.Seed != brief.BaseID {
+		return planningGit{}, nil, errors.New("repair requires the exact unused reservation and bound private seed")
+	}
+	want := original.planningBrief
+	want.BaseID, want.PublicationAuthorized, want.Repair = brief.BaseID, false, brief.Repair
+	want.Limits.CorrectionsPerCategory = new(min(*a.ValidationRemaining, *a.ReviewRemaining))
+	if !reflect.DeepEqual(want, brief) || !reflect.DeepEqual(original.Setup, setup) ||
+		book.Config.Version != jobAgreement || !book.Config.implementationEnabled() || !book.Config.ImplementationReviews {
+		return planningGit{}, nil, errors.New("repair brief or verified setup differs from the original approval and remaining allowance")
+	}
+	proof := &repairProof{record.intentDigest(&a), original.SpecPath, original.Approval.Binding.SHA256, a.SpecMode, a.Decision, a.Carried}
+	if !proof.valid(original.SpecPath) {
+		return planningGit{}, nil, errors.New("repair reservation must pin the approved appendix mode")
+	}
+	entry, err := original.git().output("ls-tree", "-z", original.CommitID, "--", original.SpecPath)
+	if err != nil || !strings.HasPrefix(entry, proof.SpecMode+" blob ") {
+		return planningGit{}, nil, errors.New("repair appendix mode differs from the original sealed spec")
+	}
+	seed := planningGit{dir: brief.Repair.GitDir, bare: true}
+	if err := seed.checkRepairSnapshot(dir, brief, a.Head, format); err != nil {
+		return planningGit{}, nil, err
+	}
+	return seed, proof, nil
+}
+
+func (g planningGit) checkRepairSnapshot(originalDir string, brief planningBrief, head, format string) error {
+	canonical, err := canonicalPath(g.dir)
+	if err != nil || canonical != g.dir || within(brief.Source, g.dir) || within(g.dir, brief.Source) ||
+		within(filepath.Join(originalDir, "checkout"), g.dir) || within(filepath.Join(originalDir, "delivery.git"), g.dir) ||
+		within(g.dir, originalDir) {
+		return errors.New("repair seed must be a canonical independent Git directory")
+	}
+	info, err := os.Lstat(g.dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return errors.New("repair seed Git directory must be private")
+	}
+	if err := filepath.WalkDir(g.dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return fmt.Errorf("repair seed contains nonregular Git metadata at %q", path)
+		}
+		rel, err := filepath.Rel(g.dir, path)
+		if err != nil {
+			return err
+		}
+		switch rel {
+		case "commondir", "gitdir", "worktrees", "shallow", "objects/info/alternates", "objects/info/http-alternates":
+			return fmt.Errorf("repair seed contains external or incomplete Git metadata at %q", path)
+		}
+		if strings.HasSuffix(rel, ".promisor") {
+			return errors.New("repair seed must contain the full history without a promisor store")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Read the file without includes before letting Git use this configuration.
+	config, err := (planningGit{dir: g.dir}).output("config", "--file", filepath.Join(g.dir, "config"), "--no-includes", "--null", "--list")
+	if err != nil {
+		return err
+	}
+	for entry := range strings.SplitSeq(strings.TrimSuffix(config, "\x00"), "\x00") {
+		key, _, _ := strings.Cut(entry, "\n")
+		switch key {
+		case "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates",
+			"core.ignorecase", "core.precomposeunicode", "extensions.objectformat", "extensions.refstorage":
+		default:
+			return fmt.Errorf("repair seed has unsupported local Git configuration %q", key)
+		}
+	}
+	bare, err := g.output("rev-parse", "--is-bare-repository")
+	actualFormat, formatErr := g.objectFormat()
+	if err != nil || formatErr != nil || bare != "true\n" || actualFormat != format {
+		return errors.New("repair seed must be bare and match the original Git object format")
+	}
+	ref := brief.Repair.Ref
+	if _, err := g.output("check-ref-format", ref); err != nil {
+		return err
+	}
+	if _, err := g.output("symbolic-ref", "-q", "--no-recurse", ref); !gitExited(err, 1) {
+		return errors.New("repair seed ref must be direct")
+	}
+	id, err := g.output("show-ref", "--verify", "--hash", ref)
+	commit, commitErr := g.output("rev-parse", "--verify", brief.BaseID+"^{commit}")
+	if err != nil || commitErr != nil || id != brief.BaseID+"\n" || commit != id {
+		return errors.New("repair seed ref must point to the exact full commit ID")
+	}
+	if _, err := g.output("merge-base", "--is-ancestor", head, brief.BaseID); err != nil {
+		return fmt.Errorf("repair seed does not retain the observed topic: %w", err)
+	}
+	return nil
+}
+
+func preparedDigest(p preparedPlan) string {
+	data, _ := json.Marshal(p)
+	return digestBytes(data)
+}
+
+func (p approvedPlan) repairAdmission(claim, active bool) error {
+	if p.Repair == nil {
+		return nil
+	}
+	if p.Repair.OriginalJob == p.JobID {
+		return errors.New("repair job cannot reserve itself")
+	}
+	return withRepairRecord(p.Repair.OriginalJob, func(dir string, _ approvedPlan, record repairRecord) error {
+		for i := range record.Attempts {
+			a := &record.Attempts[i]
+			if a.ID != p.Repair.Reservation {
+				continue
+			}
+			if (active && a.Closed != nil) || a.Job != p.JobID || a.PreparedSHA256 != preparedDigest(p.preparedPlan) ||
+				record.intentDigest(a) != p.RepairProof.IntentSHA256 {
+				return errors.New("repair handoff does not match its original reservation and carried consumption")
+			}
+			digest := handoffDigest(p)
+			if !claim && a.Claim == digest {
+				return nil
+			}
+			if !claim || a.Claim != "" {
+				return errors.New("repair reservation has no matching native claim or was already claimed")
+			}
+			a.Claim = digest
+			return replaceJSON(dir, repairRecordFile, ".repair-", record, true)
+		}
+		return errors.New("original repair reservation is missing")
+	})
+}

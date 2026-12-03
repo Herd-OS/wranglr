@@ -90,6 +90,9 @@ func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, 
 	if err != nil {
 		return outcome, err
 	}
+	if approved.Repair != nil && mode != "--implement" {
+		return outcome, errors.New("a linked repair handoff admits only implementation")
+	}
 	if mode == "--checkpoint" && !book.Config.checkpointEnabled() {
 		return outcome, errors.New("checkpoint requires a verified cookbook with checkpoint_resume enabled")
 	}

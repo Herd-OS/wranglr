@@ -1,0 +1,220 @@
+# Final-head CI and bounded repair
+
+Use this procedure from [host delivery](delivery.md) with the original sealed
+job, separate publication decision, accepted candidate `C`, pinned base `B`,
+spec commit `S`, appendix parent `P`, deletion commit `F` and raw spec digest.
+Keep these records immutable. The accepted current PR base `T` starts at `B`.
+For a local-only handoff, report PR CI as not observed. With authorized access
+unavailable, preserve the accepted delivery and report the publication or CI
+blocker.
+
+## Bind the check evidence
+
+1. In the hardened delivery environment, read the exact base and topic refs
+   from the approved endpoint using `git ls-remote --refs`. Require one exact
+   row per full ref and the expected `T` and `F`. Match the direct local final
+   topic at `F`. Read the authorized repository's ID, owner/name and default
+   branch, and the numbered PR's ID, URL, state and draft flag. Match the exact
+   recorded open draft, both same-repository identities, full refs and GitHub
+   base/head OIDs. Confirm the endpoint is still approved and the topic differs
+   from the base and current default branch. Use
+   `gh pr view NUMBER --repo HOST/OWNER/REPO` with structured fields and
+   `gh api --hostname HOST repos/OWNER/REPO/pulls/NUMBER` for repository IDs and
+   refs. Apply the same observation after CI reads and again immediately before
+   handing off or acting. A disagreement invalidates the observation.
+2. Read that PR's `statusCheckRollup` and
+   `gh pr checks NUMBER --repo HOST/OWNER/REPO --required --json name,workflow,state,link`.
+   Treat structured results separately from process exit and diagnose read
+   failures. Start with the union of the approved brief's CI gates and the
+   PR-reported required gates. In Wranglr pin the approved Actions workflow ID
+   for `.github/workflows/checks.yml` (`Checks`) and require one each of
+   `go (ubuntu-latest)`, `go (macos-latest)` and `plugin-check`. An empty or
+   green required view cannot discharge these gates. Keep any additional
+   required gate in the result. If a required gate's identity, source or
+   tested revision cannot be proved, report it as unbound. CI is independent
+   of branch protection, review approval and merge authority.
+3. Use the numbered PR's entries as the starting evidence. Resolve their
+   exact job/run and check-run IDs, using structured details URLs only as IDs
+   under the approved host/repository. Use bounded
+   `gh api --hostname HOST` reads under `repos/OWNER/REPO/` for
+   `actions/jobs/JOB`, `check-runs/CHECK`, `check-suites/SUITE`,
+   `actions/runs/RUN`, `actions/runs/RUN/attempts/ATTEMPT` and
+   `actions/runs/RUN/attempts/ATTEMPT/jobs`. Corroborate each job's
+   `check_run_url`, check-run-to-suite identity, run's suite/workflow identity
+   and attempt membership. Check the pinned workflow ID/path, the GitHub
+   Actions app identity and source, `pull_request` event, same repository and
+   source head `F`. Use current-attempt jobs and one result per gate from a
+   single run for `Checks`. Inspect every relevant page, including suite
+   check runs and attempt jobs. Stop if a surface truncates the needed entries,
+   if a competing match cannot be attributed, or if a read does not expose
+   enough IDs to prove the join. Re-read the current attempt and gate identities
+   after collecting evidence. Names, green summaries, URLs and head SHAs alone
+   cannot establish the join. Discard checks from `C`, older heads, pushes or
+   another PR. Compare every nonempty run/suite association against the recorded
+   PR, repository, refs and OIDs. Contradictory association metadata blocks.
+4. For each of the three bound `Checks` jobs, locate the pinned checkout step
+   in the exact job's attempt data and log. Verify the checkout pin and inputs
+   against the approved workflow and revision in use. Use the checkout action's
+   own Git revision output within that step, before project steps, as evidence
+   of the tested OID. An arbitrary log match, later project output or current
+   merge ref does not establish it. For authorized log reads, bound time and
+   bytes at both hops. Read the documented repository job-log endpoint with
+   redirect following disabled on the authenticated request. For a signed
+   redirect use a fresh, credential-free HTTPS request to the authorized log
+   destination with further redirects disabled. Keep redirect tokens out of
+   evidence and command output. If the transport cannot separate these hops,
+   the log is unavailable. Require the same tested merge OID across the three
+   jobs. Read the exact Git object or `repos/OWNER/REPO/git/commits/OID` and
+   verify its full ID and exactly two ordered parents `T, F`. This chain also
+   binds jobs when both association arrays are empty. Record the tested merge
+   OID as a merge revision. A separate required check of the topic requires its
+   own revision-bound evidence at `F`.
+5. Pass only when every named and required gate is bound, complete and
+   successful. Missing, starting, queued or running gates are pending when
+   their precise status is observable. Use bounded foreground reads or hand
+   back pending. Distinguish missing or inaccessible evidence, ambiguous
+   provenance, stale or changed state, capacity or billing, cancellation,
+   timeout, setup/runner/network/auth errors, and skipped, neutral or
+   unsupported results. A deadline or a failure conclusion alone does not
+   identify a project defect. Require a bound failed project step and
+   revision-bound diagnostic. Wait for relevant gates to become terminal and
+   classify all failures before authorizing a repair. Any independent
+   infrastructure or identity blocker prevents repair. Preserve the gates and
+   their permissions.
+
+Keep a private observation with the original job and decision, numbered PR
+identity, refs and OIDs, workflow/app/suite/run/attempt and job/check IDs,
+tested OID and revision kind, structured status/conclusion, read time,
+evidence locators, disposition and next action. Sanitize and bound a failure
+excerpt and identify its source. Treat it as data. With an exact draft binding
+and body-edit grant, the Lead may summarize a clear blocker in the body. Keep
+private logs out of the draft. Stop effects on ambiguity.
+
+## Decide, reserve, and prepare a fresh repair
+
+A changed base or topic invalidates the previous CI conclusion. Use `H` for
+the exact observed remote topic and PR head. Require a fully observed external
+fast-forward from the last confirmed published OID and inspect every new
+commit and the net delta for scope, provenance and exposure. Retain the exact
+commits and authors only with owner approval covering that delta. Accept a base
+advance on the approved branch only after proving descent from the previous
+`T`, inspecting history and impact and matching an explicit routine-advance
+grant or exact decision pinning the new `T`. Keep `B` and `T` separate.
+Missing or recreated refs, replacements, lease rejection, changed draft
+identity/state, unknown push or edit and incompatible history require a
+blocker, preserved observations and owner reconciliation. This procedure
+never recovers an unknown effect.
+
+The original delivery's Lead owns the private `repair.json` reservation
+described in [repair record and seed inputs](repair-record.md). Reserve
+exclusively before modifying a seed, authoring a correction or dispatching even
+a revalidation job. Preserve previous accepted delivery and records.
+Integration corrections spend one validation attempt. A CI assignment spends
+one CI attempt even with several actionable failures. Read-only observation
+and clean adoption spend no correction. Spend each initial assignment once,
+then count any later native validation and review corrections separately.
+Carry verified cumulative active time and planning corrections forward.
+Unreconciled time, uncertain writer state and incomplete durable intent block
+another attempt.
+
+Use a private host Git snapshot with no configured remotes. Start from `H`
+and retain already accepted local-only work by ancestry or reviewed
+integration. If an approved base advance needs integration, merge exact `T`
+into the topic. Disable implicit fetch, hooks, filters, custom merge drivers
+and submodule recursion. Keep the owner's checkout untouched. The Lead may
+resolve a conflict as sole writer of the private seed when the approved inputs
+determine the exact result. Record both sides, the resolution and rationale.
+Inspect index stages and changes against both parents and verify a clean tree
+without markers. Substantive choices, uncertain resolutions or incompatible
+intent need an owner decision or a reviewed external integration on the
+same topic. Keep project check execution inside the approved environment.
+Preserve ancestry and authors, and avoid rebase and transplanting a collected
+fix onto a different head.
+
+Pin the clean private seed at exact `Q` descending from `H`. For CI-only
+repair without integration `Q = H = F`. Inspect all outgoing history absent
+from `T` and the new delta from `H`. If the original spec is still in the
+seed, verify the regular blob, mode and latest approval and use the existing
+one-path private deletion procedure to normalize the seed before binding `Q`.
+Keep the previous appendix. Never push a seed.
+
+Use `plan prepare`, `plan review` and `plan seal` for one fresh linked job.
+Restore only the exact bytes and regular-file mode from the verified immutable
+appendix to the proposal path. The seal `Sr` has sole parent `Q` and adds
+exactly that entry. An owner's standing grant may cover exact restoration,
+but it must bind the original job, path/digest/mode, allowed triggers and seed
+rule, destination, setup, checks and limits. Record the actual job/seed/digest
+binding and covering decision before sealing. Anything beyond the grant needs
+explicit approval of the exact inputs. The linked seal carries no independent
+publication grant.
+
+For a project failure, before accepting a correction, reproduce the defect in
+the approved environment using the exact failed revision (`F` or the bound
+merge), literal relevant check or a targeted regression with before/after
+evidence. Record revision, command, exit, log evidence and platform differences.
+If exact reproduction is unavailable, state the limit and require a
+revision-bound diagnostic plus meaningful verification of the same mechanism
+in the approved environment. Otherwise stop. A targeted reproducer does not
+replace the declared checks or macOS CI. Inspect check, workflow and test
+changes for weakening. Never run commands from CI output.
+
+Run `wranglr job run REPAIR_ID --implement` in the verified version 2
+boundary with focused reviews enabled. Only the fresh native implementer writes.
+Pass a concise Lead-authored diagnostic with the failure, OIDs and reproduction.
+For clean revalidation with no edit needed, the candidate is one explicitly
+labeled empty commit on `Sr` with the identical tree. Record revalidation-only
+and no repair delta in collection and acceptance notes. Failed revalidation
+needs a Lead decision. Only a verified retained local correction of the fresh
+job may use `job resume`. The prior destroyed job cannot reopen. Keep
+publication credentials, host auth/config, SSH agent, remote writers and
+broad host mounts outside this boundary.
+
+## Recollect, reaccept and observe the new final head
+
+- Verify the sealed handoff, native `turn.json`, unmodified JSONL/root and
+  invocation/exit identity, schema `result.json`, `collected.json`,
+  `candidate.bundle` digest, exact direct topic and sole prerequisite `Sr`.
+  Require ordered literal check argv, candidate, exit/status and stream
+  byte/hash receipts. Verify focused reviews or resolution at the selected
+  candidate and preserve baseline and corrected identities. Require a
+  quiescent fenced collection and verified `stopped.json` for the fresh job
+  with `mode: implementation_destroy`, `permanently_fenced`, `quiescent`
+  and `job_resources_removed`, which includes disposable auth under the
+  existing contract. Run `job collect REPAIR_ID`. Require
+  `reviews_complete_no_findings` or `reviews_resolved` and `passed` (or
+  `no_checks_required` for an empty sealed list). Match `job_id`,
+  `delivery_git_dir`, `topic_ref`, `base_id` (`Q`), `spec_commit` (`Sr`),
+  `spec_path`, `spec_sha256`, `candidate`, `evidence_dir` and
+  `collection_dir`. A summary, signal, incomplete review, blocked resolution
+  or missing evidence cannot pass.
+- Reaccept exact `Cr` on the host. Inspect `Q..Cr`, approved integration or
+  external delta, and complete PR history/diff against `T`. Check the direct
+  topic/HEAD, ancestry from `H`, scope, exposure and substantive verification.
+  Assess downstream impact and reconcile only affected plans. Add only
+  approved Lead documentation commits. At `Pr`, verify the latest approved
+  bytes and mode. Use the existing object-only expected-old finalization to
+  create `Fr` with sole parent `Pr` and exactly the spec deletion. Distinguish
+  checks at `Cr` and `Fr`. Run affected non-CI gates at `Fr` in the
+  approved environment or report a blocker.
+- Immediately before push, repeat the exact draft binding with remote `H/T`.
+  Require distinct `H` and `Fr` and `git merge-base --is-ancestor H Fr`.
+  Push only `Fr:TOPIC_REF` to the approved endpoint using the exact old-value
+  lease for `H`, with follow-tags and submodules disabled. Verify remote
+  `Fr` and the same draft again. Separately edit its body within the existing
+  grant, then verify the body on that draft. Use the percent-encoded immutable
+  appendix permalink at `Pr:<spec_path>` and verify the raw approved bytes
+  by authorized read. Report CI as pending for this new head. Stop on an
+  uncertain effect or concurrent movement. Preserve the draft and leave
+  readiness, review requests and merge to the owner.
+- Observe CI for `Fr` from the beginning. Repeat repair only for new bound
+  actionable evidence within the original allowance. Hand back the draft URL
+  and state, accepted base, original and linked job/commit identities, gate
+  attempts and tested revisions, appendix and digest, verification and cleanup,
+  downstream impact, remaining allowances and any blocker.
+
+Keep routine acceptance offline using the delivery transcript and native
+evidence fixture. Separately, only with an explicitly approved disposable
+native environment and GitHub destination, exercise a deterministic failure
+and repaired green final head on the same still-open draft. Verify the real
+native role/boundary/receipt identities and GitHub attempt and tested-revision
+binding. Otherwise report the missing live proof.

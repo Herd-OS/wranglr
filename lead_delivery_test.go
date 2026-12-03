@@ -143,6 +143,7 @@ type leadTranscriptEvent struct {
 	Topic         string                       `json:"topic,omitempty"`
 	Authorization *leadTranscriptAuthorization `json:"authorization,omitempty"`
 	PR            *leadTranscriptPR            `json:"pr,omitempty"`
+	CI            *leadCIObservation           `json:"ci,omitempty"`
 }
 
 const fixtureGitHubRepo = "fixture.invalid/owner/repo"

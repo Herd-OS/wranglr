@@ -51,7 +51,8 @@ Use only capabilities and access already approved for this job.
 ## Open the authorized draft
 
 Use ordinary host Git and `gh` in the delivery context. Supply the approved
-endpoint to Git and `--repo HOST/OWNER/REPO` to every `gh` call. Establish that
+endpoint to Git and `--repo HOST/OWNER/REPO` to each PR command. Use
+`gh api --hostname HOST` with explicit repository-scoped paths for API reads. Establish that
 both select the authorized repository before using them for effects. Use a
 reviewed host transport and credential setup with project hooks disabled,
 without inherited push defaults, URL rewrites or unverified redirects. For
@@ -83,7 +84,7 @@ to the approved digest and use authorized read access to confirm the permalink
 resolves to those bytes. Keep private logs and agent branding out of the body.
 Verify the returned PR by its identity, including draft status, base and head
 repositories and refs, pinned base OID and head OID `C`. Keep its number,
-repository and URL in the private handoff context and use only that identity.
+node ID, repository ID and full name, host and URL in the private handoff context and use only that identity.
 
 On an uncertain push, creation or edit, or unexpected PR/ref state, stop
 publication effects. Record the exact operation, intended and last observed
@@ -149,7 +150,7 @@ approved digest as the immutable appendix locator.
 On the authorized draft path, recheck that the topic differs from the base and
 the current default branch. Confirm the recorded PR's identity, draft status,
 base and head repositories and refs, pinned base `B` and remote topic and PR
-head at `C`. Push only `F` using the explicit
+head at `C`. Require `git merge-base --is-ancestor C F` and distinct OIDs. Push only `F` using the explicit
 endpoint, topic refspec and exact `--force-with-lease="$topic_ref:$candidate"`
 lease for `C`. Verify the remote ref and recheck that the same draft still
 has the approved repositories, refs and pinned base, with actual PR head at
@@ -164,8 +165,7 @@ the appendix and digest, evidence locations, exact revisions checked, boundary
 cleanup and Lead acceptance result, downstream changes or stale specs, and the
 draft URL or publication decision/blocker. Check the final Git boundaries and
 run any required, available affected non-CI checks in the approved environment.
-Report checks at `C` and `F` separately and carry unverified final-head gates
-forward. The existing `Checks` workflow's Linux and macOS CLI matrix and
-plugin gate still apply. Final-head CI, conflict handling and repair,
-interrupted publication recovery and later PR follow-up have separate workflows.
+Report checks at `C` and `F` separately. On the unpublished path, record
+PR CI as not observed. For the authorized draft, follow
+[final-head CI and bounded repair](final-head.md) before handoff.
 Leave readiness, review requests and merging to the owner.

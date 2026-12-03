@@ -59,14 +59,16 @@ type planningBrief struct {
 	GitIdentity           planningIdentity    `json:"git_identity"`
 	Limits                planningLimits      `json:"limits"`
 	PublicationAuthorized bool                `json:"publication_authorized"`
+	Repair                *repairInput        `json:"repair,omitempty"`
 }
 
 type preparedPlan struct {
-	Version         int    `json:"version"`
-	JobID           string `json:"job_id"`
-	Checkout        string `json:"checkout"`
-	SpecPath        string `json:"spec_path"`
-	GitConfigSHA256 string `json:"git_config_sha256"`
+	Version         int          `json:"version"`
+	JobID           string       `json:"job_id"`
+	Checkout        string       `json:"checkout"`
+	SpecPath        string       `json:"spec_path"`
+	GitConfigSHA256 string       `json:"git_config_sha256"`
+	RepairProof     *repairProof `json:"repair_proof,omitempty"`
 	planningBrief
 	Setup verification `json:"setup"`
 }
@@ -185,6 +187,9 @@ func (b *planningBrief) validate() error {
 	if *b.Limits.CorrectionsPerCategory < 0 || *b.Limits.ActiveSeconds <= 0 {
 		return errors.New("limits require nonnegative corrections and positive active seconds")
 	}
+	if b.Repair != nil {
+		return b.Repair.validate(b.PublicationAuthorized)
+	}
 	return nil
 }
 
@@ -201,7 +206,13 @@ func preparePlan(brief planningBrief) (preparedPlan, error) {
 		return preparedPlan{}, err
 	}
 	source := planningGit{dir: brief.Source}
-	format, err := source.checkBase(brief)
+	var format string
+	var err error
+	if brief.Repair == nil {
+		format, err = source.checkBase(brief)
+	} else {
+		format, err = source.objectFormat()
+	}
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -220,6 +231,30 @@ func preparePlan(brief planningBrief) (preparedPlan, error) {
 	if within(brief.Source, jobs) {
 		return preparedPlan{}, errors.New("planning jobs must be outside the source checkout")
 	}
+	if brief.Repair == nil {
+		return createPlan(jobs, brief, setup, book, source, format, nil)
+	}
+	var job preparedPlan
+	err = withRepairRecord(brief.Repair.OriginalJob, func(dir string, original approvedPlan, record repairRecord) error {
+		seed, proof, err := prepareRepair(dir, original, record, brief, setup, book, format)
+		if err != nil {
+			return err
+		}
+		job, err = createPlan(jobs, brief, setup, book, seed, format, proof)
+		if err != nil {
+			return err
+		}
+		a := &record.Attempts[len(record.Attempts)-1]
+		a.Job, a.PreparedSHA256 = job.JobID, preparedDigest(job)
+		if err := replaceJSON(dir, repairRecordFile, ".repair-", record, true); err != nil {
+			return fmt.Errorf("repair job %s binding is uncertain: %w", job.JobID, err)
+		}
+		return nil
+	})
+	return job, err
+}
+
+func createPlan(jobs string, brief planningBrief, setup verification, book cookbook, source planningGit, format string, proof *repairProof) (preparedPlan, error) {
 	if err := os.MkdirAll(jobs, 0700); err != nil {
 		return preparedPlan{}, err
 	}
@@ -227,19 +262,19 @@ func preparePlan(brief planningBrief) (preparedPlan, error) {
 	if err != nil {
 		return preparedPlan{}, err
 	}
-	job, err := initializePlan(dir, brief, setup, book, source, format)
+	job, err := initializePlan(dir, brief, setup, book, source, format, proof)
 	if err != nil {
 		return preparedPlan{}, errors.Join(err, os.RemoveAll(dir))
 	}
 	return job, nil
 }
 
-func initializePlan(dir string, brief planningBrief, setup verification, book cookbook, source planningGit, format string) (preparedPlan, error) {
+func initializePlan(dir string, brief planningBrief, setup verification, book cookbook, source planningGit, format string, proof *repairProof) (preparedPlan, error) {
 	checkout := filepath.Join(dir, "checkout")
 	if err := os.Mkdir(checkout, 0700); err != nil {
 		return preparedPlan{}, err
 	}
-	job := preparedPlan{Version: 1, JobID: filepath.Base(dir), Checkout: checkout, planningBrief: brief, Setup: setup}
+	job := preparedPlan{Version: 1, JobID: filepath.Base(dir), Checkout: checkout, planningBrief: brief, Setup: setup, RepairProof: proof}
 	if err := job.git().initialize(source, format, brief); err != nil {
 		return preparedPlan{}, err
 	}
@@ -264,6 +299,9 @@ func initializePlan(dir string, brief planningBrief, setup verification, book co
 		return preparedPlan{}, fmt.Errorf("spec path %q already exists or is inaccessible at the approved base", path)
 	}
 	job.SpecPath = path
+	if proof != nil && path != proof.SpecPath {
+		return preparedPlan{}, errors.New("repair spec path differs from the original approval")
+	}
 	if err := job.checkCheckout(job.BaseID, ""); err != nil {
 		return preparedPlan{}, err
 	}
@@ -326,6 +364,12 @@ func (p *preparedPlan) validatePreparedPlan(dir string) error {
 	}
 	if p.Limits.CorrectionsPerCategory == nil || p.Limits.ActiveSeconds == nil {
 		return errors.New("preparation record is missing persisted planning limits")
+	}
+	if (p.Repair == nil) != (p.RepairProof == nil) {
+		return errors.New("preparation record is missing the repair input or proof")
+	}
+	if p.RepairProof != nil && !p.RepairProof.valid(p.SpecPath) {
+		return errors.New("invalid prepared repair proof")
 	}
 	return p.planningBrief.validate()
 }
