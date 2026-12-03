@@ -27,16 +27,41 @@ func openImplementationFile(root *os.Root, name string) (*os.File, int64, error)
 	if !info.Mode().IsRegular() || info.Size() > implementationByteLimit {
 		return nil, 0, fmt.Errorf("%s is not a regular evidence file within the transfer limit", name)
 	}
-	file, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	file, err := openCheckedEvidenceFile(root, name, info)
 	if err != nil {
 		return nil, 0, err
 	}
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) || info.Size() != opened.Size() {
-		file.Close()
-		return nil, 0, fmt.Errorf("evidence file %s changed during opening", name)
-	}
 	return file, info.Size(), nil
+}
+
+// Open a path already checked by the caller and verify the opened descriptor
+// before reading or syncing it. A replacement FIFO must not block the open.
+func openCheckedEvidenceFile(root *os.Root, name string, info os.FileInfo) (*os.File, error) {
+	parent, leaf := filepath.Split(name)
+	if leaf == "" || leaf == "." || leaf == ".." {
+		return nil, fmt.Errorf("invalid evidence filename %q", name)
+	}
+	if parent == "" {
+		parent = "."
+	}
+	dir, err := root.OpenFile(parent, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	// os.Root follows in-root symlinks. Resolve the parent with it, then
+	// request a no-follow open of the leaf relative to the held directory.
+	fd, err := unix.Openat(int(dir.Fd()), leaf, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "openat", Path: name, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), name)
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || info.Size() != opened.Size() {
+		file.Close()
+		return nil, fmt.Errorf("evidence file %s changed during opening", name)
+	}
+	return file, nil
 }
 
 func implementationFile(ctx context.Context, root *os.Root, name string) (implementationStream, error) {

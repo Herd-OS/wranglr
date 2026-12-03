@@ -359,7 +359,11 @@ func syncImplementationInventory(dir, operation string, req jobRequest, saved bo
 		return errors.New("unexpected implementation artifacts")
 	}
 	var total int64
+	var toSync []os.FileInfo
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -369,19 +373,19 @@ func syncImplementationInventory(dir, operation string, req jobRequest, saved bo
 		if !ok || !info.Mode().IsRegular() || info.Size() > limit || total > 2<<30 {
 			return fmt.Errorf("unexpected or oversized implementation artifact %q", entry.Name())
 		}
+		if !saved {
+			toSync = append(toSync, info)
+		}
 	}
-	for _, entry := range entries {
+	for _, info := range toSync {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		file, err := root.Open(entry.Name())
+		file, err := openCheckedEvidenceFile(root, info.Name(), info)
 		if err != nil {
 			return err
 		}
-		if !saved {
-			err = file.Sync()
-		}
-		if err := errors.Join(err, file.Close()); err != nil {
+		if err := errors.Join(file.Sync(), file.Close()); err != nil {
 			return err
 		}
 	}
