@@ -44,12 +44,16 @@ func (r jobExecution) reviewCollection(ctx context.Context, ordinal int, collect
 	if err != nil {
 		return reviewManifest{}, "", err
 	}
-	hash, err := digestImplementationCollection(ctx, dir)
+	observed, err := readCollectionReceipt(dir)
+	if err != nil {
+		return reviewManifest{}, "", errors.New("validated check receipt changed before review verification")
+	}
+	hash, err := observed.digest(ctx, dir)
 	if err != nil || hash != a.CollectionSHA256 {
 		return reviewManifest{}, "", errors.New("validated collection changed before review verification")
 	}
-	var observed implementationCollection
-	if err := readImplementationJSON(dir, "collected.json", &observed); err != nil || !reflect.DeepEqual(observed, collection) {
+	observed.rawReceipt, collection.rawReceipt = nil, nil
+	if !reflect.DeepEqual(observed, collection) {
 		return reviewManifest{}, "", errors.New("validated check receipt changed before review verification")
 	}
 	root, err := os.OpenRoot(dir)
@@ -166,10 +170,10 @@ func verifyReviewManifest(ctx context.Context, parent, digest string, expected r
 	})
 }
 
-func (r jobExecution) reviewRequest(ordinal, index int, seconds int64, specMode string, collection implementationCollection) (jobRequest, error) {
+func (r jobExecution) reviewRequest(ctx context.Context, ordinal, index int, seconds int64, specMode string, collection implementationCollection) (jobRequest, error) {
 	a := r.Implementation.Attempts[ordinal-1]
 	pass := reviewPasses[index]
-	role, skill, err := reviewAssets(r.EvidenceDir, pass, r.Implementation.ResolutionEnabled)
+	role, skill, err := reviewAssets(r.EvidenceDir, pass, r.Implementation.ResolutionEnabled, boundedInputs(ctx))
 	if err != nil {
 		return jobRequest{}, err
 	}
@@ -237,7 +241,7 @@ func (r *jobExecution) dispatchReviews(ctx context.Context, dir, store, mode str
 		if remaining <= 0 || reserved != 0 {
 			return "timeout", errors.New("review allowance exhausted")
 		}
-		req, err := r.reviewRequest(ordinal, index, remaining, mode, collection)
+		req, err := r.reviewRequest(ctx, ordinal, index, remaining, mode, collection)
 		if err != nil {
 			return "ambiguous", err
 		}

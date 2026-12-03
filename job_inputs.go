@@ -188,13 +188,21 @@ func (i jobInputs) verify(dir string) error {
 }
 
 func (i jobInputs) verifyPackage(dir string) error {
-	if err := verifyStagedFiles(dir, []fileDigest{{filepath.Base(i.Bundle), i.BundleHash}, {"plugin.json", i.Skill.Manifest}}); err != nil {
+	return i.verifyPackageWith(dir, identifyFile)
+}
+
+func (i jobInputs) verifyPackageWith(dir string, identify inputIdentifier) error {
+	if err := verifyStagedFiles(dir, []fileDigest{{filepath.Base(i.Bundle), i.BundleHash}, {"plugin.json", i.Skill.Manifest}}, identify); err != nil {
 		return err
 	}
-	return i.verifySkill(dir)
+	return i.verifySkillWith(dir, identify)
 }
 
 func (i jobInputs) verifySkill(dir string) error {
+	return i.verifySkillWith(dir, identifyFile)
+}
+
+func (i jobInputs) verifySkillWith(dir string, identify inputIdentifier) error {
 	relative, err := filepath.Rel(dir, i.SkillDir)
 	if err != nil {
 		return err
@@ -203,17 +211,17 @@ func (i jobInputs) verifySkill(dir string) error {
 	if err != nil || path != i.SkillDir {
 		return errors.New("staged execution skill directory changed")
 	}
-	return verifyStagedFiles(path, i.Skill.Files)
+	return verifyStagedFiles(path, i.Skill.Files, identify)
 }
 
-func verifyStagedFiles(dir string, files []fileDigest) error {
+func verifyStagedFiles(dir string, files []fileDigest, identify inputIdentifier) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
 	for _, file := range files {
-		actual, err := identifyFile(root, file.Path, nil)
+		actual, err := identify(root, file.Path, nil)
 		if err != nil {
 			return err
 		}

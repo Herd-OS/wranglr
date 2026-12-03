@@ -165,7 +165,7 @@ func checkResolutionInventory(parent string, batch *reviewResolution) error {
 }
 
 func (r *jobExecution) verifyResolutionHistory(ctx context.Context, approved approvedPlan, store, mode, parent string,
-	ordinal int, collection implementationCollection, cleanup *jobCleanup) error {
+	ordinal int, collection implementationCollection, cleanup *jobCleanup, delivery *deliveryImport) error {
 	a := r.Implementation.Attempts[ordinal-1]
 	if r.Implementation.ResolutionEnabled && r.Outcome == "reviews_complete_with_findings" {
 		return errors.New("reports-only outcome conflicts with the approved resolution selection")
@@ -177,7 +177,7 @@ func (r *jobExecution) verifyResolutionHistory(ctx context.Context, approved app
 		}
 		return nil
 	}
-	w := resolutionRun{job: r, parent: parent, store: store, mode: mode, ordinal: ordinal, approved: approved, baseline: collection}
+	w := resolutionRun{job: r, parent: parent, store: store, mode: mode, ordinal: ordinal, approved: approved, baseline: collection, delivery: delivery}
 	err := w.run(ctx)
 	if r.Outcome == resolutionDone {
 		if err != nil || cleanup == nil || !cleanup.Confirmed {
@@ -265,7 +265,7 @@ func (e *resolutionEffect) unresolved() bool {
 // Check the recorded chain before treating a blocked candidate as safely
 // collected, and after removal before reporting a completed resolution.
 func (r *jobExecution) recheckResolution(ctx context.Context, dir, outcome string, cleanup *jobCleanup) error {
-	approved, _, err := r.recordedImplementationInputs(dir)
+	approved, _, err := r.recordedImplementationInputs(dir, identifyFile)
 	r.resolutionCollected = nil
 	if err != nil {
 		return err
@@ -275,10 +275,10 @@ func (r *jobExecution) recheckResolution(ctx context.Context, dir, outcome strin
 	copy := *r
 	copy.Outcome = outcome
 	copy.reviewSummaries, copy.resolutionPasses, copy.resolutionReviewers, copy.resolutionAssessment = nil, nil, nil, nil
-	if _, err := copy.verifyImplementationHistory(verifyCtx, approved, cleanup); err != nil {
+	if _, err := copy.verifyImplementationHistory(verifyCtx, approved, cleanup, false); err != nil {
 		return err
 	}
-	err = copy.verifyReviews(verifyCtx, approved, cleanup)
+	err = copy.verifyReviews(verifyCtx, approved, cleanup, nil)
 	r.reviewSummaries = copy.reviewSummaries
 	r.resolutionAssessment, r.resolutionPasses, r.resolutionCollected = copy.resolutionAssessment, copy.resolutionPasses, copy.resolutionCollected
 	return err

@@ -236,17 +236,17 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 		return out, nil
 	}
 
-	approved, inputs, err := r.recordedImplementationInputs(dir)
+	approved, inputs, err := r.recordedImplementationInputs(dir, identifyFile)
 	if err != nil {
 		return blockedRecovery(expected, err)
 	}
 	verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	retained, historyErr := r.verifyImplementationHistory(verifyCtx, approved, cleanup)
+	retained, historyErr, reviewErr := r.verifyImplementationEvidence(verifyCtx, approved, cleanup, nil)
 	if historyErr != nil && (!r.Implementation.ReviewsEnabled || !errors.Is(historyErr, errImplementationRemoval)) {
 		return blockedRecovery(expected, errors.Join(cleanupErr, historyErr))
 	}
-	if err := errors.Join(cleanupErr, historyErr, r.verifyReviews(verifyCtx, approved, cleanup)); err != nil {
+	if err := errors.Join(cleanupErr, historyErr, reviewErr); err != nil {
 		out = r.implementationSummary(cleanup)
 		out.Outcome, out.Reason = "blocked", err.Error()
 		if out.Resolution != nil {
@@ -284,7 +284,15 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 	return r.resumeImplementation(ctx, dir, approved, inputs, retained.Integrity)
 }
 
-func (r jobExecution) recordedImplementationInputs(dir string) (approvedPlan, jobInputs, error) {
+func (r *jobExecution) verifyImplementationEvidence(ctx context.Context, approved approvedPlan, cleanup *jobCleanup, delivery *deliveryImport) (implementationRetained, error, error) {
+	retained, err := r.verifyImplementationHistory(ctx, approved, cleanup, delivery != nil)
+	if err != nil && (!r.Implementation.ReviewsEnabled || !errors.Is(err, errImplementationRemoval)) {
+		return retained, err, nil
+	}
+	return retained, err, r.verifyReviews(ctx, approved, cleanup, delivery)
+}
+
+func (r jobExecution) recordedImplementationInputs(dir string, identify inputIdentifier) (approvedPlan, jobInputs, error) {
 	approved, err := readSealedJob(dir)
 	var inputs jobInputs
 	if err != nil {
@@ -295,7 +303,7 @@ func (r jobExecution) recordedImplementationInputs(dir string) (approvedPlan, jo
 		approved.Approval.Decision != r.Decision || !reflect.DeepEqual(approved.Approval.Consumption, r.CarriedConsumption) {
 		return approved, inputs, errors.New("sealed approval differs from the recorded implementation binding")
 	}
-	inputs.Book, err = r.frozenCookbook(false)
+	inputs.Book, err = r.verifyFrozenCookbook(false, identify)
 	if err != nil {
 		return approved, inputs, err
 	}
@@ -308,8 +316,8 @@ func (r jobExecution) recordedImplementationInputs(dir string) (approvedPlan, jo
 	if err := validateStagedSkill(r.Skill); err != nil {
 		return approved, inputs, err
 	}
-	return approved, inputs, errors.Join(inputs.verify(r.EvidenceDir),
-		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled),
+	return approved, inputs, errors.Join(inputs.verifyPackageWith(r.EvidenceDir, identify),
+		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, identify),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, r.Implementation.Checks))
 }
 

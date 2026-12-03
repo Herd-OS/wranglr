@@ -67,7 +67,7 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 	record.Implementation = &implementationExecution{
 		ReviewsEnabled: inputs.Book.Config.ImplementationReviews, ResolutionEnabled: inputs.Book.Config.ImplementationReviewResolution, HandoffSHA256: handoffDigest(approved), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
 	}
-	if err := record.checkImplementationOrphans(0); err != nil {
+	if err := record.checkImplementationOrphans(0, ""); err != nil {
 		return record.recordFailure(nil, err)
 	}
 	if err := record.claimImplementationAttempt(1); err != nil {
@@ -100,7 +100,7 @@ func stageImplementationInputs(ctx context.Context, dir, evidence string, approv
 	if err := checkJobReadiness(ctx, dir, evidence, approved, inputs); err != nil {
 		return inputs, role, err
 	}
-	return inputs, role, errors.Join(verifyImplementationRole(evidence, role, inputs.Book.Config.ImplementationReviewResolution),
+	return inputs, role, errors.Join(verifyImplementationRole(evidence, role, inputs.Book.Config.ImplementationReviewResolution, identifyFile),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, checks), syncEvidence(evidence), ctx.Err())
 }
 
@@ -276,7 +276,7 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 }
 
 func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs, integrity string) (string, string, error) {
-	if err := errors.Join(inputs.verify(r.EvidenceDir), verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled),
+	if err := errors.Join(inputs.verify(r.EvidenceDir), verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, identifyFile),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, r.Implementation.Checks), ctx.Err()); err != nil {
 		return "turn", "blocked", err
 	}
@@ -295,7 +295,7 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 		return "turn", "validation_failed", errors.New("no reconciled active time remains for an implementation turn")
 	}
 	ordinal := len(r.Implementation.Attempts)
-	if err := r.checkImplementationOrphans(ordinal); err != nil {
+	if err := r.checkImplementationOrphans(ordinal, ""); err != nil {
 		return "turn", "ambiguous", err
 	}
 	if integrity != "" {
@@ -421,7 +421,7 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 }
 
 func (r *jobExecution) recordImplementationCollection(ctx context.Context, dir, collectDir string, attempt *implementationAttempt, collection implementationCollection, validation string) error {
-	digest, err := digestImplementationCollection(ctx, collectDir)
+	digest, err := collection.digest(ctx, collectDir)
 	if err != nil {
 		return err
 	}

@@ -415,7 +415,19 @@ func readJobBytes(dir, name string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s must be a regular file", name)
 	}
-	return readFile(root, name)
+	if info.Size() > smallFileLimit {
+		return nil, fmt.Errorf("%s exceeds 1 MiB", name)
+	}
+	file, err := openCheckedEvidenceFile(root, name, info)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, smallFileLimit+1))
+	if len(data) > smallFileLimit {
+		return nil, fmt.Errorf("%s exceeds 1 MiB", name)
+	}
+	return data, err
 }
 
 func decodeJobJSON(data []byte, result any) error {

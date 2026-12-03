@@ -209,9 +209,9 @@ func (r jobExecution) correctionCollectionRequest(assessment jobRequest, result 
 	return req
 }
 
-func (r jobExecution) verifierRequest(ordinal, index int, seconds int64, mode, parent, result, digest string,
+func (r jobExecution) verifierRequest(ctx context.Context, ordinal, index int, seconds int64, mode, parent, result, digest string,
 	base, current implementationCollection, slot resolutionSlot) (jobRequest, error) {
-	req, err := r.reviewRequest(ordinal, index, seconds, mode, base)
+	req, err := r.reviewRequest(ctx, ordinal, index, seconds, mode, base)
 	if err != nil {
 		return req, err
 	}
@@ -285,7 +285,7 @@ func (r *jobExecution) verifyResolutionGate(ctx context.Context, dir, store, mod
 		return errors.New("sealed approval changed during resolution")
 	}
 	if err := errors.Join(checkRecordTemps(dir), requireAbsent(dir, jobCleanupFile), inputs.verify(r.EvidenceDir),
-		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled), r.checkReviewOrphans(),
+		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, identifyFile), r.checkReviewOrphans(),
 		r.verifyReviewInputs(ctx, ordinal, collection)); err != nil {
 		return err
 	}
@@ -301,6 +301,7 @@ var errResolutionPending = errors.New("review resolution has no durable result; 
 // Only the foreground runner has live set and can cross the boundary.
 type resolutionRun struct {
 	inspectedCollection      *string
+	delivery                 *deliveryImport
 	job                      *jobExecution
 	dir, parent, store, mode string
 	ordinal                  int
@@ -423,7 +424,10 @@ func (w resolutionRun) timed(ctx context.Context, op string, req jobRequest, eff
 		}
 	}
 
-	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
+	if w.live {
+		ctx = context.WithoutCancel(ctx)
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	if (!w.live && effect.RefusalSHA256 != "") || (w.live && invokeErr != nil) {
 		_, hash, refusal := readImplementationRefusal(verifyCtx, dir, req, status)
@@ -469,7 +473,7 @@ func (w resolutionRun) run(ctx context.Context) error {
 	a := &r.Implementation.Attempts[w.ordinal-1]
 	if w.live {
 		verifyCtx, cancel := context.WithTimeout(ctx, operationTimeout)
-		_, historyErr := r.verifyImplementationHistory(verifyCtx, w.approved, nil)
+		_, historyErr := r.verifyImplementationHistory(verifyCtx, w.approved, nil, false)
 		cancel()
 		if err := errors.Join(historyErr, w.gate(ctx)); err != nil {
 			return err
@@ -657,13 +661,13 @@ func (w resolutionRun) collect(ctx context.Context, assessment jobRequest, candi
 		}
 		elapsed := implementationCharge(*collection.ElapsedMS, c.Seconds)
 		if !w.live && w.inspectedCollection != nil {
-			hash, err := digestImplementationCollection(ctx, dir)
+			hash, err := collection.digest(ctx, dir)
 			if err == nil && hash != *w.inspectedCollection {
 				err = errors.New("previously inspected correction collection changed")
 			}
 			return elapsed, hash, err
 		}
-		err = inspectImplementationBundle(ctx, r.EvidenceDir, dir, w.approved, assessment.Resolution.Baseline, candidate, func(store, mode string) error {
+		err = w.delivery.inspect(ctx, r.EvidenceDir, dir, w.approved, assessment.Resolution.Baseline, collection, validation, func(store, mode string) error {
 			if err := inspectCorrection(ctx, store, assessment.Resolution.Baseline, candidate); err != nil {
 				return err
 			}
@@ -675,7 +679,7 @@ func (w resolutionRun) collect(ctx context.Context, assessment jobRequest, candi
 		if err != nil {
 			return 0, "", err
 		}
-		hash, err := digestImplementationCollection(ctx, dir)
+		hash, err := collection.digest(ctx, dir)
 		if err == nil && w.live {
 			c.Candidate, c.Validation = candidate, validation
 			*w.inspectedCollection = hash
@@ -767,7 +771,7 @@ func (w resolutionRun) verifyPass(ctx context.Context, packet resolutionPacket, 
 	if err := checkResolutionPacket(w.parent, name, proposed.PacketSHA256, scoped); err != nil {
 		return err
 	}
-	req, err = r.verifierRequest(w.ordinal, passIndex, proposed.Turn.Seconds, w.mode, w.parent, assessment.Result, digest, w.baseline, current, proposed)
+	req, err = r.verifierRequest(ctx, w.ordinal, passIndex, proposed.Turn.Seconds, w.mode, w.parent, assessment.Result, digest, w.baseline, current, proposed)
 	if err != nil {
 		return err
 	}

@@ -180,6 +180,10 @@ func readStopAuthority(data []byte) (jobExecution, error) {
 }
 
 func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
+	return r.verifyFrozenCookbook(stopOnly, identifyFile)
+}
+
+func (r jobExecution) verifyFrozenCookbook(stopOnly bool, identify inputIdentifier) (cookbook, error) {
 	base, err := jobEvidenceDirectory(r.EvidenceDir, "cookbook")
 	if err != nil || base != r.CookbookDir || !filepath.IsAbs(r.Setup.Cookbook) {
 		return cookbook{}, errors.New("unexpected frozen cookbook directory")
@@ -189,7 +193,7 @@ func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
 		return cookbook{}, err
 	}
 	defer root.Close()
-	conf, config, err := r.frozenCookbookConfig(root)
+	conf, config, err := r.frozenCookbookConfig(root, identify)
 	if err != nil {
 		return cookbook{}, err
 	}
@@ -209,7 +213,7 @@ func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
 			if err != nil {
 				return cookbook{}, err
 			}
-			if err := file.verify(root); err != nil {
+			if err := file.verifyWith(root, identify); err != nil {
 				return cookbook{}, err
 			}
 		}
@@ -224,7 +228,7 @@ func (r jobExecution) frozenCookbook(stopOnly bool) (cookbook, error) {
 	return book, nil
 }
 
-func (r jobExecution) frozenCookbookConfig(root *os.Root) (cookbookConfig, fileIdentity, error) {
+func (r jobExecution) frozenCookbookConfig(root *os.Root, identify inputIdentifier) (cookbookConfig, fileIdentity, error) {
 	base := root.Name()
 	config, err := r.frozenIdentity(base, "wranglr.toml")
 	if err != nil {
@@ -234,7 +238,7 @@ func (r jobExecution) frozenCookbookConfig(root *os.Root) (cookbookConfig, fileI
 	if err != nil {
 		return cookbookConfig{}, fileIdentity{}, err
 	}
-	actual, err := identifyFile(root, config.Path, data)
+	actual, err := identify(root, config.Path, data)
 	if err != nil || actual != config {
 		return cookbookConfig{}, fileIdentity{}, errors.New("frozen configuration differs from verified configuration")
 	}
@@ -290,25 +294,33 @@ func (r jobExecution) destroyJob(ctx context.Context, dir string, book cookbook,
 	if err := replaceJSON(dir, jobCleanupFile, jobCleanupTemp, intent, true); err != nil {
 		return fmt.Errorf("persist destructive stop intent: %w", err)
 	}
-	req := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir}
-	if r.Version == implementationRecordVersion {
-		req.Mode = "implementation_destroy"
-		req.ReviewFence = book.Config.ImplementationReviews
-	} else if intent.Attempt != 0 {
-		req.Mode, req.Attempt = "destroy", intent.Attempt
-	}
+	req := r.destructionRequest(intent.Attempt, book.Config.ImplementationReviews)
 	evidence, status, err := book.invokeJobOperation(ctx, recipeOperation{"stop", book.Config.Stop}, stopTimeout, req, filepath.Join(r.EvidenceDir, name))
 	if err != nil {
 		return fmt.Errorf("cleanup unconfirmed; %s: %w", r.inspectBoundary("job execution and resources"), invocationFailure(status, err))
 	}
-	if err := r.verifyDestruction(evidence, intent.Attempt); err != nil {
+	if err := r.verifyDestruction(evidence, intent.Attempt, identifyFile); err != nil {
 		return fmt.Errorf("cleanup unconfirmed; %s: %w", r.inspectBoundary("job execution and resources"), err)
 	}
 	intent.Confirmed = true
 	return publishJobJSON(dir, jobCleanupFile, jobCleanupTemp, intent)
 }
 
+func (r jobExecution) destructionRequest(attempt int, reviewFence bool) jobRequest {
+	req := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir}
+	if r.Version == implementationRecordVersion {
+		req.Mode, req.ReviewFence = "implementation_destroy", reviewFence
+	} else if attempt != 0 {
+		req.Mode, req.Attempt = "destroy", attempt
+	}
+	return req
+}
+
 func (r jobExecution) readCleanup(dir string) (*jobCleanup, error) {
+	return r.readCleanupWith(dir, identifyFile)
+}
+
+func (r jobExecution) readCleanupWith(dir string, identify inputIdentifier) (*jobCleanup, error) {
 	pending, err := hasPublicationMarker(dir, jobCleanupTemp)
 	if err != nil {
 		return nil, err
@@ -340,7 +352,7 @@ func (r jobExecution) readCleanup(dir string) (*jobCleanup, error) {
 			err = checkWrapperSuccess(evidence)
 		}
 		if err == nil {
-			err = r.verifyDestruction(evidence, cleanup.Attempt)
+			err = r.verifyDestruction(evidence, cleanup.Attempt, identify)
 		}
 		if err != nil {
 			cleanup.Confirmed = false
@@ -357,7 +369,7 @@ func (r jobExecution) validCleanupAttempt(attempt int) bool {
 	return attempt >= r.latestAttempt() && attempt <= 2 && (r.Version != 1 || attempt == 0)
 }
 
-func (r jobExecution) verifyDestruction(dir string, attempt int) error {
+func (r jobExecution) verifyDestruction(dir string, attempt int, identify inputIdentifier) error {
 	if r.Version != implementationRecordVersion {
 		return checkDestroyed(dir, r.JobID, attempt)
 	}
@@ -375,7 +387,7 @@ func (r jobExecution) verifyDestruction(dir string, attempt int) error {
 			return err
 		}
 		defer root.Close()
-		config, _, err := r.frozenCookbookConfig(root)
+		config, _, err := r.frozenCookbookConfig(root, identify)
 		if err != nil {
 			return err
 		}

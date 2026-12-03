@@ -55,13 +55,16 @@ func (f fakeBoundary) assessReviewFindings() int {
 		panic("assessment did not use the one reserved assignment in the original context")
 	}
 	f.log("native-assess", head)
-	g := planningGit{dir: f.checkout}
-	fixtureOK(os.WriteFile(filepath.Join(f.checkout, "application.txt"), []byte("corrected\n"), 0600))
-	fixtureValue(g.output("add", "application.txt"))
-	var approved approvedPlan
-	fixtureOK(readJobJSON(filepath.Dir(req.EvidenceDir), handoffFile, &approved))
-	fixtureValue(g.input("", approved.GitIdentity.environment(), "commit", "--no-gpg-sign", "-qm", "Correct reviewed defect"))
-	result := f.implementationHead()
+	result := head
+	if f.fault() != "resolution-unchanged" {
+		g := planningGit{dir: f.checkout}
+		fixtureOK(os.WriteFile(filepath.Join(f.checkout, "application.txt"), []byte("corrected\n"), 0600))
+		fixtureValue(g.output("add", "application.txt"))
+		var approved approvedPlan
+		fixtureOK(readJobJSON(filepath.Dir(req.EvidenceDir), handoffFile, &approved))
+		fixtureValue(g.input("", approved.GitIdentity.environment(), "commit", "--no-gpg-sign", "-qm", "Correct reviewed defect"))
+		result = f.implementationHead()
+	}
 	if f.fault() == "resolution-lost" {
 		return 12
 	}
@@ -74,8 +77,12 @@ func (f fakeBoundary) assessReviewFindings() int {
 		NativeStatus: "exit", NativeExit: json.RawMessage("0"), ElapsedMS: &ms,
 		Followup: f.resolutionProof(req.Resolution.WriterAssociation, "wranglr_implementer", "original")})
 	empty := ""
+	first := findingResponse{packet.Findings[0].ID, "fixed", "defect confirmed", "application.txt says corrected", result, &empty}
+	if result == head {
+		first = findingResponse{packet.Findings[0].ID, "disagreed", "the baseline satisfies the narrower requirement", "approved requirement is narrower", head, &empty}
+	}
 	f.save("result.json", resolutionAssessment{Outcome: "assessment_complete", Result: result, Responses: []findingResponse{
-		{packet.Findings[0].ID, "fixed", "defect confirmed", "application.txt says corrected", result, &empty},
+		first,
 		{packet.Findings[1].ID, "disagreed", "suggestion exceeded the requirement", "approved requirement is narrower", head, &empty},
 	}})
 	return 0
@@ -110,11 +117,16 @@ func (f fakeBoundary) resolutionObservation() *resolutionObservation {
 
 func (f fakeBoundary) checkVerifierIntent(record jobExecution) {
 	req, d := f.req, f.req.Resolution
-	batch := record.Implementation.Attempts[req.Attempt-1].Resolution
+	attempt := record.Implementation.Attempts[req.Attempt-1]
+	batch := attempt.Resolution
 	slot := batch.Verification[len(batch.Verification)-1]
+	manifest := attempt.ReviewManifestSHA256
+	if batch.Collection != nil {
+		manifest = batch.Collection.ManifestSHA256
+	}
 	if !f.resolutionClaim() || record.Stage != "resolution" || slot.Pass != req.Review.Pass ||
 		slot.Turn.Elapsed != nil || slot.Turn.Seconds != req.Seconds || slot.Route != d.Route ||
-		batch.Collection.ManifestSHA256 != req.Review.ManifestSHA256 ||
+		manifest != req.Review.ManifestSHA256 ||
 		(slot.Route == "original" && (req.SessionID != d.Reviewer.Root || req.Integrity != d.Reviewer.Integrity)) ||
 		(slot.Route == "replacement" && (req.SessionID != "" || req.Integrity != "")) {
 		panic("verification dispatched without its scoped claim")

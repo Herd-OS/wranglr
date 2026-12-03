@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 const implementationByteLimit = 512 << 20
@@ -25,8 +27,41 @@ func openImplementationFile(root *os.Root, name string) (*os.File, int64, error)
 	if !info.Mode().IsRegular() || info.Size() > implementationByteLimit {
 		return nil, 0, fmt.Errorf("%s is not a regular evidence file within the transfer limit", name)
 	}
-	file, err := root.Open(name)
-	return file, info.Size(), err
+	file, err := openCheckedEvidenceFile(root, name, info)
+	if err != nil {
+		return nil, 0, err
+	}
+	return file, info.Size(), nil
+}
+
+// Open a path already checked by the caller and verify the opened descriptor
+// before reading or syncing it. A replacement FIFO must not block the open.
+func openCheckedEvidenceFile(root *os.Root, name string, info os.FileInfo) (*os.File, error) {
+	parent, leaf := filepath.Split(name)
+	if leaf == "" || leaf == "." || leaf == ".." {
+		return nil, fmt.Errorf("invalid evidence filename %q", name)
+	}
+	if parent == "" {
+		parent = "."
+	}
+	dir, err := root.OpenFile(parent, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	// os.Root follows in-root symlinks. Resolve the parent with it, then
+	// request a no-follow open of the leaf relative to the held directory.
+	fd, err := unix.Openat(int(dir.Fd()), leaf, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "openat", Path: name, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), name)
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || info.Size() != opened.Size() {
+		file.Close()
+		return nil, fmt.Errorf("evidence file %s changed during opening", name)
+	}
+	return file, nil
 }
 
 func implementationFile(ctx context.Context, root *os.Root, name string) (implementationStream, error) {
@@ -86,7 +121,8 @@ func checkBundleHeader(root *os.Root, name, format, prerequisite, candidate, ref
 }
 
 func boundedImplementationGit(ctx context.Context, dir string, output io.Writer, args ...string) error {
-	git := (planningGit{dir: dir}).command(nil, args...)
+	executable, _ := ctx.Value(deliveryGitKey{}).(string)
+	git := (planningGit{dir: dir, executable: executable}).command(nil, args...)
 	cmd := boundedCommand(ctx, dir, git.Path, git.Args[1:]...)
 	cmd.Env = git.Env
 	var diagnostics limitedOutput
@@ -107,6 +143,15 @@ func implementationGitOutput(ctx context.Context, dir string, args ...string) (s
 }
 
 func inspectImplementationBundle(ctx context.Context, evidence, dir string, approved approvedPlan, previous, candidate string, inspect func(store, specMode string) error) error {
+	store, err := os.MkdirTemp("", "wranglr-candidate-verification-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(store)
+	return inspectImplementationStore(ctx, store, filepath.Join(evidence, "approved.bundle"), dir, approved, previous, candidate, inspect)
+}
+
+func inspectImplementationStore(ctx context.Context, store, staged, dir string, approved approvedPlan, previous, candidate string, inspect func(store, specMode string) error) error {
 	binding := approved.binding()
 	if !revisionPattern.MatchString(candidate) || len(candidate) != len(binding.Commit) {
 		return errors.New("invalid candidate object ID")
@@ -124,14 +169,8 @@ func inspectImplementationBundle(ctx context.Context, evidence, dir string, appr
 		return err
 	}
 
-	store, err := os.MkdirTemp("", "wranglr-candidate-verification-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(store)
 	get := func(args ...string) (string, error) { return implementationGitOutput(ctx, store, args...) }
 	bundle := filepath.Join(dir, "candidate.bundle")
-	staged := filepath.Join(evidence, "approved.bundle")
 	for _, args := range [][]string{
 		{"init", "--quiet", "--bare", "--template=", "--object-format=" + format},
 		{"bundle", "verify", staged},
@@ -234,18 +273,25 @@ func (out *diffLimit) Write(data []byte) (int, error) {
 // The digest uses fixed file names and byte identities rather than loading a
 // candidate bundle or a project's check streams into memory.
 func implementationEvidenceDigest(ctx context.Context, dir string, names ...string) (string, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
+	var evidence bytes.Buffer
+	if err := appendImplementationEvidence(ctx, dir, &evidence, names...); err != nil {
 		return "", err
 	}
+	return digestBytes(evidence.Bytes()), nil
+}
+
+func appendImplementationEvidence(ctx context.Context, dir string, evidence *bytes.Buffer, names ...string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
 	defer root.Close()
-	var evidence bytes.Buffer
 	for _, name := range names {
 		stream, err := implementationFile(ctx, root, name)
 		if err != nil {
-			return "", err
+			return err
 		}
-		fmt.Fprintf(&evidence, "%s %d %s\n", name, *stream.Bytes, stream.SHA256)
+		fmt.Fprintf(evidence, "%s %d %s\n", name, *stream.Bytes, stream.SHA256)
 	}
-	return digestBytes(evidence.Bytes()), nil
+	return nil
 }

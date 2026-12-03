@@ -24,14 +24,18 @@ func (id planningIdentity) identities() [2]string {
 }
 
 type planningGit struct {
-	dir, index string
+	dir, index, executable string
 }
 
 func (g planningGit) command(environment []string, args ...string) *exec.Cmd {
 	options := []string{"--no-optional-locks", "--no-replace-objects", "--literal-pathspecs",
 		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false",
 		"-c", "core.attributesFile=" + os.DevNull, "-c", "submodule.recurse=false"}
-	cmd := exec.Command("git", append(options, args...)...)
+	executable := g.executable
+	if executable == "" {
+		executable = "git"
+	}
+	cmd := exec.Command(executable, append(options, args...)...)
 	cmd.Dir = g.dir
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "GIT_") {

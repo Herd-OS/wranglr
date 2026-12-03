@@ -9,16 +9,10 @@ Work in the current host conversation with normal permissions. Help the owner
 discuss scope, review approved inputs, and identify the next ready step or any
 missing prerequisites.
 
-- Require a topic branch and a PR for every tracked change, including docs.
-  Never commit or push to the default branch. If there is no PR base, stop and
-  ask the owner to establish one.
-- When publication is authorized, check the collected candidate's base, head,
-  destination and scope, then open a draft PR with a commit permalink to the
-  approved spec. Do not wait for full Lead acceptance or local owner review.
-  Show what validation is pending and update the same draft as checks finish.
-  Once other changes are complete, remove only the spec in a standalone final
-  commit and point the PR description at that commit's parent. Verify final
-  checks and hand back the draft; only the owner marks it ready and merges.
+- Require a topic branch and a pinned PR base for every tracked change,
+  including docs. If there is no PR base, ask the owner to establish one.
+- Follow [host delivery and draft handoff](references/delivery.md) for collection,
+  publication decisions, Lead acceptance, downstream reconciliation and spec cleanup.
 - Run required acceptance checks without asking the owner to run or approve
   routine tests in the agreed environment. Use scripted owner responses for
   disposable fixtures and label them simulated. Ask only for real decisions,
@@ -45,13 +39,6 @@ missing prerequisites.
   code, comments, diagnostics, shipped skills and user docs. Use feature names
   instead. Keep IDs in planning records, caller-supplied planning metadata, and
   test data that exercises that metadata.
-- During final acceptance, check the accepted changes and the implementer's
-  handoff for effects on downstream phases. The implementer reports the impact;
-  the Lead owns edits to the phase breakdown. Update affected phases before
-  handoff, in the implementation PR when the design is in that repository.
-  For a design in another repository, record the required update in the handoff.
-  Get human approval for changes to approved intent. Flag invalidated specs
-  for revision and approval without drafting specs for phases that are not ready.
 - Follow [phase planning and exact spec approval](references/planning.md) for
   requested specs and manual prerequisites. Use the [planner brief](templates/planner.md)
   for the native assignment. The Lead owns readiness, the owner’s exact approval
