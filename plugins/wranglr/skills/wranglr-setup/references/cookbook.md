@@ -383,6 +383,43 @@ confirming removal return `stopped.json` with `job_id`,
 stop can confirm already removed resources behind the same fence. Stop runs
 with only the verified stop inputs. Keep all host evidence.
 
+### Inspect terminally preserved work
+
+For explicit terminal preservation use the same frozen stop entry point and
+`implementation_retain` with the current attempt, no session or asserted
+candidate, and the verified review fence selection. Locate the exact job
+using the boundary's registered ownership. Before touching the checkout,
+permanently fence delayed turn, collect, review and resolution claims. Reap
+or prove absent all job writers and their tools, stop only owned services
+and remove copied auth. Keep the checkout, index, Git objects and private
+native context. Return the ordinary terminal receipt with
+`sandbox_only_work: true` even when its contents are unknown. Refuse when
+ownership, fencing or cleanup cannot be established.
+
+After fencing, you may add `retained_checkout` to the receipt with
+`job_id`, the exact requested `attempt` and canonical absolute `checkout`
+path. Return it only after independently verifying the registered checkout
+belongs to this retained job at this attempt. A prepare receipt may assist
+only if it is verified and its location is corroborated against retained
+ownership. Do not derive a path from an ID or partial prepare artifacts.
+Omit the field if a locator cannot be verified. Success of the fence alone
+does not establish readable work, turn completion or elapsed time.
+
+For recovery proof, supply a bounded read-only inspection over the verified
+boundary, without retrieving model or Git credentials. Recheck the fence,
+ownership and locator. With a hardened Git environment and optional locks
+disabled, report symbolic HEAD and the full direct topic/HEAD OIDs, index
+stages and names of staged, unstaged, untracked and ignored paths separately.
+Use literal paths and NUL-delimited output for filenames. Use object-only
+index/blob inspection and literal selected file reads in place. Disable
+external diff, text conversion, filters, hooks, lazy fetch and project code.
+Keep output private, bounded and free of secrets. Use existing approved
+transfer only for explicitly selected material. Whole checkouts, ignored
+files and private native context are excluded from default transfer. Make no
+changes to either checkout and apply no patch. Report an unreadable checkout
+separately from quiescence. Recovered work is for manual reconciliation and
+cannot become an imported candidate.
+
 ### Inert native acceptance
 
 The Lead uses a disposable local Git fixture and an owner-reviewed Compose

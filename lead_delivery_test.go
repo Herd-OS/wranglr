@@ -185,7 +185,7 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 		"sealed `publication_authorized: true`", "skip all publication-side Git operations",
 		"approved endpoint", "URL rewrites", "topic ref is absent", "no existing PR",
 		`--force-with-lease="$topic_ref:"`, "gh pr create --repo HOST/OWNER/REPO --draft --base BASE --head TOPIC",
-		"before full Lead", "stop publication effects", "P:<spec_path>", "git update-index -z --index-info",
+		"before full Lead", "preserve the open intent", "P:<spec_path>", "git update-index -z --index-info",
 		"renewed explicit approval", "handoff only", "Keep unaffected plans",
 		`--force-with-lease="$topic_ref:$candidate"`, "same draft", "appendix permalink derived from `F`'s parent",
 		"topic differs from the base and the current default branch", "same draft still has the approved repositories, refs and pinned base",

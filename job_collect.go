@@ -52,6 +52,9 @@ func collectJob(ctx context.Context, id string) (deliveryResult, error) {
 }
 
 func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, error) {
+	if err := requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)); err != nil {
+		return deliveryResult{}, fmt.Errorf("preservation evidence prevents collection; inspect job status: %w", err)
+	}
 	destination := filepath.Join(dir, "delivery.git")
 	if err := requireAbsent(dir, filepath.Base(destination)); err != nil {
 		return deliveryResult{}, fmt.Errorf("delivery destination %s must be absent: %w", destination, err)

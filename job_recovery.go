@@ -16,6 +16,13 @@ import (
 )
 
 func recoverJob(ctx context.Context, dir string, outcome jobOutcome, command string) (jobOutcome, error) {
+	if command != "stop" && requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)) != nil {
+		summary, err := inspectPreservation(ctx, dir, outcome)
+		if command == "resume" {
+			err = errors.Join(err, errors.New("preservation evidence prevents resume"))
+		}
+		return summary, err
+	}
 	if err := requireAbsent(dir, jobRecordFile); err == nil {
 		if err := checkPreviousJob(dir, &outcome); err != nil {
 			return outcome, err

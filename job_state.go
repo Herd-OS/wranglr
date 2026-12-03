@@ -29,12 +29,13 @@ type jobRecordedOutcome struct {
 }
 
 type jobOutcome struct {
-	Resolution            *resolutionSummary `json:"review_resolution,omitempty"`
-	Reviews               []reviewSummary    `json:"reviews,omitempty"`
-	ReviewCoverage        string             `json:"review_coverage,omitempty"`
-	Candidate             string             `json:"candidate,omitempty"`
-	Validation            string             `json:"validation,omitempty"`
-	ValidationCorrections *int               `json:"validation_corrections,omitempty"`
+	Preservation          *jobPreservationSummary `json:"preservation,omitempty"`
+	Resolution            *resolutionSummary      `json:"review_resolution,omitempty"`
+	Reviews               []reviewSummary         `json:"reviews,omitempty"`
+	ReviewCoverage        string                  `json:"review_coverage,omitempty"`
+	Candidate             string                  `json:"candidate,omitempty"`
+	Validation            string                  `json:"validation,omitempty"`
+	ValidationCorrections *int                    `json:"validation_corrections,omitempty"`
 	jobRecordedOutcome
 	Kind             string               `json:"kind,omitempty"`
 	CurrentStage     string               `json:"stage_recorded,omitempty"`
@@ -100,6 +101,10 @@ func newJobExecution(outcome jobOutcome, approved approvedPlan, inputs jobInputs
 }
 
 func checkPreviousJob(dir string, outcome *jobOutcome) error {
+	if err := requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)); err != nil {
+		outcome.Outcome, outcome.CleanupPending = "blocked", true
+		return fmt.Errorf("preservation evidence prevents a new run; inspect job status: %w", err)
+	}
 	if err := requireAbsent(dir, jobRecordFile); err != nil {
 		var record jobExecution
 		outcome.Outcome, outcome.CleanupPending = "blocked", true

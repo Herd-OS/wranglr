@@ -44,6 +44,9 @@ func fakeJobRecipe(args []string) int {
 		expectedPath = operationDir == filepath.Dir(req.ArtifactDir) &&
 			(filepath.Base(req.ArtifactDir) == "retain" || filepath.Base(req.ArtifactDir) == "recheck" || filepath.Base(req.ArtifactDir) == "terminal-retain")
 	}
+	if args[1] == "stop" && req.ArtifactDir == filepath.Join(req.EvidenceDir, jobPreservationDir, "stop") {
+		expectedPath = true
+	}
 	if req.Resolution != nil {
 		expectedPath = req.ArtifactDir == filepath.Join(operationDir, "resolution", req.Resolution.Claim)
 	}

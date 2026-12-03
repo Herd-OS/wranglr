@@ -108,7 +108,7 @@ func (r repairRecord) check(original approvedPlan) error {
 	if r.Version != 1 || !original.PublicationAuthorized || original.Repair != nil ||
 		r.HandoffSHA256 != handoffDigest(original) || r.Repository == "" || r.RepositoryID <= 0 ||
 		r.PRNumber <= 0 || r.PRID == "" || r.PRURL == "" || strings.TrimSpace(r.Publication) == "" || len(r.Attempts) == 0 {
-		return errors.New("repair record does not bind an original published delivery and draft")
+		return errors.New("repair record does not bind an original published delivery and pull request")
 	}
 	ids := make(map[string]bool)
 	triggers := make(map[repairTrigger]bool)
@@ -122,6 +122,10 @@ func (r repairRecord) check(original approvedPlan) error {
 		case "integration":
 			validation--
 		case "revalidate":
+		case "follow_up":
+			if a.Input.RevalidateOnly || a.Seed != a.Head {
+				return errors.New("follow-up requires an implementation assignment seeded at the exact observed topic")
+			}
 		default:
 			return errors.New("unknown repair correction category")
 		}
@@ -165,7 +169,7 @@ func (r repairRecord) check(original approvedPlan) error {
 }
 
 func (r repairRecord) intentDigest(index int) string {
-	// Bind the draft envelope, previous closed reservations and exact current intent.
+	// Bind the pull request envelope, previous closed reservations and exact current intent.
 	r.Attempts = slices.Clone(r.Attempts[:index+1])
 	r.Attempts[index] = repairAttempt{repairIntent: r.Attempts[index].repairIntent}
 	data, _ := json.Marshal(r)

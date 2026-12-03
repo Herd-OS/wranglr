@@ -32,7 +32,7 @@ Before seed mutation, append a reservation with these fields:
 | --- | --- |
 | `id` | Unique 64-character lowercase hexadecimal reservation ID |
 | `head` and `base` | Full observed `H` and accepted `T` |
-| `category` | `ci` for a CI correction, `integration` for an integration correction, `revalidate` for a clean adoption with no correction |
+| `category` | `ci` for a CI correction, `integration` for an integration correction, `revalidate` for a clean adoption with no correction, `follow_up` for a bounded owner assignment |
 | `decision`, `evidence` | Exact covering decision and private locator for the trigger and inspection |
 | `carried` | Verified cumulative `active_seconds` and planning `corrections` before the new work |
 | `validation_remaining`, `review_remaining` | Counts remaining after charging this reservation |
@@ -52,7 +52,8 @@ sandbox work under the existing timing policy. Exclude passive waits and avoid
 double-counting concurrent review time. Keep the original active-time ceiling.
 For CI, count reservations in the original record against the original
 per-category ceiling. For integration, subtract one from the remaining
-validation count. For a clean revalidation charge neither correction. Apply
+validation count. For a clean revalidation or owner follow-up, the initial assignment charges
+neither correction category. Follow-up consumes active time. Apply
 local review and validation corrections in their respective categories once
 the native outcome is verified. If the smaller remaining validation/review
 count cannot accommodate prior planning corrections, stop. Use that smaller
@@ -74,7 +75,11 @@ promisor state. A separate working snapshot can be used for an authorized
 ordinary integration before making the bare seed. Keep the seed locked to the
 verified contents under the Lead's control until preparation finishes. Under
 the record lock, add `seed` with `Q` and `input` with the exact linked prepare
-input below. Do not change those fields after binding the job.
+input below. For
+`follow_up`, require exact `Q = H` and include the owner's exact bounded task
+in the Lead-authored `diagnostic` with `revalidate_only: false`. Link the
+assignment and pinned PR state to the decision and evidence references. Do not
+change those fields after binding the job.
 
 ```json
 {

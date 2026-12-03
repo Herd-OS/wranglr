@@ -56,10 +56,15 @@ type leadCIGate struct {
 // Git object and remote-ref observations come from disposable local stores.
 func fixtureDraftAt(t *testing.T, f leadDeliveryFixture, base, head string, pr leadTranscriptPR) bool {
 	t.Helper()
+	return fixturePRAt(t, f, base, head, pr, true)
+}
+
+func fixturePRAt(t *testing.T, f leadDeliveryFixture, base, head string, pr leadTranscriptPR, draft bool) bool {
+	t.Helper()
 	ref := "refs/heads/topic"
 	got := fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
 		"ls-remote", "--refs", f.remote, "refs/heads/main", ref))
-	return pr.Draft && pr.Number == 17 && pr.URL == "https://"+fixtureGitHubRepo+"/pull/17" &&
+	return pr.Draft == draft && pr.Number == 17 && pr.URL == "https://"+fixtureGitHubRepo+"/pull/17" &&
 		pr.Base == base && pr.Head == head && pr.BaseRef == "refs/heads/main" && pr.HeadRef == ref &&
 		pr.BaseRepository == fixtureGitHubRepo && pr.HeadRepository == fixtureGitHubRepo &&
 		got == f.oid[base]+"\trefs/heads/main\n"+f.oid[head]+"\t"+ref+"\n"
@@ -67,7 +72,12 @@ func fixtureDraftAt(t *testing.T, f leadDeliveryFixture, base, head string, pr l
 
 func observeFixtureCI(t *testing.T, f leadDeliveryFixture, base, head string, before, after leadTranscriptPR, ci leadCIObservation) string {
 	t.Helper()
-	if before != after || !fixtureDraftAt(t, f, base, head, before) || bareTopic(t, f.store) != f.oid[head] {
+	return observeFixtureCIAtState(t, f, base, head, before, after, ci, true)
+}
+
+func observeFixtureCIAtState(t *testing.T, f leadDeliveryFixture, base, head string, before, after leadTranscriptPR, ci leadCIObservation, draft bool) string {
+	t.Helper()
+	if before != after || !fixturePRAt(t, f, base, head, before, draft) || bareTopic(t, f.store) != f.oid[head] {
 		return "changed"
 	}
 	if ci.Workflow != ".github/workflows/checks.yml" || ci.WorkflowID != 9 || ci.App != "github-actions" ||
@@ -375,4 +385,36 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 	if got := observeFixtureCI(t, f, "T", "Fr", *repair[3].PR, *repair[4].PR, *rows[2].CI); got != "passed" {
 		t.Fatalf("repaired draft lacks independent final-head CI: %s", got)
 	}
+	t.Run("ready follow-up CI is read-only", func(t *testing.T) {
+		atReady := *repair[4].PR
+		atReady.Draft = false // only the synthetic owner changes the state
+		effects := []string{}
+		dispatch := func(pr leadTranscriptPR, pinnedDraft bool) {
+			if fixturePRAt(t, f, "T", "Fr", pr, pinnedDraft) {
+				effects = append(effects, "dispatch")
+			}
+		}
+		dispatch(atReady, true)
+		if got := observeFixtureCIAtState(t, f, "T", "Fr", atReady, atReady, *rows[2].CI, false); got != "passed" {
+			t.Fatalf("exact ready follow-up checks did not bind: %s", got)
+		}
+		failed := *rows[2].CI
+		failed.Gates = slices.Clone(failed.Gates)
+		boundFailure := (*rows[1].CI).Gates[0]
+		failed.Gates[0].Conclusion, failed.Gates[0].Step, failed.Gates[0].Diagnostic =
+			boundFailure.Conclusion, boundFailure.Step, boundFailure.Diagnostic
+		if got := observeFixtureCIAtState(t, f, "T", "Fr", atReady, atReady, failed, false); got != "actionable" {
+			t.Fatalf("exact follow-up failure did not bind: %s", got)
+		}
+		if reserve(rec, original, atReady, func() { effects = append(effects, "automatic repair") }) {
+			t.Fatal("ready failure entered automatic CI repair")
+		}
+		if got := observeFixtureCIAtState(t, f, "T", "Fr", atReady, *repair[4].PR, failed, false); got != "changed" {
+			t.Fatalf("changed review state survived the recheck: %s", got)
+		}
+		if len(effects) != 0 || bareTopic(t, f.remote) != f.oid["Fr"] || atReady.Draft {
+			t.Fatalf("read-only CI or a stale decision caused effects: %v", effects)
+		}
+	})
+
 }

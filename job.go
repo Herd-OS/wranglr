@@ -17,7 +17,7 @@ import (
 const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job status JOB_ID
        wranglr job resume JOB_ID
-       wranglr job stop JOB_ID
+       wranglr job stop JOB_ID [--preserve]
        wranglr job collect JOB_ID
 
 Run sandbox readiness, a resumable read-only checkpoint, or approved implementation.
@@ -38,7 +38,8 @@ func (c cli) job(args []string) int {
 		}
 		return c.report(err)
 	case len(args) == 2 && (args[0] == "run" || args[0] == "status" || args[0] == "resume" || args[0] == "stop"),
-		len(args) == 3 && args[0] == "run" && (args[2] == "--checkpoint" || args[2] == "--implement"):
+		len(args) == 3 && args[0] == "run" && (args[2] == "--checkpoint" || args[2] == "--implement"),
+		len(args) == 3 && args[0] == "stop" && args[2] == "--preserve":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		var mode string
@@ -73,6 +74,9 @@ func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, 
 	}
 	defer unlock()
 	outcome.EvidenceDir = filepath.Join(dir, jobAttemptDir)
+	if command == "stop" && mode == "--preserve" {
+		return preserveRecordedJob(ctx, dir, outcome)
+	}
 	if command != "run" {
 		return recoverJob(ctx, dir, outcome, command)
 	}
