@@ -222,6 +222,14 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 		strings.Contains(turnRequest.Prompt, input.GitDir) || strings.Contains(turnRequest.Prompt, digest) {
 		t.Fatalf("unexpected native prompt: %s", turnRequest.Prompt)
 	}
+	for _, pass := range reviewPasses {
+		var req jobRequest
+		fixtureOK(readJobJSON(filepath.Join(status.EvidenceDir, "implementation-1", reviewOperation(pass)), "invocation.json", &req))
+		if !strings.Contains(req.Prompt, input.Diagnostic) || !strings.Contains(req.Prompt, "Relay this bounded Lead diagnostic to the child") ||
+			strings.Contains(req.Prompt, input.GitDir) || strings.Contains(req.Prompt, digest) {
+			t.Fatalf("review %s received wrong linked scope: %s", pass, req.Prompt)
+		}
+	}
 	// Historical collection uses the sealed claim witness even if a different
 	// Lead operation holds the original directory lock.
 	lock := fixtureValue(os.Open(original.directory()))
