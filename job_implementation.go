@@ -13,34 +13,37 @@ import (
 const implementationRecordVersion = 3
 
 type implementationExecution struct {
-	ReviewsEnabled       bool                    `json:"reviews_enabled,omitempty"`
-	BoundaryDisposition  string                  `json:"boundary_disposition,omitempty"`
-	HandoffSHA256        string                  `json:"handoff_sha256"`
-	Role                 fileDigest              `json:"role"`
-	Checks               []implementationCheck   `json:"checks"`
-	Prepared             *implementationPrepared `json:"prepared,omitempty"`
-	TerminalRetainSHA256 string                  `json:"terminal_retain_sha256,omitempty"`
-	PrepareSHA256        string                  `json:"prepare_sha256,omitempty"`
-	Attempts             []implementationAttempt `json:"attempts"`
+	ResolutionEnabled      bool                    `json:"review_resolution_enabled,omitempty"`
+	ReviewsEnabled         bool                    `json:"reviews_enabled,omitempty"`
+	BoundaryDisposition    string                  `json:"boundary_disposition,omitempty"`
+	HandoffSHA256          string                  `json:"handoff_sha256"`
+	Role                   fileDigest              `json:"role"`
+	Checks                 []implementationCheck   `json:"checks"`
+	Prepared               *implementationPrepared `json:"prepared,omitempty"`
+	TerminalRetainPreserve bool                    `json:"terminal_retain_preserve,omitempty"`
+	TerminalRetainSHA256   string                  `json:"terminal_retain_sha256,omitempty"`
+	PrepareSHA256          string                  `json:"prepare_sha256,omitempty"`
+	Attempts               []implementationAttempt `json:"attempts"`
 }
 
 type implementationAttempt struct {
-	ReviewManifestSHA256 string       `json:"review_manifest_sha256,omitempty"`
-	Reviews              []reviewSlot `json:"reviews,omitempty"`
-	TurnRefusalSHA256    string       `json:"turn_refusal_sha256,omitempty"`
-	CheckRefusalSHA256   string       `json:"check_refusal_sha256,omitempty"`
-	TurnSeconds          int64        `json:"turn_reservation_seconds,omitempty"`
-	TurnElapsed          *int64       `json:"turn_elapsed_seconds,omitempty"`
-	TurnSHA256           string       `json:"turn_sha256,omitempty"`
-	CheckSeconds         *int64       `json:"check_reservation_seconds,omitempty"`
-	CheckElapsed         *int64       `json:"check_elapsed_seconds,omitempty"`
-	CollectionSHA256     string       `json:"collection_sha256,omitempty"`
-	Candidate            string       `json:"candidate,omitempty"`
-	Validation           string       `json:"validation,omitempty"`
-	FailedExit           *int         `json:"failed_check_exit,omitempty"`
-	FailedCheck          int          `json:"failed_check,omitempty"`
-	RetainSHA256         string       `json:"retain_sha256,omitempty"`
-	RecheckSHA256        string       `json:"recheck_sha256,omitempty"`
+	Resolution           *reviewResolution `json:"review_resolution,omitempty"`
+	ReviewManifestSHA256 string            `json:"review_manifest_sha256,omitempty"`
+	Reviews              []reviewSlot      `json:"reviews,omitempty"`
+	TurnRefusalSHA256    string            `json:"turn_refusal_sha256,omitempty"`
+	CheckRefusalSHA256   string            `json:"check_refusal_sha256,omitempty"`
+	TurnSeconds          int64             `json:"turn_reservation_seconds,omitempty"`
+	TurnElapsed          *int64            `json:"turn_elapsed_seconds,omitempty"`
+	TurnSHA256           string            `json:"turn_sha256,omitempty"`
+	CheckSeconds         *int64            `json:"check_reservation_seconds,omitempty"`
+	CheckElapsed         *int64            `json:"check_elapsed_seconds,omitempty"`
+	CollectionSHA256     string            `json:"collection_sha256,omitempty"`
+	Candidate            string            `json:"candidate,omitempty"`
+	Validation           string            `json:"validation,omitempty"`
+	FailedExit           *int              `json:"failed_check_exit,omitempty"`
+	FailedCheck          int               `json:"failed_check,omitempty"`
+	RetainSHA256         string            `json:"retain_sha256,omitempty"`
+	RecheckSHA256        string            `json:"recheck_sha256,omitempty"`
 }
 
 func startImplementation(ctx context.Context, dir string, outcome jobOutcome, approved approvedPlan, book cookbook, gitVersion string) (jobOutcome, error) {
@@ -62,7 +65,7 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 	record := newJobExecution(outcome, approved, inputs, gitVersion)
 	record.Version, record.Outcome, record.Stage, record.CleanupPending = implementationRecordVersion, "pending", "prepare", true
 	record.Implementation = &implementationExecution{
-		ReviewsEnabled: inputs.Book.Config.ImplementationReviews, HandoffSHA256: handoffDigest(approved), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
+		ReviewsEnabled: inputs.Book.Config.ImplementationReviews, ResolutionEnabled: inputs.Book.Config.ImplementationReviewResolution, HandoffSHA256: handoffDigest(approved), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
 	}
 	if err := record.checkImplementationOrphans(0); err != nil {
 		return record.recordFailure(nil, err)
@@ -85,19 +88,19 @@ func stageImplementationInputs(ctx context.Context, dir, evidence string, approv
 	if err != nil {
 		return inputs, fileDigest{}, err
 	}
-	role, err := stageImplementationRole(evidence)
+	role, err := stageImplementationRole(evidence, inputs.Book.Config.ImplementationReviewResolution)
 	if err != nil {
 		return inputs, role, err
 	}
 	if inputs.Book.Config.ImplementationReviews {
-		if err := stageReviewAssets(evidence); err != nil {
+		if err := stageReviewAssets(evidence, inputs.Book.Config.ImplementationReviewResolution); err != nil {
 			return inputs, role, err
 		}
 	}
 	if err := checkJobReadiness(ctx, dir, evidence, approved, inputs); err != nil {
 		return inputs, role, err
 	}
-	return inputs, role, errors.Join(verifyImplementationRole(evidence, role),
+	return inputs, role, errors.Join(verifyImplementationRole(evidence, role, inputs.Book.Config.ImplementationReviewResolution),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, checks), syncEvidence(evidence), ctx.Err())
 }
 
@@ -192,13 +195,14 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 	outcome, reason := "blocked", "wrapper could not start"
 	if status.Started {
 		var blocker struct {
-			JobID         string `json:"job_id"`
-			Attempt       int    `json:"attempt"`
-			Mode          string `json:"mode"`
-			Kind          string `json:"kind"`
-			Reason        string `json:"reason"`
-			NoWorkStarted bool   `json:"no_work_started"`
-			ReviewPass    string `json:"review_pass,omitempty"`
+			JobID            string `json:"job_id"`
+			Attempt          int    `json:"attempt"`
+			Mode             string `json:"mode"`
+			Kind             string `json:"kind"`
+			Reason           string `json:"reason"`
+			NoWorkStarted    bool   `json:"no_work_started"`
+			ReviewPass       string `json:"review_pass,omitempty"`
+			ResolutionSHA256 string `json:"review_resolution_sha256,omitempty"`
 		}
 		if status.Exit == nil || *status.Exit == 0 || status.TimedOut || status.Interrupted {
 			return "", "", errors.New("wrapper status cannot establish a pre-launch refusal")
@@ -206,12 +210,19 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 		if err := readImplementationJSON(dir, "blocked.json", &blocker); err != nil {
 			return "", "", err
 		}
-		for _, name := range []string{"turn.json", "result.json", "collected.json", "review.json"} {
+		conflicts := []string{"turn.json", "result.json", "collected.json", "review.json"}
+		if req.Resolution != nil && req.Implementation != nil && req.Implementation.Checks != nil {
+			conflicts = append(conflicts, "candidate.bundle")
+			for i := range *req.Implementation.Checks {
+				conflicts = append(conflicts, implementationLog(i, "stdout"), implementationLog(i, "stderr"))
+			}
+		}
+		for _, name := range conflicts {
 			if err := requireAbsent(dir, name); err != nil {
 				return "", "", fmt.Errorf("pre-launch blocker conflicts with %s: %w", name, err)
 			}
 		}
-		if req.Seconds > 0 {
+		if req.Seconds > 0 || req.Resolution != nil {
 			directory, err := os.OpenRoot(dir)
 			if err != nil {
 				return "", "", err
@@ -225,6 +236,7 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 		}
 		if blocker.JobID != req.JobID || blocker.Attempt != req.Attempt || blocker.Mode != req.Mode ||
 			req.Review != nil && blocker.ReviewPass != req.Review.Pass ||
+			blocker.ResolutionSHA256 != resolutionDispatchDigest(req.Resolution) ||
 			!blocker.NoWorkStarted || strings.TrimSpace(blocker.Reason) == "" || len(blocker.Reason) > 1000 {
 			return "", "", errors.New("blocker does not establish a refused launch for this attempt")
 		}
@@ -235,7 +247,7 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 			return "", "", errors.New("invalid implementation refusal kind")
 		}
 		names = append(names, "blocked.json")
-		if req.Review != nil {
+		if req.Review != nil || req.Resolution != nil {
 			names = append(names, "stderr")
 		}
 	} else if status.Exit != nil {
@@ -245,9 +257,13 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 	} else if status.Interrupted {
 		outcome, reason = "interrupted", "wrapper was canceled before launch"
 	}
-	if req.Review != nil {
+	if req.Review != nil || req.Mode == resolutionAssess && req.Implementation.Checks == nil {
 		schema, err := readJobBytes(dir, "result.schema.json")
-		if err != nil || digestBytes(schema) != req.Review.SchemaSHA256 {
+		want := digestBytes([]byte(resolutionAssessmentSchema))
+		if req.Review != nil {
+			want = req.Review.SchemaSHA256
+		}
+		if err != nil || digestBytes(schema) != want {
 			return "", "", errors.New("review refusal schema changed")
 		}
 		names = append(names, "result.schema.json")
@@ -260,7 +276,7 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 }
 
 func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs, integrity string) (string, string, error) {
-	if err := errors.Join(inputs.verify(r.EvidenceDir), verifyImplementationRole(r.EvidenceDir, r.Implementation.Role),
+	if err := errors.Join(inputs.verify(r.EvidenceDir), verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, r.Implementation.Checks), ctx.Err()); err != nil {
 		return "turn", "blocked", err
 	}
@@ -371,7 +387,7 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 		}
 		cancel()
 		if r.Implementation.ReviewsEnabled && (validation == "passed" || validation == "no_checks_required") {
-			reviewStep, reviewResult, err = r.runReviews(ctx, dir, store, mode, inputs.Book, collection)
+			reviewStep, reviewResult, err = r.runReviews(ctx, dir, store, mode, approved, inputs, collection)
 			return err
 		}
 		return nil
@@ -479,6 +495,9 @@ func (r jobExecution) implementationBalance() (remaining, reserved int64) {
 			} else if slot.RefusalSHA256 == "" {
 				return 0, slot.Seconds
 			}
+		}
+		if a.Resolution != nil {
+			return resolutionBalance(a, remaining)
 		}
 	}
 	return remaining, 0

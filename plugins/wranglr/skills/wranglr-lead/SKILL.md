@@ -69,7 +69,9 @@ no writer authorization, project validation, or resumable session.
 
 Before requesting spec approval for an implementation job, verify that the
 selected version 2 cookbook enables implementation. Tell the owner whether
-`implementation_reviews` is enabled in that verified setup. Show each
+`implementation_reviews` and `implementation_review_resolution` are enabled
+in that verified setup. Confirm that an opted-in runtime supports saved
+read-only reviewer continuation using the cookbook agreement. Show each
 ordered `required_checks` name, the exact literal argv it selects, and the
 normal nonzero exits classified as deterministic check failures. Confirm an
 explicitly empty list when appropriate. Confirm the selected setup's
@@ -90,3 +92,12 @@ validated candidate. `reviews_complete_no_findings` and
 assignment and preserve earlier verified findings. The cookbook agreement
 describes the bounded native acceptance for this mode. Keep the approved spec
 and evidence through the Lead's separate delivery decision.
+
+For opted-in resolution, inspect the baseline and the current or last
+collected candidate separately. Report validation, review resolution,
+correction and active-time consumption, and boundary cleanup independently.
+The foreground job performs at most one batch. Structural escalation,
+disputed dispositions, unknown effects and failed correction checks require
+a Lead decision with the preserved evidence. Never replay an unfinished
+resolution effect. The Lead runs the bounded native acceptance in the
+approved setup and establishes continuation of the original children.

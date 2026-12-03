@@ -29,11 +29,12 @@ type jobRecordedOutcome struct {
 }
 
 type jobOutcome struct {
-	Reviews               []reviewSummary `json:"reviews,omitempty"`
-	ReviewCoverage        string          `json:"review_coverage,omitempty"`
-	Candidate             string          `json:"candidate,omitempty"`
-	Validation            string          `json:"validation,omitempty"`
-	ValidationCorrections *int            `json:"validation_corrections,omitempty"`
+	Resolution            *resolutionSummary `json:"review_resolution,omitempty"`
+	Reviews               []reviewSummary    `json:"reviews,omitempty"`
+	ReviewCoverage        string             `json:"review_coverage,omitempty"`
+	Candidate             string             `json:"candidate,omitempty"`
+	Validation            string             `json:"validation,omitempty"`
+	ValidationCorrections *int               `json:"validation_corrections,omitempty"`
 	jobRecordedOutcome
 	Kind             string               `json:"kind,omitempty"`
 	CurrentStage     string               `json:"stage_recorded,omitempty"`
@@ -48,9 +49,13 @@ type jobOutcome struct {
 }
 
 type jobExecution struct {
-	reviewSummaries []reviewSummary
-	Implementation  *implementationExecution `json:"implementation,omitempty"`
-	Version         int                      `json:"version"`
+	resolutionCollected  *resolutionCollection
+	reviewSummaries      []reviewSummary
+	resolutionAssessment *resolutionAssessment
+	resolutionPasses     []resolutionPassSummary
+	resolutionReviewers  []reviewRun
+	Implementation       *implementationExecution `json:"implementation,omitempty"`
+	Version              int                      `json:"version"`
 	jobRecordedOutcome
 	Binding                 jobBinding           `json:"binding"`
 	Setup                   verification         `json:"setup"`

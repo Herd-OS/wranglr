@@ -215,7 +215,13 @@ func fakeRecipe(args []string, input io.Reader) int {
 		} else if string(behavior) == "oversized-readiness" {
 			fmt.Println(`{"ready":true,"reason":"` + strings.Repeat("x", 20000) + `"}`)
 		} else {
-			fmt.Println(`{"ready":true}`)
+			config := fixtureValue(parseCookbookConfig(fixtureValue(os.ReadFile("wranglr.toml"))))
+			if config.ImplementationReviewResolution && string(behavior) != "job:unsupported-resolution" {
+				fmt.Printf(`{"ready":true,"review_resolution":{"boundary":%q,"codex_version":%q,"sandbox_policy":"read-only","approval_policy":"never","saved_original_child_supported":true}}`+"\n",
+					config.Boundary, fixtureJobCodex)
+			} else {
+				fmt.Println(`{"ready":true}`)
+			}
 		}
 	case "prepare":
 		if in.SourceCheckout == "" || in.ProofID == "" {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -120,6 +121,9 @@ func (p approvedPlan) currentCookbook() (cookbook, error) {
 	if book.Config.Version != jobAgreement {
 		return cookbook{}, errors.New("job run requires a verified version = 2 cookbook and a matching approved handoff")
 	}
+	if book.Config.ImplementationReviewResolution != (p.Setup.Proof.ResolutionCodex != "") {
+		return cookbook{}, errors.New("frozen review resolution selection lacks matching setup evidence")
+	}
 	return book, book.prerequisites()
 }
 
@@ -152,7 +156,7 @@ func stageJobInputs(dir string, approved approvedPlan, book cookbook) (jobInputs
 	}
 	inputs := jobInputs{Book: frozen, Bundle: filepath.Join(dir, "approved.bundle"),
 		SkillDir: filepath.Join(dir, "codex", "skills", executionSkillName)}
-	inputs.Skill, inputs.Marker, err = stageJobSkill(dir, inputs.SkillDir)
+	inputs.Skill, inputs.Marker, err = stageJobSkill(dir, inputs.SkillDir, frozen.Config.ImplementationReviewResolution)
 	if err != nil {
 		return jobInputs{}, fmt.Errorf("stage packaged execution skill: %w", err)
 	}
@@ -277,7 +281,24 @@ func copyRecipeFile(source, target *os.Root, file fileIdentity) error {
 	return errors.Join(copyErr, out.Chmod(file.Mode), out.Sync(), out.Close())
 }
 
-func stageJobSkill(dir, skillDir string) (jobSkill, string, error) {
+// The supplemental instructions are pinned only for opted-in jobs. Retain
+// the exact packaged bytes used by earlier jobs for every other selection.
+func jobInstruction(name string, resolution bool) ([]byte, error) {
+	data, err := jobPackage.ReadFile(name)
+	if err != nil || resolution {
+		return data, err
+	}
+	if strings.HasSuffix(name, ".toml") {
+		if base, _, ok := bytes.Cut(data, []byte("\n# Review resolution\n")); ok {
+			return append(base, []byte("\"\"\"\n")...), nil
+		}
+	} else if base, _, ok := bytes.Cut(data, []byte("\n## Review resolution\n")); ok {
+		return base, nil
+	}
+	return data, nil
+}
+
+func stageJobSkill(dir, skillDir string, resolution bool) (jobSkill, string, error) {
 	manifest, err := jobPackage.ReadFile("plugins/wranglr/.codex-plugin/plugin.json")
 	if err != nil {
 		return jobSkill{}, "", err
@@ -292,7 +313,7 @@ func stageJobSkill(dir, skillDir string) (jobSkill, string, error) {
 	}
 	var marker string
 	for _, path := range []string{"SKILL.md", "agents/openai.yaml"} {
-		data, err := jobPackage.ReadFile(executionSkillDir + "/" + path)
+		data, err := jobInstruction(executionSkillDir+"/"+path, resolution)
 		if err != nil {
 			return skill, "", err
 		}

@@ -120,6 +120,7 @@ type implementationPrepared struct {
 }
 
 type implementationTurn struct {
+	Followup *resolutionProof `json:"followup,omitempty"`
 	implementationPrepared
 	Head         string          `json:"head"`
 	Root         string          `json:"native_root_id"`
@@ -156,6 +157,7 @@ type implementationStream struct {
 }
 
 type implementationCollection struct {
+	ResolutionSHA256 string `json:"review_resolution_sha256,omitempty"`
 	jobObservation
 	Mode            string                       `json:"mode"`
 	Attempt         int                          `json:"attempt"`
@@ -172,6 +174,7 @@ type implementationCollection struct {
 }
 
 type implementationRetained struct {
+	Resolution        *resolutionObservation `json:"review_resolution,omitempty"`
 	JobID             string                 `json:"job_id"`
 	Mode              string                 `json:"mode"`
 	Attempt           int                    `json:"attempt"`
@@ -243,8 +246,8 @@ func checkImplementationPlan(config cookbookConfig, names []string, expected []i
 	return nil
 }
 
-func stageImplementationRole(dir string) (fileDigest, error) {
-	data, err := jobPackage.ReadFile(implementerSource)
+func stageImplementationRole(dir string, resolution bool) (fileDigest, error) {
+	data, err := jobInstruction(implementerSource, resolution)
 	if err != nil {
 		return fileDigest{}, err
 	}
@@ -254,8 +257,8 @@ func stageImplementationRole(dir string) (fileDigest, error) {
 	return fileDigest{implementerFile, digestBytes(data)}, nil
 }
 
-func verifyImplementationRole(dir string, role fileDigest) error {
-	data, err := jobPackage.ReadFile(implementerSource)
+func verifyImplementationRole(dir string, role fileDigest, resolution bool) error {
+	data, err := jobInstruction(implementerSource, resolution)
 	if err != nil {
 		return err
 	}
@@ -321,6 +324,9 @@ func syncImplementationInventory(dir, operation string, req jobRequest, saved bo
 	case "collect":
 		allowed["collected.json"], allowed["blocked.json"] = smallFileLimit, smallFileLimit
 		allowed["candidate.bundle"] = implementationByteLimit
+		if saved {
+			allowed["candidate.diff"] = implementationByteLimit
+		}
 		for i := range *req.Implementation.Checks {
 			allowed[implementationLog(i, "stdout")] = implementationByteLimit
 			allowed[implementationLog(i, "stderr")] = implementationByteLimit

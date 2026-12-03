@@ -14,6 +14,7 @@ import (
 )
 
 type jobRequest struct {
+	Resolution     *resolutionDispatch     `json:"review_resolution,omitempty"`
 	Review         *reviewDispatch         `json:"review,omitempty"`
 	ReviewFence    bool                    `json:"review_fence,omitempty"`
 	Implementation *implementationDispatch `json:"implementation,omitempty"`
@@ -124,6 +125,9 @@ func (result jobPrepared) check(binding jobBinding, approved approvedPlan, input
 	if !reflect.DeepEqual(result.Skill, inputs.Skill) {
 		return fmt.Errorf("%w: prepare did not confirm the pinned execution skill", contradictoryEvidence)
 	}
+	if approved.Setup.Proof.ResolutionCodex != "" && result.Codex != approved.Setup.Proof.ResolutionCodex {
+		return errors.New("sandbox runtime differs from verified review resolution readiness")
+	}
 	return requireToolVersion("sandbox Codex", "codex-cli ", result.Codex, minimumCodex)
 }
 
@@ -212,7 +216,11 @@ func (b cookbook) invokeJobOperation(ctx context.Context, operation recipeOperat
 	if operation.name == "turn" {
 		request.Schema = filepath.Join(dir, "result.schema.json")
 		schema := jobResultSchema
-		if request.Review != nil {
+		if request.Mode == resolutionAssess {
+			schema = resolutionAssessmentSchema
+		} else if request.Mode == resolutionVerify {
+			schema = resolutionVerificationSchema
+		} else if request.Review != nil {
 			schema = reviewResultSchema
 		} else if request.Implementation != nil {
 			schema = implementationResultSchema

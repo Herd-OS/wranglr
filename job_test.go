@@ -183,7 +183,7 @@ func TestJobReadinessTransfersExactBundleAndPinsInputs(t *testing.T) {
 	assertAbsent(t, filepath.Join(skillDir, "unlisted"))
 	assertAbsent(t, filepath.Join(record.CookbookDir, "unlisted"))
 	for _, identity := range record.Skill.Files {
-		want := fixtureValue(jobPackage.ReadFile(executionSkillDir + "/" + identity.Path))
+		want := fixtureValue(jobInstruction(executionSkillDir+"/"+identity.Path, false))
 		actual := []byte(contents(t, filepath.Join(skillDir, identity.Path)))
 		if !bytes.Equal(want, actual) || identity.SHA256 != digestBytes(want) {
 			t.Fatalf("staged skill resource %s differs from the package", identity.Path)

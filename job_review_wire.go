@@ -59,6 +59,7 @@ type reviewIdentity struct {
 }
 
 type reviewDispatch struct {
+	SaveContext bool `json:"save_context,omitempty"`
 	reviewIdentity
 	RoleFile        string     `json:"role_file"`
 	SkillFile       string     `json:"skill_file"`
@@ -75,6 +76,9 @@ type reviewManifest struct {
 }
 
 type reviewReceipt struct {
+	AuthRemoved bool             `json:"copied_auth_removed,omitempty"`
+	Saved       *savedReviewer   `json:"saved_context,omitempty"`
+	Followup    *resolutionProof `json:"followup,omitempty"`
 	jobBinding
 	reviewIdentity
 	Attempt        int               `json:"attempt"`
@@ -99,6 +103,8 @@ type reviewReceipt struct {
 }
 
 type reviewObservation struct {
+	Baseline       string    `json:"verified_baseline,omitempty"`
+	PacketSHA256   string    `json:"read_only_packet_sha256,omitempty"`
 	Boundary       string    `json:"boundary_instance"`
 	Authority      reviewGit `json:"authoritative_git"`
 	View           reviewGit `json:"view_git"`
@@ -222,7 +228,7 @@ func (location reviewLocation) check(ctx context.Context, store string, req jobR
 
 func reviewAsset(pass string) string { return "wranglr-review-" + pass + ".toml" }
 
-func stageReviewAssets(evidence string) error {
+func stageReviewAssets(evidence string, resolution bool) error {
 	dir := filepath.Join(evidence, "review-assets")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
@@ -232,7 +238,7 @@ func stageReviewAssets(evidence string) error {
 		assets = append(assets, "plugins/wranglr/agents/"+reviewAsset(pass))
 	}
 	for _, name := range assets {
-		data, err := jobPackage.ReadFile(name)
+		data, err := jobInstruction(name, resolution)
 		if err != nil {
 			return err
 		}
@@ -240,25 +246,25 @@ func stageReviewAssets(evidence string) error {
 			return err
 		}
 	}
-	return errors.Join(syncDirectory(dir), verifyReviewAssets(evidence))
+	return errors.Join(syncDirectory(dir), verifyReviewAssets(evidence, resolution))
 }
 
-func verifyReviewAssets(evidence string) error {
+func verifyReviewAssets(evidence string, resolution bool) error {
 	for _, pass := range reviewPasses {
-		if _, _, err := reviewAssets(evidence, pass); err != nil {
+		if _, _, err := reviewAssets(evidence, pass, resolution); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func reviewAssets(evidence, pass string) (role, skill fileDigest, err error) {
+func reviewAssets(evidence, pass string, resolution bool) (role, skill fileDigest, err error) {
 	roleName := reviewAsset(pass)
-	roleData, err := jobPackage.ReadFile("plugins/wranglr/agents/" + roleName)
+	roleData, err := jobInstruction("plugins/wranglr/agents/"+roleName, resolution)
 	if err != nil {
 		return role, skill, err
 	}
-	skillData, err := jobPackage.ReadFile(reviewSkill)
+	skillData, err := jobInstruction(reviewSkill, resolution)
 	if err != nil {
 		return role, skill, err
 	}
