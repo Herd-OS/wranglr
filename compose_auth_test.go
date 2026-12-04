@@ -26,7 +26,7 @@ func TestManagedComposeAuthLimitsTheCredentialToTheFixedUpstream(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Authorization": []string{"fixture-private-key"}},
 			Body: io.NopCloser(strings.NewReader("API fixture body")),
 		}, nil
-	}))
+	}), func(remote string) bool { return remote == "127.0.0.1:5555" })
 	for _, tc := range []struct {
 		path, marker string
 		expected     int
@@ -36,6 +36,7 @@ func TestManagedComposeAuthLimitsTheCredentialToTheFixedUpstream(t *testing.T) {
 	} {
 		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+tc.path, strings.NewReader("{}"))
 		request.Header.Set("Authorization", "Bearer "+tc.marker)
+		request.RemoteAddr = "127.0.0.1:5555"
 		request.Header.Set("OpenAI-Project", "unapproved-fixture-project")
 		response := httptest.NewRecorder()
 		proxy.ServeHTTP(response, request)
@@ -45,5 +46,20 @@ func TestManagedComposeAuthLimitsTheCredentialToTheFixedUpstream(t *testing.T) {
 	}
 	if records != 1 {
 		t.Fatalf("observed %d upstream requests", records)
+	}
+}
+
+func TestManagedComposeSocketChecksExactProcessTuple(t *testing.T) {
+	table := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode
+  0: 0100007F:0FA0 0100007F:222D 01 00000000:00000000 00:00000000 00000000 65534 0 9182
+  1: 0100007F:0FA1 0100007F:222D 06 00000000:00000000 00:00000000 00000000 65534 0 9183
+`
+	if inode := composeSocketInode(strings.NewReader(table), 4000, 8749); inode != "9182" {
+		t.Fatalf("exact socket inode = %q", inode)
+	}
+	for _, pair := range [][2]uint16{{4001, 8749}, {4000, 8750}} {
+		if inode := composeSocketInode(strings.NewReader(table), pair[0], pair[1]); inode != "" {
+			t.Fatalf("unowned or inexact socket matched: %q", inode)
+		}
 	}
 }

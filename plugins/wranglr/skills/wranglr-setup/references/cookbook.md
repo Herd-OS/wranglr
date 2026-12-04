@@ -119,8 +119,9 @@ Use a fresh limited key for the disposable acceptance. The runner never
 writes the key to disk. Only a native turn container receives a read-only
 bind of that file. The root guest supervisor keeps the key in memory and attaches it to
 requests to the fixed OpenAI API upstream through a job-local loopback
-channel. Native Codex receives a local client marker and shell environment
-inheritance is disabled. The native container is removed
+channel. Native Codex receives a local client marker. The supervisor checks
+that each loopback connection belongs to the exact native process it launched.
+Shell environment inheritance is disabled. The native container is removed
 after each operation, and the validation containers have no key mount or
 network. The owner removes the external source file and revokes the disposable
 key at the end of acceptance. The runner owns its mount lifetime and confirms

@@ -159,7 +159,9 @@ func (g *composeGuestRun) turn(control context.Context) error {
 	args = append(args, "-")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(g.req.BudgetMS)*time.Millisecond)
 	defer cancel()
-	closeAuth, err := g.auth(ctx, composeGuestAuth)
+	peer := new(composeNativePeer)
+	defer peer.close()
+	closeAuth, err := g.auth(ctx, composeGuestAuth, peer.accepts)
 	if err != nil {
 		return g.refuseTurn("authentication", "isolated native authentication channel is unavailable")
 	}
@@ -170,7 +172,7 @@ func (g *composeGuestRun) turn(control context.Context) error {
 	if g.state.Identity != nil {
 		cmd.Env = append(cmd.Env, g.state.Identity.environment()...)
 	}
-	run, runErr := g.process(ctx, cmd, g.out, "stdout", "stderr")
+	run, runErr := g.process(ctx, cmd, g.out, "stdout", "stderr", peer.started)
 	if run.Status == "launch" && runErr == nil {
 		return g.refuseTurn("process_start", "native executable could not start")
 	}
@@ -231,6 +233,9 @@ func (g *composeGuestRun) turn(control context.Context) error {
 	}
 	turn := implementationTurn{implementationPrepared: *g.state.Implementation, Head: head, NativeStatus: run.Status, ElapsedMS: &run.Elapsed}
 	turn.NativeExit, _ = json.Marshal(run.Exit)
+	if err := saveJSON(g.out, "turn.json", turn); err != nil {
+		return err
+	}
 	if code == nil {
 		root, err := readNativeEvents(g.out, true)
 		if err != nil {
@@ -275,11 +280,11 @@ func (g composeGuestRun) refuseTurn(kind, reason string) error {
 	return saveJSON(g.out, "native-status.json", composeNativeStatus{Status: "launch"})
 }
 
-func composeRunProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string) (composeNativeStatus, error) {
-	return captureComposeProcess(ctx, cmd, out, stdout, stderr, composeReap)
+func composeRunProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string, started func(int)) (composeNativeStatus, error) {
+	return captureComposeProcess(ctx, cmd, out, stdout, stderr, composeReap, started)
 }
 
-func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string, reap func() error) (composeNativeStatus, error) {
+func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string, reap func() error, started func(int)) (composeNativeStatus, error) {
 	var status composeNativeStatus
 	files := make([]*os.File, 0, 2)
 	for _, name := range []string{stdout, stderr} {
@@ -305,15 +310,18 @@ func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stde
 		return err
 	}
 	start := time.Now()
-	if ctx.Err() != nil {
-		status.Status, status.Elapsed = "timeout", 1
-		return status, nil
+	if err := ctx.Err(); err != nil {
+		return status, err
 	}
 	if err := cmd.Start(); err != nil {
 		status.Status, status.Elapsed = "launch", 1
 		return status, nil
 	}
+	if started != nil {
+		started(cmd.Process.Pid)
+	}
 	err := cmd.Wait()
+	processContext := ctx.Err()
 	status.Elapsed = int64((time.Since(start) + time.Millisecond - 1) / time.Millisecond)
 	if reapErr := reap(); reapErr != nil {
 		return status, reapErr
@@ -322,9 +330,9 @@ func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stde
 		return status, errors.New("process stream exceeded transfer limits or could not be captured")
 	}
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(processContext, context.DeadlineExceeded):
 		status.Status = "timeout"
-	case ctx.Err() != nil:
+	case processContext != nil:
 		status.Status = "canceled"
 	case errors.Is(err, exec.ErrWaitDelay):
 		return status, errors.New("process streams did not close within the boundary grace period")
@@ -412,7 +420,7 @@ func (g composeGuestRun) check(control context.Context) error {
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=", "LC_ALL=C"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: composeCheckUID, Gid: composeCheckUID}}
 	out, diagnostic := implementationLog(g.req.Position, "stdout"), implementationLog(g.req.Position, "stderr")
-	status, err := g.process(ctx, cmd, g.out, out, diagnostic)
+	status, err := g.process(ctx, cmd, g.out, out, diagnostic, nil)
 	if err != nil {
 		return err
 	}

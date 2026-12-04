@@ -437,11 +437,10 @@ func (e *composeEngine) collectImplementation(ctx context.Context, wire composeG
 	if result.ElapsedMS == nil || result.Checks == nil || result.Unrun == nil {
 		return errors.New("missing observed candidate collection fields")
 	}
-	info, err := os.Stat(filepath.Join(artifact, "candidate.bundle"))
+	bytesLeft, err := composeEvidenceBudget(artifact, composeTransferLimit, smallFileLimit)
 	if err != nil {
 		return err
 	}
-	bytesLeft := int64(composeTransferLimit-smallFileLimit) - info.Size()
 	remaining := *d.CheckSeconds * 1000
 	for i, check := range *d.Checks {
 		if remaining <= 0 {
@@ -521,4 +520,27 @@ func publishComposeOutput(ctx context.Context, from, to string) error {
 type composeCheckTransfer struct {
 	Receipt implementationCheckReceipt
 	Elapsed int64
+}
+
+func composeEvidenceBudget(dir string, limit, reserve int64) (int64, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	// collected.json will be replaced and the host writes exit.json later.
+	left := limit - 2*reserve
+	for _, entry := range entries {
+		if entry.Name() == "collected.json" || entry.Name() == "exit.json" {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return 0, errors.New("invalid managed evidence inventory")
+		}
+		left -= info.Size()
+	}
+	if left < 0 {
+		return 0, errors.New("managed evidence exceeds the aggregate host limit")
+	}
+	return left, nil
 }

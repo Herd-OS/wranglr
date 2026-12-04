@@ -42,12 +42,12 @@ type composeGuestRun struct {
 	req          composeGuestRequest
 	state        composeGuestState
 	chown        func(string, int) error
-	process      func(context.Context, *exec.Cmd, string, string, string) (composeNativeStatus, error)
+	process      func(context.Context, *exec.Cmd, string, string, string, func(int)) (composeNativeStatus, error)
 	codex        string
 	preflight    func(context.Context, composeDiscovery, bool) error
 	protect      func(composeDiscovery) error
 	reap         func() error
-	auth         func(context.Context, string) (func(), error)
+	auth         func(context.Context, string, func(string) bool) (func(), error)
 }
 
 func (c cli) composeGuest(action string) error {

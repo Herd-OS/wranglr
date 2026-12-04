@@ -347,7 +347,7 @@ func TestManagedComposeCheckExitObservation(t *testing.T) {
 			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", tc.script)
 			cmd.SysProcAttr = composeFixtureProcessGroup()
 			dir := t.TempDir()
-			res, err := captureComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil })
+			res, err := captureComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil }, nil)
 			if err != nil || res.Status != tc.status || tc.code >= 0 && (res.Exit == nil || *res.Exit != tc.code) ||
 				tc.code < 0 && res.Exit != nil {
 				t.Fatalf("observation: %+v %v", res, err)
@@ -585,9 +585,9 @@ func (f composeDockerFixture) launch(action string) error {
 			return nil
 		},
 		reap: func() error { return nil },
-		auth: func(context.Context, string) (func(), error) { return func() {}, nil },
+		auth: func(context.Context, string, func(string) bool) (func(), error) { return func() {}, nil },
 	}
-	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
+	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string, started func(int)) (composeNativeStatus, error) {
 		cmd.SysProcAttr.Credential = nil
 		if action == "turn" {
 			var state composeGuestState
@@ -596,7 +596,7 @@ func (f composeDockerFixture) launch(action string) error {
 			}
 			cmd.Env = append(cmd.Env, "WRANGLR_COMPOSE_NATIVE_FIXTURE="+f.home, "WRANGLR_COMPOSE_SPEC="+state.Prepared.SpecPath)
 		}
-		return captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
+		return captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil }, started)
 	}
 	return (cli{os.Stdin, os.Stdout, os.Stderr}).runComposeGuest(g)
 }
@@ -857,6 +857,13 @@ func TestManagedComposeKeepsOriginalNativeEvidenceOnFailure(t *testing.T) {
 			if fault == "malformed" && contents(t, filepath.Join(dir, "stdout")) != "invalid JSONL\n" {
 				t.Fatal("malformed original stream was discarded")
 			}
+			if fault == "malformed" {
+				var turn implementationTurn
+				if err := readImplementationJSON(dir, "turn.json", &turn); err != nil || string(turn.NativeExit) != "0" ||
+					turn.ElapsedMS == nil || *turn.ElapsedMS <= 0 || turn.Root != "" {
+					t.Fatalf("missing observed timing on malformed events: %+v %v", turn, err)
+				}
+			}
 			assertAbsent(t, filepath.Join(dir, "blocked.json"))
 		})
 	}
@@ -971,5 +978,59 @@ func TestManagedComposeTracksBytesIndependentlyOfIndexStatCache(t *testing.T) {
 	}
 	if err := verifyComposeTree(t.Context(), dir, head); err == nil || !strings.Contains(err.Error(), "committed blob") {
 		t.Fatalf("same-size substitution with restored timestamps was accepted: %v", err)
+	}
+}
+
+func TestManagedComposeEvidenceBudgetCountsHostMetadata(t *testing.T) {
+	dir := t.TempDir()
+	for name, value := range map[string]string{"candidate.bundle": "123456", "invocation.json": "123", "stdout": "1", "stderr": "", "collected.json": "old"} {
+		write(t, filepath.Join(dir, name), value, 0600)
+	}
+	left, err := composeEvidenceBudget(dir, 24, 5)
+	if err != nil || left != 4 {
+		t.Fatalf("expected four bytes available after host files and reservations, got %d %v", left, err)
+	}
+	if _, err := composeEvidenceBudget(dir, 19, 5); err == nil {
+		t.Fatal("over-budget inventory passed")
+	}
+}
+
+func TestManagedComposeCleanupDoesNotRewriteAnObservedExit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "exit 0")
+	cmd.SysProcAttr = composeFixtureProcessGroup()
+	result, err := captureComposeProcess(ctx, cmd, t.TempDir(), "stdout", "stderr", func() error {
+		<-ctx.Done()
+		return nil
+	}, nil)
+	if err != nil || result.Status != "exit" || result.Exit == nil || *result.Exit != 0 {
+		t.Fatalf("reaping rewrote the observed normal exit: %+v %v", result, err)
+	}
+}
+
+func TestManagedComposeInertAcceptanceRestrictions(t *testing.T) {
+	setup := verification{Runner: composeRunner}
+	for _, tc := range []struct {
+		name   string
+		change func(*planningBrief)
+	}{
+		{"cap", func(b *planningBrief) { v := int64(601); b.Limits.ActiveSeconds = &v }},
+		{"none", func(b *planningBrief) { b.RequiredChecks = nil }},
+		{"two", func(b *planningBrief) { b.RequiredChecks = []string{"first", "second"} }},
+		{"publication", func(b *planningBrief) { b.PublicationAuthorized = true }},
+		{"repair", func(b *planningBrief) { b.Repair = &repairInput{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cap := int64(600)
+			brief := planningBrief{ManagedComposeAcceptance: true, RequiredChecks: []string{"one"}, Limits: planningLimits{ActiveSeconds: &cap}}
+			if err := checkComposeAcceptance(setup, brief); err != nil {
+				t.Fatal(err)
+			}
+			tc.change(&brief)
+			if err := checkComposeAcceptance(setup, brief); err == nil {
+				t.Fatal("invalid acceptance variant admitted")
+			}
+		})
 	}
 }
