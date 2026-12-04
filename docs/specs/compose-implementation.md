@@ -18,20 +18,30 @@ offline v2 attempt's Git/asset helpers are reuse candidates if available and
 reviewed; its missing live lifecycle and simulated repository receipts are
 not acceptance. Do not carry forward job state or attestations from that attempt.
 
-## First gate: effective native discovery
+## First gate: explicit role binding and native skill discovery
 
-Before building the full Compose lifecycle, check on a disposable instance
-of the proposed image and pinned Codex runtime whether the exact staged
-implementer role and execution skill resolve from the intended checkout
-and private Codex home. Use supported native observations, not a file
-listing, parsed role name alone or a model's claim. Exercise a conflicting
-selector and require refusal, not silent fallback. Do not run Docker,
-provision auth or start a model turn without separate authorization for
-those effects. Record the runtime, effective selectors, observation
-method and cleanup; if unambiguous resolution cannot be established,
-give the Lead the concrete blocker before investing in the full runner.
-This is a prelaunch discovery gate. It is not proof of a writer turn and
-does not require PR2's reviewer assignment count or history-route evidence.
+Before building the full Compose lifecycle, check the proposed image and
+pinned Codex runtime in a disposable instance. In a fresh private Codex
+home, explicitly configure the one Wranglr implementer selector to point
+at the exact staged role file. Independently verify its path and digest
+and the configuration used by the actual launch. Exclude ambient role
+sources, project configuration overrides and other selectors that could
+alter that binding. Require the runner to refuse an injected conflict or
+substitution before launching a model, even if Codex would warn and
+continue. Use supported native skill discovery to verify that the
+execution skill resolves uniquely to the pinned path for the checkout.
+
+Do not require a native prelaunch API that reports the loaded role file.
+Report the role evidence as verified launch configuration, not independent
+observation of role invocation or proof that the role ran. Define this
+interpretation explicitly for the managed runner in the cookbook agreement
+and keep the existing receipt bindings and verifier checks; do not weaken
+evidence requirements for other cookbooks or for PR2 reviews. A file
+listing, parsed role name or model claim alone is insufficient. Do not run
+Docker, provision auth or start a model turn without separate authorization
+for those effects. Record the runtime, observations, conflict refusal and
+cleanup; report unsupported or ambiguous configuration before investing in
+the full lifecycle.
 
 ## Setup and distribution
 
@@ -126,8 +136,9 @@ does not require PR2's reviewer assignment count or history-route evidence.
    raw spec SHA-256 and mode, and clean index and complete worktree
    (including ignored files); disable Git transformations and unsafe
    inherited configuration. Pin approved identity, private Codex home,
-   runtime, actual role/skill resolution and the isolated context. A
-   file's presence alone is not effective discovery.
+   runtime, explicit verified launch role binding, native skill resolution
+   and the isolated context. Recheck these facts before launch. A file's
+   presence alone is not proof of the launch configuration.
 3. Claim the turn exactly once and recheck prelaunch facts. Run the
    supplied prompt and schema with one native root delegating to the
    single packaged implementer, the only code writer. Use full access
@@ -224,8 +235,8 @@ local Git fixture and a distinct Compose project. No remote Git or
 publication credentials. With owner-approved isolated auth, run the v1
 setup proof (actual project check, native start and exact-ID resume, stop)
 and an ordinary v2 readiness job. Then seal a tiny inert text change and
-run the real implementation path; independently observe the packaged role
-in use, exact candidate and actual literal check, verify returned bundle,
+run the real implementation path; verify the packaged role binding used
+for launch, exact candidate and actual literal check, verify returned bundle,
 diff and streams on the host, and confirm resource and copied-auth
 removal. Use a 600-second active cap, zero corrections and a passing
 literal check; demonstrate a positive allowance is refused before
