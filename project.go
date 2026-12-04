@@ -140,6 +140,7 @@ func validateRelativePath(root, relative string) error {
 }
 
 type cookbookConfig struct {
+	Runner                         string                `toml:"runner,omitempty"`
 	ImplementationReviewResolution bool                  `toml:"implementation_review_resolution"`
 	ImplementationReviews          bool                  `toml:"implementation_reviews"`
 	Implementation                 *bool                 `toml:"implementation"`
@@ -195,6 +196,15 @@ func (p project) loadCookbookWithSpecDir(selection, pinnedSpecDir string) (cookb
 	if err != nil {
 		return cookbook{}, err
 	}
+	identify := inputIdentifier(identifyFile)
+	if book.Config.Runner == composeRunner {
+		if selection != "personal" {
+			return cookbook{}, errors.New("the managed Compose runner is a personal selection")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+		defer cancel()
+		identify = boundedInputs(ctx)
+	}
 	book.SpecDir = pinnedSpecDir
 	if book.SpecDir == "" {
 		book.SpecDir, err = p.resolveCookbookSpecDir(book.Config)
@@ -211,7 +221,7 @@ func (p project) loadCookbookWithSpecDir(selection, pinnedSpecDir string) (cookb
 		if input.path == "wranglr.toml" {
 			expected = config
 		}
-		identity, err := identifyFile(root, input.path, expected)
+		identity, err := identify(root, input.path, expected)
 		if err != nil {
 			return cookbook{}, err
 		}
@@ -249,7 +259,7 @@ func parseCookbookConfig(data []byte) (cookbookConfig, error) {
 	if strings.TrimSpace(config.Boundary) == "" {
 		return config, errors.New("wranglr.toml must identify the owner-reviewed execution boundary")
 	}
-	return config, nil
+	return config, config.checkManagedShape()
 }
 
 func (config cookbookConfig) checkpointEnabled() bool {

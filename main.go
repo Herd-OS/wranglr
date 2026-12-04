@@ -57,6 +57,12 @@ func (c cli) run(args []string) int {
 		return c.report(c.prove(args[1], args[2]))
 	case len(args) == 3 && args[0] == "compose-v2" && args[1] == "discover":
 		return c.report(c.composeDiscovery(args[2]))
+	case args[0] == "setup-compose":
+		return c.report(c.setupCompose(args[1:]))
+	case len(args) == 3 && args[0] == composeRunner && args[1] == "guest":
+		return c.report(c.composeGuest(args[2]))
+	case len(args) == 2 && args[0] == composeRunner:
+		return c.composeRecipeStatus(c.managedCompose(args[1]))
 	case args[0] == "plan":
 		return c.plan(args[1:])
 	case args[0] == "job":

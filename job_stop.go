@@ -246,6 +246,9 @@ func (r jobExecution) frozenCookbookConfig(root *os.Root, identify inputIdentifi
 	if err != nil {
 		return cookbookConfig{}, fileIdentity{}, err
 	}
+	if conf.Runner != r.Setup.Runner {
+		return cookbookConfig{}, fileIdentity{}, errors.New("frozen runner identity differs from the verified selection")
+	}
 	return conf, config, nil
 }
 

@@ -1,0 +1,574 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	composeWork      = "/job"
+	composeNativeUID = 65534
+	composeCheckUID  = 65533
+)
+
+type composeGuestState struct {
+	Owner          string
+	Proof          recipeRequest
+	Prepared       jobPrepared
+	Implementation *implementationPrepared
+	SpecEntry      string
+	GitConfig      string
+	Identity       *planningIdentity
+	Session        string
+	Readiness      *jobResult
+	Candidate      string
+}
+
+type composeGuestRun struct {
+	dir, in, out string
+	action       string
+	req          composeGuestRequest
+	state        composeGuestState
+	chown        func(string, int) error
+	process      func(context.Context, *exec.Cmd, string, string, string) (composeNativeStatus, error)
+}
+
+func (c cli) composeGuest(action string) error {
+	if os.Getuid() != 0 || os.Getpid() != 1 {
+		return errors.New("managed guest must be the root supervisor in the disposable container PID namespace")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	private := filepath.Join(composeWork, ".runner")
+	if err := os.Mkdir(private, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	dir, err := os.MkdirTemp(private, "operation-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	g := composeGuestRun{dir: composeWork, in: filepath.Join(dir, "in"), out: filepath.Join(dir, "out"), action: action, chown: composeChownTree, process: composeRunProcess}
+	for _, path := range []string{g.in, g.out} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			return err
+		}
+	}
+	// A detached or broken attach must not leave the supervisor reading stdin forever.
+	timer := time.AfterFunc(operationTimeout, func() { _ = os.Stdin.Close() })
+	allowed := map[string]int64{"request.json": smallFileLimit}
+	switch action {
+	case "prepare":
+		allowed["approved.bundle"] = implementationByteLimit
+		for _, name := range []string{"plugin.json", "skill.md", "skill-ui.yaml", "role.toml"} {
+			allowed[name] = smallFileLimit
+		}
+	case "turn":
+		allowed["schema.json"] = smallFileLimit
+	case "collect", "check", "proof-validate", "proof-collect":
+	default:
+		return errors.New("unrecognized managed guest operation")
+	}
+	err = readComposeArchive(ctx, c.in, g.in, allowed)
+	timer.Stop()
+	if err != nil {
+		return err
+	}
+	if err := readJSON(g.in, "request.json", &g.req); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(g.req.Owner, "wranglr-") ||
+		(g.req.Version != 1 && g.req.Version != jobAgreement) ||
+		g.req.BudgetMS < 0 || g.req.BudgetMS > maxImplementationSeconds*1000 {
+		return errors.New("invalid managed guest request")
+	}
+	if action != "prepare" {
+		if err := readJSON(private, "state.json", &g.state); err != nil {
+			return err
+		}
+		if g.state.Owner != g.req.Owner || g.req.Version == 1 && (g.state.Proof.ProofID != g.req.Proof.ProofID || g.state.Proof.Revision != g.req.Proof.Revision) ||
+			g.req.Version == jobAgreement && g.state.Prepared.jobBinding != g.req.Job.jobBinding {
+			return errors.New("managed guest identity differs from preparation")
+		}
+	}
+	control, cancelControl := context.WithTimeout(ctx, operationTimeout)
+	defer cancelControl()
+	switch action {
+	case "prepare":
+		err = g.prepare(control)
+	case "turn":
+		err = g.turn(control)
+	case "collect":
+		err = g.collect(control)
+	case "check", "proof-validate":
+		err = g.check(control)
+	case "proof-collect":
+		err = g.proofCollect(control)
+	}
+	if err != nil {
+		return err
+	}
+	items, err := os.ReadDir(g.out)
+	if err != nil {
+		return err
+	}
+	files := map[string]composeTransferFile{}
+	for _, item := range items {
+		files[item.Name()] = composeLocalFile(filepath.Join(g.out, item.Name()))
+	}
+	transfer, cancelTransfer := context.WithTimeout(ctx, operationTimeout)
+	defer cancelTransfer()
+	return writeComposeArchive(transfer, c.out, files)
+}
+
+func (g composeGuestRun) private() string  { return filepath.Join(g.dir, ".runner") }
+func (g composeGuestRun) checkout() string { return filepath.Join(g.dir, "checkout") }
+func (g composeGuestRun) save() error {
+	return replaceJSON(g.private(), "state.json", ".state-", g.state, true)
+}
+
+func (g *composeGuestRun) prepare(ctx context.Context) error {
+	if err := requireAbsent(g.private(), "state.json"); err != nil {
+		return err
+	}
+	req := g.req.Job
+	g.state.Owner = g.req.Owner
+	binding := req.jobBinding
+	if g.req.Version == 1 {
+		g.state.Proof = g.req.Proof
+		binding.Commit = g.req.Proof.Revision
+		if !revisionPattern.MatchString(binding.Commit) {
+			return errors.New("invalid setup revision")
+		}
+	} else if err := validateComposeBinding(binding); err != nil {
+		return err
+	}
+	if err := g.importBundle(ctx, binding, req.Implementation); err != nil {
+		return err
+	}
+	if err := g.stageNative(ctx); err != nil {
+		return err
+	}
+	if g.req.Version == 1 {
+		if err := g.save(); err != nil {
+			return err
+		}
+		return saveJSON(g.out, "prepared.json", preparedResult{g.req.Proof.ProofID, binding.Commit, g.checkout(), true, true})
+	}
+	var specErr error
+	g.state.SpecEntry, specErr = composeSpecEntry(ctx, g.checkout(), binding, binding.Commit)
+	if specErr != nil {
+		return specErr
+	}
+	if err := g.verifyCheckout(ctx, g.checkout(), binding.Commit, true); err != nil {
+		return err
+	}
+	prepared := jobPrepared{
+		jobObservation: jobObservation{binding, g.checkout(), true, true, true},
+		Independent:    true, PrivateState: true, Skill: *req.Skill, Codex: composeDiscoveryVersion,
+	}
+	g.state.Prepared = prepared
+	if req.Implementation != nil {
+		expected := req.Implementation
+		role := g.composeRole()
+		if expected.Head != binding.Commit || expected.Role != role {
+			return errors.New("prepared implementation differs from the approved head or role")
+		}
+		g.state.Implementation = &implementationPrepared{jobPrepared: prepared, Mode: req.Mode, Attempt: req.Attempt,
+			Context: implementationContext{jobContext: jobContext{
+				Boundary: g.req.Owner, Checkout: digestBytes([]byte(g.req.Owner + "/checkout")),
+				Private: digestBytes([]byte(g.req.Owner + "/codex")), Workdir: g.checkout(), Policy: "danger-full-access",
+			}, LogDir: filepath.Join(g.private(), "checks"), Isolated: true, SkillResolved: true, Role: role},
+		}
+		if err := g.save(); err != nil {
+			return err
+		}
+		return saveJSON(g.out, "prepared.json", g.state.Implementation)
+	}
+	if err := g.save(); err != nil {
+		return err
+	}
+	return saveJSON(g.out, "prepared.json", prepared)
+}
+
+func validateComposeBinding(binding jobBinding) error {
+	if !strings.HasPrefix(binding.JobID, "plan-") || !revisionPattern.MatchString(binding.Commit) ||
+		!revisionPattern.MatchString(binding.Parent) || len(binding.Commit) != len(binding.Parent) ||
+		!proposalDigest.MatchString(binding.SpecSHA256) || filepath.Clean(binding.SpecPath) != binding.SpecPath ||
+		!filepath.IsLocal(binding.SpecPath) || binding.Branch == "" || strings.HasPrefix(binding.Branch, "-") ||
+		strings.ContainsAny(binding.Branch+binding.SpecPath, "\x00\r\n") {
+		return errors.New("invalid managed Git binding")
+	}
+	return nil
+}
+
+func (g *composeGuestRun) importBundle(ctx context.Context, binding jobBinding, implementation *implementationDispatch) error {
+	dir := g.checkout()
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	format := composeObjectFormat(binding.Commit)
+	bundle := filepath.Join(g.in, "approved.bundle")
+	ref := "HEAD"
+	if g.req.Version == jobAgreement {
+		ref = "refs/heads/" + binding.Branch
+	}
+	for _, args := range [][]string{
+		{"init", "--quiet", "--template=", "--object-format=" + format},
+		{"bundle", "verify", bundle},
+	} {
+		if _, err := composeGitOutput(ctx, dir, args...); err != nil {
+			return err
+		}
+	}
+	imported, err := composeGitOutput(ctx, dir, "bundle", "unbundle", bundle)
+	if err != nil || imported != binding.Commit+" "+ref+"\n" {
+		return errors.New("bundle differs from the approved direct revision and ref")
+	}
+	if g.req.Version == jobAgreement {
+		parent, err := composeGitOutput(ctx, dir, "rev-list", "--parents", "-n", "1", binding.Commit)
+		if err != nil || parent != binding.Commit+" "+binding.Parent+"\n" {
+			return errors.New("sealed revision does not have its single approved parent")
+		}
+		changed, err := composeGitOutput(ctx, dir, "diff-tree", "-r", "--no-commit-id", "--name-status", "-z", binding.Parent, binding.Commit)
+		if err != nil || changed != "A\x00"+binding.SpecPath+"\x00" {
+			return errors.New("sealed revision does not add only the approved spec")
+		}
+	} else {
+		ref = "refs/heads/wranglr-proof"
+	}
+	identity := (*planningIdentity)(nil)
+	if implementation != nil {
+		identity = implementation.Identity
+	}
+	if err := composeConfigureGit(ctx, dir, identity); err != nil {
+		return err
+	}
+	for _, args := range [][]string{{"update-ref", ref, binding.Commit}, {"symbolic-ref", "HEAD", ref}, {"read-tree", "--reset", "-u", binding.Commit}} {
+		if _, err := composeGitOutput(ctx, dir, args...); err != nil {
+			return err
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
+	if err != nil {
+		return err
+	}
+	g.state.GitConfig = digestBytes(data)
+	g.state.Identity = identity
+	if err := g.verifyCheckout(ctx, dir, binding.Commit, true); err != nil {
+		return err
+	}
+	return g.chown(dir, composeNativeUID)
+}
+
+func composeObjectFormat(oid string) string {
+	if len(oid) == 64 {
+		return "sha256"
+	}
+	return "sha1"
+}
+
+func composeConfigureGit(ctx context.Context, dir string, id *planningIdentity) error {
+	info := filepath.Join(dir, ".git", "info")
+	if err := os.MkdirAll(info, 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(info, "attributes"), []byte(rawCheckoutAttributes), 0600); err != nil {
+		return err
+	}
+	settings := map[string]string{"core.hooksPath": "/dev/null", "core.fsmonitor": "false", "core.autocrlf": "false", "core.filemode": "true", "credential.helper": "", "submodule.recurse": "false", "commit.gpgsign": "false"}
+	if id != nil {
+		settings["author.name"], settings["author.email"] = id.AuthorName, id.AuthorEmail
+		settings["committer.name"], settings["committer.email"] = id.CommitterName, id.CommitterEmail
+	}
+	for key, value := range settings {
+		if _, err := composeGitOutput(ctx, dir, "config", "--local", "--", key, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g composeGuestRun) verifyGitMetadata(ctx context.Context, dir string, expected string) error {
+	for _, path := range []string{dir, filepath.Join(dir, ".git"), filepath.Join(dir, ".git", "objects"), filepath.Join(dir, ".git", "refs")} {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() {
+			return errors.New("checkout Git metadata is not independent")
+		}
+	}
+	for _, name := range []string{"objects/info/alternates", "objects/info/http-alternates", "config.worktree", "commondir", "shallow", "info/grafts", "refs/replace"} {
+		if err := requireAbsent(filepath.Join(dir, ".git"), name); err != nil {
+			return errors.New("unsafe inherited Git metadata")
+		}
+	}
+	root, err := os.OpenRoot(filepath.Join(dir, ".git"))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := identifyInputFile(ctx, root, "config", nil)
+	if err != nil || info.Target != filepath.Join(dir, ".git", "config") || info.SHA256 != expected {
+		return errors.New("checkout Git configuration changed")
+	}
+	attributes, err := identifyInputFile(ctx, root, "info/attributes", []byte(rawCheckoutAttributes))
+	if err != nil || attributes.Target != filepath.Join(dir, ".git", "info", "attributes") {
+		return errors.New("checkout Git attributes changed")
+	}
+	return nil
+}
+
+func (g composeGuestRun) verifyCheckout(ctx context.Context, dir, head string, all bool) error {
+	if err := g.verifyGitMetadata(ctx, dir, g.state.GitConfig); err != nil {
+		return err
+	}
+	binding := g.req.Job.jobBinding
+	wantRef := "refs/heads/" + binding.Branch
+	if g.req.Version == 1 {
+		wantRef = "refs/heads/wranglr-proof"
+	}
+	if dir != g.checkout() {
+		wantRef = "refs/heads/wranglr-check"
+	}
+	symbolic, err := composeGitOutput(ctx, dir, "symbolic-ref", "HEAD")
+	if err != nil || symbolic != wantRef+"\n" {
+		return errors.New("checkout HEAD is not the direct expected topic")
+	}
+	direct, err := composeGitOutput(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", "--", wantRef)
+	if err != nil || direct != wantRef+" "+head+" \n" {
+		return errors.New("checkout has the wrong full revision")
+	}
+	root, err := composeGitOutput(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil || root != dir+"\n" {
+		return errors.New("Git disagrees about the exact checkout boundary")
+	}
+	if err := composeIndexFlags(ctx, dir); err != nil {
+		return err
+	}
+	args := []string{"status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none"}
+	if all {
+		args = []string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", "--ignore-submodules=none"}
+	}
+	status, err := composeGitOutput(ctx, dir, args...)
+	if err != nil || status != "" {
+		return errors.New("checkout contains changed or unapproved paths")
+	}
+	if g.req.Version == jobAgreement && g.state.SpecEntry != "" {
+		entry, err := composeSpecEntry(ctx, dir, binding, head)
+		if err != nil || entry != g.state.SpecEntry {
+			return errors.New("checkout changes the approved spec bytes or mode")
+		}
+	}
+	return nil
+}
+
+type composeIndexScanner struct{ pending []byte }
+
+func (s *composeIndexScanner) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if b == 0 {
+			if len(s.pending) < 3 || s.pending[0] != 'H' || s.pending[1] != ' ' {
+				return 0, errors.New("Git index has unresolved or hidden tracked entries")
+			}
+			s.pending = s.pending[:0]
+		} else {
+			if len(s.pending) >= 1<<16 {
+				return 0, errors.New("Git index entry exceeds supported length")
+			}
+			s.pending = append(s.pending, b)
+		}
+	}
+	return len(p), nil
+}
+
+func composeIndexFlags(ctx context.Context, dir string) error {
+	var scanner composeIndexScanner
+	if err := composeGitRun(ctx, dir, &scanner, "ls-files", "-v", "-z"); err != nil {
+		return err
+	}
+	if len(scanner.pending) != 0 {
+		return errors.New("incomplete Git tracked file inventory")
+	}
+	return nil
+}
+
+func composeSpecEntry(ctx context.Context, dir string, binding jobBinding, head string) (string, error) {
+	entry, err := composeGitOutput(ctx, dir, "ls-tree", "-z", head, "--", binding.SpecPath)
+	if err != nil || (!strings.HasPrefix(entry, "100644 blob ") && !strings.HasPrefix(entry, "100755 blob ")) ||
+		strings.Count(entry, "\x00") != 1 {
+		return "", errors.New("approved spec is not one regular Git blob")
+	}
+	hash := sha256.New()
+	limit := &composeLimitedWriter{w: hash, left: smallFileLimit}
+	if err := composeGitRun(ctx, dir, limit, "cat-file", "blob", head+":"+binding.SpecPath); err != nil {
+		return "", err
+	}
+	if fmt.Sprintf("%x", hash.Sum(nil)) != binding.SpecSHA256 {
+		return "", errors.New("approved raw spec digest changed")
+	}
+	return entry, nil
+}
+
+func (g composeGuestRun) composeRole() fileDigest {
+	data, _ := jobInstruction(implementerSource, false)
+	return fileDigest{implementerFile, digestBytes(data)}
+}
+
+func (g composeGuestRun) collect(ctx context.Context) error {
+	req := g.req.Job
+	if g.state.Implementation == nil {
+		if g.state.Readiness == nil || req.Checkout != g.checkout() {
+			return errors.New("managed readiness result is missing")
+		}
+		if err := g.verifyCheckout(ctx, g.checkout(), req.Commit, true); err != nil {
+			return err
+		}
+		return saveJSON(g.out, "collected.json", jobCollected{g.state.Prepared.jobObservation, *g.state.Readiness})
+	}
+	if err := g.checkTurnBinding(false); err != nil {
+		return err
+	}
+	if req.SessionID != g.state.Session || !sessionPattern.MatchString(g.state.Session) {
+		return errors.New("collection does not match the observed native root")
+	}
+	candidate := req.Implementation.Head
+	if !revisionPattern.MatchString(candidate) || len(candidate) != len(req.Commit) || candidate == req.Commit {
+		return errors.New("candidate is not a new approved-format OID")
+	}
+	if err := g.verifyCandidate(ctx, candidate); err != nil {
+		return err
+	}
+	ref := "refs/heads/" + req.Branch
+	bundle := filepath.Join(g.out, "candidate.bundle")
+	if err := composeGitRun(ctx, g.checkout(), io.Discard, "bundle", "create", bundle, ref, "^"+req.Commit); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(g.out)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := checkBundleHeader(root, "candidate.bundle", composeObjectFormat(req.Commit), req.Commit, candidate, ref); err != nil {
+		return err
+	}
+	hash, err := implementationFile(ctx, root, "candidate.bundle")
+	if err != nil {
+		return err
+	}
+	g.state.Candidate = candidate
+	if err := g.save(); err != nil {
+		return err
+	}
+	zero := int64(0)
+	result := implementationCollection{jobObservation: g.state.Prepared.jobObservation, Mode: req.Mode, Attempt: req.Attempt, Context: g.state.Implementation.Context,
+		Root: g.state.Session, Candidate: candidate, BundleSHA256: hash.SHA256, Fenced: true, WriterQuiescent: true, Quiescent: true, ElapsedMS: &zero,
+		Checks: []implementationCheckReceipt{}, Unrun: []string{},
+	}
+	return saveJSON(g.out, "collected.json", result)
+}
+
+func (g composeGuestRun) verifyCandidate(ctx context.Context, candidate string) error {
+	if err := g.verifyCheckout(ctx, g.checkout(), candidate, true); err != nil {
+		return err
+	}
+	req := g.req.Job
+	history, err := composeGitOutput(ctx, g.checkout(), "rev-list", "--reverse", "--parents", req.Commit+".."+candidate)
+	if err != nil {
+		return err
+	}
+	parent := req.Commit
+	for row := range strings.SplitSeq(strings.TrimSpace(history), "\n") {
+		fields := strings.Fields(row)
+		if len(fields) != 2 || fields[1] != parent {
+			return errors.New("managed candidate must extend the approved revision linearly")
+		}
+		entry, err := composeSpecEntry(ctx, g.checkout(), req.jobBinding, fields[0])
+		if err != nil || entry != g.state.SpecEntry {
+			return errors.New("managed candidate history changed the approved spec")
+		}
+		who, err := composeGitOutput(ctx, g.checkout(), "log", "-1", "--format=%an <%ae>%n%cn <%ce>", fields[0])
+		identity := g.state.Identity.identities()
+		if err != nil || who != identity[0]+"\n"+identity[1]+"\n" {
+			return errors.New("managed candidate used an unapproved Git identity")
+		}
+		parent = fields[0]
+	}
+	if parent != candidate {
+		return errors.New("managed candidate differs from the observed direct topic")
+	}
+	return nil
+}
+
+func (g composeGuestRun) checkTurnBinding(turn bool) error {
+	req := g.req.Job
+	prepared := g.state.Prepared
+	if req.Checkout != prepared.Checkout || turn && (req.Codex != prepared.Codex || !reflect.DeepEqual(req.Skill, &prepared.Skill)) {
+		return errors.New("managed dispatch differs from the prepared checkout, runtime or skill")
+	}
+	if req.Implementation == nil || g.state.Implementation == nil {
+		if req.Implementation != nil || g.state.Implementation != nil {
+			return errors.New("managed dispatch changed its operation mode")
+		}
+		return nil
+	}
+	p := g.state.Implementation
+	if req.Attempt != 1 || req.Mode != "implement" || req.Implementation.Context == nil || *req.Implementation.Context != p.Context ||
+		req.Implementation.Role != p.Context.Role || turn && req.Implementation.Head != req.Commit {
+		return errors.New("managed dispatch differs from the pinned implementation context")
+	}
+	return nil
+}
+
+func composeChownTree(dir string, uid int) error {
+	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(path, uid, uid)
+	})
+}
+
+func checkComposeSkill(dir string, skill *jobSkill) error {
+	if skill == nil || skill.Plugin != pluginID || skill.Version != pluginVersion || skill.Name != executionSkillName ||
+		!slices.EqualFunc(skill.Files, []fileDigest{{Path: "SKILL.md"}, {Path: "agents/openai.yaml"}}, func(a, b fileDigest) bool { return a.Path == b.Path }) {
+		return errors.New("invalid packaged execution skill identity")
+	}
+	for name, source := range map[string]string{"plugin.json": "plugins/wranglr/.codex-plugin/plugin.json", "skill.md": executionSkillDir + "/SKILL.md", "skill-ui.yaml": executionSkillDir + "/agents/openai.yaml"} {
+		data, err := jobInstruction(source, false)
+		if err != nil {
+			return err
+		}
+		from, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || digestBytes(from) != digestBytes(data) {
+			return errors.New("transferred execution skill differs from the shipped package")
+		}
+		want := skill.Manifest
+		if name == "skill.md" {
+			want = skill.Files[0].SHA256
+		}
+		if name == "skill-ui.yaml" {
+			want = skill.Files[1].SHA256
+		}
+		if digestBytes(from) != want {
+			return errors.New("transferred execution skill differs from its sealed digest")
+		}
+	}
+	return nil
+}
+
+func composeGitRun(ctx context.Context, dir string, output io.Writer, args ...string) error {
+	return boundedImplementationGit(ctx, dir, output, append([]string{"-c", "safe.directory=" + dir}, args...)...)
+}
+
+func composeGitOutput(ctx context.Context, dir string, args ...string) (string, error) {
+	return implementationGitOutput(ctx, dir, append([]string{"-c", "safe.directory=" + dir}, args...)...)
+}

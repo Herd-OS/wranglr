@@ -25,4 +25,10 @@ mkdir "$out/empty-bin"
   test "$rejected_status" -eq 2
   test ! -s stdout
   grep -Fq 'wranglr --help' stderr
+
+  rejected_status=0
+  env -i PATH="$out/empty-bin" ./wranglr compose-v2 inventory >stdout 2>stderr || rejected_status=$?
+  test "$rejected_status" -eq 1
+  test ! -s stdout
+  grep -Fq 'wranglr.toml' stderr
 )

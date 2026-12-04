@@ -1,0 +1,21 @@
+{
+  "services": {
+    "job": {
+      "read_only": true,
+      "stdin_open": true,
+      "init": false,
+      "healthcheck": {"disable": true},
+      "tty": false,
+      "privileged": false,
+      "cap_drop": ["ALL"],
+      "cap_add": ["CHOWN", "DAC_OVERRIDE", "KILL", "SETGID", "SETUID"],
+      "security_opt": ["no-new-privileges:true"],
+      "tmpfs": ["/tmp:rw,exec,nosuid,nodev,mode=1777"],
+      "logging": {"driver": "none"},
+      "pids_limit": 512,
+      "platform": "linux/amd64",
+      "user": "0:0",
+      "working_dir": "/"
+    }
+  }
+}

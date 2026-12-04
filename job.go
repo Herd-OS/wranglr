@@ -123,7 +123,7 @@ func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, 
 }
 
 func preflightJob(ctx context.Context, dir, evidence string, approved approvedPlan, book cookbook) (jobInputs, error) {
-	inputs, err := stageJobInputs(evidence, approved, book)
+	inputs, err := stageJobInputs(ctx, evidence, approved, book)
 	if err != nil {
 		return inputs, err
 	}

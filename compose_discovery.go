@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -27,6 +28,7 @@ var errComposeRoleConflict = errors.New("conflicting Codex role source")
 type composeDiscovery struct {
 	dir, checkout, home, codex string
 	files                      map[string][]byte
+	nativeUID                  int
 }
 
 func (c cli) composeDiscovery(codex string) (err error) {
@@ -107,50 +109,62 @@ func stageComposeDiscovery(dir, codex string) (composeDiscovery, error) {
 			return p, err
 		}
 	}
-	role, err := jobInstruction(implementerSource, false)
+	files, err := composeNativeFiles(dir, true, false)
 	if err != nil {
 		return p, err
 	}
-	skill, err := jobInstruction(executionSkillDir+"/SKILL.md", false)
+	p.files = files
+	return p, p.stageFiles()
+}
+
+func composeNativeFiles(dir string, implementation, managed bool) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	sources := map[string]string{
+		composeSkillPath: executionSkillDir + "/SKILL.md",
+		filepath.Join(filepath.Dir(composeSkillPath), "agents/openai.yaml"): executionSkillDir + "/agents/openai.yaml",
+	}
+	config := map[string]any{"sandbox_mode": "read-only", "approval_policy": "never"}
+	if implementation {
+		sources[implementerFile] = implementerSource
+		config["sandbox_mode"] = "danger-full-access"
+		config["agents"] = map[string]any{"max_threads": 1, "max_depth": 1, composeSelector: map[string]string{
+			"description": "Sole Wranglr writer", "config_file": filepath.Join(dir, implementerFile),
+		}}
+	}
+	if managed {
+		config["shell_environment_policy"] = map[string]any{"inherit": "none", "set": map[string]string{
+			"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": filepath.Join(dir, "home"),
+			"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
+			"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
+		}}
+		config["cli_auth_credentials_store"] = "file"
+	}
+	data, err := toml.Marshal(config)
 	if err != nil {
-		return p, err
+		return nil, err
 	}
-	skillUI, err := jobInstruction(executionSkillDir+"/agents/openai.yaml", false)
-	if err != nil {
-		return p, err
+	files["codex/config.toml"] = data
+	for path, source := range sources {
+		raw, err := jobInstruction(source, false)
+		if err != nil {
+			return nil, err
+		}
+		files[path] = raw
 	}
-	// Marshal the table so path metacharacters cannot add selectors.
-	config, err := toml.Marshal(map[string]any{
-		"sandbox_mode":    "danger-full-access",
-		"approval_policy": "never",
-		"agents": map[string]any{
-			"max_threads": 1,
-			"max_depth":   1,
-			composeSelector: map[string]string{
-				"description": "Sole Wranglr writer",
-				"config_file": filepath.Join(dir, implementerFile),
-			},
-		},
-	})
-	if err != nil {
-		return p, err
-	}
-	p.files = map[string][]byte{
-		"codex/config.toml": config,
-		implementerFile:     role,
-		composeSkillPath:    skill,
-		filepath.Join(filepath.Dir(composeSkillPath), "agents/openai.yaml"): skillUI,
-	}
+	return files, nil
+}
+
+func (p composeDiscovery) stageFiles() error {
 	for name, data := range p.files {
-		path := filepath.Join(dir, name)
+		path := filepath.Join(p.dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return p, err
+			return err
 		}
 		if err := os.WriteFile(path, data, 0600); err != nil {
-			return p, err
+			return err
 		}
 	}
-	return p, nil
+	return nil
 }
 
 func (p composeDiscovery) command(ctx context.Context, executable string, args ...string) *exec.Cmd {
@@ -162,6 +176,11 @@ func (p composeDiscovery) command(ctx context.Context, executable string, args .
 		"XDG_CONFIG_HOME=" + filepath.Join(p.dir, "home", ".config"),
 		"TMPDIR=" + filepath.Join(p.dir, "tmp"),
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+	}
+	if p.nativeUID != 0 {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{
+			Uid: uint32(p.nativeUID), Gid: uint32(p.nativeUID),
+		}}
 	}
 	return cmd
 }
@@ -184,9 +203,15 @@ func (p composeDiscovery) checkFiles(ctx context.Context) error {
 		}
 	}
 	agents := filepath.Join(p.home, "agents")
-	entries, err := os.ReadDir(agents)
-	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(implementerFile) {
-		return fmt.Errorf("%w: expected exactly the pinned role at %s", errComposeRoleConflict, agents)
+	if p.files[implementerFile] == nil {
+		if err := requireEmptyDirectory(agents); err != nil {
+			return err
+		}
+	} else {
+		entries, err := os.ReadDir(agents)
+		if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(implementerFile) {
+			return fmt.Errorf("%w: expected exactly the pinned role at %s", errComposeRoleConflict, agents)
+		}
 	}
 	root, err := os.OpenRoot(p.dir)
 	if err != nil {
@@ -398,6 +423,9 @@ func (p composeDiscovery) checkNativeConfig(result composeNativeConfig) error {
 	}
 	if userLayers != 1 || result.Config.Sandbox != expected["sandbox_mode"] || result.Config.Approval != expected["approval_policy"] {
 		return errors.New("native launch policy differs from the staged configuration")
+	}
+	if p.files[implementerFile] == nil {
+		return nil
 	}
 	stagedAgents, _ := expected["agents"].(map[string]any)
 	stagedRole, _ := stagedAgents[composeSelector].(map[string]any)

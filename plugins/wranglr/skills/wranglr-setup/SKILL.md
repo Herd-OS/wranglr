@@ -7,7 +7,8 @@ description: Create, repair, or verify a Wranglr cookbook with the project owner
 
 Work with the owner at the canonical Git root supplied by `wranglr setup`.
 Read the project's instructions, development environment and validation docs.
-Prefer a suitable documented environment. Offer Compose if none is suitable.
+Prefer a suitable documented environment. Offer the managed Compose selection
+for the supported local shape if the owner chooses it.
 A checkout on the Lead host does not qualify as the execution boundary.
 
 1. Ask the owner to choose the environment and confirm its boundary. Explain
@@ -23,6 +24,11 @@ A checkout on the Lead host does not qualify as the execution boundary.
    applying repairs.
 3. With owner approval for the specific effects, author only the necessary
    cookbook and environment files using the [cookbook agreement](references/cookbook.md).
+   For the managed selection, follow the
+   [materialization procedure](references/cookbook.md#managed-compose-selection)
+   with the exact executable and active attempt from the setup prompt. Stage
+   the runner, show the actual files and boundary, then install only after the
+   owner explicitly approves. Use the custom cookbook path for other shapes.
    For personal setup preserve the consumer worktree, index, and refs. Do not
    implicitly edit or commit consumer files. Use normal native permissions and
    approval prompt if writing the selected personal directory requires it.
@@ -33,7 +39,7 @@ A checkout on the Lead host does not qualify as the execution boundary.
    Keep it out of Git, cookbook files and logs, remove it during proof cleanup,
    and leave host authentication alone. If authorization or prerequisites are
    missing, report the blocker and end the attempt.
-5. After the owner approves the selected cookbook and proof, run the supplied
+5. After the owner separately approves the selected cookbook and proof, run the supplied
    Wranglr executable in the project root with these distinct arguments:
    `setup-proof`, the supplied private attempt directory, `personal` or
    `repository` as explicitly selected, and `--owner-confirmed`. Pass literal

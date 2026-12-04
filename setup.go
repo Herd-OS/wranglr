@@ -224,6 +224,11 @@ func (c cli) prove(dir, selection string) error {
 	if err != nil {
 		return err
 	}
+	if book.Config.Runner == composeRunner {
+		if err := book.verifyManagedExecutable(); err != nil {
+			return err
+		}
+	}
 	evidence := filepath.Join(dir, "evidence")
 	if err := os.Mkdir(evidence, 0700); err != nil {
 		return fmt.Errorf("create proof evidence directory (start a new setup session to retry a proof): %w", err)
@@ -251,8 +256,8 @@ func (c cli) prove(dir, selection string) error {
 	}
 	record := verification{
 		Version: 1, Root: root, Selection: selection, Cookbook: book.Dir, SpecDir: book.SpecDir,
-		Boundary: book.Config.Boundary,
-		Files:    book.Files, Prerequisites: book.Config.Prerequisites, Proof: proof,
+		Boundary: book.Config.Boundary, Runner: book.Config.Runner,
+		Files: book.Files, Prerequisites: book.Config.Prerequisites, Proof: proof,
 	}
 	if _, err := p.match(record); err != nil {
 		return fmt.Errorf("cookbook changed during proof: %w", err)

@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertCodexVersion, assertInstalled, codex, isolatedCodexEnv, selector } from './check.mjs';
 import { expectedSkills, marketplace, plugin } from './validate.mjs';
+import { managedKitSmoke } from './compose-smoke.mjs';
 
 const checkout = fileURLToPath(new URL('../..', import.meta.url));
 const url = 'https://github.com/wranglr-fixture/marketplace.git';
@@ -161,6 +162,9 @@ try {
   checkSnapshot(pinned, first);
   install();
   await checkInstall(stable, first);
+  if (process.argv[2]) {
+    managedKitSmoke({ binary: resolve(process.argv[2]), codex, project, scratch, env, version: stable });
+  }
   const second = commitPlugin(next);
 
   env.CODEX_HOME = trackedHome;

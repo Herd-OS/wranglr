@@ -58,6 +58,84 @@ values into the execution boundary. Host wrappers own the approved transport.
 They must transfer files explicitly for remote execution, with no shared
 directory or matching absolute path assumption.
 
+## Managed Compose selection
+
+Use this personal selection for a local rootful Docker daemon at
+`/var/run/docker.sock` on Linux amd64. The packaged Linux and macOS binaries
+can materialize and inspect the kit. The managed execution boundary is
+supported only on the named Linux host and image shape. For an existing
+Compose topology, shared services, custom networks, or a different auth
+method, review a custom cookbook with the owner.
+
+Supply one reviewed local Linux amd64 image by exact Docker image ID. The
+image supplies Git and the pinned Codex CLI at `/usr/local/bin/codex`.
+The initial base is the Bookworm SCM image from the credential-free
+discovery procedure below. To adapt the image, review its pinned base and
+build inputs, install only the declared project dependencies, and copy in the
+pinned Codex executable. Provision the image separately with the owner.
+Keep credentials out of the build and image. The runner uses the local image
+by ID during dispatch. It neither builds an image nor pulls dependencies.
+
+Use a separate settings file during the active setup attempt. Its contents
+describe the image, tool versions, a separately approved credential file
+locator, and exact literal check commands. Use the Engine version from
+`docker version` and the exact string from `docker compose version --short`.
+Use the value from `docker image inspect --format` for the immutable image ID.
+The optional `spec_dir` is relative to the Git root.
+
+```toml
+image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+engine_version = "29.0.0"
+compose_version = "2.40.1"
+auth_file = "/run/user/1000/wranglr-secrets/compose-api-key"
+setup_check = "verify project"
+spec_dir = "docs/specs"
+
+[[checks]]
+name = "verify project"
+argv = ["./scripts/check-project", "--strict"]
+failure_exits = [1]
+```
+
+Pass these distinct arguments to the exact Wranglr executable supplied in
+the setup prompt.
+
+- Stage with `setup-compose ATTEMPT stage SETTINGS`. Review the staged
+  `cookbook.md`, `wranglr.toml`, `compose.toml`, `compose.json` and regular
+  executable `wranglr-compose`. Wranglr identifies the canonical personal
+  destination and leaves an occupied destination alone.
+- After explicit owner approval, install with
+  `setup-compose ATTEMPT install --owner-confirmed`. This action installs
+  the reviewed kit. It grants no runtime authorization.
+- Obtain separate approval before any Docker activity, isolated auth use or
+  native proof turn. Use the normal personal `setup-proof` flow to save the
+  verified files. A repair or upgrade uses side-by-side review and preserves
+  the previous verified files. Occupied personal destinations can use the
+  existing custom-cookbook path.
+
+The credential file is an owner-provisioned regular canonical `0600` file
+outside the project and Wranglr state. It contains only the approved API key.
+Use a fresh limited key for the disposable acceptance. The runner never
+writes the key to disk. Only a native turn container receives a read-only
+bind of that file. The guest supervisor reads it for the native process and
+disables shell environment inheritance. The native container is removed
+after each operation, and the validation containers have no key mount or
+network. The owner removes the external source file and revokes the disposable
+key at the end of acceptance. The runner owns its mount lifetime and confirms
+the native container is gone.
+
+The host registers an exact daemon and owner record before creating any
+resource. One Compose service at a time receives a named job volume. The
+volume owns independent Git, native state and private supervisor files.
+The service receives bounded explicit transfers rather than mounts of host
+requests, evidence, checkouts or homes. It receives no Docker socket or Git
+publication credentials. The guest supervisor owns native and check process
+deadlines, terminates descendants in the job PID namespace, and returns raw
+streams and observed status. The host verifies actual resource identity and
+PID-zero exit. On uncertain transport, exact scoped stop fences new claims
+and reconciles the registered container, bridge and volume. Terminal retain
+preserves potentially unreturned work in the job volume.
+
 ## Setup proof
 
 The four operations receive `proof_id`, `revision` (full Git object ID),
@@ -546,6 +624,35 @@ extending candidate, final logs and confirmed removal of disposable
 resources and auth. Record OIDs, nonsecret evidence references, active time
 and any unexercised path. Stop on a refusal, lost evidence or timeout.
 Keep Git local and do not provision publication credentials.
+
+### Inert managed Compose acceptance
+
+Use the reviewed Linux amd64 image with the pinned Codex version and digest,
+the matching packaged release and installed plugin, a clean personal
+selection and a disposable local Git fixture. Keep the fixture Git local
+with no remote credentials. Use a distinct Compose project and approve the
+exact isolated API key source separately. Authorize the Docker and native
+turn effects explicitly for each acceptance operation.
+
+Run the existing v1 setup proof through the actual literal project check,
+native start and exact-ID resume, then confirm stop and resource and auth
+mount removal. Run ordinary v2 readiness using one fresh read-only native
+turn and verify Git binding, pinned skill, raw evidence and destruction.
+Seal a tiny inert text change and run `wranglr job run JOB_ID --implement`
+with a 600-second active cap, explicit zero corrections and a passing literal
+check. Verify the actual launch configuration and native skill, candidate and
+sealed spec bytes and mode, exact check argv, host bundle, diff and original
+streams, and the runner's permanent fence and resource removal. Confirm the
+approved API key mount is absent and remove the disposable source key. Show
+that both the positive allowance and the generic default fail planning and
+dispatch before native work. Record exact OIDs, runtime and image, architecture,
+active budget, and private nonsecret evidence paths.
+
+Stop on refusal, timeout, missing evidence or uncertain cleanup. The setup
+proof, credential-free discovery gate, and offline fixture reviews do not
+grant authority for native acceptance. Do not reopen the writer or publish
+during this variant. Keep the existing native repair acceptance above for
+cookbooks that implement that contract.
 
 ## Focused implementation reviews
 
