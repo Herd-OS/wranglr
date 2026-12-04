@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -20,11 +23,6 @@ func TestComposeDiscoveryChecksStagedLaunchInputs(t *testing.T) {
 		want  string
 	}{
 		{"clean", func(*testing.T, composeDiscovery) {}, ""},
-		{"project role", func(t *testing.T, p composeDiscovery) {
-			if err := p.proveConflictRefusal(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-		}, "conflicting Codex role source"},
 		{"private role alias", func(t *testing.T, p composeDiscovery) {
 			if err := os.WriteFile(filepath.Join(p.home, "agents/alias.toml"), p.files[implementerFile], 0600); err != nil {
 				t.Fatal(err)
@@ -204,26 +202,131 @@ func testComposeNativeConfig(t *testing.T, p composeDiscovery) composeNativeConf
 	return config
 }
 
-func TestComposeDiscoveryRejectsUnpinnedExecutable(t *testing.T) {
-	executable := filepath.Join(t.TempDir(), "codex")
-	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+func TestComposeDiscoveryCLIRejectsUnpinnedExecutable(t *testing.T) {
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	executable := filepath.Join(scratch, "codex")
+	marker := executable + ".ran"
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\n: > \"$0.ran\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	var output bytes.Buffer
-	err := (cli{out: &output}).composeDiscovery(executable)
-	if err == nil || !strings.Contains(err.Error(), "runtime identity mismatch") || output.Len() != 0 {
-		t.Fatalf("unpinned executable produced %q, error %v", output.String(), err)
+	var output, diagnostic bytes.Buffer
+	code := (cli{out: &output, err: &diagnostic}).run([]string{"compose-v2", "discover", executable})
+	if code != 1 || !strings.Contains(diagnostic.String(), "runtime identity mismatch") || output.Len() != 0 {
+		t.Fatalf("unexpected status %d, stdout %q, stderr %q", code, output.String(), diagnostic.String())
+	}
+	entries, err := os.ReadDir(scratch)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "codex" {
+		t.Fatalf("unpinned Codex started or scratch state remained (marker %s): %v, %v", marker, entries, err)
 	}
 }
 
-func TestComposeDiscoveryConflictPrecedesProcessStart(t *testing.T) {
+func TestComposeDiscoveryRunsAndRechecksProcess(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "fixture-must-not-reach-child")
 	p := testComposeDiscovery(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := p.proveConflictRefusal(ctx); err != nil {
+	var err error
+	p.codex, err = os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := testComposeNativeConfig(t, p)
+	replies, err := json.Marshal([]any{
+		map[string]string{"codexHome": p.home},
+		config,
+		map[string]any{"data": []any{map[string]any{
+			"cwd":    p.checkout,
+			"skills": []nativeSkill{{Name: executionSkillName, Path: filepath.Join(p.dir, composeSkillPath), Enabled: true}},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.dir, "replies"), replies, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := p.discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	projectConfig := filepath.Join(p.checkout, ".codex")
+	if err := os.Mkdir(projectConfig, 0700); err != nil {
+		t.Fatal(err)
+	}
+	override := filepath.Join(projectConfig, "config.toml")
+	if err := os.WriteFile(override, []byte("[agents.wranglr_implementer]\nconfig_file = 'competing.toml'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.discover(ctx); !errors.Is(err, errComposeRoleConflict) {
-		t.Fatalf("expected local conflict before process start, got %v", err)
+		t.Fatalf("expected refusal of the project override, got %v", err)
 	}
+	launches := filepath.Join(p.dir, "launches")
+	data, err := os.ReadFile(launches)
+	if err != nil || string(data) != "started\n" {
+		t.Fatalf("expected one process launch, got %q, %v", data, err)
+	}
+	if err := os.Remove(override); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.dir, "tamper"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.discover(ctx); err == nil || !strings.Contains(err.Error(), implementerFile) {
+		t.Fatalf("expected rejection of role changed during discovery, got %v", err)
+	}
+}
+
+func runComposeDiscoveryFixture() error {
+	if strings.Join(os.Args[1:], " ") != "app-server --strict-config --listen stdio://" {
+		return fmt.Errorf("unexpected Codex argv %v", os.Args[1:])
+	}
+	home := os.Getenv("CODEX_HOME")
+	dir := filepath.Dir(home)
+	checkout, err := os.Getwd()
+	if err != nil || home != filepath.Join(dir, "codex") || checkout != filepath.Join(dir, "checkout") {
+		return fmt.Errorf("unexpected Codex home or cwd: %q, %q, %v", home, checkout, err)
+	}
+	if os.Getenv("OPENAI_API_KEY") != "" || os.Getenv("HOME") != filepath.Join(dir, "home") {
+		return errors.New("Codex received ambient credentials or home")
+	}
+	launches, err := os.OpenFile(filepath.Join(dir, "launches"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(launches, "started")
+	if err := errors.Join(err, launches.Close()); err != nil {
+		return err
+	}
+	payload, err := os.ReadFile(filepath.Join(dir, "replies"))
+	if err != nil {
+		return err
+	}
+	var replies []json.RawMessage
+	if err := json.Unmarshal(payload, &replies); err != nil {
+		return err
+	}
+	input := json.NewDecoder(os.Stdin)
+	output := json.NewEncoder(os.Stdout)
+	for _, method := range []string{"initialize", "initialized", "config/read", "skills/list"} {
+		var request struct {
+			ID     int
+			Method string
+		}
+		if err := input.Decode(&request); err != nil || request.Method != method {
+			return fmt.Errorf("expected %s, got %s, %v", method, request.Method, err)
+		}
+		if request.ID != 0 {
+			if err := output.Encode(map[string]any{"id": request.ID, "result": replies[request.ID-1]}); err != nil {
+				return err
+			}
+		}
+	}
+	var extra any
+	if err := input.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("expected EOF after skill listing, got %v, %v", extra, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tamper")); err == nil {
+		return os.WriteFile(filepath.Join(dir, implementerFile), []byte("changed after discovery"), 0600)
+	}
+	return nil
 }

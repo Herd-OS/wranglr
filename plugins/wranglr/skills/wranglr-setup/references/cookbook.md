@@ -308,8 +308,8 @@ that the single explicit `wranglr_implementer` selector in its private Codex
 configuration points to the pinned role file, checks the file path and SHA-256,
 and verifies the configuration and working directory used at launch. It
 excludes ambient role sources, project overrides and alternate selectors, and
-repeats these checks before dispatch. This evidence establishes the configured
-binding. Invocation requires separate evidence. The runner must independently
+repeats these checks before dispatch. The evidence establishes the configured
+binding. The runner must independently
 verify native skill discovery at the pinned path, with a unique enabled match
 for the checkout. All existing receipt bindings and verifier checks apply.
 Other cookbooks and focused review and resolution turns retain their existing
@@ -328,22 +328,41 @@ project role and requires the preflight to refuse it.
 
 Build the candidate from a clean checkout and stage the exact Linux amd64
 Codex executable in a separate scratch directory. Verify the Codex SHA-256
-against the value below. Run the Docker commands only against the authorized
-local daemon.
+against the value below. This procedure uses the local Unix socket at
+`/var/run/docker.sock`.
 
 ```sh
 set -eu
-proof=$(mktemp -d)
-image=docker.io/library/buildpack-deps@sha256:c1074fbc2283024832adb97a9dab3f7717bbbb49e606cd00ccbfcdcb4ca92c8d
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$proof/wranglr" .
+umask 077
+dirty=$(git status --porcelain --untracked-files=all)
+test -z "$dirty"
+candidate=$(git rev-parse HEAD)
+proof=$(mktemp -d /tmp/wranglr-compose-proof.XXXXXXXX)
+printf '%s\n' "$proof"
+image=docker.io/library/buildpack-deps@sha256:7f1df9258f51f0379175ec1c069f66b5b93b4b86c8a2e796a084cfc689262160
+daemon=unix:///var/run/docker.sock
+name=wranglr-discovery-${proof##*/}
+unset DOCKER_CONTEXT DOCKER_HOST
+docker_local() { docker --host "$daemon" "$@"; }
+printf '%s\n' "$daemon" >"$proof/daemon"
+printf '%s\n' "$name" >"$proof/name"
+printf '%s\n' "$candidate" >"$proof/candidate"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local \
+  go build -trimpath -buildvcs=true -o "$proof/wranglr" .
+go version -m "$proof/wranglr" >"$proof/build"
+grep -q "vcs.revision=$candidate\$" "$proof/build"
+grep -q 'vcs.modified=false$' "$proof/build"
+chmod 0755 "$proof/wranglr"
+sha256sum "$proof/wranglr" >"$proof/wranglr.sha256"
 install -m 0755 "$PINNED_CODEX_EXECUTABLE" "$proof/codex"
 expected=3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f
 printf '%s  %s\n' "$expected" "$proof/codex" | sha256sum -c -
-git rev-parse HEAD >"$proof/candidate"
-docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image" >"$proof/image"
+brace='{'
+docker_local image inspect --format "$brace{.Id}} $brace{.Os}}/$brace{.Architecture}}" "$image" >"$proof/image"
 read -r image_id platform <"$proof/image"
 test "$platform" = linux/amd64
-docker create --pull=never --platform linux/amd64 --cidfile "$proof/container" \
+docker_local create --pull=never --platform linux/amd64 --cidfile "$proof/container" \
+  --name "$name" --label "org.wranglr.discovery=$name" \
   --network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=128m,mode=1777 \
   --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges --init \
   --mount "type=bind,src=$proof/wranglr,dst=/usr/local/bin/wranglr,readonly" \
@@ -352,25 +371,33 @@ docker create --pull=never --platform linux/amd64 --cidfile "$proof/container" \
   compose-v2 discover /usr/local/bin/codex
 id=$(cat "$proof/container")
 status=0
-docker start --attach "$id" >"$proof/discovery.stdout" 2>"$proof/discovery.stderr" || status=$?
-docker container inspect --format '{{.Id}} {{.State.Status}} {{.State.ExitCode}} {{.State.Pid}}' \
+docker_local start --attach "$id" >"$proof/discovery.stdout" 2>"$proof/discovery.stderr" || status=$?
+docker_local container inspect --format "$brace{.Id}} $brace{.State.Status}} $brace{.State.ExitCode}} $brace{.State.Pid}}" \
   "$id" >"$proof/stopped"
 read -r seen state code pid <"$proof/stopped"
 test "$seen" = "$id"
 test "$state" = exited
 test "$pid" = 0
-docker container rm "$id" >"$proof/removed"
-docker container ls --all --no-trunc --quiet --filter "id=$id" >"$proof/remaining"
+docker_local container rm "$id" >"$proof/removed"
+docker_local container ls --all --no-trunc --quiet --filter "id=$id" >"$proof/remaining"
 test ! -s "$proof/remaining"
 test "$status" = 0
 test "$code" = 0
+grep -qF '"role_evidence":"verified launch configuration"' "$proof/discovery.stdout"
+grep -qF '"conflict":"project role source refused before Codex discovery"' "$proof/discovery.stdout"
+grep -qxF 'Private discovery state removed.' "$proof/discovery.stdout"
 ```
 
 Retain the candidate OID, resolved image ID, runtime version and digest, probe
 output and exact-ID cleanup result for Lead review. After credential-free
 discovery, setup and implementation acceptance still require their own
-authorization and evidence. On lost transport, stop and reconcile the exact ID
-from the cidfile. Treat missing or uncertain observation as a blocker.
+authorization and evidence. On lost transport, reconcile through the recorded
+endpoint. Use the exact name in `name` if no cidfile was written. Verify the
+full container ID, recorded name and label, and image ID with
+`docker_local container inspect`. Use
+`docker_local container stop --timeout 5 "$id"` if the verified container is
+running, then repeat inspection, removal and absence verification. Treat
+missing or uncertain observation as a blocker.
 
 ### Collection
 

@@ -171,7 +171,7 @@ func (p composeDiscovery) checkFiles(ctx context.Context) error {
 		for _, name := range []string{".codex", ".agents"} {
 			path := filepath.Join(dir, name)
 			if err := requireEmptyDirectory(path); err != nil {
-				return fmt.Errorf("%w: %s: %v", errComposeRoleConflict, path, err)
+				return &os.PathError{Op: "inspect Codex project configuration", Path: path, Err: err}
 			}
 		}
 		if dir == filepath.Dir(dir) {
@@ -214,28 +214,30 @@ func requireEmptyDirectory(path string) error {
 		return err
 	}
 	if !info.IsDir() {
-		return errors.New("expected an empty directory or no entry")
+		return errComposeRoleConflict
 	}
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		return err
 	}
 	if len(entries) != 0 {
-		return errors.New("directory contains ambient configuration")
+		return errComposeRoleConflict
 	}
 	return nil
 }
 
 func (p composeDiscovery) proveConflictRefusal(ctx context.Context) error {
-	dir := filepath.Join(p.checkout, ".codex", "agents")
+	projectConfig := filepath.Join(p.checkout, ".codex")
+	dir := filepath.Join(projectConfig, "agents")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	// Supply a valid competing role with the same native selector.
-	if err := os.WriteFile(filepath.Join(dir, "conflict.toml"), p.files[implementerFile], 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, filepath.Base(implementerFile)), p.files[implementerFile], 0600); err != nil {
 		return err
 	}
-	if err := p.discover(ctx); !errors.Is(err, errComposeRoleConflict) {
+	var conflict *os.PathError
+	if err := p.discover(ctx); !errors.Is(err, errComposeRoleConflict) || !errors.As(err, &conflict) || conflict.Path != projectConfig {
 		return fmt.Errorf("competing project role was not refused by preflight: %v", err)
 	}
 	return nil
@@ -394,20 +396,22 @@ func (p composeDiscovery) checkNativeConfig(result composeNativeConfig) error {
 			return errors.New("unexpected native configuration layer")
 		}
 	}
-	if userLayers != 1 || result.Config.Sandbox != "danger-full-access" || result.Config.Approval != "never" {
+	if userLayers != 1 || result.Config.Sandbox != expected["sandbox_mode"] || result.Config.Approval != expected["approval_policy"] {
 		return errors.New("native launch policy differs from the staged configuration")
 	}
+	stagedAgents, _ := expected["agents"].(map[string]any)
+	stagedRole, _ := stagedAgents[composeSelector].(map[string]any)
 	wantAgents := map[string]any{
 		"enabled":                            nil,
-		"max_concurrent_threads_per_session": 1,
-		"max_depth":                          1,
+		"max_concurrent_threads_per_session": stagedAgents["max_threads"],
+		"max_depth":                          stagedAgents["max_depth"],
 		"default_subagent_model":             nil,
 		"default_subagent_reasoning_effort":  nil,
 		"job_max_runtime_seconds":            nil,
 		"interrupt_message":                  nil,
 		composeSelector: map[string]any{
-			"description":         "Sole Wranglr writer",
-			"config_file":         filepath.Join(p.dir, implementerFile),
+			"description":         stagedRole["description"],
+			"config_file":         stagedRole["config_file"],
 			"nickname_candidates": nil,
 		},
 	}
