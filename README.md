@@ -4,6 +4,94 @@ Wranglr ships a small Go CLI and a local Codex plugin. The [Wranglr design](docs
 describes interactive setup, native Lead conversations, and the planned sandboxed
 job workflow.
 
+## Install a release
+
+### Wranglr binary
+
+Download the raw executable for your platform and `SHA256SUMS` from the same
+[GitHub release](https://github.com/Herd-OS/wranglr/releases). Linux supports
+x86-64 (`linux_amd64`), and macOS supports Apple Silicon (`darwin_arm64`).
+Keep macOS security settings in effect. The installed binary requires no Go
+or other language runtime.
+
+Set `tag` to the selected release tag and run this block from the download
+directory. It checks that the chosen file has exactly one valid checksum row
+and installs the verified file into `~/.local/bin`. Include that user-owned
+directory on your PATH.
+
+```sh
+(
+  set -eu
+  tag=vX.Y.Z
+  case "$(uname -s):$(uname -m)" in
+    Linux:x86_64) asset="wranglr_${tag}_linux_amd64" ;;
+    Darwin:arm64) asset="wranglr_${tag}_darwin_arm64" ;;
+    *) printf '%s\n' 'Unsupported Wranglr platform' >&2; exit 1 ;;
+  esac
+  row=$(mktemp "${TMPDIR:-/tmp}/wranglr-sha.XXXXXXXX")
+  trap 'rm -f "$row"' EXIT
+  awk -v asset="$asset" '
+    $2 == asset || $2 == "*" asset {
+      if (++matches != 1 || length($1) != 64 || $1 ~ /[^0-9a-f]/ ||
+          $0 != $1 "  " asset) exit 1
+      row = $0
+    }
+    END { if (matches != 1) exit 1; print row }
+  ' SHA256SUMS >"$row" || {
+    printf '%s\n' 'Expected one valid checksum row for the selected asset' >&2
+    exit 1
+  }
+  case "$(uname -s)" in
+    Linux) sha256sum -c "$row" ;;
+    Darwin) shasum -a 256 -c "$row" ;;
+  esac
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 "./$asset" "$HOME/.local/bin/wranglr"
+  "$HOME/.local/bin/wranglr" --version
+)
+```
+
+Verify that `--version` prints `wranglr X.Y.Z` for the selected tag.
+
+### Codex plugin
+
+Use the same tag as the installed binary. The Git-backed install, refresh,
+and switch commands were exercised with Codex CLI 0.172.0 using a disposable
+Git fixture.
+
+```sh
+codex plugin marketplace add --json --ref vX.Y.Z https://github.com/Herd-OS/wranglr.git &&
+codex plugin add --json wranglr@wranglr-local
+```
+
+To refresh the configured ref, run the following. A tag pin stays on that tag.
+
+```sh
+codex plugin marketplace upgrade wranglr-local --json
+```
+
+To switch versions in either direction, first run
+`codex plugin marketplace list --json` and confirm that `wranglr-local` is
+the intended Wranglr Git source. Then remove that marketplace and select the
+desired tag.
+
+```sh
+codex plugin marketplace remove --json wranglr-local &&
+codex plugin marketplace add --json --ref vX.Y.Z https://github.com/Herd-OS/wranglr.git &&
+codex plugin add --json wranglr@wranglr-local
+```
+
+For rollback, reinstall the last verified binary using its release checksum
+and switch the plugin to its matching tag. If Wranglr reports a version
+mismatch, reconcile the binary and plugin to one tag. These steps are scoped
+to the Wranglr binary and marketplace. Preserve other Codex config, caches
+and credentials, project settings, and job evidence.
+
+Run `wranglr doctor` to check the pair and project readiness. Use
+`wranglr setup` for setup or repair. See the cookbook agreement for project
+selection, authentication and repair guidance.
+[Cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md)
+
 ## Build and run the CLI
 
 From the checkout, build with Go 1.27.4.
@@ -41,8 +129,8 @@ requirements apply. In a prompt, type `$` and select the skill by name, or use
 
 ## Set up and launch a project
 
-Use Git 2.0+ and Codex 0.172.0+, with the installed plugin from this checkout.
-Put the built `wranglr` on PATH or invoke it by absolute path. Run these from a
+Use Git 2.0+ and the matching installed plugin. Put `wranglr` on PATH or
+invoke it by absolute path. Run these from a
 Git checkout. The temporary directory must allow execution of verified recipe
 copies. Set `TMPDIR` if the system default is mounted with `noexec`.
 
@@ -153,3 +241,11 @@ npm --prefix scripts/plugin-check run check
 The check validates the package and installs it into a temporary Codex home
 without login or inference. GitHub Actions runs the Go checks on Linux and macOS
 and the plugin check on Linux for pull requests and pushes to `main`.
+
+The release candidate jobs also run on Linux x86-64 and macOS Apple Silicon.
+They retain the native binaries and checksum rows from the candidate commit,
+and record the version, revisions and commands used in the credential-free
+Git-backed plugin smoke. The published-release workflow attaches assets only
+after both native packaging jobs pass. For a failed or uncertain attachment,
+inspect the workflow and the release asset list before any owner-directed
+recovery.

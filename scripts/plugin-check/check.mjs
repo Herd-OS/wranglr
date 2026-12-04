@@ -1,12 +1,28 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { marketplace, plugin, validatePackage } from './validate.mjs';
 
-const selector = `${plugin}@${marketplace}`;
+export const selector = `${plugin}@${marketplace}`;
+export const codex = fileURLToPath(new URL('node_modules/.bin/codex', import.meta.url));
+const packageJSON = JSON.parse(readFileSync(new URL('package.json', import.meta.url), 'utf8'));
+
+export function assertCodexVersion(version) {
+  assert.equal(version.trim(), `codex-cli ${packageJSON.devDependencies['@openai/codex']}`);
+}
+
+export function isolatedCodexEnv(scratch) {
+  const env = { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
+  for (const key of ['HOME', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
+    'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'TMPDIR']) {
+    env[key] = join(scratch, key);
+    mkdirSync(env[key], { mode: 0o700 });
+  }
+  return env;
+}
 
 export function assertInstalled(list) {
   const installed = Array.isArray(list?.installed) && list.installed.some((entry) =>
@@ -18,13 +34,7 @@ export function assertInstalled(list) {
 function smoke(checkout) {
   const scratch = mkdtempSync(join(tmpdir(), 'wranglr-plugin-'));
   try {
-    const env = { PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
-    for (const key of ['HOME', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
-      'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'TMPDIR']) {
-      env[key] = join(scratch, key);
-      mkdirSync(env[key], { mode: 0o700 });
-    }
-    const codex = fileURLToPath(new URL('node_modules/.bin/codex', import.meta.url));
+    const env = isolatedCodexEnv(scratch);
     const run = (...args) => execFileSync(codex, args, {
       cwd: checkout,
       env,
@@ -32,7 +42,7 @@ function smoke(checkout) {
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 30_000,
     });
-    assert.equal(run('--version').trim(), 'codex-cli 0.172.0');
+    assertCodexVersion(run('--version'));
     run('plugin', 'marketplace', 'add', '--json', checkout);
     run('plugin', 'add', '--json', selector);
     assertInstalled(JSON.parse(run('plugin', 'list', '--json', '--marketplace', marketplace)));
