@@ -172,21 +172,22 @@ test('publisher attaches by validated release ID and stops on movement, existing
     ['wranglr_v0.1.0_linux_amd64', Buffer.from('linux')],
     ['SHA256SUMS', Buffer.from('sums')],
   ]);
-  for (const [scenario, expected, writes] of [
+  for (const [scenario, expected, writes, inventoryReads] of [
     ['success', null, 3],
     ['existing on page two', /already exists/, 0],
     ['draft', /publication state/, 0],
     ['prerelease', /publication state/, 0],
     ['wrong ID', /release ID/, 0],
     ['moved lightweight', /tagged commit changed/, 0],
-    ['moved', /tagged commit changed/, 1],
-    ['ambiguous', /502/, 1],
-    ['wrong size', /unexpected upload receipt/, 1],
-    ['wrong digest', /unexpected upload receipt/, 1],
-    ['wrong state', /unexpected upload receipt/, 1],
-    ['asset lost after final upload', /expected one uploaded asset/, 3],
+    ['moved', /tagged commit changed/, 1, 2],
+    ['ambiguous', /502/, 1, 1],
+    ['wrong size', /unexpected upload receipt/, 1, 1],
+    ['wrong digest', /unexpected upload receipt/, 1, 1],
+    ['wrong state', /unexpected upload receipt/, 1, 1],
+    ['asset lost after final upload', /expected one uploaded asset/, 3, 4],
   ]) {
-    await t.test(scenario, async () => {
+    await t.test(scenario, async (t) => {
+      const notices = t.mock.method(console, 'error', () => {});
       const attempted = [];
       let readsAfterUpload = 0;
       const rows = [];
@@ -231,7 +232,12 @@ test('publisher attaches by validated release ID and stops on movement, existing
       if (expected) await assert.rejects(result, expected);
       else await result;
       assert.equal(attempted.length, writes);
-      if (expected && writes) assert.ok(readsAfterUpload, 'release was not inspected after an upload was attempted');
+      if (inventoryReads !== undefined) {
+        assert.equal(readsAfterUpload, inventoryReads, 'release was not inspected after the rejecting check');
+        assert.ok(notices.mock.calls.some(({ arguments: [message] }) => message.includes('Owner inspection required')));
+      } else {
+        assert.equal(notices.mock.callCount(), 0);
+      }
     });
   }
 });

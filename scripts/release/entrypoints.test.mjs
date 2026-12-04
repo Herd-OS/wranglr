@@ -92,12 +92,13 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
   })));
 
   const bundles = join(root, 'artifacts');
-  for (const platform of targets) {
+  const binaries = targets.map((platform, index) => [assetName(tag, platform), Buffer.from([0x00, 0xff, index, 0xc1])]);
+  for (const [index, [name, bytes]] of binaries.entries()) {
+    const platform = targets[index];
     const dir = join(bundles, platform);
-    const name = assetName(tag, platform);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, name), platform);
-    writeFileSync(join(dir, 'SHA256SUMS'), checksumRow(name, platform));
+    writeFileSync(join(dir, name), bytes);
+    writeFileSync(join(dir, 'SHA256SUMS'), checksumRow(name, bytes));
   }
   assert.throws(() => script('./publish.mjs', [bundles]), /missing publisher credential/);
   const transport = join(root, 'transport.mjs');
@@ -109,7 +110,8 @@ const assets = [];
 const api = 'https://api.github.com/repos/Herd-OS/wranglr';
 const release = api + '/releases/123';
 globalThis.fetch = async (url, { body }) => {
-  appendFileSync(process.env.REQUESTS, JSON.stringify({ url, body: body?.toString() }) + '\\n');
+  const bytes = body === undefined ? undefined : Buffer.from(body);
+  appendFileSync(process.env.REQUESTS, JSON.stringify({ url, body: bytes?.toString('base64') }) + '\\n');
   let data;
   if (url === release) {
     data = { id: 123, tag_name: 'v0.1.0', draft: false, prerelease: false, published_at: '2026-12-03T00:00:00Z' };
@@ -123,7 +125,7 @@ globalThis.fetch = async (url, { body }) => {
     data = { total_count: artifacts.length, artifacts };
   } else if (url.startsWith('https://uploads.github.com/repos/Herd-OS/wranglr/releases/123/assets?name=')) {
     data = { id: assets.length + 1, name: new URL(url).searchParams.get('name'), state: 'uploaded',
-      size: body.length, digest: 'sha256:' + createHash('sha256').update(body).digest('hex') };
+      size: bytes.length, digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex') };
     assets.push(data);
   } else {
     throw new Error('Unexpected fixture request ' + url);
@@ -147,10 +149,10 @@ globalThis.fetch = async (url, { body }) => {
   publish(bundles);
   const writes = readFileSync(requests, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
     .filter((request) => request.body !== undefined);
-  const binaries = targets.map((platform) => [assetName(tag, platform), platform]);
-  const summary = binaries.map(([name, bytes]) => checksumRow(name, bytes).toString()).join('');
+  const summary = Buffer.concat(binaries.map(([name, bytes]) => checksumRow(name, bytes)));
   assert.deepEqual(writes, [...binaries, ['SHA256SUMS', summary]].map(([name, body]) => ({
-    url: `https://uploads.github.com/repos/Herd-OS/wranglr/releases/123/assets?name=${name}`, body,
+    url: `https://uploads.github.com/repos/Herd-OS/wranglr/releases/123/assets?name=${name}`,
+    body: body.toString('base64'),
   })));
   const sums = join(bundles, target, 'SHA256SUMS');
   const good = readFileSync(sums);
