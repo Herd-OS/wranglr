@@ -202,6 +202,18 @@ func testComposeNativeConfig(t *testing.T, p composeDiscovery) composeNativeConf
 	return config
 }
 
+func TestComposeDiscoveryRejectsMatchingConfigAndSelectorSubstitution(t *testing.T) {
+	p := testComposeDiscovery(t)
+	pinned := filepath.Join(p.dir, implementerFile)
+	redirected := filepath.Join(p.home, "other.toml")
+	p.files["codex/config.toml"] = bytes.ReplaceAll(p.files["codex/config.toml"], []byte(pinned), []byte(redirected))
+	config := testComposeNativeConfig(t, p)
+	config.Config.Agents[composeSelector].(map[string]any)["config_file"] = redirected
+	if err := p.checkNativeConfig(config); err == nil || !strings.Contains(err.Error(), "effective native role selector") {
+		t.Fatalf("expected the independent pin to reject matching redirected paths, got %v", err)
+	}
+}
+
 func TestComposeDiscoveryCLIRejectsUnpinnedExecutable(t *testing.T) {
 	scratch := t.TempDir()
 	t.Setenv("TMPDIR", scratch)

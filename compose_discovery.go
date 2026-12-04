@@ -411,7 +411,7 @@ func (p composeDiscovery) checkNativeConfig(result composeNativeConfig) error {
 		"interrupt_message":                  nil,
 		composeSelector: map[string]any{
 			"description":         stagedRole["description"],
-			"config_file":         stagedRole["config_file"],
+			"config_file":         filepath.Join(p.dir, implementerFile),
 			"nickname_candidates": nil,
 		},
 	}
