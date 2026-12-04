@@ -326,7 +326,8 @@ local Git checkout, uses a private Codex home and issues only `initialize`,
 `initialized`, `config/read` and `skills/list`. It then injects a competing
 project role and requires the preflight to refuse it.
 
-Build the candidate from a clean checkout and stage the exact Linux amd64
+Build the candidate from a fresh checkout without untracked or ignored files.
+Stage the exact Linux amd64
 Codex executable in a separate scratch directory. Verify the Codex SHA-256
 against the value below. This procedure uses the local Unix socket at
 `/var/run/docker.sock`.
@@ -334,7 +335,7 @@ against the value below. This procedure uses the local Unix socket at
 ```sh
 set -eu
 umask 077
-dirty=$(git status --porcelain --untracked-files=all)
+dirty=$(git status --porcelain --untracked-files=all --ignored)
 test -z "$dirty"
 candidate=$(git rev-parse HEAD)
 proof=$(mktemp -d /tmp/wranglr-compose-proof.XXXXXXXX)
@@ -392,11 +393,13 @@ Retain the candidate OID, resolved image ID, runtime version and digest, probe
 output and exact-ID cleanup result for Lead review. After credential-free
 discovery, setup and implementation acceptance still require their own
 authorization and evidence. On lost transport, reconcile through the recorded
-endpoint. Use the exact name in `name` if no cidfile was written. Verify the
+endpoint. In a new shell set `daemon` from `daemon` and recreate
+`docker_local` as above. Use the exact name in `name` if no cidfile was written. Verify the
 full container ID, recorded name and label, and image ID with
 `docker_local container inspect`. Use
 `docker_local container stop --timeout 5 "$id"` if the verified container is
-running, then repeat inspection, removal and absence verification. Treat
+running. Remove only after verifying PID zero and state `exited` or
+`created`, then verify absence. Treat
 missing or uncertain observation as a blocker.
 
 ### Collection
