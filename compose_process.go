@@ -17,7 +17,7 @@ import (
 func (g composeGuestRun) nativeLayout() (composeDiscovery, error) {
 	implementation := g.req.Job.Implementation != nil
 	files, err := composeNativeFiles(g.dir, implementation, true)
-	return composeDiscovery{dir: g.dir, checkout: g.checkout(), home: filepath.Join(g.dir, "codex"), codex: composeGuestCodex, files: files, nativeUID: composeNativeUID}, err
+	return composeDiscovery{dir: g.dir, checkout: g.checkout(), home: filepath.Join(g.dir, "codex"), codex: g.codex, files: files, nativeUID: composeNativeUID}, err
 }
 
 func (g composeGuestRun) stageNative(ctx context.Context) error {
@@ -58,13 +58,19 @@ func (g composeGuestRun) stageNative(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := g.verifyRuntime(ctx, p); err != nil {
+	if err := os.Mkdir(filepath.Join(g.dir, "tmp", "runtime"), 0700); err != nil {
 		return err
 	}
-	return p.discover(ctx)
+	if err := g.chown(filepath.Join(g.dir, "tmp", "runtime"), composeNativeUID); err != nil {
+		return err
+	}
+	if err := g.protect(p); err != nil {
+		return err
+	}
+	return g.preflight(ctx, p, g.req.Job.Implementation == nil)
 }
 
-func (g composeGuestRun) verifyRuntime(ctx context.Context, p composeDiscovery) error {
+func verifyComposeNative(ctx context.Context, p composeDiscovery, readOnly bool) error {
 	root, err := os.OpenRoot(filepath.Dir(p.codex))
 	if err != nil {
 		return err
@@ -77,6 +83,12 @@ func (g composeGuestRun) verifyRuntime(ctx context.Context, p composeDiscovery) 
 	version, err := p.command(ctx, p.codex, "--version").Output()
 	if err != nil || strings.TrimSpace(string(version)) != composeDiscoveryVersion {
 		return errors.New("job image runtime version differs from discovery")
+	}
+	if err := p.discover(ctx); err != nil {
+		return err
+	}
+	if readOnly {
+		return verifyComposeReadOnly(ctx, p)
 	}
 	return nil
 }
@@ -113,13 +125,10 @@ func (g *composeGuestRun) turn(control context.Context) error {
 	if err := g.verifyCheckout(control, g.checkout(), head, true); err != nil {
 		return g.refuseTurn("isolation", "prepared Git binding changed")
 	}
-	if err := g.verifyRuntime(control, p); err != nil {
-		return g.refuseTurn("prerequisite", "pinned runtime verification failed")
+	if err := g.preflight(control, p, g.req.Job.Implementation == nil); err != nil {
+		return g.refuseTurn("isolation", "pinned runtime, explicit role, native skill or read-only sandbox verification failed")
 	}
-	if err := p.discover(control); err != nil {
-		return g.refuseTurn("isolation", "explicit role or native skill discovery failed")
-	}
-	if err := composeReap(); err != nil {
+	if err := g.reap(); err != nil {
 		return g.refuseTurn("isolation", "preflight did not reach quiescence")
 	}
 	contents, err := os.ReadFile(filepath.Join(g.in, "schema.json"))
@@ -140,11 +149,6 @@ func (g *composeGuestRun) turn(control context.Context) error {
 	if err := errors.Join(p.checkFiles(control), g.verifyCheckout(control, g.checkout(), head, true)); err != nil {
 		return g.refuseTurn("isolation", "verified launch inputs changed")
 	}
-	auth, err := os.ReadFile(composeGuestAuth)
-	key := strings.TrimSpace(string(auth))
-	if err != nil || key == "" || len(auth) > 4096 || strings.ContainsAny(key, "\r\n\x00") {
-		return g.refuseTurn("authentication", "isolated native authentication is unavailable")
-	}
 	args := []string{"exec", "--strict-config", "--json", "--output-schema", schemaDest, "--output-last-message", result}
 	if g.req.Version == jobAgreement && req.Implementation == nil {
 		args = append(args, "--sandbox", "read-only")
@@ -155,20 +159,28 @@ func (g *composeGuestRun) turn(control context.Context) error {
 	args = append(args, "-")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(g.req.BudgetMS)*time.Millisecond)
 	defer cancel()
+	closeAuth, err := g.auth(ctx, composeGuestAuth)
+	if err != nil {
+		return g.refuseTurn("authentication", "isolated native authentication channel is unavailable")
+	}
+	defer closeAuth()
 	cmd := p.command(ctx, p.codex, args...)
 	cmd.Stdin = strings.NewReader(prompt)
-	cmd.Env = append(cmd.Env, "CODEX_API_KEY="+key)
+	cmd.Env = append(cmd.Env, "CODEX_API_KEY="+composeProxyClient)
 	if g.state.Identity != nil {
 		cmd.Env = append(cmd.Env, g.state.Identity.environment()...)
 	}
-	run, err := g.process(ctx, cmd, g.out, "stdout", "stderr")
-	if err != nil {
-		return err
-	}
-	if run.Status == "launch" {
+	run, runErr := g.process(ctx, cmd, g.out, "stdout", "stderr")
+	if run.Status == "launch" && runErr == nil {
 		return g.refuseTurn("process_start", "native executable could not start")
 	}
-	if err := saveJSON(g.out, "native-status.json", run); err != nil {
+	var preserved error
+	if _, e := os.Lstat(result); e == nil {
+		preserved = g.admitLastMessage(result)
+	} else if !errors.Is(e, os.ErrNotExist) {
+		preserved = e
+	}
+	if err := errors.Join(saveJSON(g.out, "native-status.json", run), runErr, preserved); err != nil {
 		return err
 	}
 	code := run.code()
@@ -179,9 +191,6 @@ func (g *composeGuestRun) turn(control context.Context) error {
 		root, err := readNativeEvents(g.out, true)
 		if err != nil || operation.Mode == "resume" && root != g.state.Session {
 			return errors.New("setup proof did not observe the expected native root")
-		}
-		if err := g.admitLastMessage(result); err != nil {
-			return err
 		}
 		if err := finalResult(g.out, "result.json"); err != nil {
 			return err
@@ -209,9 +218,6 @@ func (g *composeGuestRun) turn(control context.Context) error {
 		if _, err := readNativeEvents(g.out, true); err != nil {
 			return err
 		}
-		if err := g.admitLastMessage(result); err != nil {
-			return err
-		}
 		raw, err := os.ReadFile(filepath.Join(g.dir, composeSkillPath))
 		if err != nil {
 			return err
@@ -230,7 +236,7 @@ func (g *composeGuestRun) turn(control context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := g.admitLastMessage(result); err != nil {
+		if err := requireComposeResult(g.out); err != nil {
 			return err
 		}
 		turn.Root, g.state.Session = root, root
@@ -401,6 +407,7 @@ func (g composeGuestRun) check(control context.Context) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(g.req.BudgetMS)*time.Millisecond)
 	defer cancel()
 	cmd := boundedCommand(ctx, checkout, executable, check.Argv[1:]...)
+	cmd.Args[0] = check.Argv[0]
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + filepath.Join(checkout, ".git", "check-home"), "TMPDIR=/tmp",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=", "LC_ALL=C"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: composeCheckUID, Gid: composeCheckUID}}
@@ -431,10 +438,7 @@ func (g composeGuestRun) check(control context.Context) error {
 		return err
 	}
 	exit, _ := json.Marshal(status.Exit)
-	evidence := struct {
-		Receipt implementationCheckReceipt
-		Elapsed int64
-	}{
+	evidence := composeCheckTransfer{
 		implementationCheckReceipt{Name: check.Name, Argv: check.Argv, Revision: candidate, Status: status.Status, Exit: exit,
 			Stdout: stdout, Stderr: stderr, InputsVerified: true}, status.Elapsed,
 	}
@@ -476,23 +480,13 @@ func (g composeGuestRun) stageCheck(ctx context.Context, candidate string) (stri
 	if _, err := composeGitOutput(ctx, g.checkout(), "bundle", "create", bundle, ref); err != nil {
 		return dir, g, err
 	}
-	for _, args := range [][]string{
-		{"init", "--quiet", "--template=", "--object-format=" + composeObjectFormat(candidate)},
-		{"bundle", "verify", bundle}, {"bundle", "unbundle", bundle},
-		{"update-ref", "refs/heads/" + branch, candidate}, {"symbolic-ref", "HEAD", "refs/heads/" + branch},
-	} {
-		out, err := composeGitOutput(ctx, dir, args...)
-		if err != nil {
-			return dir, g, err
-		}
-		if args[0] == "bundle" && args[1] == "unbundle" && out != candidate+" "+ref+"\n" {
-			return dir, g, errors.New("check bundle has the wrong ref or revision")
-		}
+	if err := importComposeBundle(ctx, dir, bundle, composeObjectFormat(candidate), candidate+" "+ref+"\n"); err != nil {
+		return dir, g, err
 	}
 	if err := composeConfigureGit(ctx, dir, nil); err != nil {
 		return dir, g, err
 	}
-	if _, err := composeGitOutput(ctx, dir, "read-tree", "--reset", "-u", candidate); err != nil {
+	if err := checkoutComposeRevision(ctx, dir, "refs/heads/"+branch, candidate); err != nil {
 		return dir, g, err
 	}
 	if err := os.Mkdir(filepath.Join(dir, ".git", "check-home"), 0700); err != nil {
@@ -548,4 +542,69 @@ func (g composeGuestRun) proofCollect(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func requireComposeResult(dir string) error {
+	info, err := os.Lstat(filepath.Join(dir, "result.json"))
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return errors.New("missing bounded native last message")
+	}
+	return nil
+}
+
+func protectComposeNative(p composeDiscovery) error {
+	// The user can update sessions and runtime state inside CODEX_HOME. The
+	// sticky, root-owned directory protects the launch configuration itself.
+	if err := os.Chown(p.home, 0, composeNativeUID); err != nil {
+		return err
+	}
+	if err := os.Chmod(p.home, 0770|os.ModeSticky); err != nil {
+		return err
+	}
+	for _, path := range []string{"skills", "skills/" + executionSkillName, "skills/" + executionSkillName + "/agents", "agents"} {
+		full := filepath.Join(p.home, path)
+		if _, err := os.Lstat(full); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if err := os.Chown(full, 0, composeNativeUID); err != nil {
+			return err
+		}
+		if err := os.Chmod(full, 0750); err != nil {
+			return err
+		}
+	}
+	system := filepath.Join(p.home, "skills", ".system")
+	if err := os.Mkdir(system, 0700); err != nil {
+		return err
+	}
+	if err := os.Chown(system, composeNativeUID, composeNativeUID); err != nil {
+		return err
+	}
+	for path := range p.files {
+		full := filepath.Join(p.dir, path)
+		if err := os.Chown(full, 0, composeNativeUID); err != nil {
+			return err
+		}
+		if err := os.Chmod(full, 0640); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyComposeReadOnly(ctx context.Context, p composeDiscovery) error {
+	probe := ".wranglr-read-only-probe"
+	if err := requireAbsent(p.checkout, probe); err != nil {
+		return err
+	}
+	defer os.Remove(filepath.Join(p.checkout, probe))
+	cmd := p.command(ctx, p.codex, "sandbox", "linux", "--permission-profile", ":read-only", "--cd", p.checkout, "--",
+		"/bin/sh", "-c", `/usr/bin/git rev-parse --show-toplevel && ! /usr/bin/touch -- "$1"`, "wranglr", probe)
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != p.checkout {
+		return errComposeReadOnlyProfile
+	}
+	return requireAbsent(p.checkout, probe)
 }

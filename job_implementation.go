@@ -302,6 +302,9 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	if err := inputs.Book.Config.checkManagedPlan(current.planningBrief); err != nil {
 		return "turn", "blocked", err
 	}
+	if err := checkComposeAcceptance(current.Setup, current.planningBrief); err != nil {
+		return "turn", "blocked", err
+	}
 	if inputs.Book.Config.Runner == composeRunner && integrity != "" {
 		return "turn", "blocked", errors.New("managed Compose refuses writer resume")
 	}

@@ -19,6 +19,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID [--preserve]
        wranglr job collect JOB_ID
+       wranglr job accept-compose IMPLEMENTATION_JOB READINESS_JOB --owner-confirmed DECISION
 
 Run sandbox readiness, a resumable read-only checkpoint, or approved implementation.
 Results are JSON on stdout.
@@ -29,6 +30,8 @@ func (c cli) job(args []string) int {
 	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
 		fmt.Fprint(c.out, jobUsage)
 		return 0
+	case len(args) == 5 && args[0] == "accept-compose" && args[3] == "--owner-confirmed":
+		return c.report(c.acceptCompose(context.Background(), args[1], args[2], args[4]))
 	case len(args) == 2 && args[0] == "collect":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
@@ -92,6 +95,9 @@ func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, 
 	}
 	approved, book, err := admitJob(dir)
 	if err != nil {
+		return outcome, err
+	}
+	if err := checkComposeAcceptance(approved.Setup, approved.planningBrief); err != nil {
 		return outcome, err
 	}
 	if approved.Repair != nil && mode != "--implement" {

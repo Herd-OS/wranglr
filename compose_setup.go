@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -26,7 +27,6 @@ const (
 	composeSettingsFile = "compose.toml"
 	composeTemplateFile = "compose.json"
 	composeStage        = "compose-runner"
-	composeBaseImage    = "sha256:7f1df9258f51f0379175ec1c069f66b5b93b4b86c8a2e796a084cfc689262160"
 )
 
 type composeSettings struct {
@@ -156,7 +156,7 @@ func (c cli) setupCompose(args []string) error {
 		return err
 	}
 	var attempt setupAttempt
-	if err := readJSON(dir, "attempt.json", &attempt); err != nil || attempt != (setupAttempt{ID: id, Root: root}) {
+	if err := readJSON(dir, "attempt.json", &attempt); err != nil || attempt.ID != id || attempt.Root != root {
 		return errors.New("setup attempt binding differs from the active project")
 	}
 	destination, err := project.personalDir()
@@ -171,11 +171,15 @@ func (c cli) setupCompose(args []string) error {
 	if err != nil {
 		return err
 	}
+	digest, err := composeExecutableDigest(executable)
+	if err != nil || digest != attempt.LauncherSHA256 {
+		return errors.New("managed materialization requires the exact executable that opened this setup attempt")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
 	switch {
 	case args[1] == "stage":
-		if err := stageComposeKit(ctx, staged, executable, args[2]); err != nil {
+		if err := stageComposeKitWithPin(ctx, staged, executable, args[2], digest); err != nil {
 			return err
 		}
 		if err := checkComposeAuthScope(staged, root, project.state, destination); err != nil {
@@ -222,7 +226,45 @@ func checkComposeAuthScope(staged string, directories ...string) error {
 	return nil
 }
 
+func composeKitMetadata(raw []byte) (map[string][]byte, error) {
+	settings, err := parseComposeSettings(raw)
+	if err != nil {
+		return nil, err
+	}
+	config, err := toml.Marshal(composeConfig(settings))
+	if err != nil {
+		return nil, err
+	}
+	return map[string][]byte{"cookbook.md": []byte(composeCookbook), "wranglr.toml": config,
+		composeSettingsFile: raw, composeTemplateFile: []byte(composeTemplate)}, nil
+}
+
+func verifyComposeKitMetadata(root *os.Root, managedConfig []byte) (map[string][]byte, error) {
+	raw, err := readFile(root, composeSettingsFile)
+	if err != nil {
+		return nil, err
+	}
+	expected, err := composeKitMetadata(raw)
+	if err != nil {
+		return nil, err
+	}
+	if managedConfig != nil && !bytes.Equal(managedConfig, expected["wranglr.toml"]) {
+		return nil, errors.New("managed cookbook configuration differs from the exact declared settings")
+	}
+	for name, contents := range expected {
+		actual, err := readFile(root, name)
+		if err != nil || !bytes.Equal(actual, contents) {
+			return nil, fmt.Errorf("managed kit metadata differs at %s", name)
+		}
+	}
+	return expected, nil
+}
+
 func stageComposeKit(ctx context.Context, dir, executable, settingsPath string) (err error) {
+	return stageComposeKitWithPin(ctx, dir, executable, settingsPath, "")
+}
+
+func stageComposeKitWithPin(ctx context.Context, dir, executable, settingsPath, pin string) (err error) {
 	settingsPath, err = filepath.Abs(settingsPath)
 	if err != nil {
 		return err
@@ -236,20 +278,14 @@ func stageComposeKit(ctx context.Context, dir, executable, settingsPath string) 
 	if err != nil {
 		return err
 	}
-	settings, err := parseComposeSettings(data)
-	if err != nil {
-		return err
-	}
-	configuration, err := toml.Marshal(composeConfig(settings))
+	expected, err := composeKitMetadata(data)
 	if err != nil {
 		return err
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
-	for name, contents := range map[string][]byte{
-		"cookbook.md": []byte(composeCookbook), "wranglr.toml": configuration, composeSettingsFile: data, composeTemplateFile: []byte(composeTemplate),
-	} {
+	for name, contents := range expected {
 		if err := writeSyncedFile(filepath.Join(dir, name), contents); err != nil {
 			return err
 		}
@@ -268,6 +304,9 @@ func stageComposeKit(ctx context.Context, dir, executable, settingsPath string) 
 	if err != nil {
 		return err
 	}
+	if pin != "" && pin != identity.SHA256 {
+		return errors.New("setup launcher path changed before staging")
+	}
 	identity.Path = composeEntry
 	if err := copyManagedFile(ctx, source, target, identity); err != nil {
 		return err
@@ -281,20 +320,12 @@ func installComposeKit(ctx context.Context, staged, executable, destination stri
 		return err
 	}
 	defer source.Close()
-	settingsData, err := readFile(source, composeSettingsFile)
-	if err != nil {
-		return err
-	}
-	settings, err := parseComposeSettings(settingsData)
-	if err != nil {
-		return err
-	}
-	config, err := toml.Marshal(composeConfig(settings))
+	expected, err := verifyComposeKitMetadata(source, nil)
 	if err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(staged)
-	if err != nil || len(entries) != 5 {
+	if err != nil || len(entries) != len(expected)+1 {
 		return errors.New("staged managed kit must contain the five expected files")
 	}
 	self, err := os.OpenRoot(filepath.Dir(executable))
@@ -311,9 +342,7 @@ func installComposeKit(ctx context.Context, staged, executable, destination stri
 		return errors.New("staged managed binary differs from the executable driving setup")
 	}
 	files := []fileIdentity{stagedBinary}
-	for name, data := range map[string][]byte{
-		"cookbook.md": []byte(composeCookbook), "wranglr.toml": config, composeSettingsFile: settingsData, composeTemplateFile: []byte(composeTemplate),
-	} {
+	for name, data := range expected {
 		file, err := identifyInputFile(ctx, source, name, data)
 		if err != nil {
 			return err
@@ -397,4 +426,27 @@ func (b cookbook) verifyManagedExecutable() error {
 		}
 	}
 	return errors.New("managed Compose proof needs the exact running release copied by setup; keep the previous selection or stage with the matching release")
+}
+
+func composeExecutableDigest(executable string) (string, error) {
+	if runtime.GOOS == "linux" {
+		executable = "/proc/self/exe"
+	}
+	f, err := os.Open(executable)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > implementationByteLimit {
+		return "", errors.New("setup launcher is not a bounded regular executable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+	defer cancel()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(contextReader{ctx, f}, info.Size()+1))
+	if err != nil || n != info.Size() {
+		return "", errors.Join(err, io.ErrUnexpectedEOF)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }

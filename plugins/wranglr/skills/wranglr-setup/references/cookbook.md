@@ -117,8 +117,10 @@ The credential file is an owner-provisioned regular canonical `0600` file
 outside the project and Wranglr state. It contains only the approved API key.
 Use a fresh limited key for the disposable acceptance. The runner never
 writes the key to disk. Only a native turn container receives a read-only
-bind of that file. The guest supervisor reads it for the native process and
-disables shell environment inheritance. The native container is removed
+bind of that file. The root guest supervisor keeps the key in memory and attaches it to
+requests to the fixed OpenAI API upstream through a job-local loopback
+channel. Native Codex receives a local client marker and shell environment
+inheritance is disabled. The native container is removed
 after each operation, and the validation containers have no key mount or
 network. The owner removes the external source file and revokes the disposable
 key at the end of acceptance. The runner owns its mount lifetime and confirms
@@ -627,6 +629,17 @@ Keep Git local and do not provision publication credentials.
 
 ### Inert managed Compose acceptance
 
+First authorize a credential-free check of the actual managed service on the
+reviewed daemon, using the frozen kit's v1 `prepare` and `stop` entry points
+in a disposable proof directory. Supply only the committed local fixture and
+the approved literal check. The prepare step runs native discovery and uses
+`codex sandbox linux` on the exact checkout to verify that reads work and
+writes are denied. This path mounts no key and starts no model turn. Codex
+requires bubblewrap namespace support for read-only shell tools. Docker's
+default seccomp policy can block it. If the check refuses the host or image,
+stop and review the exact namespace policy before any paid authorization.
+The runner does not change that policy.
+
 Use the reviewed Linux amd64 image with the pinned Codex version and digest,
 the matching packaged release and installed plugin, a clean personal
 selection and a disposable local Git fixture. Keep the fixture Git local
@@ -638,15 +651,21 @@ Run the existing v1 setup proof through the actual literal project check,
 native start and exact-ID resume, then confirm stop and resource and auth
 mount removal. Run ordinary v2 readiness using one fresh read-only native
 turn and verify Git binding, pinned skill, raw evidence and destruction.
-Seal a tiny inert text change and run `wranglr job run JOB_ID --implement`
-with a 600-second active cap, explicit zero corrections and a passing literal
-check. Verify the actual launch configuration and native skill, candidate and
+Mark both disposable plans with `managed_compose_acceptance: true`, set
+`limits.active_seconds: 600`, set explicit zero corrections, choose one
+passing literal check and leave publication authorization false. Seal the
+implementation fixture as a tiny inert text change and run
+`wranglr job run JOB_ID --implement` only after the separate approval. Verify the actual launch configuration and native skill, candidate and
 sealed spec bytes and mode, exact check argv, host bundle, diff and original
 streams, and the runner's permanent fence and resource removal. Confirm the
 approved API key mount is absent and remove the disposable source key. Show
 that both the positive allowance and the generic default fail planning and
 dispatch before native work. Record exact OIDs, runtime and image, architecture,
-active budget, and private nonsecret evidence paths.
+active budget, and private nonsecret evidence paths. After verifying both jobs and obtaining
+an explicit owner decision, record the accepted kit with
+`wranglr job accept-compose IMPLEMENTATION_JOB READINESS_JOB --owner-confirmed DECISION`.
+The record is keyed by the exact verified kit contents, including the runtime
+image and configured checks. A changed kit requires its own acceptance.
 
 Stop on refusal, timeout, missing evidence or uncertain cleanup. The setup
 proof, credential-free discovery gate, and offline fixture reviews do not

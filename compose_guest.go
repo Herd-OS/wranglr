@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"os/exec"
@@ -41,15 +43,29 @@ type composeGuestRun struct {
 	state        composeGuestState
 	chown        func(string, int) error
 	process      func(context.Context, *exec.Cmd, string, string, string) (composeNativeStatus, error)
+	codex        string
+	preflight    func(context.Context, composeDiscovery, bool) error
+	protect      func(composeDiscovery) error
+	reap         func() error
+	auth         func(context.Context, string) (func(), error)
 }
 
 func (c cli) composeGuest(action string) error {
 	if os.Getuid() != 0 || os.Getpid() != 1 {
 		return errors.New("managed guest must be the root supervisor in the disposable container PID namespace")
 	}
+	return c.runComposeGuest(composeGuestRun{
+		dir: composeWork, action: action, chown: composeChownTree, process: composeRunProcess,
+		codex: composeGuestCodex, preflight: verifyComposeNative, protect: protectComposeNative,
+		reap: composeReap, auth: runComposeAuth,
+	})
+}
+
+func (c cli) runComposeGuest(g composeGuestRun) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	private := filepath.Join(composeWork, ".runner")
+	action := g.action
+	private := g.private()
 	if err := os.Mkdir(private, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -58,7 +74,7 @@ func (c cli) composeGuest(action string) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	g := composeGuestRun{dir: composeWork, in: filepath.Join(dir, "in"), out: filepath.Join(dir, "out"), action: action, chown: composeChownTree, process: composeRunProcess}
+	g.in, g.out = filepath.Join(dir, "in"), filepath.Join(dir, "out")
 	for _, path := range []string{g.in, g.out} {
 		if err := os.Mkdir(path, 0700); err != nil {
 			return err
@@ -101,6 +117,9 @@ func (c cli) composeGuest(action string) error {
 			return errors.New("managed guest identity differs from preparation")
 		}
 	}
+	if err := g.pinGuestOutput(); err != nil {
+		return err
+	}
 	control, cancelControl := context.WithTimeout(ctx, operationTimeout)
 	defer cancelControl()
 	switch action {
@@ -116,7 +135,11 @@ func (c cli) composeGuest(action string) error {
 		err = g.proofCollect(control)
 	}
 	if err != nil {
-		return err
+		// Preserve only already captured artifacts. The marker is consumed
+		// by the host transport and never admitted as job evidence.
+		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyProfile: errors.Is(err, errComposeReadOnlyProfile)}); err != nil {
+			return err
+		}
 	}
 	items, err := os.ReadDir(g.out)
 	if err != nil {
@@ -129,6 +152,39 @@ func (c cli) composeGuest(action string) error {
 	transfer, cancelTransfer := context.WithTimeout(ctx, operationTimeout)
 	defer cancelTransfer()
 	return writeComposeArchive(transfer, c.out, files)
+}
+
+func (g *composeGuestRun) pinGuestOutput() error {
+	var name string
+	switch g.action {
+	case "turn":
+		name = "readiness"
+		if g.req.Version == 1 {
+			switch g.req.Proof.Mode {
+			case "start", "resume":
+				name = "proof-" + g.req.Proof.Mode
+			default:
+				return errors.New("unknown setup turn claim")
+			}
+		} else if g.req.Job.Implementation != nil {
+			name = "writer"
+		}
+	case "check":
+		if g.req.Position < 0 || g.req.Position > 9998 {
+			return errors.New("unsupported check ordinal")
+		}
+		name = fmt.Sprintf("check-%04d", g.req.Position+1)
+	default:
+		return nil
+	}
+	parent := filepath.Join(g.private(), "captured")
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return err
+	}
+	g.out = filepath.Join(parent, name)
+	// Keep raw output across attach loss. Destroy removes the job volume;
+	// terminal retention preserves these files with the unreturned work.
+	return os.Mkdir(g.out, 0700)
 }
 
 func (g composeGuestRun) private() string  { return filepath.Join(g.dir, ".runner") }
@@ -184,6 +240,9 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 		if expected.Head != binding.Commit || expected.Role != role {
 			return errors.New("prepared implementation differs from the approved head or role")
 		}
+		if err := os.Mkdir(filepath.Join(g.private(), "checks"), 0700); err != nil {
+			return err
+		}
 		g.state.Implementation = &implementationPrepared{jobPrepared: prepared, Mode: req.Mode, Attempt: req.Attempt,
 			Context: implementationContext{jobContext: jobContext{
 				Boundary: g.req.Owner, Checkout: digestBytes([]byte(g.req.Owner + "/checkout")),
@@ -223,17 +282,8 @@ func (g *composeGuestRun) importBundle(ctx context.Context, binding jobBinding, 
 	if g.req.Version == jobAgreement {
 		ref = "refs/heads/" + binding.Branch
 	}
-	for _, args := range [][]string{
-		{"init", "--quiet", "--template=", "--object-format=" + format},
-		{"bundle", "verify", bundle},
-	} {
-		if _, err := composeGitOutput(ctx, dir, args...); err != nil {
-			return err
-		}
-	}
-	imported, err := composeGitOutput(ctx, dir, "bundle", "unbundle", bundle)
-	if err != nil || imported != binding.Commit+" "+ref+"\n" {
-		return errors.New("bundle differs from the approved direct revision and ref")
+	if err := importComposeBundle(ctx, dir, bundle, format, binding.Commit+" "+ref+"\n"); err != nil {
+		return err
 	}
 	if g.req.Version == jobAgreement {
 		parent, err := composeGitOutput(ctx, dir, "rev-list", "--parents", "-n", "1", binding.Commit)
@@ -254,10 +304,8 @@ func (g *composeGuestRun) importBundle(ctx context.Context, binding jobBinding, 
 	if err := composeConfigureGit(ctx, dir, identity); err != nil {
 		return err
 	}
-	for _, args := range [][]string{{"update-ref", ref, binding.Commit}, {"symbolic-ref", "HEAD", ref}, {"read-tree", "--reset", "-u", binding.Commit}} {
-		if _, err := composeGitOutput(ctx, dir, args...); err != nil {
-			return err
-		}
+	if err := checkoutComposeRevision(ctx, dir, ref, binding.Commit); err != nil {
+		return err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
 	if err != nil {
@@ -361,6 +409,9 @@ func (g composeGuestRun) verifyCheckout(ctx context.Context, dir, head string, a
 	status, err := composeGitOutput(ctx, dir, args...)
 	if err != nil || status != "" {
 		return errors.New("checkout contains changed or unapproved paths")
+	}
+	if err := verifyComposeTree(ctx, dir, head); err != nil {
+		return err
 	}
 	if g.req.Version == jobAgreement && g.state.SpecEntry != "" {
 		entry, err := composeSpecEntry(ctx, dir, binding, head)
@@ -571,4 +622,123 @@ func composeGitRun(ctx context.Context, dir string, output io.Writer, args ...st
 
 func composeGitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	return implementationGitOutput(ctx, dir, append([]string{"-c", "safe.directory=" + dir}, args...)...)
+}
+
+// verifyComposeTree compares worktree bytes directly with committed blob
+// identities. The writable Git index is checked separately and its stat cache
+// cannot provide the tracked-content evidence for a receipt.
+func verifyComposeTree(ctx context.Context, dir, head string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	scan := composeTreeWriter{ctx: ctx, root: root, format: composeObjectFormat(head)}
+	if err := composeGitRun(ctx, dir, &scan, "ls-tree", "-r", "-z", "--full-tree", head); err != nil {
+		return errors.Join(scan.failure, err)
+	}
+	if len(scan.pending) != 0 {
+		return errors.New("incomplete committed worktree inventory")
+	}
+	return nil
+}
+
+type composeTreeWriter struct {
+	ctx     context.Context
+	root    *os.Root
+	format  string
+	pending []byte
+	failure error
+}
+
+func (w *composeTreeWriter) Write(data []byte) (int, error) {
+	for _, b := range data {
+		if b != 0 {
+			if len(w.pending) >= 1<<16 {
+				return 0, errors.New("committed path is too long")
+			}
+			w.pending = append(w.pending, b)
+			continue
+		}
+		if err := w.entry(string(w.pending)); err != nil {
+			w.failure = err
+			return 0, err
+		}
+		w.pending = w.pending[:0]
+	}
+	return len(data), nil
+}
+
+func (w *composeTreeWriter) entry(row string) error {
+	header, path, ok := strings.Cut(row, "\t")
+	fields := strings.Fields(header)
+	if !ok || len(fields) != 3 || fields[1] != "blob" || !filepath.IsLocal(path) || filepath.Clean(path) != path {
+		return errors.New("managed Compose requires regular tracked files and symlinks, with no Git submodules")
+	}
+	directory := filepath.Dir(path)
+	if directory != "." {
+		resolved, err := confinedPath(w.root.Name(), directory)
+		if err != nil || resolved != filepath.Join(w.root.Name(), directory) {
+			return errors.New("tracked parent path was replaced")
+		}
+	}
+	var h hash.Hash
+	if w.format == "sha256" {
+		h = sha256.New()
+	} else {
+		h = sha1.New()
+	}
+	switch fields[0] {
+	case "120000":
+		value, err := w.root.Readlink(path)
+		if err != nil {
+			return fmt.Errorf("tracked symlink %q changed", path)
+		}
+		fmt.Fprintf(h, "blob %d\x00%s", len(value), value)
+	case "100644", "100755":
+		info, err := w.root.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || (info.Mode().Perm()&0100 != 0) != (fields[0] == "100755") {
+			return fmt.Errorf("tracked file %q changed its type or mode", path)
+		}
+		f, err := openCheckedEvidenceFile(w.root, path, info)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "blob %d\x00", info.Size())
+		n, copyErr := io.Copy(h, io.LimitReader(contextReader{w.ctx, f}, info.Size()+1))
+		if err := errors.Join(copyErr, f.Close()); err != nil {
+			return err
+		}
+		if n != info.Size() {
+			return fmt.Errorf("tracked file %q changed during inspection", path)
+		}
+	default:
+		return errors.New("unsupported committed Git file mode")
+	}
+	if fmt.Sprintf("%x", h.Sum(nil)) != fields[2] {
+		return fmt.Errorf("tracked file %q does not match the committed blob", path)
+	}
+	return w.ctx.Err()
+}
+
+func importComposeBundle(ctx context.Context, dir, bundle, format, expectedRef string) error {
+	for _, args := range [][]string{{"init", "--quiet", "--template=", "--object-format=" + format}, {"bundle", "verify", bundle}} {
+		if _, err := composeGitOutput(ctx, dir, args...); err != nil {
+			return err
+		}
+	}
+	ref, err := composeGitOutput(ctx, dir, "bundle", "unbundle", bundle)
+	if err != nil || ref != expectedRef {
+		return errors.New("bundle does not import the exact expected direct revision and ref")
+	}
+	return nil
+}
+
+func checkoutComposeRevision(ctx context.Context, dir, ref, revision string) error {
+	for _, args := range [][]string{{"update-ref", ref, revision}, {"symbolic-ref", "HEAD", ref}, {"read-tree", "--reset", "-u", revision}} {
+		if _, err := composeGitOutput(ctx, dir, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

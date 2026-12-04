@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,7 +24,7 @@ func managedTestSettings(path string) composeSettings {
 	return composeSettings{
 		Image: "sha256:" + strings.Repeat("a", 64), AuthFile: path, EngineVersion: "29.0.0", ComposeVersion: "2.40.1",
 		SetupCheck: "verify", Checks: []implementationCheck{{Name: "verify", Argv: []string{"/bin/sh", "-c",
-			`test -z "${OPENAI_API_KEY-}${CODEX_HOME-}" || exit 19; test ! -e application.txt && exit 0; case "$(cat application.txt)" in final) exit 0;; intermediate) exit 1;; *) exit 17;; esac`,
+			`test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${CODEX_HOME-}" || exit 19; test ! -e application.txt && exit 0; case "$(cat application.txt)" in final) exit 0;; intermediate) exit 1;; *) exit 17;; esac`,
 		}, FailureExits: []int{1}}, {Name: "literal", Argv: []string{"/bin/sh", "-c", `printf %s "$1"`, "check", "literal ; $argument with spaces"}, FailureExits: []int{}}},
 	}
 }
@@ -212,6 +213,16 @@ func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
 		"personal", composeRunner, book.Dir, book.Config.Boundary, book.Files, book.Config.Prerequisites
 	verified.SpecDir = book.SpecDir
 	if err := saveJSON(p.state, "verified.json", verified); err != nil {
+		t.Fatal(err)
+	}
+	// Positive acceptance evidence here is a fixture value, not native evidence.
+	dir, err := composeAcceptanceDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, dir)
+	kit := composeKitIdentity(verified)
+	if err := saveJSON(dir, kit+".json", composeAcceptance{kit, "plan-fixture-ready", "plan-fixture-implementation", strings.Repeat("a", 40), "fixture decision"}); err != nil {
 		t.Fatal(err)
 	}
 	installManagedDockerStub(t, filepath.Join(f.base, "bin"))
@@ -405,7 +416,11 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 	switch args[0] {
 	case "ls":
 		if read == nil {
-			fmt.Println(strings.TrimPrefix(obj.Name, "/"))
+			if slices.Contains(args, "{{.ID}}") {
+				fmt.Println(obj.ID)
+			} else {
+				fmt.Println(strings.TrimPrefix(obj.Name, "/"))
+			}
 		}
 		if errors.Is(read, os.ErrNotExist) {
 			return nil
@@ -547,202 +562,43 @@ func (f composeDockerFixture) launch(action string) error {
 	_, _ = fmt.Fprintln(trace, "launch", action)
 	_ = trace.Close()
 	dir := filepath.Join(f.home, "fake-volume")
-	if err := os.MkdirAll(filepath.Join(dir, ".runner"), 0700); err != nil {
-		return err
-	}
-	private, err := os.MkdirTemp(filepath.Join(dir, ".runner"), "operation-")
+	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(private)
-	g := composeGuestRun{dir: dir, in: filepath.Join(private, "in"), out: filepath.Join(private, "out"), action: action,
-		chown: func(string, int) error { return nil }, process: func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
-			cmd.SysProcAttr.Credential = nil
-			return captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
-		},
-	}
-	for _, p := range []string{g.in, g.out} {
-		if err := os.Mkdir(p, 0700); err != nil {
-			return err
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	allowed := map[string]int64{"request.json": smallFileLimit, "approved.bundle": implementationByteLimit, "plugin.json": smallFileLimit,
-		"skill.md": smallFileLimit, "skill-ui.yaml": smallFileLimit, "role.toml": smallFileLimit, "schema.json": smallFileLimit,
-	}
-	if err := readComposeArchive(ctx, os.Stdin, g.in, allowed); err != nil {
-		return err
-	}
-	if err := readJSON(g.in, "request.json", &g.req); err != nil {
-		return err
-	}
-	if action != "prepare" {
-		if err := readJSON(g.private(), "state.json", &g.state); err != nil {
-			return err
-		}
-	}
-	switch action {
-	case "prepare":
-		err = f.prepareGuest(ctx, &g)
-	case "turn":
-		err = f.nativeGuest(ctx, &g)
-	case "collect":
-		err = g.collect(ctx)
-	case "proof-collect":
-		err = g.proofCollect(ctx)
-	case "check", "proof-validate":
-		err = g.check(ctx)
-	default:
-		err = fmt.Errorf("unknown fixture guest action %s", action)
-	}
-	if err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(g.out)
-	if err != nil {
-		return err
-	}
-	files := map[string]composeTransferFile{}
-	for _, entry := range entries {
-		files[entry.Name()] = composeLocalFile(filepath.Join(g.out, entry.Name()))
-	}
-	return writeComposeArchive(ctx, os.Stdout, files)
-}
-
-func (f composeDockerFixture) prepareGuest(ctx context.Context, g *composeGuestRun) error {
-	req := g.req.Job
-	binding := req.jobBinding
-	g.state.Owner = g.req.Owner
-	g.state.Proof = g.req.Proof
-	if g.req.Version == 1 {
-		binding.Commit = g.req.Proof.Revision
-	}
-	if err := g.importBundle(ctx, binding, req.Implementation); err != nil {
-		return err
-	}
-	if g.req.Version == 1 {
-		if err := g.save(); err != nil {
-			return err
-		}
-		return saveJSON(g.out, "prepared.json", preparedResult{g.req.Proof.ProofID, binding.Commit, g.checkout(), true, true})
-	}
-	entry, err := composeSpecEntry(ctx, g.checkout(), binding, binding.Commit)
-	if err != nil {
-		return err
-	}
-	g.state.SpecEntry = entry
-	g.state.Prepared = jobPrepared{jobObservation: jobObservation{binding, g.checkout(), true, true, true},
-		Independent: true, PrivateState: true, Skill: *req.Skill, Codex: composeDiscoveryVersion}
-	if req.Implementation == nil {
-		if err := g.save(); err != nil {
-			return err
-		}
-		return saveJSON(g.out, "prepared.json", g.state.Prepared)
-	}
-	g.state.Implementation = &implementationPrepared{jobPrepared: g.state.Prepared, Mode: req.Mode, Attempt: req.Attempt,
-		Context: implementationContext{jobContext: jobContext{"fixture-boundary", "fixture-checkout", "fixture-home", g.checkout(), "danger-full-access"},
-			LogDir: filepath.Join(g.private(), "checks"), SkillResolved: true, Isolated: true, Role: req.Implementation.Role}}
-	if err := g.save(); err != nil {
-		return err
-	}
-	return saveJSON(g.out, "prepared.json", g.state.Implementation)
-}
-
-func (f composeDockerFixture) nativeGuest(ctx context.Context, g *composeGuestRun) error {
-	req := g.req.Job
-	if g.req.Version == 1 {
-		if g.req.Proof.Mode == "resume" && g.req.Proof.SessionID != g.state.Session {
-			return errors.New("fixture got wrong root")
-		}
-		if err := writeSyncedFile(filepath.Join(g.private(), g.req.Proof.Mode+".json"), []byte(`{"ok":true}`)); err != nil {
-			return err
-		}
-		if err := writeSyncedFile(filepath.Join(g.out, "result.json"), []byte(`{"ok":true}`)); err != nil {
-			return err
-		}
-	} else if req.Implementation == nil {
-		skill, _ := jobInstruction(executionSkillDir+"/SKILL.md", false)
-		result := jobResult{true, req.SpecSHA256, readinessMarker(skill)}
-		g.state.Readiness = &result
-		if err := saveJSON(g.out, "result.json", result); err != nil {
-			return err
-		}
-	} else {
-		value, err := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-candidate"))
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(g.checkout(), "application.txt"), value, 0600); err != nil {
-			return err
-		}
-		for _, args := range [][]string{{"add", "--", "application.txt"}, {"commit", "-qm", "fixture candidate"}} {
-			if _, err := composeGitOutput(ctx, g.checkout(), args...); err != nil {
-				return err
-			}
-		}
-		head, err := composeGitOutput(ctx, g.checkout(), "rev-parse", "--verify", "HEAD")
-		if err != nil {
-			return err
-		}
-		result := strings.TrimSpace(head)
-		fault, _ := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-fault"))
-		switch string(fault) {
-		case "wrong-oid":
-			result = strings.Repeat("b", len(result))
-		case "ignored":
-			if err := os.WriteFile(filepath.Join(g.checkout(), "new.ignored"), nil, 0600); err != nil {
-				return err
-			}
-		case "dirty":
-			if err := os.WriteFile(filepath.Join(g.checkout(), "application.txt"), []byte("uncommitted"), 0600); err != nil {
-				return err
-			}
-		case "spec-mode":
-			if err := os.Chmod(filepath.Join(g.checkout(), req.SpecPath), 0755); err != nil {
-				return err
-			}
-			for _, args := range [][]string{{"add", "--", req.SpecPath}, {"commit", "-qm", "change spec mode"}} {
-				if _, err := composeGitOutput(ctx, g.checkout(), args...); err != nil {
+	g := composeGuestRun{dir: dir, action: action, codex: exe,
+		chown: func(string, int) error { return nil }, protect: func(p composeDiscovery) error {
+			for path := range p.files {
+				if err := os.Chmod(filepath.Join(p.dir, path), 0640); err != nil {
 					return err
 				}
 			}
-			head, err := composeGitOutput(ctx, g.checkout(), "rev-parse", "--verify", "HEAD")
-			if err != nil {
+			return nil
+		},
+		preflight: func(ctx context.Context, p composeDiscovery, readOnly bool) error {
+			if err := p.checkFiles(ctx); err != nil {
 				return err
 			}
-			result = strings.TrimSpace(head)
+			if readOnly != (p.files[implementerFile] == nil) {
+				return errors.New("wrong pinned native launch policy")
+			}
+			return nil
+		},
+		reap: func() error { return nil },
+		auth: func(context.Context, string) (func(), error) { return func() {}, nil },
+	}
+	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
+		cmd.SysProcAttr.Credential = nil
+		if action == "turn" {
+			var state composeGuestState
+			if err := readJSON(g.private(), "state.json", &state); err != nil {
+				return composeNativeStatus{}, err
+			}
+			cmd.Env = append(cmd.Env, "WRANGLR_COMPOSE_NATIVE_FIXTURE="+f.home, "WRANGLR_COMPOSE_SPEC="+state.Prepared.SpecPath)
 		}
-		if err := saveJSON(g.out, "result.json", implementationResult{Candidate: &result}); err != nil {
-			return err
-		}
+		return captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
 	}
-	g.state.Session = fixtureID
-	if err := g.save(); err != nil {
-		return err
-	}
-	events := fmt.Sprintf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", fixtureID)
-	if err := writeSyncedFile(filepath.Join(g.out, "stdout"), []byte(events)); err != nil {
-		return err
-	}
-	if err := writeSyncedFile(filepath.Join(g.out, "stderr"), nil); err != nil {
-		return err
-	}
-	exit, ms := 0, int64(1)
-	switch {
-	case g.req.Version == 1:
-	case req.Implementation != nil:
-		if err := saveJSON(g.out, "turn.json", implementationTurn{implementationPrepared: *g.state.Implementation, Head: req.Commit, Root: fixtureID,
-			NativeStatus: "exit", NativeExit: json.RawMessage("0"), ElapsedMS: &ms,
-		}); err != nil {
-			return err
-		}
-	default:
-		if err := saveJSON(g.out, "turn.json", jobTurnEvidence{g.state.Prepared, &exit, &ms}); err != nil {
-			return err
-		}
-	}
-	return saveJSON(g.out, "native-status.json", composeNativeStatus{Status: "exit", Exit: &exit, Elapsed: ms})
+	return (cli{os.Stdin, os.Stdout, os.Stderr}).runComposeGuest(g)
 }
 
 func TestManagedComposeRejectsUnverifiedCandidates(t *testing.T) {
@@ -808,6 +664,16 @@ func TestManagedComposeReconcilesTransportAndFencesDelayedWork(t *testing.T) {
 			if err := e.run(t.Context(), "prepare", false, nil, io.Discard); err == nil {
 				t.Fatal("lost transport reported success")
 			}
+			if fault == "fixture-lost-start" {
+				var resource composeDockerObject
+				if err := readJSON(e.dir, "container.json", &resource); err != nil {
+					t.Fatal(err)
+				}
+				resource.Name = "/renamed-live-container"
+				if err := saveJSON(e.dir, "container.json", resource); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := e.claim("prepare"); err == nil {
 				t.Fatal("delayed duplicate launch accepted")
 			}
@@ -839,5 +705,271 @@ func TestManagedComposeReconcilesTransportAndFencesDelayedWork(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func runManagedNativeFixture() int {
+	args := os.Args[1:]
+	if len(args) < 8 || !slices.Equal(args[:4], []string{"exec", "--strict-config", "--json", "--output-schema"}) ||
+		args[5] != "--output-last-message" || args[len(args)-1] != "-" {
+		panic(fmt.Sprintf("unexpected native launch argv %v", args))
+	}
+	if os.Getenv("CODEX_API_KEY") != composeProxyClient || os.Getenv("OPENAI_API_KEY") != "" || os.Getenv("SSH_AUTH_SOCK") != "" {
+		panic("native launch leaked ambient or actual credentials")
+	}
+	dir := fixtureValue(os.Getwd())
+	home := os.Getenv("WRANGLR_COMPOSE_NATIVE_FIXTURE")
+	if os.Getenv("CODEX_HOME") != filepath.Join(filepath.Dir(dir), "codex") {
+		panic("wrong native state or checkout")
+	}
+	prompt := string(fixtureValue(io.ReadAll(os.Stdin)))
+	schema := string(fixtureValue(os.ReadFile(args[4])))
+	resultFile := args[6]
+	var result any
+	switch schema {
+	case `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`:
+		if !slices.Equal(args[7:], []string{"-"}) && !slices.Equal(args[7:], []string{"resume", fixtureID, "-"}) {
+			panic("v1 proof resumed the wrong native root")
+		}
+		result = map[string]bool{"ok": true}
+	case jobResultSchema:
+		if !slices.Equal(args[7:], []string{"--sandbox", "read-only", "-"}) || !strings.HasPrefix(prompt, "$wranglr-execution") {
+			panic("ordinary readiness did not use explicit read-only skill invocation")
+		}
+		spec := os.Getenv("WRANGLR_COMPOSE_SPEC")
+		raw := fixtureValue(os.ReadFile(filepath.Join(dir, spec)))
+		skill, _ := jobInstruction(executionSkillDir+"/SKILL.md", false)
+		result = jobResult{true, digestBytes(raw), readinessMarker(skill)}
+	case implementationResultSchema:
+		if !slices.Equal(args[7:], []string{"-"}) || !strings.HasPrefix(prompt, "$wranglr-execution") {
+			panic("implementation prompt is not the fixed host prompt")
+		}
+		value := fixtureValue(os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-candidate")))
+		fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), value, 0600))
+		git := func(args ...string) string {
+			return fixtureValue(composeGitOutput(context.Background(), dir, args...))
+		}
+		git("add", "--", "application.txt")
+		git("commit", "-qm", "fixture candidate")
+		head := strings.TrimSpace(git("rev-parse", "--verify", "HEAD"))
+		fault, _ := os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-fault"))
+		switch string(fault) {
+		case "wrong-oid":
+			head = strings.Repeat("b", len(head))
+		case "ignored":
+			fixtureOK(os.WriteFile(filepath.Join(dir, "new.ignored"), nil, 0600))
+		case "dirty":
+			fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("uncommitted"), 0600))
+		case "spec-mode":
+			spec := os.Getenv("WRANGLR_COMPOSE_SPEC")
+			fixtureOK(os.Chmod(filepath.Join(dir, spec), 0755))
+			git("add", "--", spec)
+			git("commit", "-qm", "change spec mode")
+			head = strings.TrimSpace(git("rev-parse", "--verify", "HEAD"))
+		case "malformed":
+			fixtureOK(os.WriteFile(resultFile, []byte(`{"partial":"observed"}`), 0600))
+			fmt.Println("invalid JSONL")
+			fmt.Fprintln(os.Stderr, "original diagnostic")
+			return 0
+		case "native-failed":
+			fixtureOK(os.WriteFile(resultFile, []byte(`{"partial":"observed"}`), 0600))
+			fmt.Println("native command exit")
+			fmt.Fprintln(os.Stderr, "original diagnostic")
+			return 8
+		}
+		result = implementationResult{Candidate: &head}
+	default:
+		panic("launcher did not transfer the exact result schema")
+	}
+	fixtureOK(os.WriteFile(resultFile, fixtureValue(json.Marshal(result)), 0600))
+	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", fixtureID)
+	return 0
+}
+
+func TestManagedComposeAcceptanceIsSeparateAndBound(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("Linux amd64 host fixture")
+	}
+	_, brief := managedPlanningFixture(t)
+	brief.RequiredChecks = []string{"verify"}
+	p, err := projectAt(brief.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, _, err := p.verified()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := composeAcceptanceDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(dir, composeKitIdentity(verified)+".json")
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	zero := int64(0)
+	brief.Limits.CorrectionsPerCategory = &zero
+	if _, err := preparePlan(brief); err == nil || !strings.Contains(err.Error(), "separate managed Compose acceptance") {
+		t.Fatalf("v1 proof enabled a feature plan: %v", err)
+	}
+	brief.ManagedComposeAcceptance = true
+	ready := approveImplementation(t, brief, 578, 0)
+	impl := approveImplementation(t, brief, 578, 0)
+	write(t, filepath.Join(impl.directory(), "fixture-candidate"), "final", 0600)
+	for _, args := range [][]string{{"job", "run", ready.JobID}, {"job", "run", impl.JobID, "--implement"},
+		{"job", "accept-compose", impl.JobID, ready.JobID, "--owner-confirmed", "fixture owner decision"},
+	} {
+		stdout, stderr, code := callManagedCLI(args...)
+		if code != 0 {
+			t.Fatalf("%v: %s %s", args, stdout, stderr)
+		}
+	}
+	brief.ManagedComposeAcceptance = false
+	if err := checkComposeAcceptance(verified, brief); err != nil {
+		t.Fatal(err)
+	}
+	verified.Files[0].SHA256 = strings.Repeat("d", 64)
+	if err := checkComposeAcceptance(verified, brief); err == nil {
+		t.Fatal("different frozen kit inherited acceptance")
+	}
+}
+
+func TestManagedComposeKeepsOriginalNativeEvidenceOnFailure(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("Linux amd64 host fixture")
+	}
+	for _, fault := range []string{"malformed", "native-failed"} {
+		t.Run(fault, func(t *testing.T) {
+			_, brief := managedPlanningFixture(t)
+			a := approveImplementation(t, brief, 600, 0)
+			write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
+			write(t, filepath.Join(a.directory(), "fixture-fault"), fault, 0600)
+			stdout, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+			if code == 0 {
+				t.Fatalf("failed native turn accepted: %s %s", stdout, stderr)
+			}
+			dir := filepath.Join(a.directory(), "execution", "implementation-1", "turn")
+			if strings.TrimSpace(contents(t, filepath.Join(dir, "stderr"))) != "original diagnostic" ||
+				contents(t, filepath.Join(dir, "result.json")) != `{"partial":"observed"}` {
+				t.Fatal("native diagnostics or partial last message was discarded")
+			}
+			if fault == "malformed" && contents(t, filepath.Join(dir, "stdout")) != "invalid JSONL\n" {
+				t.Fatal("malformed original stream was discarded")
+			}
+			assertAbsent(t, filepath.Join(dir, "blocked.json"))
+		})
+	}
+}
+
+func TestManagedComposePinnedConfigDiscovery(t *testing.T) {
+	runtime := os.Getenv("WRANGLR_OFFLINE_PINNED_CODEX")
+	if runtime == "" {
+		t.Skip("optional local pinned native discovery executable")
+	}
+	for _, implementation := range []bool{false, true} {
+		dir := canonicalTempDir(t)
+		p := composeDiscovery{dir: dir, checkout: filepath.Join(dir, "checkout"), home: filepath.Join(dir, "codex"), codex: runtime}
+		for _, name := range []string{"checkout", "home", "tmp"} {
+			mkdir(t, filepath.Join(dir, name))
+		}
+		git(t, p.checkout, "init", "-q", "--template=")
+		var err error
+		p.files, err = composeNativeFiles(p.dir, implementation, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.stageFiles(); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		err = p.discover(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("implementation=%t: %v", implementation, err)
+		}
+	}
+}
+
+func TestManagedComposeRefusesCheckThatChangesTrackedInput(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("Linux amd64 host fixture")
+	}
+	_, brief := managedPlanningFixture(t)
+	p, err := projectAt(brief.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, book, err := p.verified()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(book.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := readFile(root, composeSettingsFile)
+	root.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := parseComposeSettings(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Checks[0].Argv = []string{"/bin/sh", "-c", "printf changed >application.txt; printf original-check-output"}
+	raw, err = toml.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := composeKitMetadata(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range metadata {
+		write(t, filepath.Join(book.Dir, name), string(data), 0600)
+	}
+	book, err = p.loadCookbook("personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified.Files = book.Files
+	if err := saveJSON(p.state, "verified.json", verified); err != nil {
+		t.Fatal(err)
+	}
+	brief.ManagedComposeAcceptance = true
+	brief.RequiredChecks = []string{"verify"}
+	a := approveImplementation(t, brief, 578, 0)
+	write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
+	stdout, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+	if code == 0 || !strings.Contains(stdout, "quiescent_retained") {
+		t.Fatalf("tracked mutation accepted: %s %s", stdout, stderr)
+	}
+	dir := filepath.Join(a.directory(), "execution", "implementation-1", "collect")
+	if contents(t, filepath.Join(dir, "check-0001.stdout")) != "original-check-output" {
+		t.Fatal("postflight failure lost original check output")
+	}
+}
+
+func TestManagedComposeTracksBytesIndependentlyOfIndexStatCache(t *testing.T) {
+	dir := canonicalTempDir(t)
+	git(t, dir, "init", "-q", "--template=")
+	path := filepath.Join(dir, "tracked")
+	write(t, path, "old", 0600)
+	commitPlanningFixture(t, dir, "initial", "tracked")
+	head := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+	if err := verifyComposeTree(t.Context(), dir, head); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, "new", 0600)
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyComposeTree(t.Context(), dir, head); err == nil || !strings.Contains(err.Error(), "committed blob") {
+		t.Fatalf("same-size substitution with restored timestamps was accepted: %v", err)
 	}
 }

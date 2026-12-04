@@ -132,6 +132,16 @@ func composeNativeFiles(dir string, implementation, managed bool) (map[string][]
 		}}
 	}
 	if managed {
+		config["openai_base_url"] = composeProxyBase
+		config["allow_login_shell"] = false
+		config["analytics"] = map[string]bool{"enabled": false}
+		if implementation {
+			config["agents"].(map[string]any)["enabled"] = true
+			config["features"] = map[string]any{"multi_agent_v2": map[string]any{"enabled": true, "max_concurrent_threads_per_session": 2}}
+		} else {
+			config["agents"] = map[string]any{"enabled": false}
+			config["features"] = map[string]any{"multi_agent_v2": false}
+		}
 		config["shell_environment_policy"] = map[string]any{"inherit": "none", "set": map[string]string{
 			"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": filepath.Join(dir, "home"),
 			"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
@@ -178,6 +188,7 @@ func (p composeDiscovery) command(ctx context.Context, executable string, args .
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 	}
 	if p.nativeUID != 0 {
+		cmd.Env = append(cmd.Env, "XDG_RUNTIME_DIR="+filepath.Join(p.dir, "tmp", "runtime"))
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{
 			Uid: uint32(p.nativeUID), Gid: uint32(p.nativeUID),
 		}}
@@ -223,7 +234,11 @@ func (p composeDiscovery) checkFiles(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if file.Target != filepath.Join(p.dir, path) || file.Mode != 0600 {
+		expectedMode := os.FileMode(0600)
+		if p.nativeUID != 0 {
+			expectedMode = 0640
+		}
+		if file.Target != filepath.Join(p.dir, path) || file.Mode != expectedMode {
 			return fmt.Errorf("unexpected staged path or mode for %s", path)
 		}
 	}
@@ -424,13 +439,16 @@ func (p composeDiscovery) checkNativeConfig(result composeNativeConfig) error {
 	if userLayers != 1 || result.Config.Sandbox != expected["sandbox_mode"] || result.Config.Approval != expected["approval_policy"] {
 		return errors.New("native launch policy differs from the staged configuration")
 	}
+	stagedAgents, _ := expected["agents"].(map[string]any)
 	if p.files[implementerFile] == nil {
+		if result.Config.Agents["enabled"] != false {
+			return errors.New("read-only native phase must have delegation disabled")
+		}
 		return nil
 	}
-	stagedAgents, _ := expected["agents"].(map[string]any)
 	stagedRole, _ := stagedAgents[composeSelector].(map[string]any)
 	wantAgents := map[string]any{
-		"enabled":                            nil,
+		"enabled":                            stagedAgents["enabled"],
 		"max_concurrent_threads_per_session": stagedAgents["max_threads"],
 		"max_depth":                          stagedAgents["max_depth"],
 		"default_subagent_model":             nil,

@@ -14,6 +14,13 @@ import (
 
 const composeTransferLimit = 2 << 30
 
+const composeBoundaryErrorFile = "boundary-error.json"
+
+var errComposeBoundary = errors.New("managed guest did not verify the requested operation")
+var errComposeReadOnlyProfile = errors.New("the selected Docker host and image did not provide the pinned Codex read-only sandbox; verify the owner-approved namespace profile before paid turns")
+
+type composeBoundaryFailure struct{ ReadOnlyProfile bool }
+
 type composeGuestRequest struct {
 	Version  int
 	Proof    recipeRequest
@@ -150,5 +157,36 @@ func (e *composeEngine) exchange(ctx context.Context, action string, auth bool, 
 	if _, err := out.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	return readComposeArchive(ctx, out, output, allowed)
+	received := filepath.Join(scratch, "received")
+	if err := os.Mkdir(received, 0700); err != nil {
+		return err
+	}
+	inventory := map[string]int64{composeBoundaryErrorFile: smallFileLimit}
+	maps.Copy(inventory, allowed)
+	if err := readComposeArchive(ctx, out, received, inventory); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(received)
+	if err != nil {
+		return err
+	}
+	var boundaryFailure error
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == composeBoundaryErrorFile {
+			boundaryFailure = errComposeBoundary
+			var marker composeBoundaryFailure
+			if err := readJSON(received, name, &marker); err != nil {
+				return err
+			}
+			if marker.ReadOnlyProfile {
+				boundaryFailure = errors.Join(errComposeBoundary, errComposeReadOnlyProfile)
+			}
+			continue
+		}
+		if err := publishComposeOutput(ctx, filepath.Join(received, name), filepath.Join(output, name)); err != nil {
+			return err
+		}
+	}
+	return boundaryFailure
 }

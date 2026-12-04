@@ -204,6 +204,21 @@ func (e composeEngine) exists(ctx context.Context, kind, name string) (bool, err
 	return slices.Contains(strings.Fields(out), name), nil
 }
 
+func (e composeEngine) registeredPresent(ctx context.Context, kind string, claim composeClaim) (bool, error) {
+	if claim.ID == "" || kind == "volume" {
+		return e.exists(ctx, kind, claim.Name)
+	}
+	args := []string{kind, "ls", "--no-trunc", "--format", "{{.ID}}"}
+	if kind == "container" {
+		args = append(args, "--all")
+	}
+	out, err := e.dockerOutput(ctx, args...)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(strings.Fields(out), claim.ID), nil
+}
+
 type composeResource struct {
 	ID     string `json:"Id"`
 	Name   string
@@ -260,7 +275,7 @@ func (e composeEngine) inspectResource(ctx context.Context, kind string, claim c
 	if kind == "network" && r.Driver != "bridge" {
 		return r, errors.New("managed Compose requires an owned bridge network")
 	}
-	if strings.TrimPrefix(r.Name, "/") != claim.Name || labels[composeOwnerLabel] != e.owner.Name ||
+	if (claim.ID == "" || kind == "volume") && strings.TrimPrefix(r.Name, "/") != claim.Name || labels[composeOwnerLabel] != e.owner.Name ||
 		r.ID == "" || claim.ID != "" && claim.ID != r.ID || kind != "volume" && !dockerID.MatchString(r.ID) {
 		return r, fmt.Errorf("cannot prove exact %s ownership", kind)
 	}
@@ -349,7 +364,7 @@ func (e *composeEngine) remove(ctx context.Context, kind string, claim *composeC
 	if claim.Name == "" {
 		return nil
 	}
-	exists, err := e.exists(ctx, kind, claim.Name)
+	exists, err := e.registeredPresent(ctx, kind, *claim)
 	if err != nil {
 		return err
 	}
@@ -385,7 +400,7 @@ func (e *composeEngine) remove(ctx context.Context, kind string, claim *composeC
 	if _, err := e.dockerOutput(ctx, kind, "rm", r.ID); err != nil {
 		return err
 	}
-	exists, err = e.exists(ctx, kind, claim.Name)
+	exists, err = e.registeredPresent(ctx, kind, *claim)
 	if err != nil || exists {
 		return fmt.Errorf("%s removal could not be confirmed", kind)
 	}
@@ -404,10 +419,45 @@ func (e *composeEngine) stop(ctx context.Context, retain bool) error {
 	if err := e.remove(ctx, "network", &e.owner.Network, true); err != nil {
 		return err
 	}
+	if err := e.bindDaemon(ctx); err != nil {
+		return err
+	}
+	for _, kind := range []string{"container", "network"} {
+		if err := e.verifyNoProjectResources(ctx, kind); err != nil {
+			return err
+		}
+	}
 	if retain {
 		return nil
 	}
-	return e.remove(ctx, "volume", &e.owner.Volume, true)
+	if err := e.remove(ctx, "volume", &e.owner.Volume, true); err != nil {
+		return err
+	}
+	if err := e.bindDaemon(ctx); err != nil {
+		return err
+	}
+	return e.verifyNoProjectResources(ctx, "volume")
+}
+
+func (e composeEngine) verifyNoProjectResources(ctx context.Context, kind string) error {
+	args := []string{kind, "ls", "--filter", "label=" + composeOwnerLabel + "=" + e.owner.Name, "--format", "{{.Name}}"}
+	if kind == "container" {
+		args = append(args, "--all")
+		args[5] = "{{.Names}}"
+	}
+	out, err := e.dockerOutput(ctx, args...)
+	if err != nil || out != "" {
+		return fmt.Errorf("cannot verify the absence of owned %s resources", kind)
+	}
+	if kind == "volume" {
+		return nil
+	}
+	args[3] = "label=com.docker.compose.project=" + e.owner.Name
+	out, err = e.dockerOutput(ctx, args...)
+	if err != nil || out != "" {
+		return fmt.Errorf("cannot verify the absence of Compose project %s resources", kind)
+	}
+	return nil
 }
 
 func composeBind(host, guest string) map[string]any {
@@ -415,7 +465,7 @@ func composeBind(host, guest string) map[string]any {
 		"read_only": true, "bind": map[string]bool{"create_host_path": false}}
 }
 
-func (e composeEngine) composeFile(action string, useAuth bool) ([]byte, error) {
+func (e composeEngine) composeFile(action, name string, useAuth bool) ([]byte, error) {
 	var model struct {
 		Services map[string]map[string]any `json:"services"`
 		Volumes  map[string]any            `json:"volumes"`
@@ -425,7 +475,7 @@ func (e composeEngine) composeFile(action string, useAuth bool) ([]byte, error) 
 		return nil, err
 	}
 	svc := model.Services["job"]
-	svc["image"], svc["container_name"] = e.owner.Image, e.owner.Container.Name
+	svc["image"], svc["container_name"] = e.owner.Image, name
 	svc["pull_policy"] = "never"
 	svc["labels"] = map[string]string{composeOwnerLabel: e.owner.Name}
 	svc["entrypoint"], svc["command"] = []string{composeGuestBinary}, []string{composeRunner, "guest", action}
@@ -462,15 +512,15 @@ func (e *composeEngine) run(ctx context.Context, action string, useAuth bool, in
 	if err != nil || present {
 		return errors.New("managed Compose container name is occupied or its absence is unconfirmed")
 	}
-	e.owner.Container.Name = name
-	if err := e.save(); err != nil {
-		return err
-	}
-	model, err := e.composeFile(action, useAuth)
+	model, err := e.composeFile(action, name, useAuth)
 	if err != nil {
 		return err
 	}
 	if err := replaceComposeModel(e.dir, model); err != nil {
+		return err
+	}
+	e.owner.Container.Name = name
+	if err := e.save(); err != nil {
 		return err
 	}
 	_, err = e.dockerOutput(ctx, "compose", "--project-name", e.owner.Name, "--project-directory", e.dir, "--env-file", "/dev/null",
@@ -521,6 +571,10 @@ func checkComposeAuth(path string) error {
 	info, statErr := os.Lstat(path)
 	if err != nil || statErr != nil || target != path || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() < 1 || info.Size() > 4096 {
 		return errors.New("approved isolated API key file is missing or unsafe (requires a canonical regular 0600 file)")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid == composeNativeUID || stat.Uid == composeCheckUID {
+		return errors.New("the isolated key file cannot be owned by a job process UID")
 	}
 	return nil
 }

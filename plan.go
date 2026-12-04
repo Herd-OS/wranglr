@@ -46,20 +46,21 @@ type planningConsumption struct {
 }
 
 type planningBrief struct {
-	Source                string              `json:"source"`
-	PhaseID               string              `json:"phase_id"`
-	Design                planningReference   `json:"design"`
-	Prerequisites         []planningReference `json:"prerequisites"`
-	PRBaseRef             string              `json:"pr_base_ref"`
-	BaseID                string              `json:"base_id"`
-	DefaultRef            string              `json:"default_ref"`
-	TopicBranch           string              `json:"topic_branch"`
-	SpecFilename          string              `json:"spec_filename"`
-	RequiredChecks        []string            `json:"required_checks"`
-	GitIdentity           planningIdentity    `json:"git_identity"`
-	Limits                planningLimits      `json:"limits"`
-	PublicationAuthorized bool                `json:"publication_authorized"`
-	Repair                *repairInput        `json:"repair,omitempty"`
+	ManagedComposeAcceptance bool                `json:"managed_compose_acceptance,omitempty"`
+	Source                   string              `json:"source"`
+	PhaseID                  string              `json:"phase_id"`
+	Design                   planningReference   `json:"design"`
+	Prerequisites            []planningReference `json:"prerequisites"`
+	PRBaseRef                string              `json:"pr_base_ref"`
+	BaseID                   string              `json:"base_id"`
+	DefaultRef               string              `json:"default_ref"`
+	TopicBranch              string              `json:"topic_branch"`
+	SpecFilename             string              `json:"spec_filename"`
+	RequiredChecks           []string            `json:"required_checks"`
+	GitIdentity              planningIdentity    `json:"git_identity"`
+	Limits                   planningLimits      `json:"limits"`
+	PublicationAuthorized    bool                `json:"publication_authorized"`
+	Repair                   *repairInput        `json:"repair,omitempty"`
 }
 
 type preparedPlan struct {
@@ -225,6 +226,9 @@ func preparePlan(brief planningBrief) (preparedPlan, error) {
 		return preparedPlan{}, fmt.Errorf("verify source cookbook: %w", err)
 	}
 	if err := book.Config.checkManagedPlan(brief); err != nil {
+		return preparedPlan{}, err
+	}
+	if err := checkComposeAcceptance(setup, brief); err != nil {
 		return preparedPlan{}, err
 	}
 	jobs, err := jobsDirectory()

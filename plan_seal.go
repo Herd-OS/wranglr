@@ -271,6 +271,9 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 }
 
 func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
+	if err := checkComposeAcceptance(p.Setup, p.planningBrief); err != nil {
+		return approvedPlan{}, err
+	}
 	if p.Setup.Runner == composeRunner {
 		project, err := projectAt(p.Source)
 		if err != nil {

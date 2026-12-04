@@ -71,8 +71,10 @@ including literal argv and `failure_exits` before approval. Record explicit
 performs one initial writer turn, collects and checks the exact candidate, and
 makes zero automatic validation corrections. A failed deterministic check
 returns its evidence. The managed selection has no checkpoint, focused review,
-review resolution, linked repair or writer resume. Confirm separate managed
+review resolution, linked repair or writer resume. Confirm recorded managed
 implementation acceptance for the selected configuration before feature work.
+Set `managed_compose_acceptance: true` only on the separately authorized
+disposable acceptance plans described in the cookbook agreement.
 
 Project code or dependency checks for research must run through the approved
 cookbook environment. If it is unavailable, record the gap.

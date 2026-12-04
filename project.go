@@ -201,6 +201,9 @@ func (p project) loadCookbookWithSpecDir(selection, pinnedSpecDir string) (cookb
 		if selection != "personal" {
 			return cookbook{}, errors.New("the managed Compose runner is a personal selection")
 		}
+		if _, err := verifyComposeKitMetadata(root, config); err != nil {
+			return cookbook{}, err
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 		defer cancel()
 		identify = boundedInputs(ctx)

@@ -12,7 +12,8 @@ project dependencies. The runner creates an owned volume for job Git and
 Codex state, and one Compose service at a time. Only native turn containers
 join the job's dedicated bridge and receive the separately approved
 0600 API key file as a read-only single-file mount. The supervisor supplies
-the key to native Codex through its process environment. Validation uses
+the key only to requests to the fixed OpenAI API via a job-local loopback
+channel. Native Codex receives a local client marker. Validation uses
 a separate check checkout and has neither the key mount nor network access.
 No user Compose files or host working copy enter the boundary.
 

@@ -112,21 +112,8 @@ func (c cli) composeInventory() error {
 	if err != nil || conf.Runner != composeRunner {
 		return errors.New("expected the frozen managed Compose inventory")
 	}
-	settingsData, err := readFile(root, composeSettingsFile)
-	if err != nil {
+	if _, err := verifyComposeKitMetadata(root, configData); err != nil {
 		return err
-	}
-	settings, err := parseComposeSettings(settingsData)
-	if err != nil || !reflect.DeepEqual(settings.Checks, conf.ImplementationChecks) {
-		return errors.New("frozen check mapping differs from managed settings")
-	}
-	model, err := readFile(root, composeTemplateFile)
-	if err != nil || string(model) != composeTemplate {
-		return errors.New("frozen model differs from the shipped template")
-	}
-	cookbook, err := readFile(root, "cookbook.md")
-	if err != nil || string(cookbook) != composeCookbook {
-		return errors.New("frozen cookbook documentation differs from the shipped kit")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
@@ -224,7 +211,9 @@ func (c cli) managedProof(ctx context.Context, op string, settings composeSettin
 			return err
 		}
 		reqWire.BudgetMS = (operationTimeout - 30*time.Second).Milliseconds()
-		return e.exchange(ctx, "proof-validate", false, reqWire, nil, req.ArtifactDir, nil)
+		return e.exchange(ctx, "proof-validate", false, reqWire, nil, req.ArtifactDir, map[string]int64{
+			implementationLog(0, "stdout"): implementationByteLimit, implementationLog(0, "stderr"): implementationByteLimit,
+		})
 	case "turn":
 		if !e.owner.Claims["prepare"] || (req.Mode != "start" && (req.Mode != "resume" || !sessionPattern.MatchString(req.SessionID) || !e.owner.Claims["start"])) {
 			return errors.New("unsupported or unprepared setup proof turn")
@@ -308,12 +297,11 @@ func (c cli) managedJob(ctx context.Context, op string, settings composeSettings
 	if err := e.claim(op); err != nil {
 		return err
 	}
-	wire := req
-	wire.EvidenceDir, wire.ArtifactDir, wire.Bundle, wire.SkillDir, wire.Schema = "", "", "", "", ""
+	wire := jobRequest{Version: req.Version, jobBinding: req.jobBinding, Checkout: req.Checkout, Codex: req.Codex,
+		Skill: req.Skill, Seconds: req.Seconds, Mode: req.Mode, Attempt: req.Attempt, SessionID: req.SessionID, Prompt: req.Prompt}
 	if implement {
-		dispatch := *req.Implementation
-		dispatch.RoleFile = ""
-		wire.Implementation = &dispatch
+		d := req.Implementation
+		wire.Implementation = &implementationDispatch{Context: d.Context, Role: d.Role, Identity: d.Identity, Head: d.Head}
 	}
 	env := composeGuestRequest{Version: jobAgreement, Job: wire}
 	switch op {
@@ -333,7 +321,7 @@ func (c cli) managedJob(ctx context.Context, op string, settings composeSettings
 		if !implement {
 			return e.exchange(ctx, "collect", false, env, nil, req.ArtifactDir, map[string]int64{"collected.json": smallFileLimit})
 		}
-		return e.collectImplementation(ctx, env, req.ArtifactDir)
+		return e.collectImplementation(ctx, env, *req.Implementation, req.ArtifactDir)
 	}
 	return errors.New("invalid v2 managed operation")
 }
@@ -364,15 +352,16 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	if err := e.exchange(ctx, "turn", true, req, files, scratch, map[string]int64{
-		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit, "blocked.json": smallFileLimit,
-		"turn.json": smallFileLimit, "native-status.json": smallFileLimit,
-	}); err != nil {
-		return err
+	exchangeErr := e.exchange(ctx, "turn", true, req, files, scratch, map[string]int64{
+		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
+		"blocked.json": smallFileLimit, "turn.json": smallFileLimit, "native-status.json": smallFileLimit,
+	})
+	if exchangeErr != nil && !errors.Is(exchangeErr, errComposeBoundary) {
+		return exchangeErr
 	}
 	for name, dst := range map[string]io.Writer{"stdout": c.out, "stderr": c.err} {
-		path := filepath.Join(scratch, name)
-		if err := copyComposeOutput(ctx, path, dst); err != nil {
+		err := copyComposeOutput(ctx, filepath.Join(scratch, name), dst)
+		if err != nil && !(exchangeErr != nil && errors.Is(err, os.ErrNotExist)) {
 			return err
 		}
 	}
@@ -383,15 +372,13 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 		} else if err != nil {
 			return err
 		}
-		if err := os.Rename(from, filepath.Join(artifact, name)); err != nil {
-			f, open := os.OpenFile(filepath.Join(artifact, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-			if open != nil {
-				return open
-			}
-			if err := errors.Join(copyComposeOutput(ctx, from, f), f.Close()); err != nil {
-				return err
-			}
+		if err := publishComposeOutput(ctx, from, filepath.Join(artifact, name)); err != nil {
+			return err
 		}
+
+	}
+	if exchangeErr != nil {
+		return composeRecipeExit(1)
 	}
 	var status composeNativeStatus
 	if err := readJSON(scratch, "native-status.json", &status); err != nil {
@@ -418,9 +405,8 @@ func copyComposeOutput(ctx context.Context, path string, out io.Writer) error {
 	return err
 }
 
-func (e *composeEngine) collectImplementation(ctx context.Context, wire composeGuestRequest, artifact string) error {
+func (e *composeEngine) collectImplementation(ctx context.Context, wire composeGuestRequest, d implementationDispatch, artifact string) error {
 	req := wire.Job
-	d := req.Implementation
 	if d.Checks == nil || d.CheckSeconds == nil || *d.CheckSeconds < 0 || *d.CheckSeconds > maxImplementationSeconds ||
 		(len(*d.Checks) > 0 && *d.CheckSeconds == 0) || !sessionPattern.MatchString(req.SessionID) {
 		return errors.New("invalid managed check reservation")
@@ -448,14 +434,25 @@ func (e *composeEngine) collectImplementation(ctx context.Context, wire composeG
 	if err := readJSON(artifact, "collected.json", &result); err != nil {
 		return err
 	}
+	if result.ElapsedMS == nil || result.Checks == nil || result.Unrun == nil {
+		return errors.New("missing observed candidate collection fields")
+	}
+	info, err := os.Stat(filepath.Join(artifact, "candidate.bundle"))
+	if err != nil {
+		return err
+	}
+	bytesLeft := int64(composeTransferLimit-smallFileLimit) - info.Size()
 	remaining := *d.CheckSeconds * 1000
 	for i, check := range *d.Checks {
+		if remaining <= 0 {
+			return errors.New("check budget exhausted before the remaining literal checks could start")
+		}
 		wire.Check, wire.Position, wire.BudgetMS = check, i, remaining
 		dir, err := os.MkdirTemp(e.dir, "check-")
 		if err != nil {
 			return err
 		}
-		checkResult, elapsed, err := e.runCheck(ctx, wire, dir, artifact)
+		checkResult, elapsed, err := e.runCheck(ctx, wire, dir, artifact, &bytesLeft)
 		cleanup := os.RemoveAll(dir)
 		if err := errors.Join(err, cleanup); err != nil {
 			return err
@@ -473,27 +470,55 @@ func (e *composeEngine) collectImplementation(ctx context.Context, wire composeG
 	return replaceJSON(artifact, "collected.json", ".collect-", result, true)
 }
 
-func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, dir, artifact string) (implementationCheckReceipt, int64, error) {
-	var result struct {
-		Receipt implementationCheckReceipt
-		Elapsed int64
-	}
+func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, dir, artifact string, bytesLeft *int64) (implementationCheckReceipt, int64, error) {
+	var result composeCheckTransfer
 	out := implementationLog(wire.Position, "stdout")
 	diagnostic := implementationLog(wire.Position, "stderr")
-	if err := e.exchange(ctx, "check", false, wire, nil, dir, map[string]int64{out: implementationByteLimit, diagnostic: implementationByteLimit, "check.json": smallFileLimit}); err != nil {
-		return result.Receipt, 0, err
+	exchangeErr := e.exchange(ctx, "check", false, wire, nil, dir, map[string]int64{
+		out: implementationByteLimit, diagnostic: implementationByteLimit, "check.json": smallFileLimit,
+	})
+	if exchangeErr != nil && !errors.Is(exchangeErr, errComposeBoundary) {
+		return result.Receipt, 0, exchangeErr
+	}
+
+	for _, name := range []string{out, diagnostic} {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if exchangeErr != nil && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || info.Size() > *bytesLeft {
+			return result.Receipt, 0, errors.New("managed check evidence exceeds the remaining aggregate artifact budget")
+		}
+		*bytesLeft -= info.Size()
+	}
+	for _, name := range []string{out, diagnostic} {
+		if exchangeErr != nil {
+			if _, err := os.Lstat(filepath.Join(dir, name)); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
+		if err := publishComposeOutput(ctx, filepath.Join(dir, name), filepath.Join(artifact, name)); err != nil {
+			return result.Receipt, 0, err
+		}
+	}
+	if exchangeErr != nil {
+		return result.Receipt, 0, exchangeErr
 	}
 	if err := readJSON(dir, "check.json", &result); err != nil {
 		return result.Receipt, 0, err
 	}
-	for _, name := range []string{out, diagnostic} {
-		f, err := os.OpenFile(filepath.Join(artifact, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return result.Receipt, 0, err
-		}
-		if err := errors.Join(copyComposeOutput(ctx, filepath.Join(dir, name), f), f.Close()); err != nil {
-			return result.Receipt, 0, err
-		}
-	}
 	return result.Receipt, result.Elapsed, nil
+}
+
+func publishComposeOutput(ctx context.Context, from, to string) error {
+	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(copyComposeOutput(ctx, from, f), f.Close())
+}
+
+type composeCheckTransfer struct {
+	Receipt implementationCheckReceipt
+	Elapsed int64
 }
