@@ -19,6 +19,60 @@ type fixtureSavedRoot struct {
 	Root, Challenge string
 }
 
+type fixtureCheckpointClaim struct {
+	Binding jobBinding
+	Attempt int
+	Root    string
+	Context jobContext
+}
+
+const fixtureCheckpointActive = "active-checkpoint-1.json"
+
+func fixtureCheckpointGatePath(base, job string, attempt int) string {
+	return filepath.Join(base, fmt.Sprintf("checkpoint-gate-%s-%d", job, attempt))
+}
+
+func (f fakeBoundary) checkpointGate() string {
+	return fixtureCheckpointGatePath(f.base, f.req.JobID, 1)
+}
+
+func (f fakeBoundary) checkpointGateRoot() string {
+	data, err := os.ReadFile(f.checkpointGate())
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	fixtureOK(err)
+	if len(data) == 0 {
+		panic("empty checkpoint gate root")
+	}
+	return string(data)
+}
+
+func (f fakeBoundary) checkpointStateDir(gated bool) string {
+	if gated {
+		return filepath.Join(f.dir, "private Codex")
+	}
+	return f.dir
+}
+
+func (f fakeBoundary) provisionCheckpointAuth(gated bool) {
+	var marker []byte
+	if gated {
+		marker = []byte(f.req.JobID)
+	}
+	fixtureOK(os.WriteFile(filepath.Join(f.dir, "isolated-auth-placeholder"), marker, 0600))
+}
+
+func (f fakeBoundary) waitAtCheckpointGate(root string, identity jobContext) {
+	claim := fixtureCheckpointClaim{f.req.jobBinding, f.req.Attempt, root, identity}
+	fixtureOK(saveJSON(f.dir, fixtureCheckpointActive, claim))
+	defer func() { fixtureOK(os.Remove(filepath.Join(f.dir, fixtureCheckpointActive))) }()
+	// Outlast the test's CLI deadline so an expired command cannot look like a release.
+	if !waitForFileWithin(f.checkpointGate()+".release", 25*time.Second) {
+		panic("checkpoint turn gate was never released")
+	}
+}
+
 func (f fakeBoundary) checkpoint(operation string) int {
 	switch operation {
 	case "prepare":
@@ -27,6 +81,9 @@ func (f fakeBoundary) checkpoint(operation string) int {
 		}
 		if code := f.prepare(); code != 0 {
 			return code
+		}
+		if f.checkpointGateRoot() != "" {
+			f.provisionCheckpointAuth(true)
 		}
 		// Identities are distinct from paths. A replacement at the same path
 		// must supply a different identity, even with identical Git content.
@@ -96,6 +153,9 @@ func (f fakeBoundary) checkpointTurn() int {
 		strings.Contains(schema, marker) || strings.Contains(schema, req.SpecSHA256) {
 		panic("prompt or schema bypasses native observation")
 	}
+	fixtureRoot := f.checkpointGateRoot()
+	gated := fixtureRoot != ""
+	stateDir := f.checkpointStateDir(gated)
 	var saved fixtureSavedRoot
 	if req.Attempt == 1 {
 		_, challenge, ok := strings.Cut(req.Prompt, "checkpoint_token: ")
@@ -107,14 +167,19 @@ func (f fakeBoundary) checkpointTurn() int {
 			return 8
 		}
 		saved = fixtureSavedRoot{fixtureID, challenge}
+		if gated {
+			saved.Root = fixtureRoot
+			fixtureOK(saveJSON(stateDir, "saved-root.json", saved))
+		}
 	} else {
-		data, err := os.ReadFile(filepath.Join(f.dir, "saved-root.json"))
+		data, err := os.ReadFile(filepath.Join(stateDir, "saved-root.json"))
 		if err != nil || digestBytes(data) != req.Integrity {
 			return 8
 		}
 		fixtureOK(decodeJobJSON(data, &saved))
 		rawRequest := fixtureValue(os.ReadFile(filepath.Join(req.ArtifactDir, "invocation.json")))
 		if req.Attempt != 2 || req.Mode != "resume" || req.SessionID != saved.Root ||
+			(gated && saved.Root != fixtureRoot) ||
 			strings.Contains(string(rawRequest), saved.Challenge) || strings.Contains(schema, saved.Challenge) {
 			panic("resume did not select only the saved root or leaked the challenge")
 		}
@@ -127,7 +192,7 @@ func (f fakeBoundary) checkpointTurn() int {
 			f.save("blocked.json", map[string]any{"job_id": req.JobID, "mode": req.Mode, "attempt": req.Attempt, "reason": "authentication"})
 			return 9
 		}
-		fixtureOK(os.WriteFile(auth, nil, 0600))
+		f.provisionCheckpointAuth(gated)
 	}
 	launched := filepath.Join(f.dir, fmt.Sprintf("launched-%d", req.Attempt))
 	receipt := fixtureValue(os.OpenFile(launched, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600))
@@ -141,6 +206,9 @@ func (f fakeBoundary) checkpointTurn() int {
 	}
 	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n", root)
 	fmt.Println(`{"type":"turn.started"}`)
+	if gated && req.Attempt == 1 {
+		f.waitAtCheckpointGate(root, identity)
+	}
 	switch f.fault() {
 	case "retained-delayed":
 		f.startBoundaryActor("delayed")
@@ -158,8 +226,8 @@ func (f fakeBoundary) checkpointTurn() int {
 	if f.fault() != "partial-events" {
 		fmt.Println(`{"type":"turn.completed"}`)
 	}
-	if req.Attempt == 1 {
-		fixtureOK(saveJSON(f.dir, "saved-root.json", saved))
+	if req.Attempt == 1 && !gated {
+		fixtureOK(saveJSON(stateDir, "saved-root.json", saved))
 	}
 	nativeExit, code := 0, 0
 	if f.fault() == "nonzero" {
@@ -189,6 +257,9 @@ func (f fakeBoundary) checkpointTurn() int {
 func (f fakeBoundary) checkpointStop() int {
 	req := f.req
 	jobDir := filepath.Dir(req.EvidenceDir)
+	if requireAbsent(f.dir, fixtureCheckpointActive) != nil {
+		return 8
+	}
 	switch req.Mode {
 	case "retain":
 		if req.Attempt != 1 || req.Context == nil || req.SessionID == "" {
@@ -201,7 +272,7 @@ func (f fakeBoundary) checkpointStop() int {
 				panic("resume retain did not follow its frozen readiness check")
 			}
 		}
-		data, err := os.ReadFile(filepath.Join(f.dir, "saved-root.json"))
+		data, err := os.ReadFile(filepath.Join(f.checkpointStateDir(f.checkpointGateRoot() != ""), "saved-root.json"))
 		if err != nil {
 			return 8
 		}
@@ -213,7 +284,11 @@ func (f fakeBoundary) checkpointStop() int {
 			return 8
 		}
 		auth := filepath.Join(f.dir, "isolated-auth-placeholder")
-		if err := os.Remove(auth); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if f.checkpointGateRoot() != "" && req.Integrity != "" {
+			if requireAbsent(f.dir, filepath.Base(auth)) != nil {
+				return 8
+			}
+		} else if err := os.Remove(auth); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return 8
 		}
 		fixtureOK(os.WriteFile(f.ownership("retain-fence"), nil, 0600))
@@ -337,7 +412,11 @@ func fakeCheckpointActor(args []string) int {
 }
 
 func waitForFile(path string) bool {
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	return waitForFileWithin(path, 5*time.Second)
+}
+
+func waitForFileWithin(path string, timeout time.Duration) bool {
+	for end := time.Now().Add(timeout); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if _, err := os.Stat(path); err == nil {
 			return true
 		}

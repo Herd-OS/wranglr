@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -27,6 +28,11 @@ func runSandboxCLI(t *testing.T, f fixture, id, command string, extra ...string)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	data, err := cmd.Output()
+	return sandboxCLIResult(t, id, data, stderr.String(), err)
+}
+
+func sandboxCLIResult(t *testing.T, id string, data []byte, stderr string, err error) (jobOutcome, int, string) {
+	t.Helper()
 	code := 0
 	if err != nil {
 		var exit *exec.ExitError
@@ -37,9 +43,9 @@ func runSandboxCLI(t *testing.T, f fixture, id, command string, extra ...string)
 	}
 	var result jobOutcome
 	if err := decodeJobJSON(data, &result); err != nil || result.JobID != id {
-		t.Fatalf("bad CLI summary %q %v, stderr %s", data, err, &stderr)
+		t.Fatalf("bad CLI summary %q %v, stderr %s", data, err, stderr)
 	}
-	return result, code, stderr.String()
+	return result, code, stderr
 }
 
 func requireJobState(t *testing.T, f fixture, id, command string, code int, state, boundary string, extra ...string) jobOutcome {
@@ -144,6 +150,233 @@ func TestCheckpointSeparateInvocationsAndExactContext(t *testing.T) {
 	if observePlanningGit(t, job.preparedPlan) != before {
 		t.Fatal("checkpoint modified the approved host checkout")
 	}
+}
+
+func TestCheckpointParallelTurnsAndOwnedCleanup(t *testing.T) {
+	f, brief := checkpointFixture(t)
+	a := approveReadiness(t, brief, 32)
+	brief.TopicBranch = "feat/peer-checkpoint"
+	b := approveReadiness(t, brief, 28)
+	shared := filepath.Join(f.base, "separate boundary", "shared-resource")
+	sentinel := checkpointFileInfo(t, shared)
+	checkSentinel := func() {
+		t.Helper()
+		if !os.SameFile(sentinel, checkpointFileInfo(t, shared)) || contents(t, shared) != "owner infrastructure" {
+			t.Fatal("job cleanup changed the fixture-owned shared resource")
+		}
+	}
+
+	const rootA = fixtureID
+	const rootB = "22222222-3333-4444-5555-666666666666"
+	// Keep the CLI context alive while failure cleanup releases and reaps the gates.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	aDir, releaseA, finishA := startGatedCheckpoint(t, ctx, f, a, rootA)
+	var releaseB func() error
+	// Release both gates before the subprocess wait cleanups, even on failure.
+	defer func() {
+		for _, release := range []func() error{releaseA, releaseB} {
+			if release != nil {
+				if err := release(); err != nil {
+					t.Errorf("release checkpoint gate: %v", err)
+				}
+			}
+		}
+	}()
+	bDir, releaseB, finishB := startGatedCheckpoint(t, ctx, f, b, rootB)
+	for _, dir := range []string{aDir, bDir} {
+		if !waitForFile(filepath.Join(dir, fixtureCheckpointActive)) {
+			t.Fatalf("checkpoint never entered its native turn gate: %s", dir)
+		}
+	}
+	claimA, savedA := observeGatedCheckpoint(t, a, aDir, rootA)
+	claimB, savedB := observeGatedCheckpoint(t, b, bDir, rootB)
+	if claimA.Context.Private == claimB.Context.Private || savedA.Challenge == savedB.Challenge {
+		t.Fatal("native state or start-only challenges were shared")
+	}
+	bCalls := jobCalls(t, f, b.JobID)
+	readinessLog := filepath.Join(f.base, "recipe.log")
+	beforeResume := fixtureCalls(t, readinessLog)
+	if !slices.Equal(bCalls, []string{"prepare", "turn", "native-checkpoint"}) {
+		t.Fatalf("unexpected operations before B's gate: %v", bCalls)
+	}
+	bRecord := contents(t, filepath.Join(b.directory(), jobRecordFile))
+	bClaimFile := filepath.Join(bDir, fixtureCheckpointActive)
+	bClaimIdentity := checkpointFileInfo(t, bClaimFile)
+	bCheckout := checkpointFileInfo(t, claimB.Context.Workdir)
+	bState := checkpointFileInfo(t, filepath.Join(bDir, "private Codex"))
+	bAuth := checkpointFileInfo(t, filepath.Join(bDir, "isolated-auth-placeholder"))
+	aPrivate := filepath.Join(aDir, "private Codex")
+	aCheckout := checkpointFileInfo(t, claimA.Context.Workdir)
+	aState := checkpointFileInfo(t, aPrivate)
+	checkSentinel()
+
+	paused := finishA()
+	assertAbsent(t, filepath.Join(aDir, fixtureCheckpointActive))
+	assertAbsent(t, filepath.Join(aDir, "isolated-auth-placeholder"))
+	if paused.NativeSessionID != rootA ||
+		checkpointTestEvidence[fixtureSavedRoot](t, aPrivate, "saved-root.json") != savedA ||
+		!os.SameFile(aCheckout, checkpointFileInfo(t, claimA.Context.Workdir)) ||
+		!os.SameFile(aState, checkpointFileInfo(t, aPrivate)) {
+		t.Fatal("retain did not preserve A's exact checkout and usable private context")
+	}
+
+	resumed := startCheckpointCLI(t, ctx, f, a.JobID, "resume")("completed", "removed")
+	checkCheckpointDestruction(t, f, a, aDir, resumed, 2)
+	checkCheckpointCollection(t, a, savedA, resumed, 2)
+	wantReadiness := append(beforeResume, []string{"readiness", filepath.Join(paused.EvidenceDir, "cookbook")})
+	if actual := fixtureCalls(t, readinessLog); !reflect.DeepEqual(actual, wantReadiness) {
+		t.Fatalf("expected only A's frozen readiness after both jobs entered: got %v, want %v", actual, wantReadiness)
+	}
+
+	currentB, currentSavedB := observeGatedCheckpoint(t, b, bDir, rootB)
+	if currentB != claimB || currentSavedB != savedB ||
+		!os.SameFile(bClaimIdentity, checkpointFileInfo(t, bClaimFile)) ||
+		!os.SameFile(bCheckout, checkpointFileInfo(t, claimB.Context.Workdir)) ||
+		!os.SameFile(bState, checkpointFileInfo(t, filepath.Join(bDir, "private Codex"))) ||
+		!os.SameFile(bAuth, checkpointFileInfo(t, filepath.Join(bDir, "isolated-auth-placeholder"))) ||
+		contents(t, filepath.Join(b.directory(), jobRecordFile)) != bRecord ||
+		!slices.Equal(jobCalls(t, f, b.JobID), bCalls) {
+		t.Fatal("A's finalization changed B's active claim, state, or operations")
+	}
+	for _, path := range []string{
+		filepath.Join(f.base, "destroy-fence-"+b.JobID),
+		filepath.Join(f.base, "retain-fence-"+b.JobID),
+		fixtureCheckpointGatePath(f.base, b.JobID, 1) + ".release",
+	} {
+		assertAbsent(t, path)
+	}
+	work := currentB.Context.Workdir
+	if git(t, work, "rev-parse", "HEAD") != b.CommitID+"\n" ||
+		git(t, work, "symbolic-ref", "HEAD") != "refs/heads/"+currentB.Binding.Branch+"\n" ||
+		git(t, work, "status", "--porcelain", "--untracked-files=all", "--ignored") != "" {
+		t.Fatal("A's finalization changed B's checkout")
+	}
+	checkSentinel()
+
+	pausedB := finishB()
+	attempt := checkCheckpointCollection(t, b, savedB, pausedB, 1)
+	turn := checkpointTestEvidence[checkpointTurn](t, filepath.Join(attempt, "turn"), "turn.json")
+	if turn.ElapsedMS == nil || *turn.ElapsedMS <= 0 {
+		t.Fatal("B's turn has no measured active time")
+	}
+	active := *b.Approval.Consumption.ActiveSeconds + (*turn.ElapsedMS+999)/1000
+	checkLedger(t, pausedB, active, *b.Limits.ActiveSeconds-active, 0)
+	assertAbsent(t, filepath.Join(bDir, "isolated-auth-placeholder"))
+	stoppedB := startCheckpointCLI(t, ctx, f, b.JobID, "stop")("stopped", "removed")
+	checkCheckpointDestruction(t, f, b, bDir, stoppedB, 1)
+	checkCheckpointCollection(t, b, savedB, stoppedB, 1)
+	checkSentinel()
+}
+
+func startGatedCheckpoint(t *testing.T, ctx context.Context, f fixture, job approvedPlan, root string) (string, func() error, func() jobOutcome) {
+	t.Helper()
+	gate := fixtureCheckpointGatePath(f.base, job.JobID, 1)
+	write(t, gate, root, 0600)
+	finish := startCheckpointCLI(t, ctx, f, job.JobID, "run", "--checkpoint")
+	release := sync.OnceValue(func() error { return os.WriteFile(gate+".release", nil, 0600) })
+	return filepath.Join(f.base, "separate boundary", job.JobID), release, func() jobOutcome {
+		t.Helper()
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+		return finish("paused", "quiescent_retained")
+	}
+}
+
+func startCheckpointCLI(t *testing.T, ctx context.Context, f fixture, id, command string, extra ...string) func(string, string) jobOutcome {
+	t.Helper()
+	cmd := boundedCommand(ctx, f.base, f.tool, append([]string{"fixture-cli", "job", command, id}, extra...)...)
+	// Let the CLI reap a stop wrapper under its own timeout, even after our
+	// deadline. Explicit stop has no signal handler; don't interrupt it.
+	cmd.WaitDelay = stopTimeout + 5*time.Second
+	cmd.Cancel = nil
+	if command != "stop" {
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wait := sync.OnceValue(cmd.Wait)
+	t.Cleanup(func() { _ = wait() })
+	return func(state, boundary string) jobOutcome {
+		t.Helper()
+		err := wait()
+		if ctx.Err() != nil {
+			t.Fatalf("checkpoint %s %s exceeded the test deadline: %v, stderr %s", id, command, ctx.Err(), &stderr)
+		}
+		out, code, diag := sandboxCLIResult(t, id, stdout.Bytes(), stderr.String(), err)
+		if code != 0 || out.Outcome != state || out.BoundaryState != boundary {
+			t.Fatalf("checkpoint %s %s: outcome %+v, exit %d, stderr %q; want %s, %s", id, command, out, code, diag, state, boundary)
+		}
+		return out
+	}
+}
+
+func checkpointTestEvidence[T any](t *testing.T, dir, name string) T {
+	t.Helper()
+	var value T
+	if err := readJobJSON(dir, name, &value); err != nil {
+		t.Fatalf("read checkpoint evidence %s: %v", filepath.Join(dir, name), err)
+	}
+	return value
+}
+
+func checkpointFileInfo(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+func observeGatedCheckpoint(t *testing.T, job approvedPlan, dir, root string) (fixtureCheckpointClaim, fixtureSavedRoot) {
+	t.Helper()
+	claim := checkpointTestEvidence[fixtureCheckpointClaim](t, dir, fixtureCheckpointActive)
+	saved := checkpointTestEvidence[fixtureSavedRoot](t, filepath.Join(dir, "private Codex"), "saved-root.json")
+	context := jobContext{
+		Boundary: contents(t, filepath.Join(dir, "boundary-id")),
+		Checkout: contents(t, filepath.Join(dir, "checkout-id")),
+		Private:  contents(t, filepath.Join(dir, "private-state-id")),
+		Workdir:  filepath.Join(dir, "boundary checkout"),
+		Policy:   "read-only",
+	}
+	if claim != (fixtureCheckpointClaim{job.binding(), 1, root, context}) || saved.Root != root ||
+		contents(t, filepath.Join(dir, "isolated-auth-placeholder")) != job.JobID {
+		t.Fatalf("unexpected live checkpoint claim for %s: %+v", job.JobID, claim)
+	}
+	return claim, saved
+}
+
+func checkCheckpointDestruction(t *testing.T, f fixture, job approvedPlan, dir string, out jobOutcome, attempt int) {
+	t.Helper()
+	assertAbsent(t, dir)
+	checkpointFileInfo(t, filepath.Join(f.base, "destroy-fence-"+job.JobID))
+	record := readExecution(t, job)
+	cleanup, err := record.readCleanup(job.directory())
+	if err != nil || cleanup == nil || !cleanup.Confirmed || cleanup.Binding != job.binding() ||
+		cleanup.Attempt != attempt || out.CleanupPending {
+		t.Fatalf("missing verified destruction for %s: %+v (%v); outcome %+v", job.JobID, cleanup, err, out)
+	}
+}
+
+func checkCheckpointCollection(t *testing.T, job approvedPlan, saved fixtureSavedRoot, out jobOutcome, attempt int) string {
+	t.Helper()
+	record := readExecution(t, job)
+	if record.EvidenceDir != out.EvidenceDir || out.NativeSessionID != saved.Root || out.LastAttempt != attempt {
+		t.Fatalf("incorrect checkpoint summary for %s: %+v", job.JobID, out)
+	}
+	for ordinal := 1; ordinal <= attempt; ordinal++ {
+		path := record.attemptPath(ordinal)
+		collection := checkpointTestEvidence[checkpointCollected](t, filepath.Join(path, "collect"), "collected.json")
+		if collection.jobBinding != job.binding() || !collection.Result.Ready || collection.Result.Token != saved.Challenge {
+			t.Fatalf("wrong collected result for %s attempt %d: %+v", job.JobID, ordinal, collection)
+		}
+	}
+	return record.attemptPath(attempt)
 }
 
 func TestCheckpointStopAndLegacyCompatibility(t *testing.T) {
