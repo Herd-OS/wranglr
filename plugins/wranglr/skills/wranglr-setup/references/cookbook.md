@@ -300,6 +300,78 @@ turn launch refusal. Allowed kinds are `prerequisite`, `authentication`,
 `process_start`, `infrastructure` and `isolation`. Once an effect is
 uncertain, report the transport or execution failure without retrying it.
 
+#### Managed Compose role evidence
+
+For the first-party Compose runner, the implementation receipt field
+`discovered_role` records verified launch configuration. The runner verifies
+that the single explicit `wranglr_implementer` selector in its private Codex
+configuration points to the pinned role file, checks the file path and SHA-256,
+and verifies the configuration and working directory used at launch. It
+excludes ambient role sources, project overrides and alternate selectors, and
+repeats these checks before dispatch. This evidence establishes the configured
+binding. Invocation requires separate evidence. The runner must independently
+verify native skill discovery at the pinned path, with a unique enabled match
+for the checkout. All existing receipt bindings and verifier checks apply.
+Other cookbooks and focused review and resolution turns retain their existing
+evidence requirements.
+
+#### Credential-free discovery gate for the proposed Compose image
+
+The proposed initial platform is Linux amd64 with the Debian Bookworm SCM
+image and Codex CLI 0.174.0. Review and locally preload the pinned image
+before this command. Docker access and any image acquisition need separate
+authorization. The proof uses a private tmpfs, read-only mounts of the two
+staged executables and a disabled network. The probe initializes an empty
+local Git checkout, uses a private Codex home and issues only `initialize`,
+`initialized`, `config/read` and `skills/list`. It then injects a competing
+project role and requires the preflight to refuse it.
+
+Build the candidate from a clean checkout and stage the exact Linux amd64
+Codex executable in a separate scratch directory. Verify the Codex SHA-256
+against the value below. Run the Docker commands only against the authorized
+local daemon.
+
+```sh
+set -eu
+proof=$(mktemp -d)
+image=docker.io/library/buildpack-deps@sha256:c1074fbc2283024832adb97a9dab3f7717bbbb49e606cd00ccbfcdcb4ca92c8d
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$proof/wranglr" .
+install -m 0755 "$PINNED_CODEX_EXECUTABLE" "$proof/codex"
+expected=3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f
+printf '%s  %s\n' "$expected" "$proof/codex" | sha256sum -c -
+git rev-parse HEAD >"$proof/candidate"
+docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image" >"$proof/image"
+read -r image_id platform <"$proof/image"
+test "$platform" = linux/amd64
+docker create --pull=never --platform linux/amd64 --cidfile "$proof/container" \
+  --network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=128m,mode=1777 \
+  --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges --init \
+  --mount "type=bind,src=$proof/wranglr,dst=/usr/local/bin/wranglr,readonly" \
+  --mount "type=bind,src=$proof/codex,dst=/usr/local/bin/codex,readonly" \
+  --entrypoint /usr/local/bin/wranglr "$image_id" \
+  compose-v2 discover /usr/local/bin/codex
+id=$(cat "$proof/container")
+status=0
+docker start --attach "$id" >"$proof/discovery.stdout" 2>"$proof/discovery.stderr" || status=$?
+docker container inspect --format '{{.Id}} {{.State.Status}} {{.State.ExitCode}} {{.State.Pid}}' \
+  "$id" >"$proof/stopped"
+read -r seen state code pid <"$proof/stopped"
+test "$seen" = "$id"
+test "$state" = exited
+test "$pid" = 0
+docker container rm "$id" >"$proof/removed"
+docker container ls --all --no-trunc --quiet --filter "id=$id" >"$proof/remaining"
+test ! -s "$proof/remaining"
+test "$status" = 0
+test "$code" = 0
+```
+
+Retain the candidate OID, resolved image ID, runtime version and digest, probe
+output and exact-ID cleanup result for Lead review. After credential-free
+discovery, setup and implementation acceptance still require their own
+authorization and evidence. On lost transport, stop and reconcile the exact ID
+from the cidfile. Treat missing or uncertain observation as a blocker.
+
 ### Collection
 
 Collect receives the expected `session_id`, context, role, proposed
