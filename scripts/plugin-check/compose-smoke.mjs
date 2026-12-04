@@ -20,7 +20,7 @@ export function managedKitSmoke({ binary, codex, project, scratch, env, version 
   writeFileSync(settings, `image = "sha256:${'a'.repeat(64)}"
 engine_version = "29.0.0"
 compose_version = "2.40.1"
-auth_file = "${join(root, 'unprovisioned-key')}"
+auth_file = "${join(root, 'unprovisioned-native-auth.json')}"
 setup_check = "smoke check"
 [[checks]]
 name = "smoke check"
@@ -76,7 +76,7 @@ assert.match(rejected.stderr,/occupied/);
   assert.match(readFileSync(join(root, 'installed.log'), 'utf8'), /Installed managed Compose/, setup.stderr);
   assert.match(setup.stderr, /no verification saved/);
   assert.equal(existsSync(join(root, 'docker-called')), false);
-  assert.equal(existsSync(join(root, 'unprovisioned-key')), false);
+  assert.equal(existsSync(join(root, 'unprovisioned-native-auth.json')), false);
   const projects = join(config, 'wranglr', 'projects');
   const [id, ...others] = readdirSync(projects);
   assert.ok(id && others.length === 0);

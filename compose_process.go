@@ -187,6 +187,9 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 	if err != nil {
 		return g.refuseTurn("authentication", "approved isolated native login file is unavailable or unsafe")
 	}
+	if operation.Mode == "resume" && g.state.SetupLoginHash != fmt.Sprintf("%x", authDigest) {
+		return errComposeAuthRefresh
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(g.req.BudgetMS)*time.Millisecond)
 	defer cancel()
 	cmd := p.command(ctx, p.codex, args...)
@@ -246,6 +249,9 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 				return errors.New("exact native setup session state could not be preserved")
 			}
 			g.state.SetupRollout = rel
+			g.state.SetupLoginHash = fmt.Sprintf("%x", authDigest)
+		} else {
+			g.state.SetupLoginHash = ""
 		}
 		g.state.Session = root
 		return g.save()

@@ -19,7 +19,7 @@ const composeBoundaryErrorFile = "boundary-error.json"
 var errComposeBoundary = errors.New("managed guest did not verify the requested operation")
 var errComposeReadOnlyProfile = errors.New("the selected Docker host and image did not provide the pinned Codex read-only sandbox; verify the owner-approved namespace profile before paid turns")
 
-type composeBoundaryFailure struct{ ReadOnlyProfile, AuthRefresh, AuthCleanup bool }
+type composeBoundaryFailure struct{ ReadOnlyProfile, RoleConflict, AuthRefresh bool }
 
 type composeGuestRequest struct {
 	Version  int
@@ -121,7 +121,7 @@ func composeLocalFile(path string) composeTransferFile {
 	return composeTransferFile{filepath.Dir(path), filepath.Base(path)}
 }
 
-func (e *composeEngine) exchange(ctx context.Context, action string, auth bool, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64) error {
+func (e *composeEngine) exchange(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64) error {
 	scratch, err := os.MkdirTemp(e.dir, "transfer-")
 	if err != nil {
 		return err
@@ -151,7 +151,7 @@ func (e *composeEngine) exchange(ctx context.Context, action string, auth bool, 
 		return err
 	}
 	defer out.Close()
-	if err := e.run(ctx, action, auth, input, &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}); err != nil {
+	if err := e.run(ctx, action, input, &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}); err != nil {
 		return err
 	}
 	if _, err := out.Seek(0, io.SeekStart); err != nil {
@@ -185,8 +185,8 @@ func (e *composeEngine) exchange(ctx context.Context, action string, auth bool, 
 			if marker.AuthRefresh {
 				boundaryFailure = errors.Join(boundaryFailure, errComposeAuthRefresh)
 			}
-			if marker.AuthCleanup {
-				boundaryFailure = errors.Join(boundaryFailure, errComposeAuthCleanup)
+			if marker.RoleConflict {
+				boundaryFailure = errors.Join(boundaryFailure, errComposeRoleConflict)
 			}
 			continue
 		}

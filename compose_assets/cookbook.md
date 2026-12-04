@@ -14,6 +14,7 @@ containers join the job's dedicated bridge and receive the separately approved
 regular 0600 login file through a read-only single-file mount. After preflight,
 the supervisor copies the file to the native UID's private Codex home on the
 container's existing tmpfs. Native Codex can refresh its copy there. The
+native UID, including the tools it runs, can read the copy during the turn. The
 supervisor removes that home and verifies absence after the turn. The host
 also verifies removal of the exact container. The owner-provisioned source
 is read-only throughout. Checks use a separate checkout with no login mount,
@@ -28,8 +29,9 @@ keeps the host evidence and owner record.
 
 Setup proof uses the configured project check and exact-root native resume.
 Only the observed setup rollout crosses into the resume container. If the
-first turn changes the login copy or makes its state uncertain, the proof
-stops and reports the need for a fresh owner-approved proof. The separate
+login copy changes during start, its state is uncertain, or the approved
+source changes before resume, the proof stops and reports the need for a
+fresh owner-approved proof. The separate
 pre-release native acceptance gate requires its own authorization. The
 managed runner supports an initial implementation turn with explicit zero
 corrections and no focused reviews or checkpoints.

@@ -199,7 +199,6 @@ func testComposeNativeConfig(t *testing.T, p composeDiscovery) composeNativeConf
 		t.Fatal(err)
 	}
 	config.Layers[0].Config = layer
-	config.Config.Agents[composeSelector].(map[string]any)["config_file"] = filepath.Join(p.dir, implementerFile)
 	return config
 }
 

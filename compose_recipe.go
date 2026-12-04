@@ -203,7 +203,7 @@ func (c cli) managedProof(ctx context.Context, op string, settings composeSettin
 		if err := boundedImplementationGit(ctx, req.SourceCheckout, io.Discard, "bundle", "create", bundle, "HEAD"); err != nil {
 			return err
 		}
-		if err := e.exchange(ctx, "prepare", false, reqWire, map[string]composeTransferFile{"approved.bundle": composeLocalFile(bundle)}, req.ArtifactDir, map[string]int64{"prepared.json": smallFileLimit}); err != nil {
+		if err := e.exchange(ctx, "prepare", reqWire, map[string]composeTransferFile{"approved.bundle": composeLocalFile(bundle)}, req.ArtifactDir, map[string]int64{"prepared.json": smallFileLimit}); err != nil {
 			return err
 		}
 		reqWire.Check, err = settings.setupCheck()
@@ -211,7 +211,7 @@ func (c cli) managedProof(ctx context.Context, op string, settings composeSettin
 			return err
 		}
 		reqWire.BudgetMS = (operationTimeout - 30*time.Second).Milliseconds()
-		return e.exchange(ctx, "proof-validate", false, reqWire, nil, req.ArtifactDir, map[string]int64{
+		return e.exchange(ctx, "proof-validate", reqWire, nil, req.ArtifactDir, map[string]int64{
 			implementationLog(0, "stdout"): implementationByteLimit, implementationLog(0, "stderr"): implementationByteLimit,
 		})
 	case "turn":
@@ -231,7 +231,7 @@ func (c cli) managedProof(ctx context.Context, op string, settings composeSettin
 		if err := e.claim("collect"); err != nil {
 			return err
 		}
-		return e.exchange(ctx, "proof-collect", false, reqWire, nil, req.ArtifactDir, map[string]int64{
+		return e.exchange(ctx, "proof-collect", reqWire, nil, req.ArtifactDir, map[string]int64{
 			"collected.json": smallFileLimit, "validation.log": implementationByteLimit, "start.json": smallFileLimit, "resume.json": smallFileLimit,
 		})
 	}
@@ -310,7 +310,7 @@ func (c cli) managedJob(ctx context.Context, op string, settings composeSettings
 		if err != nil {
 			return err
 		}
-		return e.exchange(ctx, op, false, env, files, req.ArtifactDir, map[string]int64{"prepared.json": smallFileLimit})
+		return e.exchange(ctx, op, env, files, req.ArtifactDir, map[string]int64{"prepared.json": smallFileLimit})
 	case "turn":
 		if req.Seconds <= 0 || req.Seconds > maxImplementationSeconds {
 			return errors.New("invalid managed turn deadline")
@@ -319,7 +319,7 @@ func (c cli) managedJob(ctx context.Context, op string, settings composeSettings
 		return c.composeTurnExchange(ctx, &e, env, map[string]composeTransferFile{"schema.json": composeLocalFile(req.Schema)}, req.ArtifactDir)
 	case "collect":
 		if !implement {
-			return e.exchange(ctx, "collect", false, env, nil, req.ArtifactDir, map[string]int64{"collected.json": smallFileLimit})
+			return e.exchange(ctx, "collect", env, nil, req.ArtifactDir, map[string]int64{"collected.json": smallFileLimit})
 		}
 		return e.collectImplementation(ctx, env, *req.Implementation, req.ArtifactDir)
 	}
@@ -352,7 +352,7 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	exchangeErr := e.exchange(ctx, "turn", true, req, files, scratch, map[string]int64{
+	exchangeErr := e.exchange(ctx, "turn", req, files, scratch, map[string]int64{
 		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
 		"blocked.json": smallFileLimit, "turn.json": smallFileLimit, "native-status.json": smallFileLimit,
 	})
@@ -434,7 +434,7 @@ func (e *composeEngine) collectImplementation(ctx context.Context, wire composeG
 		}
 	}
 	allowed := map[string]int64{"collected.json": smallFileLimit, "candidate.bundle": implementationByteLimit}
-	if err := e.exchange(ctx, "collect", false, wire, nil, artifact, allowed); err != nil {
+	if err := e.exchange(ctx, "collect", wire, nil, artifact, allowed); err != nil {
 		return err
 	}
 	var result implementationCollection
@@ -480,7 +480,7 @@ func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, 
 	var result composeCheckTransfer
 	out := implementationLog(wire.Position, "stdout")
 	diagnostic := implementationLog(wire.Position, "stderr")
-	exchangeErr := e.exchange(ctx, "check", false, wire, nil, dir, map[string]int64{
+	exchangeErr := e.exchange(ctx, "check", wire, nil, dir, map[string]int64{
 		out: implementationByteLimit, diagnostic: implementationByteLimit, "check.json": smallFileLimit,
 	})
 	if exchangeErr != nil && !errors.Is(exchangeErr, errComposeBoundary) {

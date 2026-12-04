@@ -344,10 +344,6 @@ func (b cookbook) runProof(ctx context.Context, root string, request recipeReque
 	start.Mode = "start"
 	startDir, err := b.operation(ctx, recipeOperation{"turn", b.Config.Turn}, operationTimeout, start)
 	if err != nil {
-		var changed bool
-		if b.Config.Runner == composeRunner && startDir != "" && readJSON(startDir, composeSetupAuthBlocker, &changed) == nil && changed {
-			return errors.Join(err, errComposeAuthRefresh)
-		}
 		return err
 	}
 	proof.SessionID, err = readTurn(startDir)
@@ -567,6 +563,11 @@ func (b cookbook) operation(ctx context.Context, operation recipeOperation, time
 		Exit int `json:"exit"`
 	}{invocation.command.ProcessState.ExitCode()})
 	if err := errors.Join(invocation.err, evidenceErr, invocation.contextErr); err != nil {
+		var changed bool
+		if b.Config.Runner == composeRunner && operation.name == "turn" &&
+			readJSON(dir, composeSetupAuthBlocker, &changed) == nil && changed {
+			err = errors.Join(err, errComposeAuthRefresh)
+		}
 		return dir, fmt.Errorf("%s: %w", label, err)
 	}
 	return dir, nil

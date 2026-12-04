@@ -20,7 +20,7 @@ const composeNativeAuthName = "auth.json"
 const composeSetupAuthBlocker = "native-auth-changed.json"
 
 var errComposeAuthCleanup = errors.New("could not confirm removal of private native state")
-var errComposeAuthRefresh = errors.New("native login changed during setup start; exact-session resume requires a fresh owner-approved proof with a usable isolated login")
+var errComposeAuthRefresh = errors.New("native login changed or became uncertain between setup turns; exact-session resume requires a fresh owner-approved proof with a usable isolated login")
 
 func removeComposeNative(path string) error {
 	if err := os.RemoveAll(path); err != nil {

@@ -119,17 +119,19 @@ outside the project, cookbook and Wranglr state. The runner mounts only this
 file read-only for native turns. After model-free preflight, the supervisor
 copies the file into the private Codex home on the existing container tmpfs.
 Native Codex can update its private copy, including by atomic refresh.
-The native UID can read the copy during the turn. The supervisor reaps native
-processes, removes the private home including refresh files, and verifies
-absence. The host verifies exact container removal before accepting evidence.
+The native process and tools it runs as the native UID can read the copy
+during the turn. Authorize the disposable login with that exposure in mind.
+The supervisor reaps native processes, removes the private home including
+refresh files, and verifies absence. If evidence indicates any copy outside
+that home, stop and reconcile before handoff. The host verifies exact container removal before accepting evidence.
 Checks receive neither the bind nor a copy and have no network. The owner
 controls the lifetime of the external login and removes it after acceptance.
 
 Setup resume reconstructs the private Codex home with the exact observed
-root rollout and a fresh copy of the approved source. A refresh or ambiguous
-change during setup start blocks the proof before resume because the external
-source may have become stale. Resolve the isolated login with the owner
-before a new authorized proof. The runner never writes refreshed credentials
+root rollout and a fresh copy of the approved source. A refresh during
+setup start can make the external source stale. Any uncertainty about
+the copy after start, or a source change before resume, blocks continuation.
+Resolve the isolated login with the owner before a new authorized proof. The runner never writes refreshed credentials
 to the source or carries them to another container.
 
 The host registers an exact daemon and owner record before creating any
@@ -432,13 +434,18 @@ platform, daemon identity, Engine and Compose versions.
    native execution skill. In a fresh independent proof repeat with a
    committed competing project role and require refusal before native
    discovery. Record both observations and refuse ambiguity.
-3. Verify the actual prepare and check containers have network mode
-   `none`, a read-only root and the private `/tmp` tmpfs, with the managed
-   executable and owned job volume as their only non-tmpfs mounts. Use
-   the frozen `compose-v2 stop` in each evidence directory. Record exact
-   IDs, the PID-zero exited state, removal and absence on the same daemon.
-   Confirm no credential bind, copied login or model turn was involved.
-   Use the saved ownership record for scope if transport is lost.
+3. Capture the runner's actual daemon inspect responses during the
+   invocations. The runner inspects and removes each container before
+   returning. A credential-free qualification can use a temporary local Docker
+   client pass-through that logs only inspect arguments and results and
+   otherwise forwards the exact command, streams and exit status. Confirm
+   network mode `none`, the read-only root and private `/tmp` tmpfs, with
+   the managed executable and owned job volume as the only non-tmpfs
+   mounts. Read the exact ID and PID-zero exited state from the captured
+   responses, then query those IDs for absence after the frozen
+   `compose-v2 stop`. Check absence of the registered local volume and
+   any job network on the same daemon. Use the saved ownership record
+   if transport is lost.
 
 Docker's namespace policy can prevent the pinned Codex read-only sandbox
 from running. Stop and report that mismatch before any paid authorization.

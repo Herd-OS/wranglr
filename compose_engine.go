@@ -284,9 +284,9 @@ func (e composeEngine) inspectResource(ctx context.Context, kind string, claim c
 	return r, nil
 }
 
-func (e composeEngine) verifyContainer(r composeResource, action string, auth bool) error {
+func (e composeEngine) verifyContainer(r composeResource, action string) error {
 	network := "none"
-	if auth {
+	if action == "turn" {
 		network = e.owner.Network.Name
 	}
 	if r.Path != composeGuestBinary || !slices.Equal(r.Args, []string{composeRunner, "guest", action}) ||
@@ -297,7 +297,7 @@ func (e composeEngine) verifyContainer(r composeResource, action string, auth bo
 		return errors.New("Compose container differs from the approved isolated launch shape")
 	}
 	want := map[string]bool{composeWork: false, composeGuestBinary: false}
-	if auth {
+	if action == "turn" {
 		want[composeGuestAuth] = false
 	}
 	sawTmpfs := false
@@ -470,7 +470,7 @@ func composeBind(host, guest string) map[string]any {
 		"read_only": true, "bind": map[string]bool{"create_host_path": false}}
 }
 
-func (e composeEngine) composeFile(action, name string, useAuth bool) ([]byte, error) {
+func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	var model struct {
 		Services map[string]map[string]any `json:"services"`
 		Volumes  map[string]any            `json:"volumes"`
@@ -487,7 +487,7 @@ func (e composeEngine) composeFile(action, name string, useAuth bool) ([]byte, e
 	svc["network_mode"] = "none"
 	volumes := []any{composeBind(e.binary, composeGuestBinary), map[string]any{"type": "volume", "source": "work", "target": "/job", "volume": map[string]bool{"nocopy": true}}}
 	model.Volumes = map[string]any{"work": map[string]any{"external": true, "name": e.owner.Volume.Name}}
-	if useAuth {
+	if action == "turn" {
 		volumes = append(volumes, composeBind(e.settings.AuthFile, composeGuestAuth))
 		delete(svc, "network_mode")
 		svc["networks"] = []string{"native"}
@@ -497,17 +497,14 @@ func (e composeEngine) composeFile(action, name string, useAuth bool) ([]byte, e
 	return json.Marshal(model)
 }
 
-func (e *composeEngine) run(ctx context.Context, action string, useAuth bool, input io.Reader, output io.Writer) error {
-	if useAuth != (action == "turn") {
-		return errors.New("only native turn containers require the isolated login mount")
-	}
+func (e *composeEngine) run(ctx context.Context, action string, input io.Reader, output io.Writer) error {
 	if e.owner.Container.Name != "" || e.owner.Permanent {
 		return errors.New("managed Compose has a closed or pending container claim")
 	}
 	if err := e.allocate(ctx, "volume", &e.owner.Volume); err != nil {
 		return err
 	}
-	if useAuth {
+	if action == "turn" {
 		if err := checkComposeAuth(e.settings.AuthFile); err != nil {
 			return err
 		}
@@ -520,7 +517,7 @@ func (e *composeEngine) run(ctx context.Context, action string, useAuth bool, in
 	if err != nil || present {
 		return errors.New("managed Compose container name is occupied or its absence is unconfirmed")
 	}
-	model, err := e.composeFile(action, name, useAuth)
+	model, err := e.composeFile(action, name)
 	if err != nil {
 		return err
 	}
@@ -544,7 +541,7 @@ func (e *composeEngine) run(ctx context.Context, action string, useAuth bool, in
 	if err := e.save(); err != nil {
 		return err
 	}
-	if err := e.verifyContainer(r, action, useAuth); err != nil {
+	if err := e.verifyContainer(r, action); err != nil {
 		return err
 	}
 	cmd := e.dockerCommand(ctx, "container", "start", "--attach", "--interactive", r.ID)

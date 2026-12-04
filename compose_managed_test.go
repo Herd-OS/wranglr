@@ -312,7 +312,7 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "launch prepare\nlaunch proof-validate\nlaunch turn\nlaunch turn\nlaunch proof-collect\n") {
+	if !strings.Contains(string(data), "launch prepare\nlaunch proof-validate\nlaunch turn\npreflight turn\nnative turn\nlaunch turn\npreflight turn\nnative turn\nlaunch proof-collect\n") {
 		t.Fatalf("wrong proof step order: %s", data)
 	}
 	a := approveImplementation(t, brief, 600, 0)
@@ -462,6 +462,11 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 			}
 			return err
 		}
+		if obj.Action == "turn" {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-lost-after-turn")); err == nil {
+				return errors.New("fixture lost acknowledgement after native execution")
+			}
+		}
 		obj.State.Status, obj.State.Pid = "exited", 0
 		return saveJSON(f.home, path, obj)
 	case "stop":
@@ -570,6 +575,19 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	_, _ = fmt.Fprintln(trace, "launch", action)
 	_ = trace.Close()
 	dir := filepath.Join(f.home, "fake-volume")
+	if action == "turn" {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-replace-login")); err == nil {
+			var state composeGuestState
+			if err := readJSON(filepath.Join(dir, ".runner"), "state.json", &state); err != nil {
+				return err
+			}
+			if state.Session != "" {
+				if err := os.WriteFile(source, []byte(composeFixtureAuth+"\n"), 0600); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -588,6 +606,22 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			if err := p.checkFiles(ctx); err != nil {
 				return err
 			}
+			if err := requireAbsent(p.home, composeNativeAuthName); err != nil {
+				return errors.New("native preflight had access to a staged login copy")
+			}
+			if action == "turn" {
+				trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprintln(trace, "preflight turn")
+				if err := errors.Join(err, trace.Close()); err != nil {
+					return err
+				}
+				if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-refuse-turn-preflight")); err == nil {
+					return errors.New("native discovery was intentionally refused")
+				}
+			}
 			if readOnly != (p.files[implementerFile] == nil) {
 				return errors.New("wrong pinned native launch policy")
 			}
@@ -598,6 +632,14 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
 		cmd.SysProcAttr.Credential = nil
 		if action == "turn" {
+			trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				return composeNativeStatus{}, err
+			}
+			_, err = fmt.Fprintln(trace, "native turn")
+			if err := errors.Join(err, trace.Close()); err != nil {
+				return composeNativeStatus{}, err
+			}
 			var state composeGuestState
 			if err := readJSON(g.private(), "state.json", &state); err != nil {
 				return composeNativeStatus{}, err
@@ -670,7 +712,7 @@ func TestManagedComposeReconcilesTransportAndFencesDelayedWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(t, filepath.Join(e.dir, fault), "fault", 0600)
-			if err := e.run(t.Context(), "prepare", false, nil, io.Discard); err == nil {
+			if err := e.run(t.Context(), "prepare", nil, io.Discard); err == nil {
 				t.Fatal("lost transport reported success")
 			}
 			if fault == "fixture-lost-start" {
@@ -739,6 +781,14 @@ func runManagedNativeFixture() int {
 	prompt := string(fixtureValue(io.ReadAll(os.Stdin)))
 	schema := string(fixtureValue(os.ReadFile(args[4])))
 	resultFile := args[6]
+	// Refreshed login and its sidecar must be removed on all terminal paths.
+	_, refreshProof := os.Stat(filepath.Join(filepath.Dir(home), "fixture-refresh-auth"))
+	if schema != `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` || refreshProof == nil {
+		replacement := filepath.Join(codexHome, "refresh-sidecar")
+		fixtureOK(os.WriteFile(replacement, []byte("synthetic rotated login"), 0600))
+		fixtureOK(os.Rename(replacement, authPath))
+		fixtureOK(os.WriteFile(replacement, []byte("synthetic refresh sidecar"), 0600))
+	}
 	var result any
 	switch schema {
 	case `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`:
@@ -747,13 +797,13 @@ func runManagedNativeFixture() int {
 		}
 		sessions := filepath.Join(codexHome, "sessions", "2026", "12", "04")
 		rollout := filepath.Join(sessions, "rollout-2026-12-04T12-00-00-"+fixtureID+".jsonl")
+		payload := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"cwd\":%q}}\n{\"type\":\"response_item\",\"payload\":{\"fixture\":true}}\n", fixtureID, dir)
 		if len(args[7:]) == 1 {
 			fixtureOK(os.MkdirAll(sessions, 0700))
-			fixtureOK(os.WriteFile(rollout, []byte(fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"cwd\":%q}}\n", fixtureID, dir)), 0600))
-		} else {
-			if _, err := os.Stat(rollout); err != nil {
-				panic("exact native proof rollout was not restored")
-			}
+			fixtureOK(os.WriteFile(rollout, []byte(payload), 0600))
+			fixtureOK(os.WriteFile(filepath.Join(sessions, "rollout-2026-12-04T12-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl"), nil, 0600))
+		} else if entries := fixtureValue(os.ReadDir(sessions)); len(entries) != 1 || string(fixtureValue(os.ReadFile(rollout))) != payload {
+			panic("exact native proof rollout bytes were not restored alone")
 		}
 		result = map[string]bool{"ok": true}
 	case jobResultSchema:
@@ -804,14 +854,6 @@ func runManagedNativeFixture() int {
 		result = implementationResult{Candidate: &head}
 	default:
 		panic("launcher did not transfer the exact result schema")
-	}
-	// Refreshed login and its sidecar must be removed on all terminal paths.
-	_, refreshProof := os.Stat(filepath.Join(filepath.Dir(home), "fixture-refresh-auth"))
-	if schema != `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` || refreshProof == nil {
-		replacement := filepath.Join(codexHome, "refresh-sidecar")
-		fixtureOK(os.WriteFile(replacement, []byte("synthetic rotated login"), 0600))
-		fixtureOK(os.Rename(replacement, authPath))
-		fixtureOK(os.WriteFile(replacement, []byte("synthetic refresh sidecar"), 0600))
 	}
 	fixtureOK(os.WriteFile(resultFile, fixtureValue(json.Marshal(result)), 0600))
 	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", fixtureID)
@@ -991,41 +1033,49 @@ func TestManagedComposeCleanupDoesNotRewriteAnObservedExit(t *testing.T) {
 	}
 }
 
-func TestManagedComposeSetupRefreshBlocksExactResume(t *testing.T) {
+func TestManagedComposeSetupLoginChangeBlocksExactResume(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("host runtime fixture exercises Linux amd64 only")
 	}
-	f, brief := managedPlanningFixture(t)
-	p, err := projectAt(brief.Source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, book, err := p.verified()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(t.TempDir(), "setup-refresh")
-	evidence := filepath.Join(dir, "evidence")
-	if err := os.MkdirAll(evidence, 0700); err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(dir, "fixture-refresh-auth"), "synthetic refresh", 0600)
-	proof, err := book.prove(t.Context(), f.root, "setup-refresh", evidence)
-	if err == nil || !proof.Quiescent || proof.SessionID != "" || proof.ResumedID != "" {
-		t.Fatalf("ambiguous login enabled continuation or was not cleaned up: %+v %v", proof, err)
-	}
-	owner := filepath.Join(dir, "compose-owner")
-	trace := contents(t, filepath.Join(owner, "docker-trace"))
-	if strings.Count(trace, "launch turn") != 1 || strings.Contains(trace, "launch proof-collect") {
-		t.Fatalf("unexpected operation after login refresh: %s", trace)
-	}
-	if !errors.Is(err, errComposeAuthRefresh) {
-		t.Fatalf("missing reviewable refresh blocker: %v", err)
-	}
-	assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
-	assertAbsent(t, filepath.Join(owner, "fake-volume"))
-	if contents(t, filepath.Join(f.base, "isolated-native-login.json")) != composeFixtureAuth {
-		t.Fatal("native refresh changed the approved source")
+	for _, fault := range []string{"fixture-refresh-auth", "fixture-replace-login"} {
+		t.Run(fault, func(t *testing.T) {
+			f, brief := managedPlanningFixture(t)
+			p, err := projectAt(brief.Source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, book, err := p.verified()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(t.TempDir(), "setup-refresh")
+			evidence := filepath.Join(dir, "evidence")
+			if err := os.MkdirAll(evidence, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, fault), "synthetic login change", 0600)
+			proof, err := book.prove(t.Context(), f.root, "setup-refresh", evidence)
+			if err == nil || !proof.Quiescent || proof.ResumedID != "" {
+				t.Fatalf("ambiguous login enabled continuation or was not cleaned up: %+v %v", proof, err)
+			}
+			owner := filepath.Join(dir, "compose-owner")
+			trace := contents(t, filepath.Join(owner, "docker-trace"))
+			if strings.Count(trace, "native turn") != 1 || strings.Contains(trace, "launch proof-collect") {
+				t.Fatalf("unexpected operation after login refresh: %s", trace)
+			}
+			if !errors.Is(err, errComposeAuthRefresh) {
+				t.Fatalf("missing reviewable refresh blocker: %v", err)
+			}
+			assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
+			assertAbsent(t, filepath.Join(owner, "fake-volume"))
+			expected := composeFixtureAuth
+			if fault == "fixture-replace-login" {
+				expected += "\n"
+			}
+			if contents(t, filepath.Join(f.base, "isolated-native-login.json")) != expected {
+				t.Fatal("native refresh changed the approved source")
+			}
+		})
 	}
 }
 
@@ -1062,4 +1112,125 @@ func TestManagedComposeCopiesOnlyApprovedNativeLogin(t *testing.T) {
 		t.Fatal("linked login admitted")
 	}
 	assertAbsent(t, installed)
+}
+
+func TestManagedComposeRefusesTurnPreflightBeforeCopyAndLaunch(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	_, brief := managedPlanningFixture(t)
+	a := approveImplementation(t, brief, 600, 0)
+	write(t, filepath.Join(a.directory(), "fixture-refuse-turn-preflight"), "fault", 0600)
+	out, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+	if code == 0 || !strings.Contains(out, "pinned runtime, explicit role, native skill") {
+		t.Fatalf("turn bypassed preflight: %s %s", out, stderr)
+	}
+	owner := filepath.Join(a.directory(), "compose-owner")
+	trace := contents(t, filepath.Join(owner, "docker-trace"))
+	if !strings.Contains(trace, "launch turn\npreflight turn\n") || strings.Contains(trace, "native turn") {
+		t.Fatalf("unexpected native execution: %s", trace)
+	}
+	assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
+}
+
+func TestManagedComposeLostTurnRetainsCheckoutWithoutNativeHome(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	f, brief := managedPlanningFixture(t)
+	a := approveImplementation(t, brief, 600, 0)
+	write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
+	write(t, filepath.Join(a.directory(), "fixture-lost-after-turn"), "fault", 0600)
+	out, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+	if code == 0 || !strings.Contains(out, "quiescent_retained") {
+		t.Fatalf("lost native candidate was accepted or discarded: %s %s", out, stderr)
+	}
+	owner := filepath.Join(a.directory(), "compose-owner")
+	volume := filepath.Join(owner, "fake-volume")
+	assertAbsent(t, filepath.Join(owner, "container.json"))
+	assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
+	assertAbsent(t, filepath.Join(volume, "codex"))
+	if contents(t, filepath.Join(volume, "checkout", "application.txt")) != "final" ||
+		contents(t, filepath.Join(f.base, "isolated-native-login.json")) != composeFixtureAuth {
+		t.Fatal("transport loss discarded the candidate or changed the source")
+	}
+	trace := contents(t, filepath.Join(owner, "docker-trace"))
+	if !strings.Contains(trace, "native turn") || strings.Contains(trace, "launch check") {
+		t.Fatalf("lost turn failed to exercise actual native copy or launched a check: %s", trace)
+	}
+}
+
+func TestManagedComposeSetupRolloutRejectsAmbiguity(t *testing.T) {
+	for _, fault := range []string{"missing", "different root", "different checkout", "competing"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := t.TempDir()
+			g := composeGuestRun{dir: dir}
+			p := composeDiscovery{home: filepath.Join(dir, "native"), checkout: g.checkout()}
+			sessions := filepath.Join(p.home, "sessions", "2026", "12", "04")
+			if err := os.MkdirAll(sessions, 0700); err != nil {
+				t.Fatal(err)
+			}
+			mkdir(t, g.private())
+			id, cwd := fixtureID, p.checkout
+			switch fault {
+			case "different root":
+				id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+			case "different checkout":
+				cwd = filepath.Join(dir, "other")
+			case "competing":
+				write(t, filepath.Join(sessions, "rollout-2026-12-04T12-00-01-"+id+".jsonl"), "second rollout\n", 0600)
+			}
+			if fault != "missing" {
+				data := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"cwd\":%q}}\n", id, cwd)
+				write(t, filepath.Join(sessions, "rollout-2026-12-04T12-00-00-"+fixtureID+".jsonl"), data, 0600)
+			}
+			if _, err := g.saveComposeRollout(t.Context(), p, fixtureID); err == nil {
+				t.Fatal("missing, substituted, or competing rollout was accepted")
+			}
+			assertAbsent(t, filepath.Join(g.private(), "setup-rollout.jsonl"))
+		})
+	}
+}
+
+func TestManagedComposeCredentialFreePrepareAndStop(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	f, brief := managedPlanningFixture(t)
+	source := filepath.Join(f.base, "isolated-native-login.json")
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	p, err := projectAt(brief.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, book, err := p.verified()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "setup-qualify")
+	evidence := filepath.Join(dir, "evidence")
+	if err := os.MkdirAll(evidence, 0700); err != nil {
+		t.Fatal(err)
+	}
+	request := recipeRequest{Version: 1, ProofID: "setup-qualify", EvidenceDir: evidence,
+		SourceCheckout: f.root, Revision: strings.TrimSpace(git(t, f.root, "rev-parse", "HEAD"))}
+	prepare, prepareErr := book.operation(t.Context(), recipeOperation{"prepare", book.Config.Prepare}, operationTimeout, request)
+	stop, stopErr := book.stopProof(request)
+	if err := errors.Join(prepareErr, stopErr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkPrepared(prepare, f.root, proofSummary{ID: request.ProofID, Revision: request.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStopped(stop, request.ProofID); err != nil {
+		t.Fatal(err)
+	}
+	owner := filepath.Join(dir, "compose-owner")
+	if trace := contents(t, filepath.Join(owner, "docker-trace")); trace != "launch prepare\nlaunch proof-validate\n" {
+		t.Fatalf("qualification launched an unexpected operation: %s", trace)
+	}
+	assertAbsent(t, source)
+	assertAbsent(t, filepath.Join(owner, "fake-volume"))
 }

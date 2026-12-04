@@ -33,6 +33,7 @@ type composeGuestState struct {
 	Identity       *planningIdentity
 	Session        string
 	SetupRollout   string
+	SetupLoginHash string `json:",omitempty"`
 	Readiness      *jobResult
 	Candidate      string
 }
@@ -140,7 +141,7 @@ func (c cli) runComposeGuest(g composeGuestRun) error {
 		// Preserve only already captured artifacts. The marker is consumed
 		// by the host transport and never admitted as job evidence.
 		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyProfile: errors.Is(err, errComposeReadOnlyProfile),
-			AuthRefresh: errors.Is(err, errComposeAuthRefresh), AuthCleanup: errors.Is(err, errComposeAuthCleanup)}); err != nil {
+			AuthRefresh: errors.Is(err, errComposeAuthRefresh), RoleConflict: errors.Is(err, errComposeRoleConflict)}); err != nil {
 			return err
 		}
 	}
