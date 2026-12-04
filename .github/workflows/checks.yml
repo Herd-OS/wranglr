@@ -40,3 +40,55 @@ jobs:
           package-manager-cache: false
       - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix scripts/plugin-check run check
+
+  release-candidate:
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux_amd64
+          - os: macos-latest
+            target: darwin_arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      CANDIDATE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      CANDIDATE_TAG: v0.1.0
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          ref: ${{ env.CANDIDATE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - run: node --test --test-isolation=none scripts/release/*.test.mjs
+      - run: node scripts/release/package.mjs --candidate "$CANDIDATE_TAG" "$CANDIDATE_COMMIT" "$RUNNER_TEMP/wranglr-package"
+        env:
+          RELEASE_TARGET: ${{ matrix.target }}
+      - name: Verify candidate checksum and install
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/wranglr-package"
+          if [[ "$RUNNER_OS" == Linux ]]; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi
+          installed="$(mktemp -d)"
+          mkdir "$installed/empty-path"
+          install -m 755 wranglr_* "$installed/wranglr"
+          cd "$installed"
+          env -i PATH="$installed/empty-path" ./wranglr --help >help
+          grep -q '^Usage: wranglr ' help
+          env -i PATH="$installed/empty-path" ./wranglr --version >version
+          printf 'wranglr %s\n' "${CANDIDATE_TAG#v}" | cmp - version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-${{ matrix.target }}
+          path: ${{ runner.temp }}/wranglr-package/
+          if-no-files-found: error
+      - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/plugin-check/git-smoke.mjs
