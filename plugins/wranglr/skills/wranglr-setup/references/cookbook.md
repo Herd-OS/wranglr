@@ -343,8 +343,11 @@ printf '%s\n' "$proof"
 image=docker.io/library/buildpack-deps@sha256:7f1df9258f51f0379175ec1c069f66b5b93b4b86c8a2e796a084cfc689262160
 daemon=unix:///var/run/docker.sock
 name=wranglr-discovery-${proof##*/}
-unset DOCKER_CONTEXT DOCKER_HOST
-docker_local() { docker --host "$daemon" "$@"; }
+mkdir "$proof/docker-config"
+docker_local() {
+  env -i PATH=/usr/local/bin:/usr/bin:/bin \
+    docker --config "$proof/docker-config" --host "$daemon" "$@"
+}
 printf '%s\n' "$daemon" >"$proof/daemon"
 printf '%s\n' "$name" >"$proof/name"
 printf '%s\n' "$candidate" >"$proof/candidate"
@@ -371,8 +374,8 @@ docker_local create --pull=never --platform linux/amd64 --cidfile "$proof/contai
   --entrypoint /usr/local/bin/wranglr "$image_id" \
   compose-v2 discover /usr/local/bin/codex
 id=$(cat "$proof/container")
-status=0
-docker_local start --attach "$id" >"$proof/discovery.stdout" 2>"$proof/discovery.stderr" || status=$?
+attach_status=0
+docker_local start --attach "$id" >"$proof/discovery.stdout" 2>"$proof/discovery.stderr" || attach_status=$?
 docker_local container inspect --format "$brace{.Id}} $brace{.State.Status}} $brace{.State.ExitCode}} $brace{.State.Pid}}" \
   "$id" >"$proof/stopped"
 read -r seen state code pid <"$proof/stopped"
@@ -382,7 +385,7 @@ test "$pid" = 0
 docker_local container rm "$id" >"$proof/removed"
 docker_local container ls --all --no-trunc --quiet --filter "id=$id" >"$proof/remaining"
 test ! -s "$proof/remaining"
-test "$status" = 0
+test "$attach_status" = 0
 test "$code" = 0
 grep -qF '"role_evidence":"verified launch configuration"' "$proof/discovery.stdout"
 grep -qF '"conflict":"project role source refused before Codex discovery"' "$proof/discovery.stdout"
