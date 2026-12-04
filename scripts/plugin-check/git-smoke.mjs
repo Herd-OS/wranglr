@@ -2,17 +2,15 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { assertInstalled } from './check.mjs';
+import { assertCodexVersion, assertInstalled, codex, isolatedCodexEnv, selector } from './check.mjs';
+import { expectedSkills, marketplace, plugin } from './validate.mjs';
 
 const checkout = fileURLToPath(new URL('../..', import.meta.url));
-const codex = fileURLToPath(new URL('node_modules/.bin/codex', import.meta.url));
 const url = 'https://github.com/wranglr-fixture/marketplace.git';
-const marketplace = 'wranglr-local';
-const selector = `wranglr@${marketplace}`;
-const manifestPath = 'plugins/wranglr/.codex-plugin/plugin.json';
+const manifestPath = `plugins/${plugin}/.codex-plugin/plugin.json`;
 
 async function discoverSkills(cwd, env) {
   const child = spawn(codex, ['app-server', '--listen', 'stdio://'], {
@@ -61,7 +59,7 @@ try {
   mkdirSync(project);
 
   const env = {
-    PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+    ...isolatedCodexEnv(scratch),
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_COUNT: '2',
     GIT_CONFIG_KEY_0: `url.${pathToFileURL(bare)}.insteadOf`,
@@ -72,11 +70,6 @@ try {
     GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
     GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
   };
-  for (const key of ['HOME', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
-    'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'TMPDIR']) {
-    env[key] = join(scratch, key);
-    mkdirSync(env[key], { mode: 0o700 });
-  }
   const trackedHome = env.CODEX_HOME;
   const pinnedHome = join(scratch, 'pinned-codex');
   mkdirSync(pinnedHome, { mode: 0o700 });
@@ -94,7 +87,7 @@ try {
     return run(project, codex, ...args);
   };
   const version = cli('--version');
-  assert.equal(version, 'codex-cli 0.172.0');
+  assertCodexVersion(version);
   console.log(version);
 
   git('init', '-q', '--initial-branch=main');
@@ -107,8 +100,13 @@ try {
   const stable = manifest.version;
   const [major, minor, patch] = stable.split('.');
   const next = `${major}.${minor}.${BigInt(patch) + 1n}`;
+  const markerSkill = expectedSkills[0];
+  const skillPath = join(source, 'plugins', plugin, 'skills', markerSkill, 'SKILL.md');
+  const skillSource = readFileSync(skillPath, 'utf8');
+  const marker = (pluginVersion) => `\nFixture revision for plugin ${pluginVersion}.\n`;
   function commitPlugin(pluginVersion) {
     writeFileSync(join(source, manifestPath), JSON.stringify({ ...manifest, version: pluginVersion }));
+    writeFileSync(skillPath, skillSource + marker(pluginVersion));
     git('add', '.');
     git('commit', '-qm', `Fixture plugin ${pluginVersion}`);
     git('tag', `v${pluginVersion}`);
@@ -139,12 +137,13 @@ try {
     assertInstalled(JSON.parse(cli('plugin', 'list', '--json', '--marketplace', marketplace)));
     console.log('codex app-server --listen stdio:// (initialize, initialized, skills/list)');
     const skills = await discoverSkills(project, env);
-    const root = join(env.CODEX_HOME, 'plugins', 'cache', marketplace, 'wranglr', pluginVersion);
+    const root = join(env.CODEX_HOME, 'plugins', 'cache', marketplace, plugin, pluginVersion);
     assert.equal(JSON.parse(readFileSync(join(root, '.codex-plugin/plugin.json'), 'utf8')).version, pluginVersion);
-    for (const name of ['wranglr-execution', 'wranglr-lead', 'wranglr-review', 'wranglr-setup']) {
-      const skill = skills.find((entry) => entry.pluginId === selector && entry.name === `wranglr:${name}`);
+    for (const name of expectedSkills) {
+      const skill = skills.find((entry) => entry.pluginId === selector && entry.name === `${plugin}:${name}`);
       assert.ok(skill?.enabled, `expected enabled skill ${name}`);
       assert.equal(skill.path, join(root, 'skills', name, 'SKILL.md'));
+      if (name === markerSkill) assert.equal(readFileSync(skill.path, 'utf8'), skillSource + marker(pluginVersion));
     }
     assert.ok(readFileSync(join(env.CODEX_HOME, 'config.toml'), 'utf8').split('\n').includes(sentinel),
       'unrelated Codex setting changed');

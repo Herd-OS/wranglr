@@ -53,6 +53,20 @@ export function checksumRow(name, bytes) {
   return Buffer.from(`${digest(bytes)}  ${name}\n`);
 }
 
+export function nativeArtifactIDs({ total_count, artifacts }) {
+  assert.ok(total_count === targets.length && Array.isArray(artifacts) && artifacts.length === targets.length,
+    'expected exactly two native workflow artifacts');
+  const ids = targets.map((target) => {
+    const matches = artifacts.filter((artifact) => artifact.name === target);
+    assert.equal(matches.length, 1, `expected one workflow artifact named ${target}`);
+    const { id, expired } = matches[0];
+    assert.ok(Number.isSafeInteger(id) && id > 0 && expired === false, `invalid workflow artifact for ${target}`);
+    return id;
+  });
+  assert.equal(new Set(ids).size, targets.length, 'duplicate workflow artifact ID');
+  return ids;
+}
+
 export function verifiedAssets(directory, tag) {
   const bundles = readdirSync(directory, { withFileTypes: true });
   assert.deepEqual(bundles.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort(),

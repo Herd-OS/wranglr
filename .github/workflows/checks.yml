@@ -54,7 +54,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CANDIDATE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-      CANDIDATE_TAG: v0.1.0
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
@@ -69,11 +68,18 @@ jobs:
           node-version: '26.13.1'
           package-manager-cache: false
       - run: node --test --test-isolation=none scripts/release/*.test.mjs
-      - run: node scripts/release/package.mjs --candidate "$CANDIDATE_TAG" "$CANDIDATE_COMMIT" "$RUNNER_TEMP/wranglr-package"
+      - name: Package candidate
+        id: candidate
+        run: |
+          tag=$(node -p '"v" + require("./plugins/wranglr/.codex-plugin/plugin.json").version')
+          node scripts/release/package.mjs --candidate "$tag" "$CANDIDATE_COMMIT" "$RUNNER_TEMP/wranglr-package"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
         env:
           RELEASE_TARGET: ${{ matrix.target }}
       - name: Verify candidate checksum and install
         shell: bash
+        env:
+          CANDIDATE_TAG: ${{ steps.candidate.outputs.tag }}
         run: |
           cd "$RUNNER_TEMP/wranglr-package"
           if [[ "$RUNNER_OS" == Linux ]]; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi

@@ -60,7 +60,7 @@ and switch commands were exercised with Codex CLI 0.172.0 using a disposable
 Git fixture.
 
 ```sh
-codex plugin marketplace add --json --ref vX.Y.Z https://github.com/Herd-OS/wranglr.git
+codex plugin marketplace add --json --ref vX.Y.Z https://github.com/Herd-OS/wranglr.git &&
 codex plugin add --json wranglr@wranglr-local
 ```
 
@@ -76,8 +76,8 @@ the intended Wranglr Git source. Then remove that marketplace and select the
 desired tag.
 
 ```sh
-codex plugin marketplace remove --json wranglr-local
-codex plugin marketplace add --json --ref vX.Y.Z https://github.com/Herd-OS/wranglr.git
+codex plugin marketplace remove --json wranglr-local &&
+codex plugin marketplace add --json --ref vX.Y.Z https://github.com/Herd-OS/wranglr.git &&
 codex plugin add --json wranglr@wranglr-local
 ```
 

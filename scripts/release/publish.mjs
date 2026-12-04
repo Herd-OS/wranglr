@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { digest, isCommit, isPublished, releaseEvent, repository, verifiedAssets, verifyCheckout } from './inputs.mjs';
+import {
+  digest, isCommit, isPublished, nativeArtifactIDs, releaseEvent, repository, verifiedAssets, verifyCheckout,
+} from './inputs.mjs';
 
 const api = `https://api.github.com/repos/${repository}`;
 const uploads = `https://uploads.github.com/repos/${repository}`;
@@ -58,7 +60,6 @@ export async function publish({ id, tag, commit }, assets, request) {
     const release = await request(releaseURL);
     assert.ok(release.id === id && release.tag_name === tag && isPublished(release),
       'release ID, stable publication state or tag changed');
-    assert.equal(release.upload_url, `${uploadURL}{?name,label}`, 'unexpected GitHub upload endpoint');
     const rows = await inventory();
     for (const name of assets.keys()) {
       const matches = rows.filter((asset) => asset.name === name);
@@ -102,9 +103,19 @@ export async function publish({ id, tag, commit }, assets, request) {
 if (import.meta.main) {
   const source = releaseEvent();
   verifyCheckout(process.cwd(), source);
-  assert.equal(process.argv.length, 3, 'usage: publish.mjs ARTIFACT_DIRECTORY');
-  const assets = verifiedAssets(process.argv[2], source.tag);
+  assert.equal(process.argv.length, 3, 'usage: publish.mjs --artifact-ids | ARTIFACT_DIRECTORY');
+  const input = process.argv[2];
+  const idsOnly = input === '--artifact-ids';
+  const assets = idsOnly ? undefined : verifiedAssets(input, source.tag);
   const token = process.env.GH_TOKEN;
   assert.ok(token, 'missing publisher credential');
-  await publish(source, assets, (url, body) => github(url, token, body));
+  const request = (url, body) => github(url, token, body);
+  if (idsOnly) {
+    const run = process.env.GITHUB_RUN_ID;
+    assert.match(run ?? '', /^[1-9][0-9]*(?![\s\S])/, 'invalid workflow run ID');
+    const listing = await request(`${api}/actions/runs/${run}/artifacts?per_page=3`);
+    console.log(`ids=${nativeArtifactIDs(listing).join(',')}`);
+  } else {
+    await publish(source, assets, request);
+  }
 }

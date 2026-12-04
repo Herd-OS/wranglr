@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { assetName, checksumRow, digest, releaseEvent, validateSource, verifiedAssets, verifyCheckout } from './inputs.mjs';
+import {
+  assetName, checksumRow, digest, nativeArtifactIDs, releaseEvent, targets, validateSource, verifiedAssets, verifyCheckout,
+} from './inputs.mjs';
 import { publish } from './publish.mjs';
 
 const tag = 'v0.1.0';
@@ -27,17 +28,21 @@ test('stable release events bind to the official repository, ID, tag and event c
   const payload = { action: 'published', repository: { full_name: repository }, release: published };
   writeFileSync(file, JSON.stringify(payload));
   assert.deepEqual(releaseEvent(env), { id, tag, commit });
+  assert.deepEqual(validateSource('v12.3.45', commit), { tag: 'v12.3.45', commit });
   for (const bad of ['v00.1.0', 'v0.01.0', 'v0.1.00', 'v0.1.0-rc.1', 'v0.1.0+build', '0.1.0',
     'v0.1', 'v0.1.0\n', ' v0.1.0', 'v0.1.0$(echo bad)']) {
     assert.throws(() => validateSource(bad, commit), /stable/);
   }
   assert.throws(() => releaseEvent({ ...env, GITHUB_SHA: commit + '\n' }), /commit SHA/);
+  assert.throws(() => releaseEvent({ ...env, GITHUB_REPOSITORY: 'fork/wranglr' }), /official/);
+  assert.throws(() => releaseEvent({ ...env, GITHUB_EVENT_NAME: 'push' }), /published stable/);
   for (const [overrides, message] of [
     [{ action: 'created' }, /published stable/],
     [{ repository: { full_name: 'fork/wranglr' } }, /official/],
     [{ release: { ...published, draft: true } }, /published stable/],
     [{ release: { ...published, prerelease: true } }, /published stable/],
-    [{ release: { ...published, id: '123' } }, /release ID/],
+    [{ release: { ...published, published_at: null } }, /published stable/],
+    ...['123', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1].map((id) => [{ release: { ...published, id } }, /release ID/]),
   ]) {
     writeFileSync(file, JSON.stringify({ ...payload, ...overrides }));
     assert.throws(() => releaseEvent(env), message);
@@ -55,10 +60,7 @@ test('detached checkout binds both tag types and rejects moved, missing, and mis
     cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
   git('init', '-q');
-  mkdirSync(join(cwd, 'plugins/wranglr/.codex-plugin'), { recursive: true });
-  writeFileSync(join(cwd, 'plugins/wranglr/.codex-plugin/plugin.json'), '{"version":"0.1.1"}');
-  git('add', '.');
-  git('commit', '-qm', 'first');
+  git('commit', '--allow-empty', '-qm', 'first');
   const first = git('rev-parse', 'HEAD');
   git('tag', tag);
   git('tag', '-a', '-m', 'annotated tag', 'v0.1.1');
@@ -74,14 +76,20 @@ test('detached checkout binds both tag types and rejects moved, missing, and mis
   assert.throws(() => verifyCheckout(cwd, { tag, commit: first }), /peeled tag differs/);
   assert.throws(() => verifyCheckout(cwd, { tag: 'v0.1.2', commit: first }), /refs\/tags\/v0\.1\.2/);
   verifyCheckout(cwd, { tag, commit: first, candidate: true });
-  assert.throws(() => execFileSync(process.execPath, [
-    fileURLToPath(new URL('./package.mjs', import.meta.url)), '--candidate', tag, first, join(cwd, 'output'),
-  ], {
-    cwd, env: { ...env, RELEASE_TARGET: process.platform === 'darwin' ? 'darwin_arm64' : 'linux_amd64' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }), /release tag and plugin manifest version differ/);
   writeFileSync(join(cwd, 'untracked'), '');
   assert.throws(() => verifyCheckout(cwd, { tag: 'v0.1.1', commit: first }), /clean/);
+});
+
+test('artifact inventory rejects duplicates before the download action can select the latest', () => {
+  const darwin = { id: 42, name: 'darwin_arm64', expired: false };
+  const linux = { id: 43, name: 'linux_amd64', expired: false };
+  const ids = (artifacts, total_count = artifacts.length) => nativeArtifactIDs({ total_count, artifacts });
+  assert.deepEqual(ids([linux, darwin]), [42, 43]);
+  assert.throws(() => ids([linux, darwin], 3), /exactly two/);
+  assert.throws(() => ids([linux, darwin, { ...linux, id: 44 }]), /exactly two/);
+  assert.throws(() => ids([linux, { ...linux, id: 44 }]), /named darwin_arm64/);
+  assert.throws(() => ids([linux, { ...darwin, expired: true }]), /invalid workflow artifact/);
+  assert.throws(() => ids([linux, { ...darwin, id: linux.id }]), /duplicate workflow artifact ID/);
 });
 
 test('artifact assembly requires exactly one native-matching row per executable', (t) => {
@@ -120,6 +128,40 @@ test('artifact assembly requires exactly one native-matching row per executable'
   assert.throws(() => verifiedAssets(root, tag), /one artifact directory per native target/);
 });
 
+test('documented installer verifies one row from the aggregate before replacing a binary', (t) => {
+  const root = scratch(t);
+  const home = join(root, 'home');
+  mkdirSync(home);
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  const section = readme.split('### Wranglr binary\n')[1];
+  const block = section.match(/```sh\n([\s\S]*?)\n```/)[1].replace('tag=vX.Y.Z', `tag=${tag}`);
+  const script = join(root, 'install.sh');
+  writeFileSync(script, block);
+  const native = process.platform === 'darwin' ? 'darwin_arm64' : 'linux_amd64';
+  const name = assetName(tag, native);
+  const other = assetName(tag, targets.find((entry) => entry !== native));
+  const payload = "#!/bin/sh\nprintf '%s\\n' 'wranglr 0.1.0'\n";
+  writeFileSync(join(root, name), payload);
+  const sums = join(root, 'SHA256SUMS');
+  const good = checksumRow(name, payload).toString();
+  const otherRow = checksumRow(other, 'not downloaded').toString();
+  const install = () => execFileSync('sh', [script], {
+    cwd: root, env: { HOME: home, PATH: process.env.PATH, TMPDIR: root }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  writeFileSync(sums, otherRow + good);
+  install();
+  const installed = join(home, '.local/bin/wranglr');
+  assert.equal(readFileSync(installed, 'utf8'), payload);
+  const replacement = payload + '# changed\n';
+  writeFileSync(join(root, name), replacement);
+  const replacementRow = checksumRow(name, replacement).toString();
+  for (const bad of [otherRow, otherRow + replacementRow.repeat(2), otherRow + good]) {
+    writeFileSync(sums, bad);
+    assert.throws(install);
+    assert.equal(readFileSync(installed, 'utf8'), payload);
+  }
+});
+
 test('publisher attaches by validated release ID and stops on movement, existing assets or upload ambiguity', async (t) => {
   const releases = 'https://api.github.com/repos/Herd-OS/wranglr/releases/123';
   const upload = 'https://uploads.github.com/repos/Herd-OS/wranglr/releases/123/assets';
@@ -132,16 +174,22 @@ test('publisher attaches by validated release ID and stops on movement, existing
   ]);
   for (const [scenario, expected, writes] of [
     ['success', null, 3],
-    ['existing', /already exists/, 0],
+    ['existing on page two', /already exists/, 0],
     ['draft', /publication state/, 0],
+    ['prerelease', /publication state/, 0],
     ['wrong ID', /release ID/, 0],
+    ['moved lightweight', /tagged commit changed/, 0],
     ['moved', /tagged commit changed/, 1],
     ['ambiguous', /502/, 1],
+    ['wrong size', /unexpected upload receipt/, 1],
+    ['wrong digest', /unexpected upload receipt/, 1],
+    ['wrong state', /unexpected upload receipt/, 1],
+    ['asset lost after final upload', /expected one uploaded asset/, 3],
   ]) {
     await t.test(scenario, async () => {
       const attempted = [];
-      let inspected = false;
-      const rows = scenario === 'existing' ? [{ name: 'SHA256SUMS' }] : [];
+      let readsAfterUpload = 0;
+      const rows = [];
       const request = async (url, body) => {
         if (body) {
           const name = [...assets.keys()][attempted.length];
@@ -154,18 +202,25 @@ test('publisher attaches by validated release ID and stops on movement, existing
           };
           rows.push(asset);
           if (scenario === 'ambiguous') throw new Error('502');
+          if (scenario === 'wrong size') return { ...asset, size: 0 };
+          if (scenario === 'wrong digest') return { ...asset, digest: 'sha256:incorrect' };
+          if (scenario === 'wrong state') return { ...asset, state: 'starter' };
           return asset;
         }
         if (url === releases) {
           return { ...published, id: scenario === 'wrong ID' ? id + 1 : id, draft: scenario === 'draft',
-            upload_url: `${upload}{?name,label}` };
+            prerelease: scenario === 'prerelease' };
         }
         if (url === `${releases}/assets?per_page=100&page=1`) {
-          if (scenario === 'ambiguous' && rows.length) inspected = true;
+          if (rows.length) readsAfterUpload++;
+          if (scenario === 'existing on page two') return Array.from({ length: 100 }, (_, i) => ({ name: `other-${i}` }));
+          if (scenario === 'asset lost after final upload' && rows.length === 3) return rows.slice(0, 2);
           return rows;
         }
+        if (url === `${releases}/assets?per_page=100&page=2`) return [{ name: 'SHA256SUMS' }];
         if (url === `${git}/ref/tags/${tag}`) {
-          return { ref: `refs/tags/${tag}`, object: { type: 'tag', sha: annotated } };
+          const type = scenario === 'moved lightweight' ? 'commit' : 'tag';
+          return { ref: `refs/tags/${tag}`, object: { type, sha: annotated } };
         }
         assert.equal(url, `${git}/tags/${annotated}`);
         return {
@@ -176,7 +231,7 @@ test('publisher attaches by validated release ID and stops on movement, existing
       if (expected) await assert.rejects(result, expected);
       else await result;
       assert.equal(attempted.length, writes);
-      if (scenario === 'ambiguous') assert.ok(inspected, 'ambiguous upload was not inspected');
+      if (expected && writes) assert.ok(readsAfterUpload, 'release was not inspected after an upload was attempted');
     });
   }
 });

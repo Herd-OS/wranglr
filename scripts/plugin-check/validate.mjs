@@ -5,7 +5,7 @@ import { parse as parseYaml } from 'yaml';
 
 export const plugin = 'wranglr';
 export const marketplace = 'wranglr-local';
-const expectedSkills = ['wranglr-execution', 'wranglr-review', 'wranglr-lead', 'wranglr-setup'];
+export const expectedSkills = ['wranglr-execution', 'wranglr-review', 'wranglr-lead', 'wranglr-setup'];
 const markdown = new MarkdownIt();
 // Inspect every destination, including file URLs that the renderer would suppress.
 markdown.validateLink = () => true;

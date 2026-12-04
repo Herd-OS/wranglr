@@ -28,8 +28,11 @@ const version = source.tag.slice(1);
 const manifest = JSON.parse(readFileSync('plugins/wranglr/.codex-plugin/plugin.json', 'utf8'));
 assert.equal(manifest.version, version, 'release tag and plugin manifest version differ');
 const pluginCheck = 'TestRequiredPluginVersionMatchesPackagedManifest';
-const test = run('go', ['test', '-count=1', '-v', '-run', `^${pluginCheck}$`, '.']);
-assert.ok(test.includes(`--- PASS: ${pluginCheck} (`), 'CLI plugin version check did not pass');
+const test = run('go', ['test', '-count=1', '-json', '-run', `^${pluginCheck}$`, '.']);
+assert.ok(test.trimEnd().split('\n').some((line) => {
+  const event = JSON.parse(line);
+  return event.Action === 'pass' && event.Test === pluginCheck;
+}), 'CLI plugin version check did not pass');
 
 const directory = resolve(args.at(-1));
 const name = assetName(source.tag, target);
