@@ -28,15 +28,18 @@ func TestManagedComposeAuthLimitsTheCredentialToTheFixedUpstream(t *testing.T) {
 		}, nil
 	}), func(remote string) bool { return remote == "127.0.0.1:5555" })
 	for _, tc := range []struct {
-		path, marker string
-		expected     int
+		path, marker, address string
+		expected              int
 	}{
-		{"/v1/responses", composeProxyClient, 200}, {"/v1/responses", "other", 403},
-		{"/v1/files", composeProxyClient, 403}, {"/v1/../v1/responses", composeProxyClient, 403},
+		{"/v1/responses", composeProxyClient, "127.0.0.1:5555", 200},
+		{"/v1/responses", composeProxyClient, "127.0.0.1:5556", 403},
+		{"/v1/responses", "other", "127.0.0.1:5555", 403},
+		{"/v1/files", composeProxyClient, "127.0.0.1:5555", 403},
+		{"/v1/../v1/responses", composeProxyClient, "127.0.0.1:5555", 403},
 	} {
 		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+tc.path, strings.NewReader("{}"))
 		request.Header.Set("Authorization", "Bearer "+tc.marker)
-		request.RemoteAddr = "127.0.0.1:5555"
+		request.RemoteAddr = tc.address
 		request.Header.Set("OpenAI-Project", "unapproved-fixture-project")
 		response := httptest.NewRecorder()
 		proxy.ServeHTTP(response, request)

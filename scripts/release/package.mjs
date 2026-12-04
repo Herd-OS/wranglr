@@ -63,10 +63,16 @@ try {
   assert.equal(smoke('--version'), `wranglr ${version}\n`, 'incorrect release CLI version');
   if (installedPluginSmoke) {
     const script = fileURLToPath(new URL('../plugin-check/git-smoke.mjs', import.meta.url));
-    process.stdout.write(run(process.execPath, [script, installed], {
+    const report = join(scratch, 'managed-compose-smoke.json');
+    run(process.execPath, [script, installed, report], {
       env: { PATH: process.env.PATH },
       timeout: 180_000,
-    }));
+    });
+    const evidence = JSON.parse(readFileSync(report, 'utf8'));
+    assert.equal(evidence.version, version, 'installed plugin smoke verified a different release');
+    assert.equal(evidence.bytes, readFileSync(installed).length, 'installed plugin smoke verified a different binary size');
+    assert.ok(Number.isSafeInteger(evidence.milliseconds) && evidence.milliseconds >= 0, 'missing managed kit copy timing');
+    console.log(`Managed Compose kit installed and frozen from ${evidence.version} (${evidence.bytes} bytes, setup and copy ${evidence.milliseconds} ms).`);
   }
   const bytes = readFileSync(asset);
   assert.ok(bytes.equals(readFileSync(installed)), 'packaged bytes differ from the smoked binary');

@@ -21,6 +21,12 @@ func composeTaskSocketFor(task *os.Root, source, destination uint16, taskUID, ta
 	if inode == "" {
 		return false
 	}
+	result := make(chan bool, 1)
+	go func() { result <- readComposeTaskFD(task, inode, taskUID, taskGID) }()
+	return <-result
+}
+
+func readComposeTaskFD(task *os.Root, inode string, taskUID, taskGID int) (allowed bool) {
 	// procfs checks access to the task's fd links against filesystem
 	// credentials. This thread reads only the pinned task, then restores its
 	// credentials before it can run another goroutine.
@@ -34,6 +40,8 @@ func composeTaskSocketFor(task *os.Root, source, destination uint16, taskUID, ta
 		gid, d := unix.SetfsgidRetGid(-1)
 		if a == nil && b == nil && c == nil && d == nil && uid == oldUID && gid == oldGID {
 			runtime.UnlockOSThread()
+		} else {
+			allowed = false
 		}
 	}()
 	gid, a := unix.SetfsgidRetGid(-1)

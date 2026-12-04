@@ -102,5 +102,5 @@ assert.match(rejected.stderr,/occupied/);
   assert.deepEqual(inventory.StopInputs.sort(), stopInputs);
   rmSync(join(frozen, 'compose.json'));
   assert.notEqual(spawnSync(entry, ['compose-v2', 'inventory'], isolated).status, 0);
-  console.log(`Managed Compose kit installed and frozen from ${version} (${bytes.length} bytes, setup and copy ${elapsed} ms).`);
+  return { version, bytes: bytes.length, milliseconds: elapsed };
 }

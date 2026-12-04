@@ -409,6 +409,13 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 		if err := saveImplementationDiff(verifyCtx, store, collectDir, approved.CommitID, collection.Candidate); err != nil {
 			return err
 		}
+		if inputs.Book.Config.Runner == composeRunner {
+			// Include the host's diff and exit receipt before publishing a
+			// collected candidate or destroying its only checkout.
+			if err := syncImplementationInventory(collectDir, "collect", req, true); err != nil {
+				return err
+			}
+		}
 		if err := r.recordImplementationCollection(verifyCtx, dir, collectDir, attempt, collection, validation); err != nil {
 			return err
 		}

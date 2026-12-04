@@ -163,7 +163,9 @@ try {
   install();
   await checkInstall(stable, first);
   if (process.argv[2]) {
-    managedKitSmoke({ binary: resolve(process.argv[2]), codex, project, scratch, env, version: stable });
+    const evidence = managedKitSmoke({ binary: resolve(process.argv[2]), codex, project, scratch, env, version: stable });
+    if (process.argv[3]) writeFileSync(resolve(process.argv[3]), JSON.stringify(evidence), { flag: 'wx' });
+    console.log(`Managed Compose kit installed and frozen from ${evidence.version} (${evidence.bytes} bytes, setup and copy ${evidence.milliseconds} ms).`);
   }
   const second = commitPlugin(next);
 
