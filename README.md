@@ -161,10 +161,9 @@ defines configuration, readiness and proof evidence.
 
 The [managed Compose selection](plugins/wranglr/skills/wranglr-setup/references/cookbook.md#managed-compose-selection)
 ships a versioned runner for one local Linux amd64 service. It uses a
-reviewed, pinned image with project dependencies, isolated API key
-authentication and literal checks. Setup stages the kit before an explicit
-personal install. A successful setup proof saves verification. Managed
-implementation requires separate acceptance and a sealed plan with explicit
+reviewed, pinned image with project dependencies, a separately approved isolated native Codex login and literal checks. Setup stages the kit before an explicit
+personal install. A successful setup proof saves verification. Managed implementation has a separate pre-release native acceptance gate.
+Each project still verifies its cookbook and uses a sealed plan with explicit
 zero corrections. Existing personal and repository custom cookbooks remain
 available for other environments.
 

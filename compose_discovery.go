@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -31,93 +30,7 @@ type composeDiscovery struct {
 	nativeUID                  int
 }
 
-func (c cli) composeDiscovery(codex string) (err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	if !filepath.IsAbs(codex) {
-		return errors.New("discovery requires the absolute path of the pinned Codex executable")
-	}
-	temporary, err := os.MkdirTemp("", "wranglr-discovery-")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		cleanup := os.RemoveAll(temporary)
-		if cleanup == nil {
-			cleanup = requireAbsent(filepath.Dir(temporary), filepath.Base(temporary))
-		}
-		err = errors.Join(err, cleanup)
-		if err == nil {
-			_, err = fmt.Fprintln(c.out, "Private discovery state removed.")
-		}
-	}()
-	dir, err := canonicalPath(temporary)
-	if err != nil {
-		return err
-	}
-	probe, err := stageComposeDiscovery(dir, codex)
-	if err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(filepath.Dir(codex))
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	runtime, err := identifyInputFile(ctx, root, filepath.Base(codex), nil)
-	if err != nil || runtime.Target != codex || runtime.SHA256 != composeDiscoveryRuntime || runtime.Mode.Perm()&0111 == 0 {
-		return fmt.Errorf("discovery requires the pinned Linux amd64 Codex executable (%s): %w", composeDiscoveryVersion, errors.Join(errors.New("runtime identity mismatch"), err))
-	}
-	version, err := probe.command(ctx, codex, "--version").Output()
-	if err != nil || strings.TrimSpace(string(version)) != composeDiscoveryVersion {
-		return fmt.Errorf("unexpected Codex runtime version: %w", errors.Join(errors.New("version mismatch"), err))
-	}
-	if err := probe.command(ctx, "/usr/bin/git", "init", "-q", "--template=").Run(); err != nil {
-		return fmt.Errorf("initialize empty discovery checkout: %w", err)
-	}
-	gitVersion, err := probe.command(ctx, "/usr/bin/git", "--version").Output()
-	if err != nil || !strings.HasPrefix(string(gitVersion), "git version ") {
-		return fmt.Errorf("observe discovery Git version: %w", errors.Join(errors.New("version mismatch"), err))
-	}
-	if err := probe.discover(ctx); err != nil {
-		return err
-	}
-	if err := probe.proveConflictRefusal(ctx); err != nil {
-		return err
-	}
-	return json.NewEncoder(c.out).Encode(map[string]string{
-		"codex_version": composeDiscoveryVersion,
-		"codex_sha256":  composeDiscoveryRuntime,
-		"git_version":   strings.TrimSpace(string(gitVersion)),
-		"checkout":      probe.checkout,
-		"selector":      composeSelector,
-		"role_path":     filepath.Join(dir, implementerFile),
-		"role_sha256":   digestBytes(probe.files[implementerFile]),
-		"config_path":   filepath.Join(probe.home, "config.toml"),
-		"config_sha256": digestBytes(probe.files["codex/config.toml"]),
-		"role_evidence": "verified launch configuration",
-		"skill_path":    filepath.Join(dir, composeSkillPath),
-		"skill_sha256":  digestBytes(probe.files[composeSkillPath]),
-		"conflict":      "project role source refused before Codex discovery",
-	})
-}
-
-func stageComposeDiscovery(dir, codex string) (composeDiscovery, error) {
-	p := composeDiscovery{dir: dir, checkout: filepath.Join(dir, "checkout"), home: filepath.Join(dir, "codex"), codex: codex}
-	for _, path := range []string{p.checkout, filepath.Join(dir, "home"), filepath.Join(dir, "tmp")} {
-		if err := os.Mkdir(path, 0700); err != nil {
-			return p, err
-		}
-	}
-	files, err := composeNativeFiles(dir, true, false)
-	if err != nil {
-		return p, err
-	}
-	p.files = files
-	return p, p.stageFiles()
-}
-
-func composeNativeFiles(dir string, implementation, managed bool) (map[string][]byte, error) {
+func composeNativeFiles(dir string, implementation bool) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	sources := map[string]string{
 		composeSkillPath: executionSkillDir + "/SKILL.md",
@@ -131,24 +44,21 @@ func composeNativeFiles(dir string, implementation, managed bool) (map[string][]
 			"description": "Sole Wranglr writer", "config_file": filepath.Join(dir, implementerFile),
 		}}
 	}
-	if managed {
-		config["openai_base_url"] = composeProxyBase
-		config["allow_login_shell"] = false
-		config["analytics"] = map[string]bool{"enabled": false}
-		if implementation {
-			config["agents"].(map[string]any)["enabled"] = true
-			config["features"] = map[string]any{"multi_agent_v2": map[string]any{"enabled": true, "max_concurrent_threads_per_session": 2}}
-		} else {
-			config["agents"] = map[string]any{"enabled": false}
-			config["features"] = map[string]any{"multi_agent_v2": false}
-		}
-		config["shell_environment_policy"] = map[string]any{"inherit": "none", "set": map[string]string{
-			"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": filepath.Join(dir, "home"),
-			"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
-			"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
-		}}
-		config["cli_auth_credentials_store"] = "file"
+	config["allow_login_shell"] = false
+	config["analytics"] = map[string]bool{"enabled": false}
+	if implementation {
+		config["agents"].(map[string]any)["enabled"] = true
+		config["features"] = map[string]any{"multi_agent_v2": map[string]any{"enabled": true, "max_concurrent_threads_per_session": 2}}
+	} else {
+		config["agents"] = map[string]any{"enabled": false}
+		config["features"] = map[string]any{"multi_agent_v2": false}
 	}
+	config["shell_environment_policy"] = map[string]any{"inherit": "none", "set": map[string]string{
+		"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": filepath.Join(dir, "home"),
+		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
+		"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
+	}}
+	config["cli_auth_credentials_store"] = "file"
 	data, err := toml.Marshal(config)
 	if err != nil {
 		return nil, err
@@ -266,25 +176,7 @@ func requireEmptyDirectory(path string) error {
 	return nil
 }
 
-func (p composeDiscovery) proveConflictRefusal(ctx context.Context) error {
-	projectConfig := filepath.Join(p.checkout, ".codex")
-	dir := filepath.Join(projectConfig, "agents")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	// Supply a valid competing role with the same native selector.
-	if err := os.WriteFile(filepath.Join(dir, filepath.Base(implementerFile)), p.files[implementerFile], 0600); err != nil {
-		return err
-	}
-	var conflict *os.PathError
-	if err := p.discover(ctx); !errors.Is(err, errComposeRoleConflict) || !errors.As(err, &conflict) || conflict.Path != projectConfig {
-		return fmt.Errorf("competing project role was not refused by preflight: %v", err)
-	}
-	return nil
-}
-
-// discover only serves the credential-free gate. The launcher must use the
-// same verified cwd, environment and config before this can attest a turn.
+// discover verifies launch configuration and native skill resolution.
 func (p composeDiscovery) discover(ctx context.Context) error {
 	if err := p.checkFiles(ctx); err != nil {
 		return err

@@ -19,7 +19,7 @@ const composeBoundaryErrorFile = "boundary-error.json"
 var errComposeBoundary = errors.New("managed guest did not verify the requested operation")
 var errComposeReadOnlyProfile = errors.New("the selected Docker host and image did not provide the pinned Codex read-only sandbox; verify the owner-approved namespace profile before paid turns")
 
-type composeBoundaryFailure struct{ ReadOnlyProfile bool }
+type composeBoundaryFailure struct{ ReadOnlyProfile, AuthRefresh, AuthCleanup bool }
 
 type composeGuestRequest struct {
 	Version  int
@@ -180,7 +180,13 @@ func (e *composeEngine) exchange(ctx context.Context, action string, auth bool, 
 				return err
 			}
 			if marker.ReadOnlyProfile {
-				boundaryFailure = errors.Join(errComposeBoundary, errComposeReadOnlyProfile)
+				boundaryFailure = errors.Join(boundaryFailure, errComposeReadOnlyProfile)
+			}
+			if marker.AuthRefresh {
+				boundaryFailure = errors.Join(boundaryFailure, errComposeAuthRefresh)
+			}
+			if marker.AuthCleanup {
+				boundaryFailure = errors.Join(boundaryFailure, errComposeAuthCleanup)
 			}
 			continue
 		}

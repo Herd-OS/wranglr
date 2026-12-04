@@ -23,12 +23,13 @@ import (
 var composeTemplate string
 
 const (
-	composeOwnerLabel  = "org.wranglr.owner"
-	composeSocket      = "unix:///var/run/docker.sock"
-	composeJournal     = "owner.json"
-	composeGuestBinary = "/usr/local/bin/wranglr-compose"
-	composeGuestCodex  = "/usr/local/bin/codex"
-	composeGuestAuth   = "/run/wranglr-api-key"
+	composeOwnerLabel   = "org.wranglr.owner"
+	composeSocket       = "unix:///var/run/docker.sock"
+	composeJournal      = "owner.json"
+	composeGuestBinary  = "/usr/local/bin/wranglr-compose"
+	composeGuestCodex   = "/usr/local/bin/codex"
+	composeGuestAuth    = "/run/wranglr-native-auth.json"
+	composeTmpfsOptions = "rw,exec,nosuid,nodev,mode=1777"
 )
 
 var dockerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -239,6 +240,7 @@ type composeResource struct {
 	HostConfig struct {
 		PidMode, NetworkMode       string
 		Privileged, ReadonlyRootfs bool
+		Tmpfs                      map[string]string
 	}
 	State struct {
 		Pid, ExitCode int
@@ -290,15 +292,18 @@ func (e composeEngine) verifyContainer(r composeResource, action string, auth bo
 	if r.Path != composeGuestBinary || !slices.Equal(r.Args, []string{composeRunner, "guest", action}) ||
 		r.Config.User != "0:0" || r.Config.Tty || !r.Config.OpenStdin ||
 		r.HostConfig.PidMode != "" || r.HostConfig.NetworkMode != network ||
-		r.HostConfig.Privileged || !r.HostConfig.ReadonlyRootfs {
+		r.HostConfig.Privileged || !r.HostConfig.ReadonlyRootfs ||
+		len(r.HostConfig.Tmpfs) != 1 || r.HostConfig.Tmpfs["/tmp"] != composeTmpfsOptions {
 		return errors.New("Compose container differs from the approved isolated launch shape")
 	}
 	want := map[string]bool{composeWork: false, composeGuestBinary: false}
 	if auth {
 		want[composeGuestAuth] = false
 	}
+	sawTmpfs := false
 	for _, m := range r.Mounts {
-		if m.Type == "tmpfs" && m.Destination == "/tmp" {
+		if m.Type == "tmpfs" && m.Destination == "/tmp" && !sawTmpfs {
+			sawTmpfs = true
 			continue
 		}
 		if seen, exists := want[m.Destination]; !exists || seen {
@@ -493,6 +498,9 @@ func (e composeEngine) composeFile(action, name string, useAuth bool) ([]byte, e
 }
 
 func (e *composeEngine) run(ctx context.Context, action string, useAuth bool, input io.Reader, output io.Writer) error {
+	if useAuth != (action == "turn") {
+		return errors.New("only native turn containers require the isolated login mount")
+	}
 	if e.owner.Container.Name != "" || e.owner.Permanent {
 		return errors.New("managed Compose has a closed or pending container claim")
 	}
@@ -569,12 +577,8 @@ func replaceComposeModel(dir string, data []byte) error {
 func checkComposeAuth(path string) error {
 	target, err := canonicalPath(path)
 	info, statErr := os.Lstat(path)
-	if err != nil || statErr != nil || target != path || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() < 1 || info.Size() > 4096 {
-		return errors.New("approved isolated API key file is missing or unsafe (requires a canonical regular 0600 file)")
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid == composeNativeUID || stat.Uid == composeCheckUID {
-		return errors.New("the isolated key file cannot be owned by a job process UID")
+	if err != nil || statErr != nil || target != path || !validComposeAuthFile(info) {
+		return errors.New("approved isolated native login file is missing or unsafe (requires a canonical regular 0600 file)")
 	}
 	return nil
 }

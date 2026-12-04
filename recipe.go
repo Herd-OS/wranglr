@@ -344,6 +344,10 @@ func (b cookbook) runProof(ctx context.Context, root string, request recipeReque
 	start.Mode = "start"
 	startDir, err := b.operation(ctx, recipeOperation{"turn", b.Config.Turn}, operationTimeout, start)
 	if err != nil {
+		var changed bool
+		if b.Config.Runner == composeRunner && startDir != "" && readJSON(startDir, composeSetupAuthBlocker, &changed) == nil && changed {
+			return errors.Join(err, errComposeAuthRefresh)
+		}
 		return err
 	}
 	proof.SessionID, err = readTurn(startDir)

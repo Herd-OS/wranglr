@@ -87,7 +87,7 @@ The optional `spec_dir` is relative to the Git root.
 image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 engine_version = "29.0.0"
 compose_version = "2.40.1"
-auth_file = "/run/user/1000/wranglr-secrets/compose-api-key"
+auth_file = "/run/user/1000/wranglr-secrets/codex-isolated/auth.json"
 setup_check = "verify project"
 spec_dir = "docs/specs"
 
@@ -113,23 +113,29 @@ the setup prompt.
   the previous verified files. Occupied personal destinations can use the
   existing custom-cookbook path.
 
-The credential file is an owner-provisioned regular canonical `0600` file
-outside the project and Wranglr state. It contains only the approved API key.
-Use a fresh limited key for the disposable acceptance. The runner never
-writes the key to disk. Only a native turn container receives a read-only
-bind of that file. The root guest supervisor keeps the key in memory and attaches it to
-requests to the fixed OpenAI API upstream through a job-local loopback
-channel. Native Codex receives a local client marker. The supervisor checks
-that each loopback connection belongs to the exact native process it launched.
-Shell environment inheritance is disabled. The native container is removed
-after each operation, and the validation containers have no key mount or
-network. The owner removes the external source file and revokes the disposable
-key at the end of acceptance. The runner owns its mount lifetime and confirms
-the native container is gone.
+The owner provisions one canonical regular `0600` `auth.json` from a
+separate native ChatGPT login using Codex's file credential store. Keep it
+outside the project, cookbook and Wranglr state. The runner mounts only this
+file read-only for native turns. After model-free preflight, the supervisor
+copies the file into the private Codex home on the existing container tmpfs.
+Native Codex can update its private copy, including by atomic refresh.
+The native UID can read the copy during the turn. The supervisor reaps native
+processes, removes the private home including refresh files, and verifies
+absence. The host verifies exact container removal before accepting evidence.
+Checks receive neither the bind nor a copy and have no network. The owner
+controls the lifetime of the external login and removes it after acceptance.
+
+Setup resume reconstructs the private Codex home with the exact observed
+root rollout and a fresh copy of the approved source. A refresh or ambiguous
+change during setup start blocks the proof before resume because the external
+source may have become stale. Resolve the isolated login with the owner
+before a new authorized proof. The runner never writes refreshed credentials
+to the source or carries them to another container.
 
 The host registers an exact daemon and owner record before creating any
 resource. One Compose service at a time receives a named job volume. The
-volume owns independent Git, native state and private supervisor files.
+volume owns independent Git, private supervisor files and the exact setup
+rollout used for proof continuation.
 The service receives bounded explicit transfers rather than mounts of host
 requests, evidence, checkouts or homes. It receives no Docker socket or Git
 publication credentials. The guest supervisor owns native and check process
@@ -396,95 +402,49 @@ for the checkout. All existing receipt bindings and verifier checks apply.
 Other cookbooks and focused review and resolution turns retain their existing
 evidence requirements.
 
-#### Credential-free discovery gate for the proposed Compose image
+#### Credential-free Compose qualification
 
-The proposed initial platform is Linux amd64 with the Debian Bookworm SCM
-image and Codex CLI 0.174.0. Review and locally preload the pinned image
-before this command. Docker access and any image acquisition need separate
-authorization. The proof uses a private tmpfs, read-only mounts of the two
-staged executables and a disabled network. The probe initializes an empty
-local Git checkout, uses a private Codex home and issues only `initialize`,
-`initialized`, `config/read` and `skills/list`. It then injects a competing
-project role and requires the preflight to refuse it.
+The initial credential-free discovery gate used the Linux amd64 Bookworm
+SCM image at
+`docker.io/library/buildpack-deps@sha256:7f1df9258f51f0379175ec1c069f66b5b93b4b86c8a2e796a084cfc689262160`
+and Codex CLI 0.174.0 with executable SHA-256
+`3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f`.
+The first gate recorded verified launch configuration, a unique native
+skill match, refusal of a conflicting project role and exact container
+removal. The production prepare and turn paths now share those checks.
 
-Build the candidate from a fresh checkout without untracked or ignored files.
-Stage the exact Linux amd64
-Codex executable in a separate scratch directory. Verify the Codex SHA-256
-against the value below. This procedure uses the local Unix socket at
-`/var/run/docker.sock`.
+Before paid acceptance, authorize credential-free qualification of the
+actual managed service on the reviewed local daemon. Use the matching
+packaged binary and installed plugin from a clean candidate, a fresh
+disposable local Git fixture and a separately identified Compose project.
+Record the candidate OID and executable hashes, pinned local image ID,
+platform, daemon identity, Engine and Compose versions.
 
-```sh
-set -eu
-umask 077
-dirty=$(git status --porcelain --untracked-files=all --ignored)
-test -z "$dirty"
-candidate=$(git rev-parse HEAD)
-proof=$(mktemp -d /tmp/wranglr-compose-proof.XXXXXXXX)
-printf '%s\n' "$proof"
-image=docker.io/library/buildpack-deps@sha256:7f1df9258f51f0379175ec1c069f66b5b93b4b86c8a2e796a084cfc689262160
-daemon=unix:///var/run/docker.sock
-name=wranglr-discovery-${proof##*/}
-mkdir "$proof/docker-config"
-docker_local() {
-  env -i PATH=/usr/local/bin:/usr/bin:/bin \
-    docker --config "$proof/docker-config" --host "$daemon" "$@"
-}
-printf '%s\n' "$daemon" >"$proof/daemon"
-printf '%s\n' "$name" >"$proof/name"
-printf '%s\n' "$candidate" >"$proof/candidate"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local \
-  go build -trimpath -buildvcs=true -o "$proof/wranglr" .
-go version -m "$proof/wranglr" >"$proof/build"
-grep -q "vcs.revision=$candidate\$" "$proof/build"
-grep -q 'vcs.modified=false$' "$proof/build"
-chmod 0755 "$proof/wranglr"
-sha256sum "$proof/wranglr" >"$proof/wranglr.sha256"
-install -m 0755 "$PINNED_CODEX_EXECUTABLE" "$proof/codex"
-expected=3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f
-printf '%s  %s\n' "$expected" "$proof/codex" | sha256sum -c -
-brace='{'
-docker_local image inspect --format "$brace{.Id}} $brace{.Os}}/$brace{.Architecture}}" "$image" >"$proof/image"
-read -r image_id platform <"$proof/image"
-test "$platform" = linux/amd64
-docker_local create --pull=never --platform linux/amd64 --cidfile "$proof/container" \
-  --name "$name" --label "org.wranglr.discovery=$name" \
-  --network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=128m,mode=1777 \
-  --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges --init \
-  --mount "type=bind,src=$proof/wranglr,dst=/usr/local/bin/wranglr,readonly" \
-  --mount "type=bind,src=$proof/codex,dst=/usr/local/bin/codex,readonly" \
-  --entrypoint /usr/local/bin/wranglr "$image_id" \
-  compose-v2 discover /usr/local/bin/codex
-id=$(cat "$proof/container")
-attach_status=0
-docker_local start --attach "$id" >"$proof/discovery.stdout" 2>"$proof/discovery.stderr" || attach_status=$?
-docker_local container inspect --format "$brace{.Id}} $brace{.State.Status}} $brace{.State.ExitCode}} $brace{.State.Pid}}" \
-  "$id" >"$proof/stopped"
-read -r seen state code pid <"$proof/stopped"
-test "$seen" = "$id"
-test "$state" = exited
-test "$pid" = 0
-docker_local container rm "$id" >"$proof/removed"
-docker_local container ls --all --no-trunc --quiet --filter "id=$id" >"$proof/remaining"
-test ! -s "$proof/remaining"
-test "$attach_status" = 0
-test "$code" = 0
-grep -qF '"role_evidence":"verified launch configuration"' "$proof/discovery.stdout"
-grep -qF '"conflict":"project role source refused before Codex discovery"' "$proof/discovery.stdout"
-grep -qxF 'Private discovery state removed.' "$proof/discovery.stdout"
-```
+1. Stage and freeze the kit with one literal passing Git check and a
+   canonical absent auth-file locator under a private scratch directory.
+   Use the v1 recipe envelope to invoke only frozen `compose-v2 prepare`
+   with the fixture Git root and exact committed OID. Verify the actual
+   project check, native skill and read-only sandbox probe. The latter
+   must read the checkout and fail to write there.
+2. Exercise the frozen v2 implementation `prepare` with the inert fixture's
+   approved bundle and pinned assets, without invoking `turn`. Require the
+   receipt's configured role path and digest, exact Git facts and unique
+   native execution skill. In a fresh independent proof repeat with a
+   committed competing project role and require refusal before native
+   discovery. Record both observations and refuse ambiguity.
+3. Verify the actual prepare and check containers have network mode
+   `none`, a read-only root and the private `/tmp` tmpfs, with the managed
+   executable and owned job volume as their only non-tmpfs mounts. Use
+   the frozen `compose-v2 stop` in each evidence directory. Record exact
+   IDs, the PID-zero exited state, removal and absence on the same daemon.
+   Confirm no credential bind, copied login or model turn was involved.
+   Use the saved ownership record for scope if transport is lost.
 
-Retain the candidate OID, resolved image ID, runtime version and digest, probe
-output and exact-ID cleanup result for Lead review. After credential-free
-discovery, setup and implementation acceptance still require their own
-authorization and evidence. On lost transport, reconcile through the recorded
-endpoint. In a new shell set `daemon` from `daemon` and recreate
-`docker_local` as above. Use the exact name in `name` if no cidfile was written. Verify the
-full container ID, recorded name and label, and image ID with
-`docker_local container inspect`. Use
-`docker_local container stop --timeout 5 "$id"` if the verified container is
-running. Remove only after verifying PID zero and state `exited` or
-`created`, then verify absence. Treat
-missing or uncertain observation as a blocker.
+Docker's namespace policy can prevent the pinned Codex read-only sandbox
+from running. Stop and report that mismatch before any paid authorization.
+The runner does not change the daemon's namespace policy. Native exact-ID
+resume and cleanup of an actual copied login remain separate acceptance
+observations.
 
 ### Collection
 
@@ -630,43 +590,31 @@ Keep Git local and do not provision publication credentials.
 
 ### Inert managed Compose acceptance
 
-First authorize a credential-free check of the actual managed service on the
-reviewed daemon, using the frozen kit's v1 `prepare` and `stop` entry points
-in a disposable proof directory. Supply only the committed local fixture and
-the approved literal check. The prepare step runs native discovery and uses
-`codex sandbox linux` on the exact checkout to verify that reads work and
-writes are denied. This path mounts no key and starts no model turn. Codex
-requires bubblewrap namespace support for read-only shell tools. Docker's
-default seccomp policy can block it. If the check refuses the host or image,
-stop and review the exact namespace policy before any paid authorization.
-The runner does not change that policy.
+Complete the credential-free qualification above before authorizing the
+pre-release native acceptance. Use the reviewed Linux amd64 image with the
+pinned Codex version and digest, the matching packaged release and installed
+plugin, a clean personal selection and a disposable local Git fixture. Keep
+the fixture Git local with no remote credentials. Use a distinct Compose
+project and separately approve the exact owner-provisioned isolated native
+login file, Docker effects and native turns.
 
-Use the reviewed Linux amd64 image with the pinned Codex version and digest,
-the matching packaged release and installed plugin, a clean personal
-selection and a disposable local Git fixture. Keep the fixture Git local
-with no remote credentials. Use a distinct Compose project and approve the
-exact isolated API key source separately. Authorize the Docker and native
-turn effects explicitly for each acceptance operation.
-
-Run the existing v1 setup proof through the actual literal project check,
-native start and exact-ID resume, then confirm stop and resource and auth
-mount removal. Run ordinary v2 readiness using one fresh read-only native
-turn and verify Git binding, pinned skill, raw evidence and destruction.
-Mark both disposable plans with `managed_compose_acceptance: true`, set
-`limits.active_seconds: 600`, set explicit zero corrections, choose one
-passing literal check and leave publication authorization false. Seal the
-implementation fixture as a tiny inert text change and run
-`wranglr job run JOB_ID --implement` only after the separate approval. Verify the actual launch configuration and native skill, candidate and
-sealed spec bytes and mode, exact check argv, host bundle, diff and original
-streams, and the runner's permanent fence and resource removal. Confirm the
-approved API key mount is absent and remove the disposable source key. Show
-that both the positive allowance and the generic default fail planning and
-dispatch before native work. Record exact OIDs, runtime and image, architecture,
-active budget, and private nonsecret evidence paths. After verifying both jobs and obtaining
-an explicit owner decision, record the accepted kit with
-`wranglr job accept-compose IMPLEMENTATION_JOB READINESS_JOB --owner-confirmed DECISION`.
-The record is keyed by the exact verified kit contents, including the runtime
-image and configured checks. A changed kit requires its own acceptance.
+Run the ordinary v1 setup proof through the configured literal project check,
+native start and exact-ID resume. Then run ordinary v2 readiness with one
+fresh read-only native turn. Verify Git binding, native skill, raw evidence
+and destruction. Seal the implementation fixture as a tiny inert text change
+with `limits.active_seconds: 600`, explicit zero corrections, one passing
+literal check and publication authorization false. Run
+`wranglr job run JOB_ID --implement` after its separate authorization. Verify
+the actual launch configuration and native skill, exact candidate and sealed
+spec bytes and mode, literal check argv, returned bundle, diff and original
+streams, permanent fencing and resource removal. Require confirmed absence
+of each copied login and its refresh files and of the exact credential-bound
+containers. Have the owner remove the isolated source after use. Show that
+the positive allowance and generic default fail planning and dispatch before
+native work. Record the OIDs, runtime, image, architecture, active budget and
+private nonsecret evidence paths for the pre-release decision. Each project
+still verifies its own cookbook and sealed plan through normal setup and
+approval.
 
 Stop on refusal, timeout, missing evidence or uncertain cleanup. The setup
 proof, credential-free discovery gate, and offline fixture reviews do not

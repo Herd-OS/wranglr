@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,11 +17,45 @@ import (
 
 func (g composeGuestRun) nativeLayout() (composeDiscovery, error) {
 	implementation := g.req.Job.Implementation != nil
-	files, err := composeNativeFiles(g.dir, implementation, true)
-	return composeDiscovery{dir: g.dir, checkout: g.checkout(), home: filepath.Join(g.dir, "codex"), codex: g.codex, files: files, nativeUID: composeNativeUID}, err
+	files, err := composeNativeFiles(g.nativeDir, implementation)
+	return composeDiscovery{dir: g.nativeDir, checkout: g.checkout(), home: filepath.Join(g.nativeDir, "codex"), codex: g.codex, files: files, nativeUID: composeNativeUID}, err
 }
 
-func (g composeGuestRun) stageNative(ctx context.Context) error {
+func (g composeGuestRun) stageNative(p composeDiscovery) (err error) {
+	if err := os.Mkdir(p.dir, 0755); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, removeComposeNative(p.dir))
+		}
+	}()
+	for _, dir := range []string{"home", "tmp", "codex"} {
+		if err := os.Mkdir(filepath.Join(p.dir, dir), 0700); err != nil {
+			return err
+		}
+	}
+	if err := p.stageFiles(); err != nil {
+		return err
+	}
+	for _, dir := range []string{"home", "tmp", "codex"} {
+		if err := g.chown(filepath.Join(p.dir, dir), composeNativeUID); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(filepath.Join(p.dir, "tmp", "runtime"), 0700); err != nil {
+		return err
+	}
+	if err := g.chown(filepath.Join(p.dir, "tmp", "runtime"), composeNativeUID); err != nil {
+		return err
+	}
+	if err := g.protect(p); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (g composeGuestRun) prepareNative(ctx context.Context) (err error) {
 	p, err := g.nativeLayout()
 	if err != nil {
 		return err
@@ -45,28 +80,10 @@ func (g composeGuestRun) stageNative(ctx context.Context) error {
 			return errors.New("transferred role is different from the pinned implementer")
 		}
 	}
-	for _, dir := range []string{"home", "tmp", "codex"} {
-		if err := os.Mkdir(filepath.Join(g.dir, dir), 0700); err != nil {
-			return err
-		}
-	}
-	if err := p.stageFiles(); err != nil {
+	if err := g.stageNative(p); err != nil {
 		return err
 	}
-	for _, dir := range []string{"home", "tmp", "codex"} {
-		if err := g.chown(filepath.Join(g.dir, dir), composeNativeUID); err != nil {
-			return err
-		}
-	}
-	if err := os.Mkdir(filepath.Join(g.dir, "tmp", "runtime"), 0700); err != nil {
-		return err
-	}
-	if err := g.chown(filepath.Join(g.dir, "tmp", "runtime"), composeNativeUID); err != nil {
-		return err
-	}
-	if err := g.protect(p); err != nil {
-		return err
-	}
+	defer func() { err = errors.Join(err, removeComposeNative(p.dir)) }()
 	return g.preflight(ctx, p, g.req.Job.Implementation == nil)
 }
 
@@ -93,7 +110,7 @@ func verifyComposeNative(ctx context.Context, p composeDiscovery, readOnly bool)
 	return nil
 }
 
-func (g *composeGuestRun) turn(control context.Context) error {
+func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 	p, err := g.nativeLayout()
 	if err != nil {
 		return err
@@ -125,6 +142,10 @@ func (g *composeGuestRun) turn(control context.Context) error {
 	if err := g.verifyCheckout(control, g.checkout(), head, true); err != nil {
 		return g.refuseTurn("isolation", "prepared Git binding changed")
 	}
+	if err := g.stageNative(p); err != nil {
+		return g.refuseTurn("isolation", "private native state could not be staged")
+	}
+	defer func() { turnErr = errors.Join(turnErr, removeComposeNative(p.dir)) }()
 	if err := g.preflight(control, p, g.req.Job.Implementation == nil); err != nil {
 		return g.refuseTurn("isolation", "pinned runtime, explicit role, native skill or read-only sandbox verification failed")
 	}
@@ -135,7 +156,7 @@ func (g *composeGuestRun) turn(control context.Context) error {
 	if err != nil || string(contents) != schema || strings.TrimSpace(prompt) == "" {
 		return g.refuseTurn("isolation", "supplied result schema or prompt is invalid")
 	}
-	program := filepath.Join(g.dir, "tmp")
+	program := filepath.Join(p.dir, "tmp")
 	result := filepath.Join(program, "native-result.json")
 	schemaDest := filepath.Join(program, "native-schema.json")
 	for _, p := range []string{result, schemaDest} {
@@ -157,22 +178,37 @@ func (g *composeGuestRun) turn(control context.Context) error {
 		args = append(args, "resume", operation.SessionID)
 	}
 	args = append(args, "-")
+	if operation.Mode == "resume" {
+		if err := g.restoreComposeRollout(control, p); err != nil {
+			return errors.New("exact setup session state could not be restored")
+		}
+	}
+	authDigest, err := copyComposeAuth(g.authSource, p.home, g.chown)
+	if err != nil {
+		return g.refuseTurn("authentication", "approved isolated native login file is unavailable or unsafe")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(g.req.BudgetMS)*time.Millisecond)
 	defer cancel()
-	peer := new(composeNativePeer)
-	defer peer.close()
-	closeAuth, err := g.auth(ctx, composeGuestAuth, peer.accepts)
-	if err != nil {
-		return g.refuseTurn("authentication", "isolated native authentication channel is unavailable")
-	}
-	defer closeAuth()
 	cmd := p.command(ctx, p.codex, args...)
 	cmd.Stdin = strings.NewReader(prompt)
-	cmd.Env = append(cmd.Env, "CODEX_API_KEY="+composeProxyClient)
 	if g.state.Identity != nil {
 		cmd.Env = append(cmd.Env, g.state.Identity.environment()...)
 	}
-	run, runErr := g.process(ctx, cmd, g.out, "stdout", "stderr", peer.started)
+	run, runErr := g.process(ctx, cmd, g.out, "stdout", "stderr")
+	postflight, cancelPostflight := context.WithTimeout(context.Background(), operationTimeout)
+	defer cancelPostflight()
+	authPath := filepath.Join(p.home, composeNativeAuthName)
+	var refreshErr error
+	if g.req.Version == 1 && operation.Mode == "start" && run.Status == "exit" && run.code() == nil {
+		h := sha256.New()
+		writer := &composeLimitedWriter{w: h, left: smallFileLimit}
+		if err := copyComposeOutput(postflight, authPath, writer); err != nil || !bytes.Equal(h.Sum(nil), authDigest[:]) {
+			refreshErr = errComposeAuthRefresh
+		}
+	}
+	if err := removeComposeNative(authPath); err != nil {
+		runErr = errors.Join(runErr, err)
+	}
 	if run.Status == "launch" && runErr == nil {
 		return g.refuseTurn("process_start", "native executable could not start")
 	}
@@ -182,7 +218,7 @@ func (g *composeGuestRun) turn(control context.Context) error {
 	} else if !errors.Is(e, os.ErrNotExist) {
 		preserved = e
 	}
-	if err := errors.Join(saveJSON(g.out, "native-status.json", run), runErr, preserved); err != nil {
+	if err := errors.Join(saveJSON(g.out, "native-status.json", run), runErr, preserved, refreshErr); err != nil {
 		return err
 	}
 	code := run.code()
@@ -204,6 +240,13 @@ func (g *composeGuestRun) turn(control context.Context) error {
 		if err := writeSyncedFile(filepath.Join(g.private(), operation.Mode+".json"), raw); err != nil {
 			return err
 		}
+		if operation.Mode == "start" {
+			rel, err := g.saveComposeRollout(postflight, p, root)
+			if err != nil {
+				return errors.New("exact native setup session state could not be preserved")
+			}
+			g.state.SetupRollout = rel
+		}
 		g.state.Session = root
 		return g.save()
 	}
@@ -220,7 +263,7 @@ func (g *composeGuestRun) turn(control context.Context) error {
 		if _, err := readNativeEvents(g.out, true); err != nil {
 			return err
 		}
-		raw, err := os.ReadFile(filepath.Join(g.dir, composeSkillPath))
+		raw, err := os.ReadFile(filepath.Join(p.dir, composeSkillPath))
 		if err != nil {
 			return err
 		}
@@ -280,11 +323,11 @@ func (g composeGuestRun) refuseTurn(kind, reason string) error {
 	return saveJSON(g.out, "native-status.json", composeNativeStatus{Status: "launch"})
 }
 
-func composeRunProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string, started func(int)) (composeNativeStatus, error) {
-	return captureComposeProcess(ctx, cmd, out, stdout, stderr, composeReap, started)
+func composeRunProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string) (composeNativeStatus, error) {
+	return captureComposeProcess(ctx, cmd, out, stdout, stderr, composeReap)
 }
 
-func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string, reap func() error, started func(int)) (composeNativeStatus, error) {
+func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string, reap func() error) (composeNativeStatus, error) {
 	var status composeNativeStatus
 	files := make([]*os.File, 0, 2)
 	for _, name := range []string{stdout, stderr} {
@@ -316,9 +359,6 @@ func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stde
 	if err := cmd.Start(); err != nil {
 		status.Status, status.Elapsed = "launch", 1
 		return status, nil
-	}
-	if started != nil {
-		started(cmd.Process.Pid)
 	}
 	err := cmd.Wait()
 	processContext := ctx.Err()
@@ -420,7 +460,7 @@ func (g composeGuestRun) check(control context.Context) error {
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=", "LC_ALL=C"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: composeCheckUID, Gid: composeCheckUID}}
 	out, diagnostic := implementationLog(g.req.Position, "stdout"), implementationLog(g.req.Position, "stderr")
-	status, err := g.process(ctx, cmd, g.out, out, diagnostic, nil)
+	status, err := g.process(ctx, cmd, g.out, out, diagnostic)
 	if err != nil {
 		return err
 	}

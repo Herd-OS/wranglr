@@ -168,7 +168,7 @@ func testComposeNativeConfig(t *testing.T, p composeDiscovery) composeNativeConf
 	example := `{
 		"Config": {
 			"Agents": {
-				"enabled": null,
+				"enabled": true,
 				"max_concurrent_threads_per_session": 1,
 				"max_depth": 1,
 				"default_subagent_model": null,
@@ -199,6 +199,7 @@ func testComposeNativeConfig(t *testing.T, p composeDiscovery) composeNativeConf
 		t.Fatal(err)
 	}
 	config.Layers[0].Config = layer
+	config.Config.Agents[composeSelector].(map[string]any)["config_file"] = filepath.Join(p.dir, implementerFile)
 	return config
 }
 
@@ -214,7 +215,7 @@ func TestComposeDiscoveryRejectsMatchingConfigAndSelectorSubstitution(t *testing
 	}
 }
 
-func TestComposeDiscoveryCLIRejectsUnpinnedExecutable(t *testing.T) {
+func TestComposeDiscoveryPreflightRejectsUnpinnedExecutable(t *testing.T) {
 	scratch := t.TempDir()
 	t.Setenv("TMPDIR", scratch)
 	executable := filepath.Join(scratch, "codex")
@@ -222,10 +223,9 @@ func TestComposeDiscoveryCLIRejectsUnpinnedExecutable(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\n: > \"$0.ran\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	var output, diagnostic bytes.Buffer
-	code := (cli{out: &output, err: &diagnostic}).run([]string{"compose-v2", "discover", executable})
-	if code != 1 || !strings.Contains(diagnostic.String(), "runtime identity mismatch") || output.Len() != 0 {
-		t.Fatalf("unexpected status %d, stdout %q, stderr %q", code, output.String(), diagnostic.String())
+	p := composeDiscovery{codex: executable}
+	if err := verifyComposeNative(t.Context(), p, false); err == nil || !strings.Contains(err.Error(), "pinned Linux amd64") {
+		t.Fatalf("unexpected preflight result %v", err)
 	}
 	entries, err := os.ReadDir(scratch)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "codex" {
@@ -341,4 +341,19 @@ func runComposeDiscoveryFixture() error {
 		return os.WriteFile(filepath.Join(dir, implementerFile), []byte("changed after discovery"), 0600)
 	}
 	return nil
+}
+
+func stageComposeDiscovery(dir, codex string) (composeDiscovery, error) {
+	p := composeDiscovery{dir: dir, checkout: filepath.Join(dir, "checkout"), home: filepath.Join(dir, "codex"), codex: codex}
+	for _, path := range []string{p.checkout, filepath.Join(dir, "home"), filepath.Join(dir, "tmp")} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			return p, err
+		}
+	}
+	files, err := composeNativeFiles(dir, true)
+	if err != nil {
+		return p, err
+	}
+	p.files = files
+	return p, p.stageFiles()
 }

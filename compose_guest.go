@@ -32,6 +32,7 @@ type composeGuestState struct {
 	GitConfig      string
 	Identity       *planningIdentity
 	Session        string
+	SetupRollout   string
 	Readiness      *jobResult
 	Candidate      string
 }
@@ -42,12 +43,13 @@ type composeGuestRun struct {
 	req          composeGuestRequest
 	state        composeGuestState
 	chown        func(string, int) error
-	process      func(context.Context, *exec.Cmd, string, string, string, func(int)) (composeNativeStatus, error)
+	process      func(context.Context, *exec.Cmd, string, string, string) (composeNativeStatus, error)
 	codex        string
 	preflight    func(context.Context, composeDiscovery, bool) error
 	protect      func(composeDiscovery) error
 	reap         func() error
-	auth         func(context.Context, string, func(string) bool) (func(), error)
+	nativeDir    string
+	authSource   string
 }
 
 func (c cli) composeGuest(action string) error {
@@ -57,7 +59,7 @@ func (c cli) composeGuest(action string) error {
 	return c.runComposeGuest(composeGuestRun{
 		dir: composeWork, action: action, chown: composeChownTree, process: composeRunProcess,
 		codex: composeGuestCodex, preflight: verifyComposeNative, protect: protectComposeNative,
-		reap: composeReap, auth: runComposeAuth,
+		reap: composeReap, nativeDir: "/tmp/wranglr-native", authSource: composeGuestAuth,
 	})
 }
 
@@ -137,7 +139,8 @@ func (c cli) runComposeGuest(g composeGuestRun) error {
 	if err != nil {
 		// Preserve only already captured artifacts. The marker is consumed
 		// by the host transport and never admitted as job evidence.
-		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyProfile: errors.Is(err, errComposeReadOnlyProfile)}); err != nil {
+		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyProfile: errors.Is(err, errComposeReadOnlyProfile),
+			AuthRefresh: errors.Is(err, errComposeAuthRefresh), AuthCleanup: errors.Is(err, errComposeAuthCleanup)}); err != nil {
 			return err
 		}
 	}
@@ -212,7 +215,7 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 	if err := g.importBundle(ctx, binding, req.Implementation); err != nil {
 		return err
 	}
-	if err := g.stageNative(ctx); err != nil {
+	if err := g.prepareNative(ctx); err != nil {
 		return err
 	}
 	if g.req.Version == 1 {

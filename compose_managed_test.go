@@ -20,6 +20,8 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
+const composeFixtureAuth = `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-refresh"}}`
+
 func managedTestSettings(path string) composeSettings {
 	return composeSettings{
 		Image: "sha256:" + strings.Repeat("a", 64), AuthFile: path, EngineVersion: "29.0.0", ComposeVersion: "2.40.1",
@@ -37,7 +39,7 @@ func TestManagedComposeStagesAndFreezesExactKit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := managedTestSettings(filepath.Join(dir, "separate-api-key"))
+	settings := managedTestSettings(filepath.Join(dir, "separate-native-login.json"))
 	config := filepath.Join(dir, "input.toml")
 	data, err := toml.Marshal(settings)
 	if err != nil {
@@ -176,8 +178,8 @@ func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
 	if err := readJSON(p.state, "verified.json", &verified); err != nil {
 		t.Fatal(err)
 	}
-	settings := managedTestSettings(filepath.Join(f.base, "isolated-key"))
-	if err := os.WriteFile(settings.AuthFile, []byte("fixture-isolated-value\n"), 0600); err != nil {
+	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
+	if err := os.WriteFile(settings.AuthFile, []byte(composeFixtureAuth), 0600); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := toml.Marshal(settings)
@@ -213,16 +215,6 @@ func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
 		"personal", composeRunner, book.Dir, book.Config.Boundary, book.Files, book.Config.Prerequisites
 	verified.SpecDir = book.SpecDir
 	if err := saveJSON(p.state, "verified.json", verified); err != nil {
-		t.Fatal(err)
-	}
-	// Positive acceptance evidence here is a fixture value, not native evidence.
-	dir, err := composeAcceptanceDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mkdir(t, dir)
-	kit := composeKitIdentity(verified)
-	if err := saveJSON(dir, kit+".json", composeAcceptance{kit, "plan-fixture-ready", "plan-fixture-implementation", strings.Repeat("a", 40), "fixture decision"}); err != nil {
 		t.Fatal(err)
 	}
 	installManagedDockerStub(t, filepath.Join(f.base, "bin"))
@@ -347,7 +339,7 @@ func TestManagedComposeCheckExitObservation(t *testing.T) {
 			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", tc.script)
 			cmd.SysProcAttr = composeFixtureProcessGroup()
 			dir := t.TempDir()
-			res, err := captureComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil }, nil)
+			res, err := captureComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil })
 			if err != nil || res.Status != tc.status || tc.code >= 0 && (res.Exit == nil || *res.Exit != tc.code) ||
 				tc.code < 0 && res.Exit != nil {
 				t.Fatalf("observation: %+v %v", res, err)
@@ -462,7 +454,7 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		if _, err := os.Stat(filepath.Join(f.home, "fixture-lost-start")); err == nil {
 			return errors.New("fixture lost start response")
 		}
-		if err := f.launch(obj.Action); err != nil {
+		if err := f.launch(obj); err != nil {
 			trace, _ := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
 			if trace != nil {
 				_, _ = fmt.Fprintln(trace, err)
@@ -509,6 +501,7 @@ func (f composeDockerFixture) createContainer(args []string) error {
 			Container         string `json:"container_name"`
 			Network           string `json:"network_mode"`
 			Command, Networks []string
+			Tmpfs             []string
 			Labels            map[string]string
 			Volumes           []struct {
 				Type, Source, Target string
@@ -528,6 +521,11 @@ func (f composeDockerFixture) createContainer(args []string) error {
 	obj.Config.Labels["com.docker.compose.service"] = "job"
 	obj.Config.User, obj.Config.OpenStdin = "0:0", true
 	obj.HostConfig.ReadonlyRootfs = true
+	obj.HostConfig.Tmpfs = map[string]string{}
+	for _, mount := range s.Tmpfs {
+		path, options, _ := strings.Cut(mount, ":")
+		obj.HostConfig.Tmpfs[path] = options
+	}
 	obj.HostConfig.NetworkMode = s.Network
 	if len(s.Networks) > 0 {
 		obj.HostConfig.NetworkMode = model.Networks[s.Networks[0]].Name
@@ -554,7 +552,17 @@ func (f composeDockerFixture) createContainer(args []string) error {
 	return nil
 }
 
-func (f composeDockerFixture) launch(action string) error {
+func (f composeDockerFixture) launch(obj composeDockerObject) error {
+	action := obj.Action
+	var source string
+	for _, mount := range obj.Mounts {
+		if mount.Destination == composeGuestAuth {
+			source = mount.Source
+		}
+	}
+	if (source != "") != (action == "turn") {
+		return errors.New("fixture expected an isolated login bind on the native turn only")
+	}
 	trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
@@ -566,8 +574,9 @@ func (f composeDockerFixture) launch(action string) error {
 	if err != nil {
 		return err
 	}
-	g := composeGuestRun{dir: dir, action: action, codex: exe,
-		chown: func(string, int) error { return nil }, protect: func(p composeDiscovery) error {
+	g := composeGuestRun{dir: dir, action: action, codex: exe, nativeDir: filepath.Join(f.home, "fake-tmpfs"),
+		authSource: source,
+		chown:      func(string, int) error { return nil }, protect: func(p composeDiscovery) error {
 			for path := range p.files {
 				if err := os.Chmod(filepath.Join(p.dir, path), 0640); err != nil {
 					return err
@@ -585,9 +594,8 @@ func (f composeDockerFixture) launch(action string) error {
 			return nil
 		},
 		reap: func() error { return nil },
-		auth: func(context.Context, string, func(string) bool) (func(), error) { return func() {}, nil },
 	}
-	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string, started func(int)) (composeNativeStatus, error) {
+	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
 		cmd.SysProcAttr.Credential = nil
 		if action == "turn" {
 			var state composeGuestState
@@ -596,9 +604,10 @@ func (f composeDockerFixture) launch(action string) error {
 			}
 			cmd.Env = append(cmd.Env, "WRANGLR_COMPOSE_NATIVE_FIXTURE="+f.home, "WRANGLR_COMPOSE_SPEC="+state.Prepared.SpecPath)
 		}
-		return captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil }, started)
+		return captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
 	}
-	return (cli{os.Stdin, os.Stdout, os.Stderr}).runComposeGuest(g)
+	err = (cli{os.Stdin, os.Stdout, os.Stderr}).runComposeGuest(g)
+	return errors.Join(err, requireAbsent(f.home, "fake-tmpfs"), requireAbsent(dir, "codex"))
 }
 
 func TestManagedComposeRejectsUnverifiedCandidates(t *testing.T) {
@@ -714,13 +723,18 @@ func runManagedNativeFixture() int {
 		args[5] != "--output-last-message" || args[len(args)-1] != "-" {
 		panic(fmt.Sprintf("unexpected native launch argv %v", args))
 	}
-	if os.Getenv("CODEX_API_KEY") != composeProxyClient || os.Getenv("OPENAI_API_KEY") != "" || os.Getenv("SSH_AUTH_SOCK") != "" {
-		panic("native launch leaked ambient or actual credentials")
+	if os.Getenv("CODEX_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" || os.Getenv("SSH_AUTH_SOCK") != "" {
+		panic("native launch leaked ambient credentials into its environment")
 	}
 	dir := fixtureValue(os.Getwd())
 	home := os.Getenv("WRANGLR_COMPOSE_NATIVE_FIXTURE")
-	if os.Getenv("CODEX_HOME") != filepath.Join(filepath.Dir(dir), "codex") {
+	codexHome := os.Getenv("CODEX_HOME")
+	if codexHome != filepath.Join(home, "fake-tmpfs", "codex") {
 		panic("wrong native state or checkout")
+	}
+	authPath := filepath.Join(codexHome, composeNativeAuthName)
+	if string(fixtureValue(os.ReadFile(authPath))) != composeFixtureAuth || fixtureValue(os.Stat(authPath)).Mode().Perm() != 0600 {
+		panic("native launch lacks its private synthetic login copy")
 	}
 	prompt := string(fixtureValue(io.ReadAll(os.Stdin)))
 	schema := string(fixtureValue(os.ReadFile(args[4])))
@@ -730,6 +744,16 @@ func runManagedNativeFixture() int {
 	case `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`:
 		if !slices.Equal(args[7:], []string{"-"}) && !slices.Equal(args[7:], []string{"resume", fixtureID, "-"}) {
 			panic("v1 proof resumed the wrong native root")
+		}
+		sessions := filepath.Join(codexHome, "sessions", "2026", "12", "04")
+		rollout := filepath.Join(sessions, "rollout-2026-12-04T12-00-00-"+fixtureID+".jsonl")
+		if len(args[7:]) == 1 {
+			fixtureOK(os.MkdirAll(sessions, 0700))
+			fixtureOK(os.WriteFile(rollout, []byte(fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"cwd\":%q}}\n", fixtureID, dir)), 0600))
+		} else {
+			if _, err := os.Stat(rollout); err != nil {
+				panic("exact native proof rollout was not restored")
+			}
 		}
 		result = map[string]bool{"ok": true}
 	case jobResultSchema:
@@ -781,58 +805,17 @@ func runManagedNativeFixture() int {
 	default:
 		panic("launcher did not transfer the exact result schema")
 	}
+	// Refreshed login and its sidecar must be removed on all terminal paths.
+	_, refreshProof := os.Stat(filepath.Join(filepath.Dir(home), "fixture-refresh-auth"))
+	if schema != `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` || refreshProof == nil {
+		replacement := filepath.Join(codexHome, "refresh-sidecar")
+		fixtureOK(os.WriteFile(replacement, []byte("synthetic rotated login"), 0600))
+		fixtureOK(os.Rename(replacement, authPath))
+		fixtureOK(os.WriteFile(replacement, []byte("synthetic refresh sidecar"), 0600))
+	}
 	fixtureOK(os.WriteFile(resultFile, fixtureValue(json.Marshal(result)), 0600))
 	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", fixtureID)
 	return 0
-}
-
-func TestManagedComposeAcceptanceIsSeparateAndBound(t *testing.T) {
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		t.Skip("Linux amd64 host fixture")
-	}
-	_, brief := managedPlanningFixture(t)
-	brief.RequiredChecks = []string{"verify"}
-	p, err := projectAt(brief.Source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verified, _, err := p.verified()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, err := composeAcceptanceDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := filepath.Join(dir, composeKitIdentity(verified)+".json")
-	if err := os.Remove(record); err != nil {
-		t.Fatal(err)
-	}
-	zero := int64(0)
-	brief.Limits.CorrectionsPerCategory = &zero
-	if _, err := preparePlan(brief); err == nil || !strings.Contains(err.Error(), "separate managed Compose acceptance") {
-		t.Fatalf("v1 proof enabled a feature plan: %v", err)
-	}
-	brief.ManagedComposeAcceptance = true
-	ready := approveImplementation(t, brief, 578, 0)
-	impl := approveImplementation(t, brief, 578, 0)
-	write(t, filepath.Join(impl.directory(), "fixture-candidate"), "final", 0600)
-	for _, args := range [][]string{{"job", "run", ready.JobID}, {"job", "run", impl.JobID, "--implement"},
-		{"job", "accept-compose", impl.JobID, ready.JobID, "--owner-confirmed", "fixture owner decision"},
-	} {
-		stdout, stderr, code := callManagedCLI(args...)
-		if code != 0 {
-			t.Fatalf("%v: %s %s", args, stdout, stderr)
-		}
-	}
-	brief.ManagedComposeAcceptance = false
-	if err := checkComposeAcceptance(verified, brief); err != nil {
-		t.Fatal(err)
-	}
-	verified.Files[0].SHA256 = strings.Repeat("d", 64)
-	if err := checkComposeAcceptance(verified, brief); err == nil {
-		t.Fatal("different frozen kit inherited acceptance")
-	}
 }
 
 func TestManagedComposeKeepsOriginalNativeEvidenceOnFailure(t *testing.T) {
@@ -882,7 +865,7 @@ func TestManagedComposePinnedConfigDiscovery(t *testing.T) {
 		}
 		git(t, p.checkout, "init", "-q", "--template=")
 		var err error
-		p.files, err = composeNativeFiles(p.dir, implementation, true)
+		p.files, err = composeNativeFiles(p.dir, implementation)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -944,7 +927,6 @@ func TestManagedComposeRefusesCheckThatChangesTrackedInput(t *testing.T) {
 	if err := saveJSON(p.state, "verified.json", verified); err != nil {
 		t.Fatal(err)
 	}
-	brief.ManagedComposeAcceptance = true
 	brief.RequiredChecks = []string{"verify"}
 	a := approveImplementation(t, brief, 578, 0)
 	write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
@@ -1003,34 +985,81 @@ func TestManagedComposeCleanupDoesNotRewriteAnObservedExit(t *testing.T) {
 	result, err := captureComposeProcess(ctx, cmd, t.TempDir(), "stdout", "stderr", func() error {
 		<-ctx.Done()
 		return nil
-	}, nil)
+	})
 	if err != nil || result.Status != "exit" || result.Exit == nil || *result.Exit != 0 {
 		t.Fatalf("reaping rewrote the observed normal exit: %+v %v", result, err)
 	}
 }
 
-func TestManagedComposeInertAcceptanceRestrictions(t *testing.T) {
-	setup := verification{Runner: composeRunner}
-	for _, tc := range []struct {
-		name   string
-		change func(*planningBrief)
-	}{
-		{"cap", func(b *planningBrief) { v := int64(601); b.Limits.ActiveSeconds = &v }},
-		{"none", func(b *planningBrief) { b.RequiredChecks = nil }},
-		{"two", func(b *planningBrief) { b.RequiredChecks = []string{"first", "second"} }},
-		{"publication", func(b *planningBrief) { b.PublicationAuthorized = true }},
-		{"repair", func(b *planningBrief) { b.Repair = &repairInput{} }},
+func TestManagedComposeSetupRefreshBlocksExactResume(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	f, brief := managedPlanningFixture(t)
+	p, err := projectAt(brief.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, book, err := p.verified()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "setup-refresh")
+	evidence := filepath.Join(dir, "evidence")
+	if err := os.MkdirAll(evidence, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "fixture-refresh-auth"), "synthetic refresh", 0600)
+	proof, err := book.prove(t.Context(), f.root, "setup-refresh", evidence)
+	if err == nil || !proof.Quiescent || proof.SessionID != "" || proof.ResumedID != "" {
+		t.Fatalf("ambiguous login enabled continuation or was not cleaned up: %+v %v", proof, err)
+	}
+	owner := filepath.Join(dir, "compose-owner")
+	trace := contents(t, filepath.Join(owner, "docker-trace"))
+	if strings.Count(trace, "launch turn") != 1 || strings.Contains(trace, "launch proof-collect") {
+		t.Fatalf("unexpected operation after login refresh: %s", trace)
+	}
+	if !errors.Is(err, errComposeAuthRefresh) {
+		t.Fatalf("missing reviewable refresh blocker: %v", err)
+	}
+	assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
+	assertAbsent(t, filepath.Join(owner, "fake-volume"))
+	if contents(t, filepath.Join(f.base, "isolated-native-login.json")) != composeFixtureAuth {
+		t.Fatal("native refresh changed the approved source")
+	}
+}
+
+func TestManagedComposeCopiesOnlyApprovedNativeLogin(t *testing.T) {
+	dir := t.TempDir()
+	source, home := filepath.Join(dir, "source"), filepath.Join(dir, "codex")
+	mkdir(t, home)
+	write(t, source, composeFixtureAuth, 0600)
+	noChown := func(string, int) error { return nil }
+	digest, err := copyComposeAuth(source, home, noChown)
+	if err != nil || fmt.Sprintf("%x", digest) != digestBytes([]byte(composeFixtureAuth)) {
+		t.Fatal("approved synthetic login was not copied", err)
+	}
+	installed := filepath.Join(home, composeNativeAuthName)
+	fixtureOK(os.Remove(installed))
+	for name, data := range map[string]string{
+		"API key":        `{"OPENAI_API_KEY":"synthetic-key"}`,
+		"mixed":          strings.Replace(composeFixtureAuth, `"OPENAI_API_KEY":null`, `"OPENAI_API_KEY":"synthetic-key"`, 1),
+		"wrong mode":     strings.Replace(composeFixtureAuth, `"chatgpt"`, `"chatgptAuthTokens"`, 1),
+		"trailing bytes": composeFixtureAuth + "{}",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cap := int64(600)
-			brief := planningBrief{ManagedComposeAcceptance: true, RequiredChecks: []string{"one"}, Limits: planningLimits{ActiveSeconds: &cap}}
-			if err := checkComposeAcceptance(setup, brief); err != nil {
-				t.Fatal(err)
+		t.Run(name, func(t *testing.T) {
+			write(t, source, data, 0600)
+			if _, err := copyComposeAuth(source, home, noChown); err == nil {
+				t.Fatal("unsupported login admitted")
 			}
-			tc.change(&brief)
-			if err := checkComposeAcceptance(setup, brief); err == nil {
-				t.Fatal("invalid acceptance variant admitted")
-			}
+			assertAbsent(t, installed)
 		})
 	}
+	write(t, source, composeFixtureAuth, 0600)
+	link := filepath.Join(dir, "linked-login")
+	fixtureOK(os.Symlink(source, link))
+	if _, err := copyComposeAuth(link, home, noChown); err == nil {
+		t.Fatal("linked login admitted")
+	}
+	assertAbsent(t, installed)
 }

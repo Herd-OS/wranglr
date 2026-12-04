@@ -378,6 +378,13 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 
 	}
 	if exchangeErr != nil {
+		if req.Version == 1 && errors.Is(exchangeErr, errComposeAuthRefresh) {
+			// Preserve original native streams and put the boundary diagnostic
+			// in separate setup-only evidence.
+			if err := saveJSON(artifact, composeSetupAuthBlocker, true); err != nil {
+				return err
+			}
+		}
 		return composeRecipeExit(1)
 	}
 	var status composeNativeStatus

@@ -51,7 +51,7 @@ func parseComposeSettings(data []byte) (composeSettings, error) {
 		return s, errors.New("select a reviewed local Linux amd64 image by its immutable Docker image ID")
 	}
 	if !filepath.IsAbs(s.AuthFile) || filepath.Clean(s.AuthFile) != s.AuthFile || strings.ContainsAny(s.AuthFile, "\n\r\x00") {
-		return s, errors.New("auth_file must be the absolute path of the separately approved isolated API key file")
+		return s, errors.New("auth_file must be the absolute path of the separately approved isolated native Codex login file")
 	}
 	if s.SpecDir != nil {
 		if err := validateRelativePath("Git checkout", *s.SpecDir); err != nil {
