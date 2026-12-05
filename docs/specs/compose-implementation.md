@@ -126,8 +126,20 @@ the full lifecycle.
 1. Dispatch by version, then operation/mode. Preserve v1 proof/readiness
    and implement v2 ordinary readiness per the cookbook agreement
    (approved bundle and pinned skill, one fresh read-only native turn,
-   observed Git facts and destruction). Keep readiness free of model
-   calls or Compose writes where the v1 readiness request requires it.
+   observed Git facts and destruction). For managed Compose only, Docker
+   enforces read-only access for the v1 proof's native start/resume and
+   ordinary v2 readiness turns. Present the exact disposable checkout and
+   its Git metadata read-only, with no writable alias or access to supervisor
+   state. Keep only the required private native home, scratch and bounded
+   output writable. Verify the actual mounts and effective job UID before
+   launch, and recheck the Git binding afterwards. Use the existing native
+   CLI and its events, schema and exact-session resume. The CLI may run
+   without its nested sandbox only inside this verified Docker boundary.
+   Report Docker-enforced read-only access, not Codex-native read-only
+   mode. Do not change the v1 wire, the custom cookbook contract, the
+   implementation writer's boundary or Docker's security profile. Keep
+   readiness free of model calls or Compose writes where the v1 readiness
+   request requires it.
 2. For implementation prepare, register exact job ownership before
    creating resources. Transfer the staged approved bundle, schema and
    assets explicitly at the relevant step; never mount host evidence or
@@ -174,6 +186,18 @@ the full lifecycle.
    or removal rather than synthesizing success. A repeated explicit stop
    must be able to confirm removal without consulting the current setup
    or a missing/corrupt turn artifact.
+
+**Network policy for managed Compose:** Model turns may use the same
+explicitly owner-approved job network for Codex and its tools. Show that
+scope before approval: tools can reach any destination allowed by that
+network, and a read-only checkout does not prevent data from leaving it.
+Do not describe the policy as inference-only or as tool network denial.
+No host network, credential proxy, new App Server turn driver, or change to
+Docker capabilities or namespace policy is required. Keep credential-free
+qualification, prepare, collection and project validation offline; only
+the reviewed native turns receive the configured network and approved
+native login. The second spec's reviewer network and evidence requirements
+are unchanged.
 
 ## Runner Policy
 
@@ -228,6 +252,16 @@ allowance, and a failed-check collection with zero allowance and no
 repair dispatch. Confirm old/custom repair remains unchanged. Reuse
 host-side contract tests, but do not mistake simulated native evidence
 for a production pass.
+
+**Credential-free Docker qualification:** Exercise the frozen runner and
+the actual read-only native-turn mount shape without starting a model or
+provisioning a login. As the job UID, verify the exact known tracked file
+and Git metadata are readable, writes to the worktree and Git refs fail
+because of the read-only mount, and private scratch is writable. Inspect
+the mounts for writable aliases and unrelated inputs; confirm exact
+cleanup. Exercise the v1 prepare/check and clean/conflicting v2 prepares
+and stops. A shell-only mount experiment establishes feasibility, not
+qualification of the packaged runner.
 
 **Native, separately authorized and required before claiming support:**
 Use a clean personal selection, matching packaged artifacts, disposable
