@@ -53,9 +53,8 @@ func verifyComposeReadOnly(ctx context.Context, p composeDiscovery, head string)
 	if err != nil {
 		return errComposeReadOnlyMount
 	}
-	defer os.Remove(helper)
 	cmd := p.command(ctx, helper, composeRunner, "read-only-check", head)
-	if err := cmd.Run(); err != nil {
+	if err := errors.Join(cmd.Run(), removeComposeNative(helper)); err != nil {
 		return errComposeReadOnlyMount
 	}
 	return nil
