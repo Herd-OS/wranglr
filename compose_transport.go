@@ -67,7 +67,7 @@ func (f composeOfflineFailure) reason() string {
 	case composeGuestCheckProcess:
 		return "literal check execution or process supervision failed"
 	case composeGuestCheckPostflight:
-		return "check changed the verified inputs or Git state"
+		return "could not verify the checkout and Git state after the check"
 	case composeGuestCheckResult:
 		return "check did not pass or its evidence could not be recorded"
 	default:

@@ -1369,3 +1369,27 @@ func TestManagedComposeCredentialFreePrepareFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedComposeAttachCancellationClosesInput(t *testing.T) {
+	input, err := os.CreateTemp(t.TempDir(), "request-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	if err := input.Truncate(smallFileLimit); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	cmd := boundedCommand(ctx, t.TempDir(), "/bin/sleep", "10")
+	done := make(chan error, 1)
+	go func() { done <- runComposeAttach(cmd, input, io.Discard) }()
+	select {
+	case err := <-done:
+		if err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("expected a canceled attach with blocked input, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled attach did not release its input copy")
+	}
+}
