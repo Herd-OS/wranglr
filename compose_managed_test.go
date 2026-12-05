@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"text/template"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -28,6 +29,33 @@ func managedTestSettings(path string) composeSettings {
 		SetupCheck: "verify", Checks: []implementationCheck{{Name: "verify", Argv: []string{"/bin/sh", "-c",
 			`test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${CODEX_HOME-}" || exit 19; test ! -e application.txt && exit 0; case "$(cat application.txt)" in final) exit 0;; intermediate) exit 1;; *) exit 17;; esac`,
 		}, FailureExits: []int{1}}, {Name: "literal", Argv: []string{"/bin/sh", "-c", `printf %s "$1"`, "check", "literal ; $argument with spaces"}, FailureExits: []int{}}},
+	}
+}
+
+func TestManagedComposeReadinessImageVolumes(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		reject       bool
+	}{
+		{"absent", `{}`, false},
+		{"null", `{"Volumes":null}`, false},
+		{"empty", `{"Volumes":{}}`, false},
+		{"declared", `{"Volumes":{"/data":{}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			installManagedDockerStub(t, dir)
+			write(t, filepath.Join(dir, "image-config.json"), tc.config, 0600)
+			e := composeEngine{dir: dir, docker: filepath.Join(dir, "docker"), settings: managedTestSettings("")}
+			err := e.readiness(t.Context())
+			if tc.reject {
+				if err == nil || !strings.Contains(err.Error(), "without implicit image volumes") {
+					t.Fatalf("expected image-volume refusal, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("expected a volume-free image to pass, got %v", err)
+			}
+		})
 	}
 }
 
@@ -385,7 +413,23 @@ func runManagedDockerFixture(args []string) error {
 	case "version":
 		fmt.Println("29.0.0")
 	case "image":
-		fmt.Println(args[len(args)-1] + " linux/amd64 null")
+		if len(args) != 5 || args[1] != "inspect" || args[2] != "--format" {
+			return fmt.Errorf("unexpected fixture image inspection %v", args)
+		}
+		config := map[string]any{}
+		if err := readJSON(home, "image-config.json", &config); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		format, err := template.New("inspect").Option("missingkey=error").Funcs(template.FuncMap{
+			"json": func(value any) (string, error) {
+				data, err := json.Marshal(value)
+				return string(data), err
+			},
+		}).Parse(args[3])
+		if err != nil {
+			return err
+		}
+		return format.Execute(os.Stdout, map[string]any{"Id": args[4], "Os": "linux", "Architecture": "amd64", "Config": config})
 	case "network", "volume", "container":
 		return f.resource(args[0], args[1:])
 	case "compose":

@@ -104,7 +104,8 @@ func (e composeEngine) readiness(ctx context.Context) error {
 	if err != nil || plugin != e.settings.ComposeVersion {
 		return errors.New("Docker Compose unavailable or its version differs from compose.toml")
 	}
-	image, err := e.dockerOutput(ctx, "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}} {{json .Config.Volumes}}", e.settings.Image)
+	// Docker can omit Volumes entirely when an image declares none.
+	image, err := e.dockerOutput(ctx, "image", "inspect", "--format", `{{.Id}} {{.Os}}/{{.Architecture}} {{json (index .Config "Volumes")}}`, e.settings.Image)
 	if err != nil || (image != e.settings.Image+" linux/amd64 null" && image != e.settings.Image+" linux/amd64 {}") {
 		return errors.New("preload the approved Linux amd64 image by ID without implicit image volumes")
 	}
