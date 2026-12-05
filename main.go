@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -58,7 +59,12 @@ func (c cli) run(args []string) int {
 	case args[0] == "setup-compose":
 		return c.report(c.setupCompose(args[1:]))
 	case len(args) == 3 && args[0] == composeRunner && args[1] == "guest":
-		return c.report(c.composeGuest(args[2]))
+		err := c.composeGuest(args[2])
+		var failure composeOfflineFailure
+		if errors.As(err, &failure) {
+			return int(failure)
+		}
+		return c.report(err)
 	case len(args) == 2 && args[0] == composeRunner:
 		return c.composeRecipeStatus(c.managedCompose(args[1]))
 	case args[0] == "plan":

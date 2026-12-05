@@ -498,7 +498,7 @@ func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	return json.Marshal(model)
 }
 
-func (e *composeEngine) run(ctx context.Context, action string, input io.Reader, output io.Writer) error {
+func (e *composeEngine) run(ctx context.Context, action string, input *os.File, output io.Writer) error {
 	if e.owner.Container.Name != "" || e.owner.Permanent {
 		return errors.New("managed Compose has a closed or pending container claim")
 	}
@@ -546,17 +546,51 @@ func (e *composeEngine) run(ctx context.Context, action string, input io.Reader,
 		return err
 	}
 	cmd := e.dockerCommand(ctx, "container", "start", "--attach", "--interactive", r.ID)
-	cmd.Stdin, cmd.Stdout = input, output
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("Compose transport failed before boundary results were confirmed: %w", err)
-	}
+	attachErr := runComposeAttach(cmd, input, output)
 	post, err := e.inspectResource(ctx, "container", e.owner.Container)
+	if attachErr != nil {
+		failure := composeOfflineFailure(post.State.ExitCode)
+		var exit *exec.ExitError
+		if err == nil && post.State.Status == "exited" && post.State.Pid == 0 &&
+			composeOfflineOperation(action) && failure.reason() != "" &&
+			errors.As(attachErr, &exit) && exit.ExitCode() == post.State.ExitCode {
+			stopCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+			defer cancel()
+			return errors.Join(failure, e.remove(stopCtx, "container", &e.owner.Container, false))
+		}
+		return fmt.Errorf("Compose transport failed before boundary results were confirmed: %w", attachErr)
+	}
 	if err != nil || post.State.Status != "exited" || post.State.Pid != 0 || post.State.ExitCode != 0 {
 		return errors.New("Compose operation did not exit successfully with observed PID zero")
 	}
 	stopCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)
 	defer cancel()
 	return e.remove(stopCtx, "container", &e.owner.Container, false)
+}
+
+func runComposeAttach(cmd *exec.Cmd, input *os.File, output io.Writer) error {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	defer stdin.Close()
+	cmd.Stdout = output
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// The tar end records delimit the request. With StdinOnce false Docker
+	// closes the attached output streams at stdin EOF, even while the guest
+	// is still processing the request. Let Wait close stdin after exit.
+	sent := make(chan error, 1)
+	go func() {
+		var err error
+		if input != nil {
+			_, err = io.Copy(stdin, input)
+		}
+		sent <- err
+	}()
+	waitErr := cmd.Wait()
+	return errors.Join(waitErr, <-sent)
 }
 
 func replaceComposeModel(dir string, data []byte) error {

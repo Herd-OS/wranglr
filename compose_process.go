@@ -423,7 +423,13 @@ func composeReap() error {
 	}
 }
 
-func (g composeGuestRun) check(control context.Context) error {
+func (g composeGuestRun) check(control context.Context) (err error) {
+	phase := composeGuestCheckInputs
+	defer func() {
+		if err != nil {
+			err = errors.Join(phase, err)
+		}
+	}()
 	isProof := g.action == "proof-validate"
 	candidate := g.state.Candidate
 	if isProof {
@@ -442,6 +448,7 @@ func (g composeGuestRun) check(control context.Context) error {
 	if err := g.verifyCheckout(control, g.checkout(), candidate, true); err != nil {
 		return err
 	}
+	phase = composeGuestCheckStage
 	checkout, checkState, err := g.stageCheck(control, candidate)
 	if err != nil {
 		return err
@@ -450,9 +457,11 @@ func (g composeGuestRun) check(control context.Context) error {
 	if err := checkState.verifyCheckout(control, checkout, candidate, true); err != nil {
 		return err
 	}
+	phase = composeGuestCheckAuth
 	if err := requireAbsent(filepath.Dir(composeGuestAuth), filepath.Base(composeGuestAuth)); err != nil {
 		return errors.New("auth must be absent from validation containers")
 	}
+	phase = composeGuestCheckProcess
 	check := g.req.Check
 	executable, err := composeCheckExecutable(checkout, check.Argv[0])
 	if err != nil {
@@ -470,11 +479,13 @@ func (g composeGuestRun) check(control context.Context) error {
 	if err != nil {
 		return err
 	}
+	phase = composeGuestCheckPostflight
 	verify, cancelVerify := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancelVerify()
 	if err := errors.Join(checkState.verifyCheckout(verify, checkout, candidate, false), g.verifyCheckout(verify, g.checkout(), candidate, true)); err != nil {
 		return err
 	}
+	phase = composeGuestCheckResult
 	if isProof {
 		return g.finishProofCheck(verify, status, out, diagnostic)
 	}

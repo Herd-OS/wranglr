@@ -55,6 +55,9 @@ type composeGuestRun struct {
 
 func (c cli) composeGuest(action string) error {
 	if os.Getuid() != 0 || os.Getpid() != 1 {
+		if composeOfflineOperation(action) {
+			return composeGuestSupervisor
+		}
 		return errors.New("managed guest must be the root supervisor in the disposable container PID namespace")
 	}
 	return c.runComposeGuest(composeGuestRun{
@@ -64,10 +67,16 @@ func (c cli) composeGuest(action string) error {
 	})
 }
 
-func (c cli) runComposeGuest(g composeGuestRun) error {
+func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	action := g.action
+	phase := composeGuestWorkspace
+	defer func() {
+		if err != nil && composeOfflineOperation(action) {
+			err = phase
+		}
+	}()
 	private := g.private()
 	if err := os.Mkdir(private, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
@@ -84,6 +93,7 @@ func (c cli) runComposeGuest(g composeGuestRun) error {
 		}
 	}
 	// A detached or broken attach must not leave the supervisor reading stdin forever.
+	phase = composeGuestRequestInput
 	timer := time.AfterFunc(operationTimeout, func() { _ = os.Stdin.Close() })
 	allowed := map[string]int64{"request.json": smallFileLimit}
 	switch action {
@@ -112,6 +122,7 @@ func (c cli) runComposeGuest(g composeGuestRun) error {
 		return errors.New("invalid managed guest request")
 	}
 	if action != "prepare" {
+		phase = composeGuestPreparedState
 		if err := readJSON(private, "state.json", &g.state); err != nil {
 			return err
 		}
@@ -120,6 +131,7 @@ func (c cli) runComposeGuest(g composeGuestRun) error {
 			return errors.New("managed guest identity differs from preparation")
 		}
 	}
+	phase = composeGuestWorkspace
 	if err := g.pinGuestOutput(); err != nil {
 		return err
 	}
@@ -140,11 +152,19 @@ func (c cli) runComposeGuest(g composeGuestRun) error {
 	if err != nil {
 		// Preserve only already captured artifacts. The marker is consumed
 		// by the host transport and never admitted as job evidence.
+		var offline composeOfflineFailure
+		if action == "prepare" {
+			offline = composeGuestPrepare
+		} else if composeOfflineOperation(action) {
+			errors.As(err, &offline)
+		}
+		phase = composeGuestTransfer
 		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyProfile: errors.Is(err, errComposeReadOnlyProfile),
-			AuthRefresh: errors.Is(err, errComposeAuthRefresh), RoleConflict: errors.Is(err, errComposeRoleConflict)}); err != nil {
+			AuthRefresh: errors.Is(err, errComposeAuthRefresh), RoleConflict: errors.Is(err, errComposeRoleConflict), Offline: offline}); err != nil {
 			return err
 		}
 	}
+	phase = composeGuestTransfer
 	items, err := os.ReadDir(g.out)
 	if err != nil {
 		return err

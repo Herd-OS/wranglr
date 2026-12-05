@@ -32,6 +32,10 @@ func TestMain(m *testing.M) {
 			os.Exit((cli{os.Stdin, os.Stdout, os.Stderr}).run(os.Args[1:]))
 		case "fixture-compose-docker":
 			if err := runManagedDockerFixture(os.Args[2:]); err != nil {
+				var failure composeOfflineFailure
+				if errors.As(err, &failure) {
+					os.Exit(int(failure))
+				}
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}

@@ -499,6 +499,11 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 			return errors.New("fixture lost start response")
 		}
 		if err := f.launch(obj); err != nil {
+			var failure composeOfflineFailure
+			if errors.As(err, &failure) {
+				obj.State.Status, obj.State.Pid, obj.State.ExitCode = "exited", 0, int(failure)
+				return errors.Join(err, saveJSON(f.home, path, obj))
+			}
 			trace, _ := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
 			if trace != nil {
 				_, _ = fmt.Fprintln(trace, err)
@@ -619,6 +624,13 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	_, _ = fmt.Fprintln(trace, "launch", action)
 	_ = trace.Close()
 	dir := filepath.Join(f.home, "fake-volume")
+	if action == "proof-validate" {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-missing-prepared-state")); err == nil {
+			if err := os.Remove(filepath.Join(dir, ".runner", "state.json")); err != nil {
+				return err
+			}
+		}
+	}
 	if action == "turn" {
 		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-replace-login")); err == nil {
 			var state composeGuestState
@@ -675,6 +687,11 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	}
 	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
 		cmd.SysProcAttr.Credential = nil
+		if action == "proof-validate" {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-check-supervision")); err == nil {
+				return composeNativeStatus{}, errors.New("private fixture diagnostic")
+			}
+		}
 		if action == "turn" {
 			trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
 			if err != nil {
@@ -692,7 +709,25 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 		}
 		return captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
 	}
-	err = (cli{os.Stdin, os.Stdout, os.Stderr}).runComposeGuest(g)
+	var output io.Writer = os.Stdout
+	if action == "prepare" {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-drop-prepare-archive")); err == nil {
+			output = io.Discard
+		}
+	}
+	err = (cli{os.Stdin, output, os.Stderr}).runComposeGuest(g)
+	if err == nil && composeOfflineOperation(action) {
+		// A complete tar frame must leave the client's input pipe open and
+		// idle so Docker does not close attached output before guest exit.
+		fd := int(os.Stdin.Fd())
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			return err
+		}
+		var next [1]byte
+		if _, err := syscall.Read(fd, next[:]); !errors.Is(err, syscall.EAGAIN) {
+			return errors.New("fixture observed stdin EOF or trailing data before the guest exited")
+		}
+	}
 	return errors.Join(err, requireAbsent(f.home, "fake-tmpfs"), requireAbsent(dir, "codex"))
 }
 
@@ -1277,4 +1312,60 @@ func TestManagedComposeCredentialFreePrepareAndStop(t *testing.T) {
 	}
 	assertAbsent(t, source)
 	assertAbsent(t, filepath.Join(owner, "fake-volume"))
+}
+
+func TestManagedComposeCredentialFreePrepareFailures(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	for _, tc := range []struct {
+		fault, reason string
+		checkStarted  bool
+	}{
+		{"fixture-drop-prepare-archive", "no complete offline evidence archive", false},
+		{"fixture-missing-prepared-state", composeGuestPreparedState.reason(), true},
+		{"fixture-check-supervision", composeGuestCheckProcess.reason(), true},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			f, brief := managedPlanningFixture(t)
+			source := filepath.Join(f.base, "isolated-native-login.json")
+			if err := os.Remove(source); err != nil {
+				t.Fatal(err)
+			}
+			p, err := projectAt(brief.Source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, book, err := p.verified()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(t.TempDir(), "setup-qualify")
+			evidence := filepath.Join(dir, "evidence")
+			if err := os.MkdirAll(evidence, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, tc.fault), "", 0600)
+			request := recipeRequest{Version: 1, ProofID: "setup-qualify", EvidenceDir: evidence,
+				SourceCheckout: f.root, Revision: strings.TrimSpace(git(t, f.root, "rev-parse", "HEAD"))}
+			prepare, prepareErr := book.operation(t.Context(), recipeOperation{"prepare", book.Config.Prepare}, operationTimeout, request)
+			stop, stopErr := book.stopProof(request)
+			if prepareErr == nil || stopErr != nil {
+				t.Fatalf("unexpected prepare or stop status: %v, %v", prepareErr, stopErr)
+			}
+			diagnostic := contents(t, filepath.Join(prepare, "stderr"))
+			if !strings.Contains(diagnostic, tc.reason) || strings.Contains(diagnostic, "private fixture diagnostic") {
+				t.Fatalf("unexpected operation diagnostic: %q", diagnostic)
+			}
+			if err := checkStopped(stop, request.ProofID); err != nil {
+				t.Fatal(err)
+			}
+			owner := filepath.Join(dir, "compose-owner")
+			trace := contents(t, filepath.Join(owner, "docker-trace"))
+			if strings.Contains(trace, "launch proof-validate") != tc.checkStarted || strings.Contains(trace, "launch turn") {
+				t.Fatalf("unexpected guest operations: %s", trace)
+			}
+			assertAbsent(t, filepath.Join(owner, "fake-volume"))
+		})
+	}
 }

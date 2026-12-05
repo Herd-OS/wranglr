@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,9 +18,68 @@ const composeTransferLimit = 2 << 30
 const composeBoundaryErrorFile = "boundary-error.json"
 
 var errComposeBoundary = errors.New("managed guest did not verify the requested operation")
-var errComposeReadOnlyProfile = errors.New("the selected Docker host and image did not provide the pinned Codex read-only sandbox; verify the owner-approved namespace profile before paid turns")
+var errComposeReadOnlyProfile = errors.New("pinned Codex read-only sandbox probe failed to verify checkout reads and denied writes")
 
-type composeBoundaryFailure struct{ ReadOnlyProfile, RoleConflict, AuthRefresh bool }
+type composeBoundaryFailure struct {
+	ReadOnlyProfile, RoleConflict, AuthRefresh bool
+	Offline                                    composeOfflineFailure
+}
+
+// Offline guest diagnostics carry only a fixed phase code. Early failures can
+// use the process exit status when there is no response archive to transfer.
+type composeOfflineFailure int
+
+const (
+	composeGuestSupervisor composeOfflineFailure = 40 + iota
+	composeGuestWorkspace
+	composeGuestRequestInput
+	composeGuestPreparedState
+	composeGuestTransfer
+	composeGuestPrepare
+	composeGuestCheckInputs
+	composeGuestCheckStage
+	composeGuestCheckAuth
+	composeGuestCheckProcess
+	composeGuestCheckPostflight
+	composeGuestCheckResult
+)
+
+func (f composeOfflineFailure) reason() string {
+	switch f {
+	case composeGuestSupervisor:
+		return "expected a root supervisor at PID 1"
+	case composeGuestWorkspace:
+		return "could not open private operation storage"
+	case composeGuestRequestInput:
+		return "could not read or validate the request envelope"
+	case composeGuestPreparedState:
+		return "prepared state is missing, unreadable or does not match the request"
+	case composeGuestTransfer:
+		return "could not return the bounded evidence archive"
+	case composeGuestPrepare:
+		return "could not prepare the approved checkout and pinned native launch configuration"
+	case composeGuestCheckInputs:
+		return "sealed check inputs or source checkout could not be verified"
+	case composeGuestCheckStage:
+		return "independent check checkout could not be staged or verified"
+	case composeGuestCheckAuth:
+		return "auth absence could not be verified in the check container"
+	case composeGuestCheckProcess:
+		return "literal check execution or process supervision failed"
+	case composeGuestCheckPostflight:
+		return "check changed the verified inputs or Git state"
+	case composeGuestCheckResult:
+		return "check did not pass or its evidence could not be recorded"
+	default:
+		return ""
+	}
+}
+
+func (f composeOfflineFailure) Error() string { return "managed guest: " + f.reason() }
+
+func composeOfflineOperation(action string) bool {
+	return action == "prepare" || action == "proof-validate" || action == "check"
+}
 
 type composeGuestRequest struct {
 	Version  int
@@ -154,6 +214,19 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 	if err := e.run(ctx, action, input, &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}); err != nil {
 		return err
 	}
+	if composeOfflineOperation(action) {
+		info, err := out.Stat()
+		if err != nil {
+			return err
+		}
+		var footer, empty [1024]byte // Two terminating tar blocks.
+		if info.Size() < int64(len(footer)) {
+			return errors.New("managed guest returned no complete offline evidence archive")
+		}
+		if _, err := out.ReadAt(footer[:], info.Size()-int64(len(footer))); err != nil || !bytes.Equal(footer[:], empty[:]) {
+			return errors.New("managed guest returned no complete offline evidence archive")
+		}
+	}
 	if _, err := out.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -188,10 +261,18 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 			if marker.RoleConflict {
 				boundaryFailure = errors.Join(boundaryFailure, errComposeRoleConflict)
 			}
+			if composeOfflineOperation(action) && marker.Offline.reason() != "" {
+				boundaryFailure = errors.Join(boundaryFailure, marker.Offline)
+			}
 			continue
 		}
 		if err := publishComposeOutput(ctx, filepath.Join(received, name), filepath.Join(output, name)); err != nil {
 			return err
+		}
+	}
+	if action == "prepare" && boundaryFailure == nil {
+		if _, err := os.Stat(filepath.Join(received, "prepared.json")); err != nil {
+			return errors.New("managed prepare did not return its required prepared evidence")
 		}
 	}
 	return boundaryFailure
