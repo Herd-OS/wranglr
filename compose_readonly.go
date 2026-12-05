@@ -18,7 +18,7 @@ func composeReadOnlyResult(head, checkout string) composeReadOnlyEvidence {
 	return composeReadOnlyEvidence{head, checkout, composeNativeUID, composeNativeUID, "Docker-enforced read-only"}
 }
 
-func (g composeGuestRun) probeReadOnly(ctx context.Context) error {
+func (g composeGuestRun) probeReadOnly(ctx context.Context) (err error) {
 	if g.req.Version != 1 || g.state.Session != "" {
 		return errors.New("read-only qualification requires a prepared setup proof before its first turn")
 	}
@@ -39,7 +39,7 @@ func (g composeGuestRun) probeReadOnly(ctx context.Context) error {
 	if err := g.stageNative(p); err != nil {
 		return err
 	}
-	defer os.RemoveAll(p.dir)
+	defer func() { err = errors.Join(err, removeComposeNative(p.dir)) }()
 	if err := g.readOnly(ctx, p, head); err != nil {
 		return err
 	}
@@ -47,11 +47,31 @@ func (g composeGuestRun) probeReadOnly(ctx context.Context) error {
 }
 
 func verifyComposeReadOnly(ctx context.Context, p composeDiscovery, head string) error {
-	cmd := p.command(ctx, composeGuestBinary, composeRunner, "read-only-check", head)
+	// The frozen bind may be executable only by the supervisor. Stage its
+	// exact bytes in the root-owned tmpfs directory for the native UID probe.
+	helper, err := stageComposeReadOnlyHelper(ctx, p.dir, composeGuestBinary)
+	if err != nil {
+		return errComposeReadOnlyMount
+	}
+	defer os.Remove(helper)
+	cmd := p.command(ctx, helper, composeRunner, "read-only-check", head)
 	if err := cmd.Run(); err != nil {
 		return errComposeReadOnlyMount
 	}
 	return nil
+}
+
+func stageComposeReadOnlyHelper(ctx context.Context, dir, source string) (string, error) {
+	f, err := os.CreateTemp(dir, "mount-check-")
+	if err != nil {
+		return "", err
+	}
+	err = copyComposeOutput(ctx, source, f)
+	if err := errors.Join(err, f.Chmod(0555), f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // This model-free helper uses the same unprivileged UID, cwd and scratch as

@@ -688,6 +688,14 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			if !composeReadOnlyAction(action) {
 				return errors.New("mount probe must use the managed read-only view")
 			}
+			if err := requireAbsent(p.home, composeNativeAuthName); err != nil {
+				return errors.New("mount probe ran after copying login")
+			}
+			if action == composeReadOnlyTurn {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-refuse-read-only-turn")); err == nil {
+					return errComposeReadOnlyMount
+				}
+			}
 			return verifyComposeTree(ctx, p.checkout, head)
 		},
 		reap: func() error { return nil },
@@ -714,7 +722,13 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			}
 			cmd.Env = append(cmd.Env, "WRANGLR_COMPOSE_NATIVE_FIXTURE="+f.home, "WRANGLR_COMPOSE_SPEC="+state.Prepared.SpecPath, "WRANGLR_COMPOSE_ACTION="+action)
 		}
-		return captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
+		status, err := captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
+		if err == nil && action == composeReadOnlyTurn {
+			if _, fault := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-mutate-read-only-turn")); fault == nil {
+				err = os.WriteFile(filepath.Join(g.checkout(), "application.txt"), []byte("unexpected write"), 0600)
+			}
+		}
+		return status, err
 	}
 	var output io.Writer = os.Stdout
 	if action == "prepare" {
@@ -1461,4 +1475,65 @@ func TestManagedComposeMountProbeRejectsWritablePath(t *testing.T) {
 		t.Fatalf("writable mount was accepted: %v", err)
 	}
 	assertAbsent(t, filepath.Join(dir, "wranglr-read-only-probe"))
+}
+
+func TestManagedComposeStagesMountCheckFromSupervisorOnlyBinary(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "runner")
+	write(t, source, "frozen executable fixture", 0700)
+	helper, err := stageComposeReadOnlyHelper(t.Context(), dir, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(helper)
+	if err != nil || info.Mode().Perm() != 0555 || contents(t, helper) != contents(t, source) {
+		t.Fatalf("mount check did not stage the exact bytes for the native UID: %v", err)
+	}
+	info, err = os.Stat(source)
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("supervisor-only source mode changed: %v", err)
+	}
+}
+
+func TestManagedComposeReadOnlyTurnRequiresPreAndPostflight(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	for _, tc := range []struct {
+		fault      string
+		nativeRuns int
+	}{
+		{"fixture-refuse-read-only-turn", 0},
+		{"fixture-mutate-read-only-turn", 1},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			f, brief := managedPlanningFixture(t)
+			p, err := projectAt(brief.Source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, book, err := p.verified()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(t.TempDir(), "setup-readonly")
+			evidence := filepath.Join(dir, "evidence")
+			if err := os.MkdirAll(evidence, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, tc.fault), "", 0600)
+			proof, err := book.prove(t.Context(), f.root, "setup-readonly", evidence)
+			if err == nil || !proof.Prepared || !proof.Quiescent || proof.SessionID != "" {
+				t.Fatalf("unexpected disposition of rejected setup proof: %+v %v", proof, err)
+			}
+			owner := filepath.Join(dir, "compose-owner")
+			trace := contents(t, filepath.Join(owner, "docker-trace"))
+			if strings.Count(trace, "launch read-only-turn") != 1 || strings.Count(trace, "native turn") != tc.nativeRuns ||
+				strings.Contains(trace, "launch proof-collect") {
+				t.Fatalf("unexpected execution after read-only boundary failure: %s", trace)
+			}
+			assertAbsent(t, filepath.Join(owner, "fake-volume"))
+			assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
+		})
+	}
 }

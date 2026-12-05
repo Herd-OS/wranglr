@@ -364,11 +364,7 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	action := "turn"
-	if req.Job.Implementation == nil {
-		action = composeReadOnlyTurn
-	}
-	exchangeErr := e.exchange(ctx, action, req, files, scratch, map[string]int64{
+	exchangeErr := e.exchange(ctx, composeTurnAction(req), req, files, scratch, map[string]int64{
 		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
 		"blocked.json": smallFileLimit, "turn.json": smallFileLimit, "native-status.json": smallFileLimit,
 	})

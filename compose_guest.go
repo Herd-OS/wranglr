@@ -123,7 +123,8 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		g.req.BudgetMS < 0 || g.req.BudgetMS > maxImplementationSeconds*1000 {
 		return errors.New("invalid managed guest request")
 	}
-	if composeModelTurn(action) && (action == composeReadOnlyTurn) != (g.req.Job.Implementation == nil) {
+	if (g.req.Version == 1 && g.req.Job.Implementation != nil) ||
+		(composeModelTurn(action) && action != composeTurnAction(g.req)) {
 		return errors.New("managed turn does not match its approved mount policy")
 	}
 	if action != "prepare" {

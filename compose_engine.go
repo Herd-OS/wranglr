@@ -42,6 +42,13 @@ func composeReadOnlyAction(action string) bool {
 	return action == composeReadOnlyTurn || action == composeReadOnlyProbe
 }
 
+func composeTurnAction(req composeGuestRequest) string {
+	if req.Version == 1 || req.Job.Implementation == nil {
+		return composeReadOnlyTurn
+	}
+	return "turn"
+}
+
 var dockerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type composeClaim struct {
