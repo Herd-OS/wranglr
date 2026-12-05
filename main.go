@@ -65,6 +65,8 @@ func (c cli) run(args []string) int {
 			return int(failure)
 		}
 		return c.report(err)
+	case len(args) == 3 && args[0] == composeRunner && args[1] == "read-only-check":
+		return c.report(composeReadOnlyCheck(args[2]))
 	case len(args) == 2 && args[0] == composeRunner:
 		return c.composeRecipeStatus(c.managedCompose(args[1]))
 	case args[0] == "plan":

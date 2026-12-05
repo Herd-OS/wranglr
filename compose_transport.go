@@ -18,11 +18,11 @@ const composeTransferLimit = 2 << 30
 const composeBoundaryErrorFile = "boundary-error.json"
 
 var errComposeBoundary = errors.New("managed guest did not verify the requested operation")
-var errComposeReadOnlyProfile = errors.New("pinned Codex read-only sandbox probe failed to verify checkout reads and denied writes")
+var errComposeReadOnlyMount = errors.New("Docker read-only mount probe could not verify checkout and Git reads, EROFS writes, private state isolation and writable scratch")
 
 type composeBoundaryFailure struct {
-	ReadOnlyProfile, RoleConflict, AuthRefresh bool
-	Offline                                    composeOfflineFailure
+	ReadOnlyMount, RoleConflict, AuthRefresh bool
+	Offline                                  composeOfflineFailure
 }
 
 // Offline guest diagnostics carry only a fixed phase code. Early failures can
@@ -78,7 +78,7 @@ func (f composeOfflineFailure) reason() string {
 func (f composeOfflineFailure) Error() string { return "managed guest: " + f.reason() }
 
 func composeOfflineOperation(action string) bool {
-	return action == "prepare" || action == "proof-validate" || action == "check"
+	return action == "prepare" || action == "proof-validate" || action == "check" || action == composeReadOnlyProbe
 }
 
 type composeGuestRequest struct {
@@ -252,8 +252,8 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 			if err := readJSON(received, name, &marker); err != nil {
 				return err
 			}
-			if marker.ReadOnlyProfile {
-				boundaryFailure = errors.Join(boundaryFailure, errComposeReadOnlyProfile)
+			if marker.ReadOnlyMount {
+				boundaryFailure = errors.Join(boundaryFailure, errComposeReadOnlyMount)
 			}
 			if marker.AuthRefresh {
 				boundaryFailure = errors.Join(boundaryFailure, errComposeAuthRefresh)

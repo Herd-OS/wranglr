@@ -211,9 +211,21 @@ func (c cli) managedProof(ctx context.Context, op string, settings composeSettin
 			return err
 		}
 		reqWire.BudgetMS = (operationTimeout - 30*time.Second).Milliseconds()
-		return e.exchange(ctx, "proof-validate", reqWire, nil, req.ArtifactDir, map[string]int64{
+		if err := e.exchange(ctx, "proof-validate", reqWire, nil, req.ArtifactDir, map[string]int64{
 			implementationLog(0, "stdout"): implementationByteLimit, implementationLog(0, "stderr"): implementationByteLimit,
-		})
+		}); err != nil {
+			return err
+		}
+		if err := e.exchange(ctx, composeReadOnlyProbe, reqWire, nil, req.ArtifactDir, map[string]int64{"read-only.json": smallFileLimit}); err != nil {
+			return err
+		}
+		var prepared preparedResult
+		var readOnly composeReadOnlyEvidence
+		if err := errors.Join(readJSON(req.ArtifactDir, "prepared.json", &prepared), readJSON(req.ArtifactDir, "read-only.json", &readOnly)); err != nil ||
+			readOnly != composeReadOnlyResult(req.Revision, prepared.Checkout) {
+			return errors.New("setup prepare did not receive the Docker read-only mount proof")
+		}
+		return nil
 	case "turn":
 		if !e.owner.Claims["prepare"] || (req.Mode != "start" && (req.Mode != "resume" || !sessionPattern.MatchString(req.SessionID) || !e.owner.Claims["start"])) {
 			return errors.New("unsupported or unprepared setup proof turn")
@@ -352,7 +364,11 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	exchangeErr := e.exchange(ctx, "turn", req, files, scratch, map[string]int64{
+	action := "turn"
+	if req.Job.Implementation == nil {
+		action = composeReadOnlyTurn
+	}
+	exchangeErr := e.exchange(ctx, action, req, files, scratch, map[string]int64{
 		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
 		"blocked.json": smallFileLimit, "turn.json": smallFileLimit, "native-status.json": smallFileLimit,
 	})

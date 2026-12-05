@@ -19,6 +19,7 @@ import (
 
 const (
 	composeWork      = "/job"
+	composeNativeDir = "/tmp/wranglr-native"
 	composeNativeUID = 65534
 	composeCheckUID  = 65533
 )
@@ -46,7 +47,8 @@ type composeGuestRun struct {
 	chown        func(string, int) error
 	process      func(context.Context, *exec.Cmd, string, string, string) (composeNativeStatus, error)
 	codex        string
-	preflight    func(context.Context, composeDiscovery, bool) error
+	preflight    func(context.Context, composeDiscovery) error
+	readOnly     func(context.Context, composeDiscovery, string) error
 	protect      func(composeDiscovery) error
 	reap         func() error
 	nativeDir    string
@@ -63,7 +65,7 @@ func (c cli) composeGuest(action string) error {
 	return c.runComposeGuest(composeGuestRun{
 		dir: composeWork, action: action, chown: composeChownTree, process: composeRunProcess,
 		codex: composeGuestCodex, preflight: verifyComposeNative, protect: protectComposeNative,
-		reap: composeReap, nativeDir: "/tmp/wranglr-native", authSource: composeGuestAuth,
+		readOnly: verifyComposeReadOnly, reap: composeReap, nativeDir: composeNativeDir, authSource: composeGuestAuth,
 	})
 }
 
@@ -102,9 +104,9 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		for _, name := range []string{"plugin.json", "skill.md", "skill-ui.yaml", "role.toml"} {
 			allowed[name] = smallFileLimit
 		}
-	case "turn":
+	case "turn", composeReadOnlyTurn:
 		allowed["schema.json"] = smallFileLimit
-	case "collect", "check", "proof-validate", "proof-collect":
+	case "collect", "check", "proof-validate", "proof-collect", composeReadOnlyProbe:
 	default:
 		return errors.New("unrecognized managed guest operation")
 	}
@@ -120,6 +122,9 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		(g.req.Version != 1 && g.req.Version != jobAgreement) ||
 		g.req.BudgetMS < 0 || g.req.BudgetMS > maxImplementationSeconds*1000 {
 		return errors.New("invalid managed guest request")
+	}
+	if composeModelTurn(action) && (action == composeReadOnlyTurn) != (g.req.Job.Implementation == nil) {
+		return errors.New("managed turn does not match its approved mount policy")
 	}
 	if action != "prepare" {
 		phase = composeGuestPreparedState
@@ -140,8 +145,10 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 	switch action {
 	case "prepare":
 		err = g.prepare(control)
-	case "turn":
+	case "turn", composeReadOnlyTurn:
 		err = g.turn(control)
+	case composeReadOnlyProbe:
+		err = g.probeReadOnly(control)
 	case "collect":
 		err = g.collect(control)
 	case "check", "proof-validate":
@@ -159,7 +166,7 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 			errors.As(err, &offline)
 		}
 		phase = composeGuestTransfer
-		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyProfile: errors.Is(err, errComposeReadOnlyProfile),
+		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyMount: errors.Is(err, errComposeReadOnlyMount),
 			AuthRefresh: errors.Is(err, errComposeAuthRefresh), RoleConflict: errors.Is(err, errComposeRoleConflict), Offline: offline}); err != nil {
 			return err
 		}
@@ -181,7 +188,7 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 func (g *composeGuestRun) pinGuestOutput() error {
 	var name string
 	switch g.action {
-	case "turn":
+	case "turn", composeReadOnlyTurn:
 		name = "readiness"
 		if g.req.Version == 1 {
 			switch g.req.Proof.Mode {

@@ -19,7 +19,18 @@ supervisor removes that home and verifies absence after the turn. The host
 also verifies removal of the exact container. The owner-provisioned source
 is read-only throughout. Checks use a separate checkout with no login mount,
 copied login, or network access.
+Prepare, collection, checks and credential-free qualification run offline.
+Codex and its tools share the owner-approved network during native model
+turns. Tools can reach any destination the network allows. A read-only
+checkout does not prevent data from leaving it.
 No user Compose files or host working copy enter the boundary.
+
+For setup start and resume and ordinary readiness, Docker mounts the
+checkout and its Git metadata read-only without a writable alias. The
+disjoint supervisor directory stays private. Before launch the native UID
+verifies reads, EROFS write refusals and writable private scratch. The
+supervisor rechecks Git after the turn. The CLI uses Docker's enforcement
+for these turns. The implementation writer uses the job's writable checkout.
 
 Stop fences launches using the private job owner record. It reconciles
 the exact daemon, container, network, and volume before acknowledging

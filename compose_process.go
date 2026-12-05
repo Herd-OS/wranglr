@@ -84,10 +84,10 @@ func (g composeGuestRun) prepareNative(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, removeComposeNative(p.dir)) }()
-	return g.preflight(ctx, p, g.req.Job.Implementation == nil)
+	return g.preflight(ctx, p)
 }
 
-func verifyComposeNative(ctx context.Context, p composeDiscovery, readOnly bool) error {
+func verifyComposeNative(ctx context.Context, p composeDiscovery) error {
 	root, err := os.OpenRoot(filepath.Dir(p.codex))
 	if err != nil {
 		return err
@@ -101,13 +101,7 @@ func verifyComposeNative(ctx context.Context, p composeDiscovery, readOnly bool)
 	if err != nil || strings.TrimSpace(string(version)) != composeDiscoveryVersion {
 		return errors.New("job image runtime version differs from discovery")
 	}
-	if err := p.discover(ctx); err != nil {
-		return err
-	}
-	if readOnly {
-		return verifyComposeReadOnly(ctx, p)
-	}
-	return nil
+	return p.discover(ctx)
 }
 
 func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
@@ -146,8 +140,13 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		return g.refuseTurn("isolation", "private native state could not be staged")
 	}
 	defer func() { turnErr = errors.Join(turnErr, removeComposeNative(p.dir)) }()
-	if err := g.preflight(control, p, g.req.Job.Implementation == nil); err != nil {
-		return g.refuseTurn("isolation", "pinned runtime, explicit role, native skill or read-only sandbox verification failed")
+	if err := g.preflight(control, p); err != nil {
+		return g.refuseTurn("isolation", "pinned runtime, explicit role, native skill verification failed")
+	}
+	if g.action == composeReadOnlyTurn {
+		if err := g.readOnly(control, p, head); err != nil {
+			return err
+		}
 	}
 	if err := g.reap(); err != nil {
 		return g.refuseTurn("isolation", "preflight did not reach quiescence")
@@ -171,9 +170,6 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		return g.refuseTurn("isolation", "verified launch inputs changed")
 	}
 	args := []string{"exec", "--strict-config", "--json", "--output-schema", schemaDest, "--output-last-message", result}
-	if g.req.Version == jobAgreement && req.Implementation == nil {
-		args = append(args, "--sandbox", "read-only")
-	}
 	if operation.Mode == "resume" {
 		args = append(args, "resume", operation.SessionID)
 	}
@@ -223,6 +219,11 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 	}
 	if err := errors.Join(saveJSON(g.out, "native-status.json", run), runErr, preserved, refreshErr); err != nil {
 		return err
+	}
+	if g.action == composeReadOnlyTurn {
+		if err := g.verifyCheckout(postflight, g.checkout(), head, true); err != nil {
+			return errors.New("read-only turn checkout could not be verified after native execution")
+		}
 	}
 	code := run.code()
 	if g.req.Version == 1 {
@@ -657,19 +658,4 @@ func protectComposeNative(p composeDiscovery) error {
 		}
 	}
 	return nil
-}
-
-func verifyComposeReadOnly(ctx context.Context, p composeDiscovery) error {
-	probe := ".wranglr-read-only-probe"
-	if err := requireAbsent(p.checkout, probe); err != nil {
-		return err
-	}
-	defer os.Remove(filepath.Join(p.checkout, probe))
-	cmd := p.command(ctx, p.codex, "sandbox", "linux", "--permission-profile", ":read-only", "--cd", p.checkout, "--",
-		"/bin/sh", "-c", `/usr/bin/git rev-parse --show-toplevel && ! /usr/bin/touch -- "$1"`, "wranglr", probe)
-	out, err := cmd.Output()
-	if err != nil || strings.TrimSpace(string(out)) != p.checkout {
-		return errComposeReadOnlyProfile
-	}
-	return requireAbsent(p.checkout, probe)
 }

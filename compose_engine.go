@@ -23,14 +23,24 @@ import (
 var composeTemplate string
 
 const (
-	composeOwnerLabel   = "org.wranglr.owner"
-	composeSocket       = "unix:///var/run/docker.sock"
-	composeJournal      = "owner.json"
-	composeGuestBinary  = "/usr/local/bin/wranglr-compose"
-	composeGuestCodex   = "/usr/local/bin/codex"
-	composeGuestAuth    = "/run/wranglr-native-auth.json"
-	composeTmpfsOptions = "rw,exec,nosuid,nodev,mode=1777"
+	composeOwnerLabel    = "org.wranglr.owner"
+	composeSocket        = "unix:///var/run/docker.sock"
+	composeJournal       = "owner.json"
+	composeGuestBinary   = "/usr/local/bin/wranglr-compose"
+	composeGuestCodex    = "/usr/local/bin/codex"
+	composeGuestAuth     = "/run/wranglr-native-auth.json"
+	composeTmpfsOptions  = "rw,exec,nosuid,nodev,mode=1777"
+	composeReadOnlyTurn  = "read-only-turn"
+	composeReadOnlyProbe = "read-only-probe"
 )
+
+func composeModelTurn(action string) bool {
+	return action == "turn" || action == composeReadOnlyTurn
+}
+
+func composeReadOnlyAction(action string) bool {
+	return action == composeReadOnlyTurn || action == composeReadOnlyProbe
+}
 
 var dockerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -242,10 +252,19 @@ type composeResource struct {
 		PidMode, NetworkMode       string
 		Privileged, ReadonlyRootfs bool
 		Tmpfs                      map[string]string
+		Mounts                     []composeVolumeMount
 	}
 	State struct {
 		Pid, ExitCode int
 		Status        string
+	}
+}
+
+type composeVolumeMount struct {
+	Type, Source, Target string
+	ReadOnly             bool
+	VolumeOptions        struct {
+		Subpath string
 	}
 }
 
@@ -287,7 +306,7 @@ func (e composeEngine) inspectResource(ctx context.Context, kind string, claim c
 
 func (e composeEngine) verifyContainer(r composeResource, action string) error {
 	network := "none"
-	if action == "turn" {
+	if composeModelTurn(action) {
 		network = e.owner.Network.Name
 	}
 	if r.Path != composeGuestBinary || !slices.Equal(r.Args, []string{composeRunner, "guest", action}) ||
@@ -297,8 +316,13 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 		len(r.HostConfig.Tmpfs) != 1 || r.HostConfig.Tmpfs["/tmp"] != composeTmpfsOptions {
 		return errors.New("Compose container differs from the approved isolated launch shape")
 	}
-	want := map[string]bool{composeWork: false, composeGuestBinary: false}
-	if action == "turn" {
+	want := map[string]bool{composeGuestBinary: false}
+	if composeReadOnlyAction(action) {
+		want[composeWork+"/checkout"], want[composeWork+"/.runner"] = false, false
+	} else {
+		want[composeWork] = false
+	}
+	if composeModelTurn(action) {
 		want[composeGuestAuth] = false
 	}
 	sawTmpfs := false
@@ -314,6 +338,16 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 		case composeWork:
 			if m.Type != "volume" || !m.RW || m.Name != e.owner.Volume.Name {
 				return errors.New("job storage differs from registered ownership")
+			}
+		case composeWork + "/checkout", composeWork + "/.runner":
+			subpath := filepath.Base(m.Destination)
+			readOnly := subpath == "checkout"
+			if m.Type != "volume" || m.RW == readOnly || m.Name != e.owner.Volume.Name ||
+				!slices.ContainsFunc(r.HostConfig.Mounts, func(spec composeVolumeMount) bool {
+					return spec.Type == "volume" && spec.Source == m.Name && spec.Target == m.Destination &&
+						spec.ReadOnly == readOnly && spec.VolumeOptions.Subpath == subpath
+				}) {
+				return errors.New("read-only Compose checkout or private state mount differs from the approved subpath")
 			}
 		case composeGuestBinary:
 			if m.Type != "bind" || m.RW || m.Source != e.binary {
@@ -471,6 +505,14 @@ func composeBind(host, guest string) map[string]any {
 		"read_only": true, "bind": map[string]bool{"create_host_path": false}}
 }
 
+func composeVolume(target, subpath string, readOnly bool) map[string]any {
+	options := map[string]any{"nocopy": true}
+	if subpath != "" {
+		options["subpath"] = subpath
+	}
+	return map[string]any{"type": "volume", "source": "work", "target": target, "read_only": readOnly, "volume": options}
+}
+
 func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	var model struct {
 		Services map[string]map[string]any `json:"services"`
@@ -486,9 +528,14 @@ func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	svc["labels"] = map[string]string{composeOwnerLabel: e.owner.Name}
 	svc["entrypoint"], svc["command"] = []string{composeGuestBinary}, []string{composeRunner, "guest", action}
 	svc["network_mode"] = "none"
-	volumes := []any{composeBind(e.binary, composeGuestBinary), map[string]any{"type": "volume", "source": "work", "target": "/job", "volume": map[string]bool{"nocopy": true}}}
+	volumes := []any{composeBind(e.binary, composeGuestBinary)}
+	if composeReadOnlyAction(action) {
+		volumes = append(volumes, composeVolume(composeWork+"/checkout", "checkout", true), composeVolume(composeWork+"/.runner", ".runner", false))
+	} else {
+		volumes = append(volumes, composeVolume(composeWork, "", false))
+	}
 	model.Volumes = map[string]any{"work": map[string]any{"external": true, "name": e.owner.Volume.Name}}
-	if action == "turn" {
+	if composeModelTurn(action) {
 		volumes = append(volumes, composeBind(e.settings.AuthFile, composeGuestAuth))
 		delete(svc, "network_mode")
 		svc["networks"] = []string{"native"}
@@ -505,7 +552,7 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 	if err := e.allocate(ctx, "volume", &e.owner.Volume); err != nil {
 		return err
 	}
-	if action == "turn" {
+	if composeModelTurn(action) {
 		if err := checkComposeAuth(e.settings.AuthFile); err != nil {
 			return err
 		}

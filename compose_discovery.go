@@ -36,10 +36,10 @@ func composeNativeFiles(dir string, implementation bool) (map[string][]byte, err
 		composeSkillPath: executionSkillDir + "/SKILL.md",
 		filepath.Join(filepath.Dir(composeSkillPath), "agents/openai.yaml"): executionSkillDir + "/agents/openai.yaml",
 	}
-	config := map[string]any{"sandbox_mode": "read-only", "approval_policy": "never"}
+	// Docker enforces the workspace access mode for each managed turn.
+	config := map[string]any{"sandbox_mode": "danger-full-access", "approval_policy": "never"}
 	if implementation {
 		sources[implementerFile] = implementerSource
-		config["sandbox_mode"] = "danger-full-access"
 		config["agents"] = map[string]any{"max_threads": 1, "max_depth": 1, composeSelector: map[string]string{
 			"description": "Sole Wranglr writer", "config_file": filepath.Join(dir, implementerFile),
 		}}

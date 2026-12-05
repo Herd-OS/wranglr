@@ -340,7 +340,7 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "launch prepare\nlaunch proof-validate\nlaunch turn\npreflight turn\nnative turn\nlaunch turn\npreflight turn\nnative turn\nlaunch proof-collect\n") {
+	if !strings.Contains(string(data), "launch prepare\nlaunch proof-validate\nlaunch read-only-probe\nlaunch read-only-turn\npreflight turn\nnative turn\nlaunch read-only-turn\npreflight turn\nnative turn\nlaunch proof-collect\n") {
 		t.Fatalf("wrong proof step order: %s", data)
 	}
 	a := approveImplementation(t, brief, 600, 0)
@@ -511,7 +511,7 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 			}
 			return err
 		}
-		if obj.Action == "turn" {
+		if composeModelTurn(obj.Action) {
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-lost-after-turn")); err == nil {
 				return errors.New("fixture lost acknowledgement after native execution")
 			}
@@ -560,6 +560,7 @@ func (f composeDockerFixture) createContainer(args []string) error {
 			Volumes           []struct {
 				Type, Source, Target string
 				RO                   bool `json:"read_only"`
+				Volume               struct{ Subpath string }
 			}
 		}
 		Volumes, Networks map[string]struct{ Name string }
@@ -594,6 +595,9 @@ func (f composeDockerFixture) createContainer(args []string) error {
 		}{Type: m.Type, Source: m.Source, Destination: m.Target, RW: !m.RO}
 		if m.Type == "volume" {
 			item.Name = model.Volumes[m.Source].Name
+			mount := composeVolumeMount{Type: m.Type, Source: item.Name, Target: m.Target, ReadOnly: m.RO}
+			mount.VolumeOptions.Subpath = m.Volume.Subpath
+			obj.HostConfig.Mounts = append(obj.HostConfig.Mounts, mount)
 		}
 		obj.Mounts = append(obj.Mounts, item)
 	}
@@ -614,7 +618,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			source = mount.Source
 		}
 	}
-	if (source != "") != (action == "turn") {
+	if (source != "") != composeModelTurn(action) {
 		return errors.New("fixture expected an isolated login bind on the native turn only")
 	}
 	trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
@@ -631,7 +635,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			}
 		}
 	}
-	if action == "turn" {
+	if composeModelTurn(action) {
 		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-replace-login")); err == nil {
 			var state composeGuestState
 			if err := readJSON(filepath.Join(dir, ".runner"), "state.json", &state); err != nil {
@@ -658,14 +662,14 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			}
 			return nil
 		},
-		preflight: func(ctx context.Context, p composeDiscovery, readOnly bool) error {
+		preflight: func(ctx context.Context, p composeDiscovery) error {
 			if err := p.checkFiles(ctx); err != nil {
 				return err
 			}
 			if err := requireAbsent(p.home, composeNativeAuthName); err != nil {
 				return errors.New("native preflight had access to a staged login copy")
 			}
-			if action == "turn" {
+			if composeModelTurn(action) {
 				trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
 				if err != nil {
 					return err
@@ -678,10 +682,13 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 					return errors.New("native discovery was intentionally refused")
 				}
 			}
-			if readOnly != (p.files[implementerFile] == nil) {
-				return errors.New("wrong pinned native launch policy")
-			}
 			return nil
+		},
+		readOnly: func(ctx context.Context, p composeDiscovery, head string) error {
+			if !composeReadOnlyAction(action) {
+				return errors.New("mount probe must use the managed read-only view")
+			}
+			return verifyComposeTree(ctx, p.checkout, head)
 		},
 		reap: func() error { return nil },
 	}
@@ -692,7 +699,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 				return composeNativeStatus{}, errors.New("private fixture diagnostic")
 			}
 		}
-		if action == "turn" {
+		if composeModelTurn(action) {
 			trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
 			if err != nil {
 				return composeNativeStatus{}, err
@@ -705,7 +712,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			if err := readJSON(g.private(), "state.json", &state); err != nil {
 				return composeNativeStatus{}, err
 			}
-			cmd.Env = append(cmd.Env, "WRANGLR_COMPOSE_NATIVE_FIXTURE="+f.home, "WRANGLR_COMPOSE_SPEC="+state.Prepared.SpecPath)
+			cmd.Env = append(cmd.Env, "WRANGLR_COMPOSE_NATIVE_FIXTURE="+f.home, "WRANGLR_COMPOSE_SPEC="+state.Prepared.SpecPath, "WRANGLR_COMPOSE_ACTION="+action)
 		}
 		return captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
 	}
@@ -871,7 +878,8 @@ func runManagedNativeFixture() int {
 	var result any
 	switch schema {
 	case `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`:
-		if !slices.Equal(args[7:], []string{"-"}) && !slices.Equal(args[7:], []string{"resume", fixtureID, "-"}) {
+		if os.Getenv("WRANGLR_COMPOSE_ACTION") != composeReadOnlyTurn ||
+			(!slices.Equal(args[7:], []string{"-"}) && !slices.Equal(args[7:], []string{"resume", fixtureID, "-"})) {
 			panic("v1 proof resumed the wrong native root")
 		}
 		sessions := filepath.Join(codexHome, "sessions", "2026", "12", "04")
@@ -886,7 +894,7 @@ func runManagedNativeFixture() int {
 		}
 		result = map[string]bool{"ok": true}
 	case jobResultSchema:
-		if !slices.Equal(args[7:], []string{"--sandbox", "read-only", "-"}) || !strings.HasPrefix(prompt, "$wranglr-execution") {
+		if os.Getenv("WRANGLR_COMPOSE_ACTION") != composeReadOnlyTurn || !slices.Equal(args[7:], []string{"-"}) || !strings.HasPrefix(prompt, "$wranglr-execution") {
 			panic("ordinary readiness did not use explicit read-only skill invocation")
 		}
 		spec := os.Getenv("WRANGLR_COMPOSE_SPEC")
@@ -1307,7 +1315,7 @@ func TestManagedComposeCredentialFreePrepareAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := filepath.Join(dir, "compose-owner")
-	if trace := contents(t, filepath.Join(owner, "docker-trace")); trace != "launch prepare\nlaunch proof-validate\n" {
+	if trace := contents(t, filepath.Join(owner, "docker-trace")); trace != "launch prepare\nlaunch proof-validate\nlaunch read-only-probe\n" {
 		t.Fatalf("qualification launched an unexpected operation: %s", trace)
 	}
 	assertAbsent(t, source)
@@ -1362,7 +1370,7 @@ func TestManagedComposeCredentialFreePrepareFailures(t *testing.T) {
 			}
 			owner := filepath.Join(dir, "compose-owner")
 			trace := contents(t, filepath.Join(owner, "docker-trace"))
-			if strings.Contains(trace, "launch proof-validate") != tc.checkStarted || strings.Contains(trace, "launch turn") {
+			if strings.Contains(trace, "launch proof-validate") != tc.checkStarted || (strings.Contains(trace, "launch turn") || strings.Contains(trace, "launch read-only-turn")) {
 				t.Fatalf("unexpected guest operations: %s", trace)
 			}
 			assertAbsent(t, filepath.Join(owner, "fake-volume"))
@@ -1392,4 +1400,65 @@ func TestManagedComposeAttachCancellationClosesInput(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("canceled attach did not release its input copy")
 	}
+}
+
+func TestManagedComposeReadOnlyMountRefusesWritableAliases(t *testing.T) {
+	e := composeEngine{binary: "/fixture/runner", owner: composeOwner{Volume: composeClaim{Name: "owned"}}}
+	const inspected = `{
+		"Path":"/usr/local/bin/wranglr-compose",
+		"Args":["compose-v2","guest","read-only-probe"],
+		"Config":{"User":"0:0","OpenStdin":true},
+		"HostConfig":{"NetworkMode":"none","ReadonlyRootfs":true,
+			"Tmpfs":{"/tmp":"rw,exec,nosuid,nodev,mode=1777"},
+			"Mounts":[
+				{"Type":"volume","Source":"owned","Target":"/job/checkout","ReadOnly":true,"VolumeOptions":{"Subpath":"checkout"}},
+				{"Type":"volume","Source":"owned","Target":"/job/.runner","VolumeOptions":{"Subpath":".runner"}}
+			]},
+		"Mounts":[
+			{"Type":"volume","Name":"owned","Destination":"/job/checkout"},
+			{"Type":"volume","Name":"owned","Destination":"/job/.runner","RW":true},
+			{"Type":"bind","Source":"/fixture/runner","Destination":"/usr/local/bin/wranglr-compose"}
+		]
+	}`
+	for _, tc := range []struct {
+		name   string
+		change func(*composeResource)
+	}{
+		{"exact", nil},
+		{"writable checkout", func(r *composeResource) { r.Mounts[0].RW = true }},
+		{"wrong checkout scope", func(r *composeResource) { r.HostConfig.Mounts[0].VolumeOptions.Subpath = "" }},
+		{"writable supervisor alias", func(r *composeResource) { r.HostConfig.Mounts[1].VolumeOptions.Subpath = "checkout" }},
+		{"writable volume alias", func(r *composeResource) {
+			alias := r.Mounts[1]
+			alias.Destination = "/job"
+			r.Mounts = append(r.Mounts, alias)
+		}},
+		{"network on qualification", func(r *composeResource) { r.HostConfig.NetworkMode = "bridge" }},
+		{"login on qualification", func(r *composeResource) {
+			auth := r.Mounts[2]
+			auth.Destination = composeGuestAuth
+			r.Mounts = append(r.Mounts, auth)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r composeResource
+			if err := json.Unmarshal([]byte(inspected), &r); err != nil {
+				t.Fatal(err)
+			}
+			if tc.change != nil {
+				tc.change(&r)
+			}
+			if err := e.verifyContainer(r, composeReadOnlyProbe); (err != nil) != (tc.change != nil) {
+				t.Fatalf("unexpected mount verdict: %v", err)
+			}
+		})
+	}
+}
+
+func TestManagedComposeMountProbeRejectsWritablePath(t *testing.T) {
+	dir := t.TempDir()
+	if err := requireComposeMountReadOnly(dir); !errors.Is(err, errComposeReadOnlyMount) {
+		t.Fatalf("writable mount was accepted: %v", err)
+	}
+	assertAbsent(t, filepath.Join(dir, "wranglr-read-only-probe"))
 }

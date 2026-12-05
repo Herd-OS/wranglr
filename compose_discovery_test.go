@@ -223,7 +223,7 @@ func TestComposeDiscoveryPreflightRejectsUnpinnedExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := composeDiscovery{codex: executable}
-	if err := verifyComposeNative(t.Context(), p, false); err == nil || !strings.Contains(err.Error(), "pinned Linux amd64") {
+	if err := verifyComposeNative(t.Context(), p); err == nil || !strings.Contains(err.Error(), "pinned Linux amd64") {
 		t.Fatalf("unexpected preflight result %v", err)
 	}
 	entries, err := os.ReadDir(scratch)

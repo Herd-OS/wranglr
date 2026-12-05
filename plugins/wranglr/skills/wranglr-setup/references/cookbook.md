@@ -127,6 +127,13 @@ that home, stop and reconcile before handoff. The host verifies exact container 
 Checks receive neither the bind nor a copy and have no network. The owner
 controls the lifetime of the external login and removes it after acceptance.
 
+Only native model turns join the explicitly owner-approved job network.
+Codex and its tools share that network. Tools can reach any destination
+allowed by the network, and a read-only checkout does not prevent its
+contents from leaving it. Confirm the scope with the owner before approval.
+Preparation, collection, project validation and credential-free
+qualification run offline.
+
 Setup resume reconstructs the private Codex home with the exact observed
 root rollout and a fresh copy of the approved source. A refresh during
 setup start can make the external source stale. Any uncertainty about
@@ -147,7 +154,22 @@ PID-zero exit. On uncertain transport, exact scoped stop fences new claims
 and reconciles the registered container, bridge and volume. Terminal retain
 preserves potentially unreturned work in the job volume.
 
+For managed Compose only, Docker enforces read-only access during the v1
+proof's native start and resume and the ordinary v2 readiness turn. The
+guest mounts the checkout subdirectory, including its Git metadata, read-only
+at the prepared path. A disjoint, supervisor-only subdirectory holds
+runner state. The guest verifies the Git binding and tests the mount as
+the native UID before launch, then rechecks Git after the turn. Private
+native state, scratch and process outputs use the existing private storage.
+The pinned CLI runs without its nested filesystem sandbox inside this
+verified Docker boundary. Report Docker-enforced read-only access.
+
+
 ## Setup proof
+
+Managed Compose follows the same proof wire. For its native turns, use the
+Docker-enforced read-only boundary above in place of Codex-native read-only
+sandboxing.
 
 The four operations receive `proof_id`, `revision` (full Git object ID),
 `evidence_dir` (the private host directory for the entire proof), and
@@ -220,6 +242,11 @@ would otherwise apply filters or newline conversion.
 | Turn | Receives `checkout`, `skill`, `codex_version`, `result_schema` (host file), and `turn_seconds`. Immediately recheck the prepared checkout and runtime facts. Confirm that native skill discovery for this checkout and private Codex state resolves the explicit invocation to the pinned skill path. Refuse an ambiguous or substituted selector. Transfer the schema and run exactly one fresh native `codex exec --json --output-schema FILE --output-last-message FILE` in that checkout with `--sandbox read-only` and explicit `$wranglr-execution` invocation. Give the skill the spec path and ask for its sandbox readiness result. Keep the marker and expected spec hash out of the prompt. Use no validation, delegation, implementation or resume. Preserve native JSONL on stdout, diagnostics on stderr and Codex's exit status. Return the last message as `result.json`. When the native process returns with a known exit status, return `turn.json` with the independently observed pre-turn fields from `prepared.json`, `native_exit`, and `elapsed_milliseconds` measured around the native process only and rounded up. |
 | Collect | Receives `checkout`. Independently observe the Git facts after the turn and return them as `collected.json`, with `result` containing the saved last-message object. |
 | Stop | Uses the exact `job_id`. Stop or inspect only job-owned execution and remove its disposable resources and isolated authentication, even after partial prepare or lost transport. Return `stopped.json` with `job_id`, `quiescent: true` and `job_resources_removed: true` only after confirming both in the actual boundary. Retain host evidence and shared owner infrastructure. |
+
+Managed Compose uses the Docker-enforced read-only boundary above for this
+ordinary readiness turn in place of the table's `--sandbox read-only` flag.
+The native CLI, schema, observed events and receipts follow the same
+contract.
 
 The `skill` object has `plugin`, `plugin_version`, `name`, `manifest_sha256`,
 and `files`, an array of relative `path` and `sha256` pairs for the packaged
@@ -426,8 +453,11 @@ platform, daemon identity, Engine and Compose versions.
    canonical absent auth-file locator under a private scratch directory.
    Use the v1 recipe envelope to invoke only frozen `compose-v2 prepare`
    with the fixture Git root and exact committed OID. Verify the actual
-   project check, native skill and read-only sandbox probe. The latter
-   must read the checkout and fail to write there.
+   project check, native skill and `read-only.json`. The offline probe
+   uses the actual read-only native-turn mount shape, with no network or
+   login. As UID/GID 65534, it verifies the committed files and Git
+   metadata, gets `EROFS` when attempting writes to the checkout and a
+   Git ref, and verifies writable private scratch.
 2. Exercise the frozen v2 implementation `prepare` with the inert fixture's
    approved bundle and pinned assets, without invoking `turn`. Require the
    receipt's configured role path and digest, exact Git facts and unique
@@ -439,19 +469,20 @@ platform, daemon identity, Engine and Compose versions.
    returning. A credential-free qualification can use a temporary local Docker
    client pass-through that logs only inspect arguments and results and
    otherwise forwards the exact command, streams and exit status. Confirm
-   network mode `none`, the read-only root and private `/tmp` tmpfs, with
-   the managed executable and owned job volume as the only non-tmpfs
-   mounts. Read the exact ID and PID-zero exited state from the captured
+   network mode `none`, the read-only root and private `/tmp` tmpfs.
+   For the probe, require disjoint subpath mounts of the one owned
+   volume, a read-only checkout with Git metadata and a writable
+   supervisor-only directory. Confirm there is no writable checkout
+   alias, credential mount or unrelated input. Read the exact ID and PID-zero exited state from the captured
    responses, then query those IDs for absence after the frozen
    `compose-v2 stop`. Check absence of the registered local volume and
    any job network on the same daemon. Use the saved ownership record
    if transport is lost.
 
-Docker's namespace policy can prevent the pinned Codex read-only sandbox
-from running. Stop and report that mismatch before any paid authorization.
-The runner does not change the daemon's namespace policy. Native exact-ID
-resume and cleanup of an actual copied login remain separate acceptance
-observations.
+The preliminary shell mount experiment established feasibility. Qualify
+the packaged runner using the frozen operations above. Native exact-ID
+resume, the approved shared network and removal of an actual copied login
+remain separate acceptance observations.
 
 ### Collection
 

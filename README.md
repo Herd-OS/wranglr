@@ -163,7 +163,10 @@ The [managed Compose selection](plugins/wranglr/skills/wranglr-setup/references/
 ships a versioned runner for one local Linux amd64 service. It uses a
 reviewed, pinned image with project dependencies, a separately approved
 isolated native Codex login and literal checks. Setup stages the kit before
-an explicit personal install. A successful setup proof saves verification.
+an explicit personal install. Docker enforces read-only checkout and Git
+access for native setup proof and ordinary readiness. Codex and its tools
+share the separately approved job network during model turns. A successful
+setup proof saves verification.
 Managed implementation has a separate pre-release native acceptance gate.
 Each project still verifies its cookbook and uses a sealed plan with explicit
 zero corrections. Existing personal and repository custom cookbooks remain
