@@ -264,6 +264,36 @@ func stageComposeKit(ctx context.Context, dir, executable, settingsPath string) 
 	return stageComposeKitWithPin(ctx, dir, executable, settingsPath, "")
 }
 
+// Resolve aliases on the way to the executable without following its leaf.
+// The managed input checks must still reject a symlink in place of the file.
+func canonicalComposeExecutable(path string) (string, error) {
+	dir := filepath.Dir(path)
+	if dir == string(filepath.Separator) {
+		return path, nil
+	}
+	dir, err := canonicalPath(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, filepath.Base(path)), nil
+}
+
+func openComposeExecutableRoot(path string) (*os.Root, error) {
+	path, err := canonicalComposeExecutable(path)
+	if err != nil {
+		return nil, err
+	}
+	return os.OpenRoot(filepath.Dir(path))
+}
+
+func identifyComposeExecutable(ctx context.Context, root *os.Root, name string) (fileIdentity, error) {
+	identity, err := identifyInputFile(ctx, root, name, nil)
+	if err == nil && identity.Target != filepath.Join(root.Name(), name) {
+		return fileIdentity{}, errors.New("managed executable must not be a symlink")
+	}
+	return identity, err
+}
+
 func stageComposeKitWithPin(ctx context.Context, dir, executable, settingsPath, pin string) (err error) {
 	settingsPath, err = filepath.Abs(settingsPath)
 	if err != nil {
@@ -290,7 +320,7 @@ func stageComposeKitWithPin(ctx context.Context, dir, executable, settingsPath, 
 			return err
 		}
 	}
-	source, err := os.OpenRoot(filepath.Dir(executable))
+	source, err := openComposeExecutableRoot(executable)
 	if err != nil {
 		return err
 	}
@@ -300,7 +330,7 @@ func stageComposeKitWithPin(ctx context.Context, dir, executable, settingsPath, 
 		return err
 	}
 	defer target.Close()
-	identity, err := identifyInputFile(ctx, source, filepath.Base(executable), nil)
+	identity, err := identifyComposeExecutable(ctx, source, filepath.Base(executable))
 	if err != nil {
 		return err
 	}
@@ -328,16 +358,16 @@ func installComposeKit(ctx context.Context, staged, executable, destination stri
 	if err != nil || len(entries) != len(expected)+1 {
 		return errors.New("staged managed kit must contain the five expected files")
 	}
-	self, err := os.OpenRoot(filepath.Dir(executable))
+	self, err := openComposeExecutableRoot(executable)
 	if err != nil {
 		return err
 	}
 	defer self.Close()
-	binary, err := identifyInputFile(ctx, self, filepath.Base(executable), nil)
+	binary, err := identifyComposeExecutable(ctx, self, filepath.Base(executable))
 	if err != nil {
 		return err
 	}
-	stagedBinary, err := identifyInputFile(ctx, source, composeEntry, nil)
+	stagedBinary, err := identifyComposeExecutable(ctx, source, composeEntry)
 	if err != nil || stagedBinary.SHA256 != binary.SHA256 || stagedBinary.Mode != binary.Mode {
 		return errors.New("staged managed binary differs from the executable driving setup")
 	}
@@ -410,12 +440,12 @@ func (b cookbook) verifyManagedExecutable() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
-	root, err := os.OpenRoot(filepath.Dir(executable))
+	root, err := openComposeExecutableRoot(executable)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	running, err := identifyInputFile(ctx, root, filepath.Base(executable), nil)
+	running, err := identifyComposeExecutable(ctx, root, filepath.Base(executable))
 	if err != nil {
 		return err
 	}

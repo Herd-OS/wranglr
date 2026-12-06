@@ -252,7 +252,7 @@ func TestComposeModelToolExecutable(t *testing.T) {
 		{"pinned", pinned, 0755, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bin := t.TempDir()
+			bin := canonicalTempDir(t)
 			path := filepath.Join(bin, name)
 			if tc.link {
 				if err := os.Symlink("target", path); err != nil {

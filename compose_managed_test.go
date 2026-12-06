@@ -60,7 +60,7 @@ func TestManagedComposeReadinessImageVolumes(t *testing.T) {
 }
 
 func TestManagedComposeStagesAndFreezesExactKit(t *testing.T) {
-	dir := t.TempDir()
+	dir := canonicalTempDir(t)
 	stage := filepath.Join(dir, "stage")
 	installed := filepath.Join(dir, "personal", "selected")
 	executable, err := os.Executable()
@@ -128,7 +128,7 @@ func TestManagedComposeStagesAndFreezesExactKit(t *testing.T) {
 }
 
 func TestManagedComposeInputCopyFailsClosed(t *testing.T) {
-	dir := t.TempDir()
+	dir := canonicalTempDir(t)
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +154,63 @@ func TestManagedComposeInputCopyFailsClosed(t *testing.T) {
 	if err := streamManagedFile(t.Context(), root, identity, io.Discard); err == nil {
 		t.Fatal("oversized managed input was admitted")
 	}
+}
+
+func TestManagedComposeExecutableAncestorAlias(t *testing.T) {
+	dir := canonicalTempDir(t)
+	bin := filepath.Join(dir, "bin")
+	mkdir(t, bin)
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(bin, alias); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(bin, "release")
+	executable := filepath.Join(alias, "release")
+	release := []byte("approved release")
+	write(t, path, string(release), 0700)
+	settings, err := toml.Marshal(managedTestSettings(filepath.Join(dir, "unprovisioned.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "settings.toml")
+	write(t, config, string(settings), 0600)
+	stage := filepath.Join(dir, "stage")
+	pin := digestBytes(release)
+	if err := stageComposeKitWithPin(t.Context(), stage, executable, config, pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := installComposeKit(t.Context(), stage, executable, filepath.Join(dir, "installed")); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused := func(label, reason string) {
+		t.Helper()
+		destination := filepath.Join(dir, label+"-install")
+		if err := stageComposeKitWithPin(t.Context(), filepath.Join(dir, label+"-stage"), executable, config, pin); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("%s staging: %v", label, err)
+		}
+		if err := installComposeKit(t.Context(), stage, executable, destination); err == nil {
+			t.Fatalf("%s executable was installed", label)
+		}
+		assertAbsent(t, destination)
+	}
+	write(t, path, "replaced release", 0700)
+	assertRefused("replaced", "changed before staging")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(bin, "same-bytes"), string(release), 0700)
+	if err := os.Symlink("same-bytes", path); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("symlink", "managed executable must not be a symlink")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "outside"), string(release), 0700)
+	if err := os.Symlink("../outside", path); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("escape", "escapes")
 }
 
 func TestManagedComposePlanAndDispatchLimits(t *testing.T) {

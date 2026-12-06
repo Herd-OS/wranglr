@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 const assets = ['compose.json', 'compose.toml', 'cookbook.md', 'wranglr-compose', 'wranglr.toml'];
@@ -17,6 +17,8 @@ export function managedKitSmoke({ binary, codex, project, scratch, env, version 
   const config = join(root, 'config');
   const state = join(root, 'state');
   const settings = join(root, 'settings.toml');
+  const expectedExecutable = join(realpathSync(dirname(binary)), basename(binary));
+  const installLog = join(root, 'installed.log');
   writeFileSync(settings, `image = "sha256:${'a'.repeat(64)}"
 engine_version = "29.0.0"
 compose_version = "2.40.1"
@@ -30,7 +32,7 @@ failure_exits = []
   const fixture = join(root, 'codex.mjs');
   writeFileSync(fixture, `
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] !== '--cd') {
@@ -49,12 +51,17 @@ const encoded = (label) => {
 };
 const attempt = encoded('Private setup attempt: ');
 const executable = encoded('Wranglr executable: ');
-assert.equal(executable, ${JSON.stringify(binary)});
-const install = (action, input) => execFileSync(executable,
-  ['setup-compose', attempt, action, input], {encoding:'utf8', timeout:30000, stdio:['ignore','pipe','pipe']});
+assert.equal(executable, ${JSON.stringify(expectedExecutable)});
+const install = (action, input) => {
+  const child = spawnSync(executable, ['setup-compose', attempt, action, input],
+    {encoding:'utf8', timeout:30000, stdio:['ignore','pipe','pipe']});
+  if (child.error) throw child.error;
+  assert.equal(child.status, 0, action + ' failed:\\n' + child.stdout + child.stderr);
+  return child.stdout;
+};
 const staged = install('stage', ${JSON.stringify(settings)});
 const installed = install('install', '--owner-confirmed');
-writeFileSync(${JSON.stringify(join(root,'installed.log'))}, staged + installed);
+writeFileSync(${JSON.stringify(installLog)}, staged + installed);
 const rejected = spawnSync(executable, ['setup-compose', attempt, 'install', '--owner-confirmed'], {encoding:'utf8', stdio:['ignore','pipe','pipe']});
 assert.notEqual(rejected.status,0);
 assert.match(rejected.stderr,/occupied/);
@@ -73,7 +80,8 @@ assert.match(rejected.stderr,/occupied/);
   if (setup.error) throw setup.error;
   const elapsed = Math.round(performance.now() - before);
   assert.equal(setup.status, 1, setup.stdout + setup.stderr);
-  assert.match(readFileSync(join(root, 'installed.log'), 'utf8'), /Installed managed Compose/, setup.stderr);
+  assert.ok(existsSync(installLog), `Managed Compose installation did not write its log.\n${setup.stdout}${setup.stderr}`);
+  assert.match(readFileSync(installLog, 'utf8'), /Installed managed Compose/, setup.stderr);
   assert.match(setup.stderr, /no verification saved/);
   assert.equal(existsSync(join(root, 'docker-called')), false);
   assert.equal(existsSync(join(root, 'unprovisioned-native-auth.json')), false);

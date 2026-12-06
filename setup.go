@@ -94,6 +94,10 @@ func (c cli) setup() (setupErr error) {
 	if err != nil {
 		return err
 	}
+	executable, err = canonicalComposeExecutable(executable)
+	if err != nil {
+		return err
+	}
 	launcher, err := composeExecutableDigest(executable)
 	if err != nil {
 		return err
