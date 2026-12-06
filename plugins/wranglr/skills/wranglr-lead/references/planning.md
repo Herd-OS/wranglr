@@ -64,6 +64,23 @@ host permissions and that checkout as its working context. Give it the
 destination. Use installed native controls that support fresh context, the
 isolated working context, the same handle for revisions and verifiable
 quiescence. Report a blocker if an interface cannot provide these conditions.
+When the verified cookbook records `Runner: "compose-v2"`, show the
+managed runner version, the actual boundary and the exact named check mapping
+including literal argv and `failure_exits` before approval. Explain that
+Docker enforces checkout and Git read-only access for native setup proof
+and ordinary readiness. In native model turns, Codex and its tools share
+the owner-approved job network and tools can reach any destination it
+allows. Read-only access does not prevent data from leaving the checkout.
+Record explicit
+`limits.corrections_per_category: 0` in the preparation brief. This runner
+performs one initial writer turn, collects and checks the exact candidate, and
+makes zero automatic validation corrections. A failed deterministic check
+returns its evidence. The managed selection has no checkpoint, focused review,
+review resolution, linked repair or writer resume. Native managed runner
+acceptance is a separate pre-release gate described in the cookbook
+agreement. Verify this project's cookbook and seal its plan through the
+ordinary project workflow.
+
 Project code or dependency checks for research must run through the approved
 cookbook environment. If it is unavailable, record the gap.
 

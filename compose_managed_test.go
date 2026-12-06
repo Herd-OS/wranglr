@@ -1,0 +1,1602 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"text/template"
+	"time"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+const composeFixtureAuth = `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-refresh"}}`
+
+func managedTestSettings(path string) composeSettings {
+	return composeSettings{
+		Image: "sha256:" + strings.Repeat("a", 64), AuthFile: path, EngineVersion: "29.0.0", ComposeVersion: "2.40.1",
+		SetupCheck: "verify", Checks: []implementationCheck{{Name: "verify", Argv: []string{"/bin/sh", "-c",
+			`test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${CODEX_HOME-}" || exit 19; test ! -e application.txt && exit 0; case "$(cat application.txt)" in final) exit 0;; intermediate) exit 1;; *) exit 17;; esac`,
+		}, FailureExits: []int{1}}, {Name: "literal", Argv: []string{"/bin/sh", "-c", `printf %s "$1"`, "check", "literal ; $argument with spaces"}, FailureExits: []int{}}},
+	}
+}
+
+func TestManagedComposeReadinessImageVolumes(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		reject       bool
+	}{
+		{"absent", `{}`, false},
+		{"null", `{"Volumes":null}`, false},
+		{"empty", `{"Volumes":{}}`, false},
+		{"declared", `{"Volumes":{"/data":{}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			installManagedDockerStub(t, dir)
+			write(t, filepath.Join(dir, "image-config.json"), tc.config, 0600)
+			e := composeEngine{dir: dir, docker: filepath.Join(dir, "docker"), settings: managedTestSettings("")}
+			err := e.readiness(t.Context())
+			if tc.reject {
+				if err == nil || !strings.Contains(err.Error(), "without implicit image volumes") {
+					t.Fatalf("expected image-volume refusal, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("expected a volume-free image to pass, got %v", err)
+			}
+		})
+	}
+}
+
+func TestManagedComposeStagesAndFreezesExactKit(t *testing.T) {
+	dir := canonicalTempDir(t)
+	stage := filepath.Join(dir, "stage")
+	installed := filepath.Join(dir, "personal", "selected")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := managedTestSettings(filepath.Join(dir, "separate-native-login.json"))
+	config := filepath.Join(dir, "input.toml")
+	data, err := toml.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageComposeKit(t.Context(), stage, executable, config); err != nil {
+		t.Fatal(err)
+	}
+	if err := installComposeKit(t.Context(), stage, executable, installed); err != nil {
+		t.Fatal(err)
+	}
+	if err := installComposeKit(t.Context(), stage, executable, installed); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("occupied location: %v", err)
+	}
+	p := project{root: filepath.Join(dir, "consumer"), personal: installed}
+	if err := os.Mkdir(p.root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	book, err := p.loadCookbook("personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := book.verifyManagedExecutable(); err != nil {
+		t.Fatal(err)
+	}
+	frozen, err := snapshotCookbook(t.Context(), filepath.Join(dir, "frozen"), book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cookbook.md", "wranglr.toml", composeSettingsFile, composeTemplateFile, composeEntry} {
+		if _, err := os.Stat(filepath.Join(frozen.Dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(installed, composeSettingsFile), []byte("refresh"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd, clean, err := frozen.recipeCommand(t.Context(), recipeOperation{"inventory", composeArgv("inventory")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clean()
+	out, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Contains(out, []byte(composeRunner)) {
+		t.Fatalf("frozen inventory: %s %v", out, err)
+	}
+	if err := os.Remove(filepath.Join(frozen.Dir, composeTemplateFile)); err != nil {
+		t.Fatal(err)
+	}
+	cmd, clean, err = frozen.recipeCommand(t.Context(), recipeOperation{"stop", frozen.Config.Stop}, nil)
+	if err != nil || cmd == nil {
+		t.Fatalf("stop must be independent of the non-stop model: %v", err)
+	}
+	clean()
+}
+
+func TestManagedComposeInputCopyFailsClosed(t *testing.T) {
+	dir := canonicalTempDir(t)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	path := filepath.Join(dir, "release")
+	if err := os.WriteFile(path, []byte("release"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := identifyInputFile(t.Context(), root, "release", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("swap"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := streamManagedFile(t.Context(), root, identity, io.Discard); err == nil {
+		t.Fatal("changed managed input was admitted")
+	}
+	if err := os.Truncate(path, implementationByteLimit+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := streamManagedFile(t.Context(), root, identity, io.Discard); err == nil {
+		t.Fatal("oversized managed input was admitted")
+	}
+}
+
+func TestManagedComposeExecutableAncestorAlias(t *testing.T) {
+	dir := canonicalTempDir(t)
+	bin := filepath.Join(dir, "bin")
+	mkdir(t, bin)
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(bin, alias); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(bin, "release")
+	executable := filepath.Join(alias, "release")
+	release := []byte("approved release")
+	write(t, path, string(release), 0700)
+	settings, err := toml.Marshal(managedTestSettings(filepath.Join(dir, "unprovisioned.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "settings.toml")
+	write(t, config, string(settings), 0600)
+	stage := filepath.Join(dir, "stage")
+	pin := digestBytes(release)
+	if err := stageComposeKitWithPin(t.Context(), stage, executable, config, pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := installComposeKit(t.Context(), stage, executable, filepath.Join(dir, "installed")); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused := func(label, reason string) {
+		t.Helper()
+		destination := filepath.Join(dir, label+"-install")
+		if err := stageComposeKitWithPin(t.Context(), filepath.Join(dir, label+"-stage"), executable, config, pin); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("%s staging: %v", label, err)
+		}
+		if err := installComposeKit(t.Context(), stage, executable, destination); err == nil {
+			t.Fatalf("%s executable was installed", label)
+		}
+		assertAbsent(t, destination)
+	}
+	write(t, path, "replaced release", 0700)
+	assertRefused("replaced", "changed before staging")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(bin, "same-bytes"), string(release), 0700)
+	if err := os.Symlink("same-bytes", path); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("symlink", "managed executable must not be a symlink")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "outside"), string(release), 0700)
+	if err := os.Symlink("../outside", path); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("escape", "escapes")
+}
+
+func TestManagedComposePlanAndDispatchLimits(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	_, brief := managedPlanningFixture(t)
+	if _, err := preparePlan(brief); err == nil || !strings.Contains(err.Error(), "corrections_per_category = 0") {
+		t.Fatalf("default allowance: %v", err)
+	}
+	positive := int64(1)
+	brief.Limits.CorrectionsPerCategory = &positive
+	if _, err := preparePlan(brief); err == nil || !strings.Contains(err.Error(), "corrections_per_category = 0") {
+		t.Fatalf("positive allowance: %v", err)
+	}
+	zero := int64(0)
+	brief.Limits.CorrectionsPerCategory = &zero
+	plan, err := preparePlan(brief)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Limits.CorrectionsPerCategory = &positive
+	if _, err := plan.seal(planningApproval{}); err == nil || !strings.Contains(err.Error(), "corrections_per_category = 0") {
+		t.Fatalf("seal accepted positive allowance: %v", err)
+	}
+	approval := approveImplementation(t, brief, 600, 0)
+	approval.Limits.CorrectionsPerCategory = &positive
+	p, err := projectAt(brief.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, book, err := p.verified()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startImplementation(t.Context(), approval.directory(), jobOutcome{}, approval, book, "fixture"); err == nil || !strings.Contains(err.Error(), "corrections_per_category = 0") {
+		t.Fatalf("dispatch accepted positive allowance: %v", err)
+	}
+}
+
+func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
+	t.Helper()
+	f, brief := implementationFixture(t)
+	brief.RequiredChecks = []string{"verify", "literal"}
+	p, err := projectAt(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verified verification
+	if err := readJSON(p.state, "verified.json", &verified); err != nil {
+		t.Fatal(err)
+	}
+	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
+	if err := os.WriteFile(settings.AuthFile, []byte(composeFixtureAuth), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := toml.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(f.base, "compose-input.toml")
+	if err := os.WriteFile(input, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	location, err := p.personalDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(location), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(location, filepath.Join(f.base, "previous-cookbook")); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageComposeKit(t.Context(), location, exe, input); err != nil {
+		t.Fatal(err)
+	}
+	book, err := p.loadCookbook("personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified.Selection, verified.Runner, verified.Cookbook, verified.Boundary, verified.Files, verified.Prerequisites =
+		"personal", composeRunner, book.Dir, book.Config.Boundary, book.Files, book.Config.Prerequisites
+	verified.SpecDir = book.SpecDir
+	if err := saveJSON(p.state, "verified.json", verified); err != nil {
+		t.Fatal(err)
+	}
+	installManagedDockerStub(t, filepath.Join(f.base, "bin"))
+	return f, brief
+}
+
+func installManagedDockerStub(t *testing.T, bin string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := "#!/bin/sh\nexec " + shellArg(exe) + " fixture-compose-docker \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedComposeRealHostPipeline(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	for _, tc := range []struct{ name, value, expected string }{{"passing", "final", "ready"}, {"failure", "intermediate", "validation_failed"}, {"infrastructure", "other", "blocked"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, brief := managedPlanningFixture(t)
+			a := approveImplementation(t, brief, 600, 0)
+			write(t, filepath.Join(a.directory(), "fixture-candidate"), tc.value, 0600)
+			stdout, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+			var result jobOutcome
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != tc.expected {
+				t.Fatalf("job: expected %s, got code=%d stdout=%s stderr=%s (%v)", tc.expected, code, stdout, stderr, err)
+			}
+			if result.CleanupPending {
+				t.Fatalf("unexpected host checkout or cleanup: %+v", result)
+			}
+			if !strings.Contains(stdout, "candidate") {
+				t.Fatalf("candidate was not returned: %s", stdout)
+			}
+			ownerDir := filepath.Join(a.directory(), "compose-owner")
+			var owner composeOwner
+			if err := readJSON(ownerDir, composeJournal, &owner); err != nil {
+				t.Fatal(err)
+			}
+			if !owner.Permanent || owner.Container.Name != "" || owner.Network.Name != "" || owner.Volume.Name != "" {
+				t.Fatalf("owned resources not removed: %+v", owner)
+			}
+			trace, err := os.ReadFile(filepath.Join(ownerDir, "docker-trace"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 1
+			if tc.expected == "ready" {
+				count = 2
+				log, err := os.ReadFile(filepath.Join(a.directory(), "execution", "implementation-1", "collect", "check-0002.stdout"))
+				if err != nil || string(log) != "literal ; $argument with spaces" {
+					t.Fatalf("literal argv evidence: %q %v", log, err)
+				}
+			}
+			if strings.Count(string(trace), "launch turn\n") != 1 || strings.Count(string(trace), "launch check\n") != count {
+				t.Fatalf("unexpected native or check launches:\n%s", trace)
+			}
+			if err := os.Remove(filepath.Join(a.directory(), "execution", "implementation-1", "turn", "turn.json")); err != nil {
+				t.Fatal(err)
+			}
+			if _, stderr, code = callManagedCLI("job", "stop", a.JobID); code != 0 {
+				t.Fatalf("repeated explicit stop: %d %s", code, stderr)
+			}
+		})
+	}
+}
+
+func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	f, brief := managedPlanningFixture(t)
+	p, err := projectAt(brief.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, book, err := p.verified()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "setup-fixture")
+	evidence := filepath.Join(dir, "evidence")
+	if err := os.MkdirAll(evidence, 0700); err != nil {
+		t.Fatal(err)
+	}
+	proof, err := book.prove(t.Context(), f.root, "setup-fixture", evidence)
+	if err != nil || !proof.complete() {
+		t.Fatalf("v1 proof: %+v %v", proof, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "compose-owner", "docker-trace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "launch prepare\nlaunch proof-validate\nlaunch read-only-probe\nlaunch read-only-turn\npreflight turn\nnative turn\nlaunch read-only-turn\npreflight turn\nnative turn\nlaunch proof-collect\n") {
+		t.Fatalf("wrong proof step order: %s", data)
+	}
+	a := approveImplementation(t, brief, 600, 0)
+	stdout, stderr, code := callManagedCLI("job", "run", a.JobID)
+	var result jobOutcome
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil || code != 0 || result.Outcome != "ready" || result.CleanupPending {
+		t.Fatalf("v2 readiness: %d %s %s %v", code, stdout, stderr, err)
+	}
+}
+
+func TestManagedComposeCheckExitObservation(t *testing.T) {
+	for _, tc := range []struct {
+		script, status string
+		code           int
+		timeout        time.Duration
+	}{
+		{"exit 124", "exit", 124, time.Second},
+		{"kill -TERM $$", "signal", -1, time.Second},
+		{"while :; do :; done", "timeout", -1, 20 * time.Millisecond},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", tc.script)
+			cmd.SysProcAttr = composeFixtureProcessGroup()
+			dir := t.TempDir()
+			res, err := captureComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil })
+			if err != nil || res.Status != tc.status || tc.code >= 0 && (res.Exit == nil || *res.Exit != tc.code) ||
+				tc.code < 0 && res.Exit != nil {
+				t.Fatalf("observation: %+v %v", res, err)
+			}
+			for _, name := range []string{"stdout", "stderr"} {
+				info, err := os.Stat(filepath.Join(dir, name))
+				if err != nil || info.Size() != 0 {
+					t.Fatalf("expected empty original %s: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func callManagedCLI(args ...string) (string, string, int) {
+	var stdout, stderr bytes.Buffer
+	code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr}).run(args)
+	return stdout.String(), stderr.String(), code
+}
+
+func composeFixtureProcessGroup() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setpgid: true} }
+
+type composeDockerFixture struct {
+	home string
+}
+
+type composeDockerObject struct {
+	composeResource
+	Action string
+}
+
+func runManagedDockerFixture(args []string) error {
+	home := os.Getenv("HOME")
+	if len(args) < 6 || args[0] != "--config" || args[1] != filepath.Join(home, "docker-client") ||
+		args[2] != "--host" || args[3] != composeSocket || os.Getenv("DOCKER_HOST") != "" || os.Getenv("OPENAI_API_KEY") != "" {
+		return fmt.Errorf("ambient Docker configuration leaked or invalid command: %v", args)
+	}
+	f := composeDockerFixture{home}
+	args = args[4:]
+	switch args[0] {
+	case "info":
+		fmt.Println("fixture-daemon")
+	case "version":
+		fmt.Println("29.0.0")
+	case "image":
+		if len(args) != 5 || args[1] != "inspect" || args[2] != "--format" {
+			return fmt.Errorf("unexpected fixture image inspection %v", args)
+		}
+		config := map[string]any{}
+		if err := readJSON(home, "image-config.json", &config); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		format, err := template.New("inspect").Option("missingkey=error").Funcs(template.FuncMap{
+			"json": func(value any) (string, error) {
+				data, err := json.Marshal(value)
+				return string(data), err
+			},
+		}).Parse(args[3])
+		if err != nil {
+			return err
+		}
+		return format.Execute(os.Stdout, map[string]any{"Id": args[4], "Os": "linux", "Architecture": "amd64", "Config": config})
+	case "network", "volume", "container":
+		return f.resource(args[0], args[1:])
+	case "compose":
+		if args[1] == "version" {
+			fmt.Println("2.40.1")
+			return nil
+		}
+		return f.createContainer(args)
+	default:
+		return fmt.Errorf("unexpected fixture Docker command %v", args)
+	}
+	return nil
+}
+
+func (f composeDockerFixture) resource(kind string, args []string) error {
+	path := kind + ".json"
+	var obj composeDockerObject
+	read := readJSON(f.home, path, &obj)
+	last := args[len(args)-1]
+	switch args[0] {
+	case "ls":
+		if read == nil {
+			if slices.Contains(args, "{{.ID}}") {
+				fmt.Println(obj.ID)
+			} else {
+				fmt.Println(strings.TrimPrefix(obj.Name, "/"))
+			}
+		}
+		if errors.Is(read, os.ErrNotExist) {
+			return nil
+		}
+		return read
+	case "create":
+		obj.Name = last
+		obj.ID = digestBytes([]byte(last))
+		obj.Driver = "local"
+		if kind == "network" {
+			obj.Driver = "bridge"
+		}
+		obj.Labels = map[string]string{composeOwnerLabel: strings.TrimPrefix(args[2], composeOwnerLabel+"=")}
+		if kind == "volume" {
+			if err := os.Mkdir(filepath.Join(f.home, "fake-volume"), 0700); err != nil {
+				return err
+			}
+		}
+		if err := saveJSON(f.home, path, obj); err != nil {
+			return err
+		}
+		fmt.Println(obj.ID)
+		if _, err := os.Stat(filepath.Join(f.home, "fixture-lost-"+kind)); err == nil {
+			return errors.New("fixture lost create acknowledgement")
+		}
+	case "inspect":
+		if read != nil || (last != obj.Name && last != obj.ID && last != strings.TrimPrefix(obj.Name, "/")) {
+			return errors.New("exact resource absent")
+		}
+		return json.NewEncoder(os.Stdout).Encode(obj)
+	case "start":
+		if read != nil || obj.ID != last {
+			return errors.New("unknown container")
+		}
+		obj.State.Status, obj.State.Pid = "running", 123
+		if err := saveJSON(f.home, path, obj); err != nil {
+			return err
+		}
+		if _, err := os.Stat(filepath.Join(f.home, "fixture-lost-start")); err == nil {
+			return errors.New("fixture lost start response")
+		}
+		if err := f.launch(obj); err != nil {
+			var failure composeOfflineFailure
+			if errors.As(err, &failure) {
+				obj.State.Status, obj.State.Pid, obj.State.ExitCode = "exited", 0, int(failure)
+				return errors.Join(err, saveJSON(f.home, path, obj))
+			}
+			trace, _ := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
+			if trace != nil {
+				_, _ = fmt.Fprintln(trace, err)
+				_ = trace.Close()
+			}
+			return err
+		}
+		if composeModelTurn(obj.Action) {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-lost-after-turn")); err == nil {
+				return errors.New("fixture lost acknowledgement after native execution")
+			}
+		}
+		obj.State.Status, obj.State.Pid = "exited", 0
+		return saveJSON(f.home, path, obj)
+	case "stop":
+		if read != nil || obj.ID != last {
+			return errors.New("unknown container")
+		}
+		obj.State.Status, obj.State.Pid = "exited", 0
+		return saveJSON(f.home, path, obj)
+	case "rm":
+		if read != nil || (kind == "volume" && obj.Name != last || kind != "volume" && obj.ID != last) {
+			return errors.New("wrong resource removal target")
+		}
+		if _, err := os.Stat(filepath.Join(f.home, "fixture-deny-remove")); err == nil {
+			return errors.New("fixture cleanup refused")
+		}
+		if kind == "volume" {
+			if err := os.RemoveAll(filepath.Join(f.home, "fake-volume")); err != nil {
+				return err
+			}
+		}
+		return os.Remove(filepath.Join(f.home, path))
+	default:
+		return fmt.Errorf("unexpected fixture resource command %s %v", kind, args)
+	}
+	return nil
+}
+
+func (f composeDockerFixture) createContainer(args []string) error {
+	file := filepath.Join(f.home, "model.json")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	var model struct {
+		Services map[string]struct {
+			Image             string
+			Container         string `json:"container_name"`
+			Network           string `json:"network_mode"`
+			Command, Networks []string
+			Tmpfs             []string
+			Labels            map[string]string
+			Volumes           []struct {
+				Type, Source, Target string
+				RO                   bool `json:"read_only"`
+				Volume               struct{ Subpath string }
+			}
+		}
+		Volumes, Networks map[string]struct{ Name string }
+	}
+	if err := json.Unmarshal(data, &model); err != nil {
+		return err
+	}
+	s := model.Services["job"]
+	var obj composeDockerObject
+	obj.Name, obj.ID, obj.Image = "/"+s.Container, digestBytes([]byte(s.Container)), s.Image
+	obj.Config.Labels = s.Labels
+	obj.Config.Labels["com.docker.compose.project"] = args[2]
+	obj.Config.Labels["com.docker.compose.service"] = "job"
+	obj.Config.User, obj.Config.OpenStdin = "0:0", true
+	obj.HostConfig.ReadonlyRootfs = true
+	obj.HostConfig.Tmpfs = map[string]string{}
+	for _, mount := range s.Tmpfs {
+		path, options, _ := strings.Cut(mount, ":")
+		obj.HostConfig.Tmpfs[path] = options
+	}
+	obj.HostConfig.NetworkMode = s.Network
+	if len(s.Networks) > 0 {
+		obj.HostConfig.NetworkMode = model.Networks[s.Networks[0]].Name
+	}
+	obj.Path, obj.Args = composeGuestBinary, s.Command
+	obj.Action = s.Command[2]
+	obj.State.Status = "created"
+	for _, m := range s.Volumes {
+		item := struct {
+			Type, Name, Source, Destination string
+			RW                              bool
+		}{Type: m.Type, Source: m.Source, Destination: m.Target, RW: !m.RO}
+		if m.Type == "volume" {
+			item.Name = model.Volumes[m.Source].Name
+			mount := composeVolumeMount{Type: m.Type, Source: item.Name, Target: m.Target, ReadOnly: m.RO}
+			mount.VolumeOptions.Subpath = m.Volume.Subpath
+			obj.HostConfig.Mounts = append(obj.HostConfig.Mounts, mount)
+		}
+		obj.Mounts = append(obj.Mounts, item)
+	}
+	if err := saveJSON(f.home, "container.json", obj); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(f.home, "fixture-lost-container")); err == nil {
+		return errors.New("fixture lost create acknowledgement")
+	}
+	return nil
+}
+
+func (f composeDockerFixture) launch(obj composeDockerObject) error {
+	action := obj.Action
+	var source string
+	for _, mount := range obj.Mounts {
+		if mount.Destination == composeGuestAuth {
+			source = mount.Source
+		}
+	}
+	if (source != "") != composeModelTurn(action) {
+		return errors.New("fixture expected an isolated login bind on the native turn only")
+	}
+	trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintln(trace, "launch", action)
+	_ = trace.Close()
+	dir := filepath.Join(f.home, "fake-volume")
+	if action == "proof-validate" {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-missing-prepared-state")); err == nil {
+			if err := os.Remove(filepath.Join(dir, ".runner", "state.json")); err != nil {
+				return err
+			}
+		}
+	}
+	if composeModelTurn(action) {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-replace-login")); err == nil {
+			var state composeGuestState
+			if err := readJSON(filepath.Join(dir, ".runner"), "state.json", &state); err != nil {
+				return err
+			}
+			if state.Session != "" {
+				if err := os.WriteFile(source, []byte(composeFixtureAuth+"\n"), 0600); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	g := composeGuestRun{dir: dir, action: action, codex: exe, nativeDir: filepath.Join(f.home, "fake-tmpfs"),
+		authSource: source,
+		chown:      func(string, int) error { return nil }, protect: func(p composeDiscovery) error {
+			for path := range p.files {
+				if err := os.Chmod(filepath.Join(p.dir, path), 0640); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		preflight: func(ctx context.Context, p composeDiscovery) error {
+			if err := p.checkFiles(ctx); err != nil {
+				return err
+			}
+			if err := requireAbsent(p.home, composeNativeAuthName); err != nil {
+				return errors.New("native preflight had access to a staged login copy")
+			}
+			if action == "prepare" {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-missing-model-tools")); err == nil {
+					return errors.Join(errComposeModelTools, errors.New("private fixture diagnostic"))
+				}
+			}
+			if composeModelTurn(action) {
+				trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprintln(trace, "preflight turn")
+				if err := errors.Join(err, trace.Close()); err != nil {
+					return err
+				}
+				if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-refuse-turn-preflight")); err == nil {
+					return errors.New("native discovery was intentionally refused")
+				}
+			}
+			return nil
+		},
+		readOnly: func(ctx context.Context, p composeDiscovery, head string) error {
+			if !composeReadOnlyAction(action) {
+				return errors.New("mount probe must use the managed read-only view")
+			}
+			if err := requireAbsent(p.home, composeNativeAuthName); err != nil {
+				return errors.New("mount probe ran after copying login")
+			}
+			if action == composeReadOnlyTurn {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-refuse-read-only-turn")); err == nil {
+					return errComposeReadOnlyMount
+				}
+			}
+			return verifyComposeTree(ctx, p.checkout, head)
+		},
+		reap: func() error { return nil },
+	}
+	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
+		cmd.SysProcAttr.Credential = nil
+		if action == "proof-validate" {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-check-supervision")); err == nil {
+				return composeNativeStatus{}, errors.New("private fixture diagnostic")
+			}
+		}
+		if composeModelTurn(action) {
+			trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				return composeNativeStatus{}, err
+			}
+			_, err = fmt.Fprintln(trace, "native turn")
+			if err := errors.Join(err, trace.Close()); err != nil {
+				return composeNativeStatus{}, err
+			}
+			var state composeGuestState
+			if err := readJSON(g.private(), "state.json", &state); err != nil {
+				return composeNativeStatus{}, err
+			}
+			cmd.Env = append(cmd.Env, "WRANGLR_COMPOSE_NATIVE_FIXTURE="+f.home, "WRANGLR_COMPOSE_SPEC="+state.Prepared.SpecPath, "WRANGLR_COMPOSE_ACTION="+action)
+		}
+		status, err := captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
+		if err == nil && action == composeReadOnlyTurn {
+			if _, fault := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-mutate-read-only-turn")); fault == nil {
+				err = os.WriteFile(filepath.Join(g.checkout(), "application.txt"), []byte("unexpected write"), 0600)
+			}
+		}
+		return status, err
+	}
+	var output io.Writer = os.Stdout
+	if action == "prepare" {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-drop-prepare-archive")); err == nil {
+			output = io.Discard
+		}
+	}
+	err = (cli{os.Stdin, output, os.Stderr}).runComposeGuest(g)
+	if err == nil && composeOfflineOperation(action) {
+		// A complete tar frame must leave the client's input pipe open and
+		// idle so Docker does not close attached output before guest exit.
+		fd := int(os.Stdin.Fd())
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			return err
+		}
+		var next [1]byte
+		if _, err := syscall.Read(fd, next[:]); !errors.Is(err, syscall.EAGAIN) {
+			return errors.New("fixture observed stdin EOF or trailing data before the guest exited")
+		}
+	}
+	return errors.Join(err, requireAbsent(f.home, "fake-tmpfs"), requireAbsent(dir, "codex"))
+}
+
+func TestManagedComposeRejectsUnverifiedCandidates(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	for _, fault := range []string{"wrong-oid", "ignored", "dirty", "spec-mode"} {
+		t.Run(fault, func(t *testing.T) {
+			_, brief := managedPlanningFixture(t)
+			a := approveImplementation(t, brief, 600, 0)
+			write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
+			write(t, filepath.Join(a.directory(), "fixture-fault"), fault, 0600)
+			stdout, stderr, _ := callManagedCLI("job", "run", a.JobID, "--implement")
+			var result jobOutcome
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != "ambiguous" || result.Candidate != "" ||
+				result.BoundaryState != "quiescent_retained" {
+				t.Fatalf("bad candidate disposition: %s %s %v", stdout, stderr, err)
+			}
+			dir := filepath.Join(a.directory(), "compose-owner")
+			trace, err := os.ReadFile(filepath.Join(dir, "docker-trace"))
+			if err != nil || strings.Contains(string(trace), "launch check") {
+				t.Fatalf("checks launched for rejected candidate: %s %v", trace, err)
+			}
+			var owner composeOwner
+			if err := readJSON(dir, composeJournal, &owner); err != nil {
+				t.Fatal(err)
+			}
+			if owner.Volume.Name == "" || owner.Container.Name != "" || owner.Network.Name != "" || !owner.Permanent {
+				t.Fatalf("potential unreturned work was not protected: %+v", owner)
+			}
+		})
+	}
+}
+
+func TestManagedComposeReconcilesTransportAndFencesDelayedWork(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	for _, fault := range []string{"fixture-lost-container", "fixture-lost-start"} {
+		t.Run(fault, func(t *testing.T) {
+			base := canonicalTempDir(t)
+			bin := filepath.Join(base, "bin")
+			mkdir(t, bin)
+			installManagedDockerStub(t, bin)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			dir := filepath.Join(base, "setup-transport", "evidence")
+			mkdir(t, dir)
+			settings := managedTestSettings(filepath.Join(base, "auth"))
+			e, close, err := lockComposeOwner(dir, "setup-transport", settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := lockComposeOwner(dir, "setup-transport", settings); err == nil {
+				t.Fatal("duplicate owner lock accepted")
+			}
+			if err := e.bindDaemon(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.claim("prepare"); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(e.dir, fault), "fault", 0600)
+			if err := e.run(t.Context(), "prepare", nil, io.Discard); err == nil {
+				t.Fatal("lost transport reported success")
+			}
+			if fault == "fixture-lost-start" {
+				var resource composeDockerObject
+				if err := readJSON(e.dir, "container.json", &resource); err != nil {
+					t.Fatal(err)
+				}
+				resource.Name = "/renamed-live-container"
+				if err := saveJSON(e.dir, "container.json", resource); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.claim("prepare"); err == nil {
+				t.Fatal("delayed duplicate launch accepted")
+			}
+			close()
+			e, close, err = lockComposeOwner(dir, "setup-transport", settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer close()
+			write(t, filepath.Join(e.dir, "fixture-deny-remove"), "fault", 0600)
+			if err := e.stop(t.Context(), true); err == nil {
+				t.Fatal("unconfirmed removal acknowledged")
+			}
+			if !e.owner.Permanent || e.owner.Container.Name == "" || e.owner.Volume.Name == "" {
+				t.Fatal("lost ownership after unconfirmed cleanup")
+			}
+			if err := e.claim("turn"); err == nil {
+				t.Fatal("delayed turn bypassed permanent fence")
+			}
+			if err := os.Remove(filepath.Join(e.dir, "fixture-deny-remove")); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.stop(t.Context(), true); err != nil || e.owner.Volume.Name == "" {
+				t.Fatalf("retain after loss: %+v %v", e.owner, err)
+			}
+			for range 2 {
+				if err := e.stop(t.Context(), false); err != nil || e.owner.Volume.Name != "" {
+					t.Fatalf("destroy after loss: %+v %v", e.owner, err)
+				}
+			}
+		})
+	}
+}
+
+func runManagedNativeFixture() int {
+	args := os.Args[1:]
+	if len(args) < 8 || !slices.Equal(args[:4], []string{"exec", "--strict-config", "--json", "--output-schema"}) ||
+		args[5] != "--output-last-message" || args[len(args)-1] != "-" {
+		panic(fmt.Sprintf("unexpected native launch argv %v", args))
+	}
+	if os.Getenv("CODEX_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" || os.Getenv("SSH_AUTH_SOCK") != "" {
+		panic("native launch leaked ambient credentials into its environment")
+	}
+	dir := fixtureValue(os.Getwd())
+	home := os.Getenv("WRANGLR_COMPOSE_NATIVE_FIXTURE")
+	codexHome := os.Getenv("CODEX_HOME")
+	if codexHome != filepath.Join(home, "fake-tmpfs", "codex") {
+		panic("wrong native state or checkout")
+	}
+	authPath := filepath.Join(codexHome, composeNativeAuthName)
+	if string(fixtureValue(os.ReadFile(authPath))) != composeFixtureAuth || fixtureValue(os.Stat(authPath)).Mode().Perm() != 0600 {
+		panic("native launch lacks its private synthetic login copy")
+	}
+	prompt := string(fixtureValue(io.ReadAll(os.Stdin)))
+	schema := string(fixtureValue(os.ReadFile(args[4])))
+	resultFile := args[6]
+	// Refreshed login and its sidecar must be removed on all terminal paths.
+	_, refreshProof := os.Stat(filepath.Join(filepath.Dir(home), "fixture-refresh-auth"))
+	if schema != `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` || refreshProof == nil {
+		replacement := filepath.Join(codexHome, "refresh-sidecar")
+		fixtureOK(os.WriteFile(replacement, []byte("synthetic rotated login"), 0600))
+		fixtureOK(os.Rename(replacement, authPath))
+		fixtureOK(os.WriteFile(replacement, []byte("synthetic refresh sidecar"), 0600))
+	}
+	var result any
+	switch schema {
+	case `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`:
+		if os.Getenv("WRANGLR_COMPOSE_ACTION") != composeReadOnlyTurn ||
+			(!slices.Equal(args[7:], []string{"-"}) && !slices.Equal(args[7:], []string{"resume", fixtureID, "-"})) {
+			panic("v1 proof resumed the wrong native root")
+		}
+		sessions := filepath.Join(codexHome, "sessions", "2026", "12", "04")
+		rollout := filepath.Join(sessions, "rollout-2026-12-04T12-00-00-"+fixtureID+".jsonl")
+		payload := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"cwd\":%q}}\n{\"type\":\"response_item\",\"payload\":{\"fixture\":true}}\n", fixtureID, dir)
+		if len(args[7:]) == 1 {
+			fixtureOK(os.MkdirAll(sessions, 0700))
+			fixtureOK(os.WriteFile(rollout, []byte(payload), 0600))
+			fixtureOK(os.WriteFile(filepath.Join(sessions, "rollout-2026-12-04T12-00-00-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl"), nil, 0600))
+		} else if entries := fixtureValue(os.ReadDir(sessions)); len(entries) != 1 || string(fixtureValue(os.ReadFile(rollout))) != payload {
+			panic("exact native proof rollout bytes were not restored alone")
+		}
+		result = map[string]bool{"ok": true}
+	case jobResultSchema:
+		if os.Getenv("WRANGLR_COMPOSE_ACTION") != composeReadOnlyTurn || !slices.Equal(args[7:], []string{"-"}) || !strings.HasPrefix(prompt, "$wranglr-execution") {
+			panic("ordinary readiness did not use explicit read-only skill invocation")
+		}
+		spec := os.Getenv("WRANGLR_COMPOSE_SPEC")
+		raw := fixtureValue(os.ReadFile(filepath.Join(dir, spec)))
+		skill, _ := jobInstruction(executionSkillDir+"/SKILL.md", false)
+		result = jobResult{true, digestBytes(raw), readinessMarker(skill)}
+	case implementationResultSchema:
+		if !slices.Equal(args[7:], []string{"-"}) || !strings.HasPrefix(prompt, "$wranglr-execution") {
+			panic("implementation prompt is not the fixed host prompt")
+		}
+		value := fixtureValue(os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-candidate")))
+		fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), value, 0600))
+		git := func(args ...string) string {
+			return fixtureValue(composeGitOutput(context.Background(), dir, args...))
+		}
+		git("add", "--", "application.txt")
+		git("commit", "-qm", "fixture candidate")
+		head := strings.TrimSpace(git("rev-parse", "--verify", "HEAD"))
+		fault, _ := os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-fault"))
+		switch string(fault) {
+		case "wrong-oid":
+			head = strings.Repeat("b", len(head))
+		case "ignored":
+			fixtureOK(os.WriteFile(filepath.Join(dir, "new.ignored"), nil, 0600))
+		case "dirty":
+			fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("uncommitted"), 0600))
+		case "spec-mode":
+			spec := os.Getenv("WRANGLR_COMPOSE_SPEC")
+			fixtureOK(os.Chmod(filepath.Join(dir, spec), 0755))
+			git("add", "--", spec)
+			git("commit", "-qm", "change spec mode")
+			head = strings.TrimSpace(git("rev-parse", "--verify", "HEAD"))
+		case "malformed":
+			fixtureOK(os.WriteFile(resultFile, []byte(`{"partial":"observed"}`), 0600))
+			fmt.Println("invalid JSONL")
+			fmt.Fprintln(os.Stderr, "original diagnostic")
+			return 0
+		case "native-failed":
+			fixtureOK(os.WriteFile(resultFile, []byte(`{"partial":"observed"}`), 0600))
+			fmt.Println("native command exit")
+			fmt.Fprintln(os.Stderr, "original diagnostic")
+			return 8
+		}
+		result = implementationResult{Candidate: &head}
+	default:
+		panic("launcher did not transfer the exact result schema")
+	}
+	fixtureOK(os.WriteFile(resultFile, fixtureValue(json.Marshal(result)), 0600))
+	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", fixtureID)
+	return 0
+}
+
+func TestManagedComposeKeepsOriginalNativeEvidenceOnFailure(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("Linux amd64 host fixture")
+	}
+	for _, fault := range []string{"malformed", "native-failed"} {
+		t.Run(fault, func(t *testing.T) {
+			_, brief := managedPlanningFixture(t)
+			a := approveImplementation(t, brief, 600, 0)
+			write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
+			write(t, filepath.Join(a.directory(), "fixture-fault"), fault, 0600)
+			stdout, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+			if code == 0 {
+				t.Fatalf("failed native turn accepted: %s %s", stdout, stderr)
+			}
+			dir := filepath.Join(a.directory(), "execution", "implementation-1", "turn")
+			if strings.TrimSpace(contents(t, filepath.Join(dir, "stderr"))) != "original diagnostic" ||
+				contents(t, filepath.Join(dir, "result.json")) != `{"partial":"observed"}` {
+				t.Fatal("native diagnostics or partial last message was discarded")
+			}
+			if fault == "malformed" && contents(t, filepath.Join(dir, "stdout")) != "invalid JSONL\n" {
+				t.Fatal("malformed original stream was discarded")
+			}
+			if fault == "malformed" {
+				var turn implementationTurn
+				if err := readImplementationJSON(dir, "turn.json", &turn); err != nil || string(turn.NativeExit) != "0" ||
+					turn.ElapsedMS == nil || *turn.ElapsedMS <= 0 || turn.Root != "" {
+					t.Fatalf("missing observed timing on malformed events: %+v %v", turn, err)
+				}
+			}
+			assertAbsent(t, filepath.Join(dir, "blocked.json"))
+		})
+	}
+}
+
+func TestManagedComposePinnedConfigDiscovery(t *testing.T) {
+	runtime := os.Getenv("WRANGLR_OFFLINE_PINNED_CODEX")
+	if runtime == "" {
+		t.Skip("optional local pinned native discovery executable")
+	}
+	for _, implementation := range []bool{false, true} {
+		dir := canonicalTempDir(t)
+		p := composeDiscovery{dir: dir, checkout: filepath.Join(dir, "checkout"), home: filepath.Join(dir, "codex"), codex: runtime}
+		for _, name := range []string{"checkout", "home", "tmp"} {
+			mkdir(t, filepath.Join(dir, name))
+		}
+		git(t, p.checkout, "init", "-q", "--template=")
+		var err error
+		p.files, err = composeNativeFiles(p.dir, implementation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.stageFiles(); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		err = p.discover(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("implementation=%t: %v", implementation, err)
+		}
+	}
+}
+
+func TestManagedComposeRefusesCheckThatChangesTrackedInput(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("Linux amd64 host fixture")
+	}
+	_, brief := managedPlanningFixture(t)
+	p, err := projectAt(brief.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, book, err := p.verified()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(book.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := readFile(root, composeSettingsFile)
+	root.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := parseComposeSettings(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Checks[0].Argv = []string{"/bin/sh", "-c", "printf changed >application.txt; printf original-check-output"}
+	raw, err = toml.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := composeKitMetadata(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range metadata {
+		write(t, filepath.Join(book.Dir, name), string(data), 0600)
+	}
+	book, err = p.loadCookbook("personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified.Files = book.Files
+	if err := saveJSON(p.state, "verified.json", verified); err != nil {
+		t.Fatal(err)
+	}
+	brief.RequiredChecks = []string{"verify"}
+	a := approveImplementation(t, brief, 578, 0)
+	write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
+	stdout, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+	if code == 0 || !strings.Contains(stdout, "quiescent_retained") {
+		t.Fatalf("tracked mutation accepted: %s %s", stdout, stderr)
+	}
+	dir := filepath.Join(a.directory(), "execution", "implementation-1", "collect")
+	if contents(t, filepath.Join(dir, "check-0001.stdout")) != "original-check-output" {
+		t.Fatal("postflight failure lost original check output")
+	}
+}
+
+func TestManagedComposeTracksBytesIndependentlyOfIndexStatCache(t *testing.T) {
+	dir := canonicalTempDir(t)
+	git(t, dir, "init", "-q", "--template=")
+	path := filepath.Join(dir, "tracked")
+	write(t, path, "old", 0600)
+	commitPlanningFixture(t, dir, "initial", "tracked")
+	head := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+	if err := verifyComposeTree(t.Context(), dir, head); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, "new", 0600)
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyComposeTree(t.Context(), dir, head); err == nil || !strings.Contains(err.Error(), "committed blob") {
+		t.Fatalf("same-size substitution with restored timestamps was accepted: %v", err)
+	}
+}
+
+func TestManagedComposeEvidenceBudgetCountsHostMetadata(t *testing.T) {
+	dir := t.TempDir()
+	for name, value := range map[string]string{"candidate.bundle": "123456", "invocation.json": "123", "stdout": "1", "stderr": "", "collected.json": "old"} {
+		write(t, filepath.Join(dir, name), value, 0600)
+	}
+	left, err := composeEvidenceBudget(dir, 24, 5)
+	if err != nil || left != 4 {
+		t.Fatalf("expected four bytes available after host files and reservations, got %d %v", left, err)
+	}
+	if _, err := composeEvidenceBudget(dir, 19, 5); err == nil {
+		t.Fatal("over-budget inventory passed")
+	}
+}
+
+func TestManagedComposeCleanupDoesNotRewriteAnObservedExit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "exit 0")
+	cmd.SysProcAttr = composeFixtureProcessGroup()
+	result, err := captureComposeProcess(ctx, cmd, t.TempDir(), "stdout", "stderr", func() error {
+		<-ctx.Done()
+		return nil
+	})
+	if err != nil || result.Status != "exit" || result.Exit == nil || *result.Exit != 0 {
+		t.Fatalf("reaping rewrote the observed normal exit: %+v %v", result, err)
+	}
+}
+
+func TestManagedComposeSetupLoginChangeBlocksExactResume(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	for _, fault := range []string{"fixture-refresh-auth", "fixture-replace-login"} {
+		t.Run(fault, func(t *testing.T) {
+			f, brief := managedPlanningFixture(t)
+			p, err := projectAt(brief.Source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, book, err := p.verified()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(t.TempDir(), "setup-refresh")
+			evidence := filepath.Join(dir, "evidence")
+			if err := os.MkdirAll(evidence, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, fault), "synthetic login change", 0600)
+			proof, err := book.prove(t.Context(), f.root, "setup-refresh", evidence)
+			if err == nil || !proof.Quiescent || proof.ResumedID != "" {
+				t.Fatalf("ambiguous login enabled continuation or was not cleaned up: %+v %v", proof, err)
+			}
+			owner := filepath.Join(dir, "compose-owner")
+			trace := contents(t, filepath.Join(owner, "docker-trace"))
+			if strings.Count(trace, "native turn") != 1 || strings.Contains(trace, "launch proof-collect") {
+				t.Fatalf("unexpected operation after login refresh: %s", trace)
+			}
+			if !errors.Is(err, errComposeAuthRefresh) {
+				t.Fatalf("missing reviewable refresh blocker: %v", err)
+			}
+			assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
+			assertAbsent(t, filepath.Join(owner, "fake-volume"))
+			expected := composeFixtureAuth
+			if fault == "fixture-replace-login" {
+				expected += "\n"
+			}
+			if contents(t, filepath.Join(f.base, "isolated-native-login.json")) != expected {
+				t.Fatal("native refresh changed the approved source")
+			}
+		})
+	}
+}
+
+func TestManagedComposeCopiesOnlyApprovedNativeLogin(t *testing.T) {
+	dir := t.TempDir()
+	source, home := filepath.Join(dir, "source"), filepath.Join(dir, "codex")
+	mkdir(t, home)
+	write(t, source, composeFixtureAuth, 0600)
+	noChown := func(string, int) error { return nil }
+	digest, err := copyComposeAuth(source, home, noChown)
+	if err != nil || fmt.Sprintf("%x", digest) != digestBytes([]byte(composeFixtureAuth)) {
+		t.Fatal("approved synthetic login was not copied", err)
+	}
+	installed := filepath.Join(home, composeNativeAuthName)
+	fixtureOK(os.Remove(installed))
+	for name, data := range map[string]string{
+		"API key":        `{"OPENAI_API_KEY":"synthetic-key"}`,
+		"mixed":          strings.Replace(composeFixtureAuth, `"OPENAI_API_KEY":null`, `"OPENAI_API_KEY":"synthetic-key"`, 1),
+		"wrong mode":     strings.Replace(composeFixtureAuth, `"chatgpt"`, `"chatgptAuthTokens"`, 1),
+		"trailing bytes": composeFixtureAuth + "{}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			write(t, source, data, 0600)
+			if _, err := copyComposeAuth(source, home, noChown); err == nil {
+				t.Fatal("unsupported login admitted")
+			}
+			assertAbsent(t, installed)
+		})
+	}
+	write(t, source, composeFixtureAuth, 0600)
+	link := filepath.Join(dir, "linked-login")
+	fixtureOK(os.Symlink(source, link))
+	if _, err := copyComposeAuth(link, home, noChown); err == nil {
+		t.Fatal("linked login admitted")
+	}
+	assertAbsent(t, installed)
+}
+
+func TestManagedComposeRefusesTurnPreflightBeforeCopyAndLaunch(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	_, brief := managedPlanningFixture(t)
+	a := approveImplementation(t, brief, 600, 0)
+	write(t, filepath.Join(a.directory(), "fixture-refuse-turn-preflight"), "fault", 0600)
+	out, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+	if code == 0 || !strings.Contains(out, "pinned runtime, explicit role, native skill") {
+		t.Fatalf("turn bypassed preflight: %s %s", out, stderr)
+	}
+	owner := filepath.Join(a.directory(), "compose-owner")
+	trace := contents(t, filepath.Join(owner, "docker-trace"))
+	if !strings.Contains(trace, "launch turn\npreflight turn\n") || strings.Contains(trace, "native turn") {
+		t.Fatalf("unexpected native execution: %s", trace)
+	}
+	assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
+}
+
+func TestManagedComposeLostTurnRetainsCheckoutWithoutNativeHome(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	f, brief := managedPlanningFixture(t)
+	a := approveImplementation(t, brief, 600, 0)
+	write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
+	write(t, filepath.Join(a.directory(), "fixture-lost-after-turn"), "fault", 0600)
+	out, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+	if code == 0 || !strings.Contains(out, "quiescent_retained") {
+		t.Fatalf("lost native candidate was accepted or discarded: %s %s", out, stderr)
+	}
+	owner := filepath.Join(a.directory(), "compose-owner")
+	volume := filepath.Join(owner, "fake-volume")
+	assertAbsent(t, filepath.Join(owner, "container.json"))
+	assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
+	assertAbsent(t, filepath.Join(volume, "codex"))
+	if contents(t, filepath.Join(volume, "checkout", "application.txt")) != "final" ||
+		contents(t, filepath.Join(f.base, "isolated-native-login.json")) != composeFixtureAuth {
+		t.Fatal("transport loss discarded the candidate or changed the source")
+	}
+	trace := contents(t, filepath.Join(owner, "docker-trace"))
+	if !strings.Contains(trace, "native turn") || strings.Contains(trace, "launch check") {
+		t.Fatalf("lost turn failed to exercise actual native copy or launched a check: %s", trace)
+	}
+}
+
+func TestManagedComposeSetupRolloutRejectsAmbiguity(t *testing.T) {
+	for _, fault := range []string{"missing", "different root", "different checkout", "competing"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := t.TempDir()
+			g := composeGuestRun{dir: dir}
+			p := composeDiscovery{home: filepath.Join(dir, "native"), checkout: g.checkout()}
+			sessions := filepath.Join(p.home, "sessions", "2026", "12", "04")
+			if err := os.MkdirAll(sessions, 0700); err != nil {
+				t.Fatal(err)
+			}
+			mkdir(t, g.private())
+			id, cwd := fixtureID, p.checkout
+			switch fault {
+			case "different root":
+				id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+			case "different checkout":
+				cwd = filepath.Join(dir, "other")
+			case "competing":
+				write(t, filepath.Join(sessions, "rollout-2026-12-04T12-00-01-"+id+".jsonl"), "second rollout\n", 0600)
+			}
+			if fault != "missing" {
+				data := fmt.Sprintf("{\"type\":\"session_meta\",\"payload\":{\"id\":%q,\"cwd\":%q}}\n", id, cwd)
+				write(t, filepath.Join(sessions, "rollout-2026-12-04T12-00-00-"+fixtureID+".jsonl"), data, 0600)
+			}
+			if _, err := g.saveComposeRollout(t.Context(), p, fixtureID); err == nil {
+				t.Fatal("missing, substituted, or competing rollout was accepted")
+			}
+			assertAbsent(t, filepath.Join(g.private(), "setup-rollout.jsonl"))
+		})
+	}
+}
+
+func TestManagedComposeCredentialFreePrepareAndStop(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	f, brief := managedPlanningFixture(t)
+	source := filepath.Join(f.base, "isolated-native-login.json")
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	p, err := projectAt(brief.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, book, err := p.verified()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "setup-qualify")
+	evidence := filepath.Join(dir, "evidence")
+	if err := os.MkdirAll(evidence, 0700); err != nil {
+		t.Fatal(err)
+	}
+	request := recipeRequest{Version: 1, ProofID: "setup-qualify", EvidenceDir: evidence,
+		SourceCheckout: f.root, Revision: strings.TrimSpace(git(t, f.root, "rev-parse", "HEAD"))}
+	prepare, prepareErr := book.operation(t.Context(), recipeOperation{"prepare", book.Config.Prepare}, operationTimeout, request)
+	stop, stopErr := book.stopProof(request)
+	if err := errors.Join(prepareErr, stopErr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkPrepared(prepare, f.root, proofSummary{ID: request.ProofID, Revision: request.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStopped(stop, request.ProofID); err != nil {
+		t.Fatal(err)
+	}
+	owner := filepath.Join(dir, "compose-owner")
+	if trace := contents(t, filepath.Join(owner, "docker-trace")); trace != "launch prepare\nlaunch proof-validate\nlaunch read-only-probe\n" {
+		t.Fatalf("qualification launched an unexpected operation: %s", trace)
+	}
+	assertAbsent(t, source)
+	assertAbsent(t, filepath.Join(owner, "fake-volume"))
+}
+
+func TestManagedComposeCredentialFreePrepareFailures(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	for _, tc := range []struct {
+		fault, reason string
+		checkStarted  bool
+	}{
+		{"fixture-drop-prepare-archive", "no complete offline evidence archive", false},
+		{"fixture-missing-prepared-state", composeGuestPreparedState.reason(), true},
+		{"fixture-check-supervision", composeGuestCheckProcess.reason(), true},
+		{"fixture-missing-model-tools", errComposeModelTools.Error(), false},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			f, brief := managedPlanningFixture(t)
+			source := filepath.Join(f.base, "isolated-native-login.json")
+			if err := os.Remove(source); err != nil {
+				t.Fatal(err)
+			}
+			p, err := projectAt(brief.Source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, book, err := p.verified()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(t.TempDir(), "setup-qualify")
+			evidence := filepath.Join(dir, "evidence")
+			if err := os.MkdirAll(evidence, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, tc.fault), "", 0600)
+			request := recipeRequest{Version: 1, ProofID: "setup-qualify", EvidenceDir: evidence,
+				SourceCheckout: f.root, Revision: strings.TrimSpace(git(t, f.root, "rev-parse", "HEAD"))}
+			prepare, prepareErr := book.operation(t.Context(), recipeOperation{"prepare", book.Config.Prepare}, operationTimeout, request)
+			stop, stopErr := book.stopProof(request)
+			if prepareErr == nil || stopErr != nil {
+				t.Fatalf("unexpected prepare or stop status: %v, %v", prepareErr, stopErr)
+			}
+			diagnostic := contents(t, filepath.Join(prepare, "stderr"))
+			if !strings.Contains(diagnostic, tc.reason) || strings.Contains(diagnostic, "private fixture diagnostic") {
+				t.Fatalf("unexpected operation diagnostic: %q", diagnostic)
+			}
+			if err := checkStopped(stop, request.ProofID); err != nil {
+				t.Fatal(err)
+			}
+			owner := filepath.Join(dir, "compose-owner")
+			trace := contents(t, filepath.Join(owner, "docker-trace"))
+			if strings.Contains(trace, "launch proof-validate") != tc.checkStarted || (strings.Contains(trace, "launch turn") || strings.Contains(trace, "launch read-only-turn")) {
+				t.Fatalf("unexpected guest operations: %s", trace)
+			}
+			assertAbsent(t, filepath.Join(owner, "fake-volume"))
+		})
+	}
+}
+
+func TestManagedComposeAttachCancellationClosesInput(t *testing.T) {
+	input, err := os.CreateTemp(t.TempDir(), "request-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	if err := input.Truncate(smallFileLimit); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	cmd := boundedCommand(ctx, t.TempDir(), "/bin/sleep", "10")
+	done := make(chan error, 1)
+	go func() { done <- runComposeAttach(cmd, input, io.Discard) }()
+	select {
+	case err := <-done:
+		if err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("expected a canceled attach with blocked input, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled attach did not release its input copy")
+	}
+}
+
+func TestManagedComposeReadOnlyMountRefusesWritableAliases(t *testing.T) {
+	e := composeEngine{binary: "/fixture/runner", owner: composeOwner{Volume: composeClaim{Name: "owned"}}}
+	const inspected = `{
+		"Path":"/usr/local/bin/wranglr-compose",
+		"Args":["compose-v2","guest","read-only-probe"],
+		"Config":{"User":"0:0","OpenStdin":true},
+		"HostConfig":{"NetworkMode":"none","ReadonlyRootfs":true,
+			"Tmpfs":{"/tmp":"rw,exec,nosuid,nodev,mode=1777"},
+			"Mounts":[
+				{"Type":"volume","Source":"owned","Target":"/job/checkout","ReadOnly":true,"VolumeOptions":{"Subpath":"checkout"}},
+				{"Type":"volume","Source":"owned","Target":"/job/.runner","VolumeOptions":{"Subpath":".runner"}}
+			]},
+		"Mounts":[
+			{"Type":"volume","Name":"owned","Destination":"/job/checkout"},
+			{"Type":"volume","Name":"owned","Destination":"/job/.runner","RW":true},
+			{"Type":"bind","Source":"/fixture/runner","Destination":"/usr/local/bin/wranglr-compose"}
+		]
+	}`
+	for _, tc := range []struct {
+		name   string
+		change func(*composeResource)
+	}{
+		{"exact", nil},
+		{"writable checkout", func(r *composeResource) { r.Mounts[0].RW = true }},
+		{"wrong checkout scope", func(r *composeResource) { r.HostConfig.Mounts[0].VolumeOptions.Subpath = "" }},
+		{"writable supervisor alias", func(r *composeResource) { r.HostConfig.Mounts[1].VolumeOptions.Subpath = "checkout" }},
+		{"writable volume alias", func(r *composeResource) {
+			alias := r.Mounts[1]
+			alias.Destination = "/job"
+			r.Mounts = append(r.Mounts, alias)
+		}},
+		{"network on qualification", func(r *composeResource) { r.HostConfig.NetworkMode = "bridge" }},
+		{"login on qualification", func(r *composeResource) {
+			auth := r.Mounts[2]
+			auth.Destination = composeGuestAuth
+			r.Mounts = append(r.Mounts, auth)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r composeResource
+			if err := json.Unmarshal([]byte(inspected), &r); err != nil {
+				t.Fatal(err)
+			}
+			if tc.change != nil {
+				tc.change(&r)
+			}
+			if err := e.verifyContainer(r, composeReadOnlyProbe); (err != nil) != (tc.change != nil) {
+				t.Fatalf("unexpected mount verdict: %v", err)
+			}
+		})
+	}
+}
+
+func TestManagedComposeMountProbeRejectsWritablePath(t *testing.T) {
+	dir := t.TempDir()
+	if err := requireComposeMountReadOnly(dir); !errors.Is(err, errComposeReadOnlyMount) {
+		t.Fatalf("writable mount was accepted: %v", err)
+	}
+	assertAbsent(t, filepath.Join(dir, "wranglr-read-only-probe"))
+}
+
+func TestManagedComposeStagesMountCheckFromSupervisorOnlyBinary(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "runner")
+	write(t, source, "frozen executable fixture", 0700)
+	helper, err := stageComposeReadOnlyHelper(t.Context(), dir, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(helper)
+	if err != nil || info.Mode().Perm() != 0555 || contents(t, helper) != contents(t, source) {
+		t.Fatalf("mount check did not stage the exact bytes for the native UID: %v", err)
+	}
+	info, err = os.Stat(source)
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("supervisor-only source mode changed: %v", err)
+	}
+}
+
+func TestManagedComposeReadOnlyTurnRequiresPreAndPostflight(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	for _, tc := range []struct {
+		fault      string
+		nativeRuns int
+	}{
+		{"fixture-refuse-read-only-turn", 0},
+		{"fixture-mutate-read-only-turn", 1},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			f, brief := managedPlanningFixture(t)
+			p, err := projectAt(brief.Source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, book, err := p.verified()
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(t.TempDir(), "setup-readonly")
+			evidence := filepath.Join(dir, "evidence")
+			if err := os.MkdirAll(evidence, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, tc.fault), "", 0600)
+			proof, err := book.prove(t.Context(), f.root, "setup-readonly", evidence)
+			if err == nil || !proof.Prepared || !proof.Quiescent || proof.SessionID != "" {
+				t.Fatalf("unexpected disposition of rejected setup proof: %+v %v", proof, err)
+			}
+			owner := filepath.Join(dir, "compose-owner")
+			trace := contents(t, filepath.Join(owner, "docker-trace"))
+			if strings.Count(trace, "launch read-only-turn") != 1 || strings.Count(trace, "native turn") != tc.nativeRuns ||
+				strings.Contains(trace, "launch proof-collect") {
+				t.Fatalf("unexpected execution after read-only boundary failure: %s", trace)
+			}
+			assertAbsent(t, filepath.Join(owner, "fake-volume"))
+			assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
+		})
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -149,8 +150,8 @@ type jobInputs struct {
 	Marker     string
 }
 
-func stageJobInputs(dir string, approved approvedPlan, book cookbook) (jobInputs, error) {
-	frozen, err := snapshotCookbook(filepath.Join(dir, "cookbook"), book)
+func stageJobInputs(ctx context.Context, dir string, approved approvedPlan, book cookbook) (jobInputs, error) {
+	frozen, err := snapshotCookbook(ctx, filepath.Join(dir, "cookbook"), book)
 	if err != nil {
 		return jobInputs{}, fmt.Errorf("snapshot verified cookbook: %w", err)
 	}
@@ -232,7 +233,7 @@ func verifyStagedFiles(dir string, files []fileDigest, identify inputIdentifier)
 	return nil
 }
 
-func snapshotCookbook(dir string, book cookbook) (cookbook, error) {
+func snapshotCookbook(ctx context.Context, dir string, book cookbook) (cookbook, error) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return cookbook{}, err
 	}
@@ -249,14 +250,27 @@ func snapshotCookbook(dir string, book cookbook) (cookbook, error) {
 
 	frozen := book
 	frozen.Dir, frozen.Files = dir, nil
+	identify := inputIdentifier(identifyFile)
+	if book.Config.Runner == composeRunner {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, operationTimeout)
+		defer cancel()
+		identify = boundedInputs(ctx)
+	}
 	for _, file := range book.Files {
-		if err := file.verify(source); err != nil {
+		if err := file.verifyWith(source, identify); err != nil {
 			return cookbook{}, err
 		}
-		if err := copyRecipeFile(source, target, file); err != nil {
+		var err error
+		if book.Config.Runner == composeRunner {
+			err = copyManagedFile(ctx, source, target, file)
+		} else {
+			err = copyRecipeFile(source, target, file)
+		}
+		if err != nil {
 			return cookbook{}, err
 		}
-		staged, err := identifyFile(target, file.Path, nil)
+		staged, err := identify(target, file.Path, nil)
 		if err != nil {
 			return cookbook{}, err
 		}

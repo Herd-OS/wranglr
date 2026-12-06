@@ -13,7 +13,8 @@ import (
 )
 
 type setupAttempt struct {
-	ID, Root string
+	ID, Root       string
+	LauncherSHA256 string `json:",omitempty"`
 }
 
 type setupHandoff struct {
@@ -89,15 +90,23 @@ func (c cli) setup() (setupErr error) {
 		}
 		os.RemoveAll(dir)
 	}()
-	attempt := setupAttempt{ID: filepath.Base(dir), Root: root}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	executable, err = canonicalComposeExecutable(executable)
+	if err != nil {
+		return err
+	}
+	launcher, err := composeExecutableDigest(executable)
+	if err != nil {
+		return err
+	}
+	attempt := setupAttempt{ID: filepath.Base(dir), Root: root, LauncherSHA256: launcher}
 	if err := saveJSON(dir, "attempt.json", attempt); err != nil {
 		return err
 	}
 	if _, err := lock.WriteString(attempt.ID); err != nil {
-		return err
-	}
-	executable, err := os.Executable()
-	if err != nil {
 		return err
 	}
 	prompt := fmt.Sprintf("$%s\nWranglr setup for Git root %q. Repository cookbook: %q. Private setup attempt: %q. Wranglr executable: %q.",
@@ -217,12 +226,17 @@ func (c cli) prove(dir, selection string) error {
 	if err := readJSON(dir, "attempt.json", &attempt); err != nil {
 		return fmt.Errorf("read setup attempt: %w", err)
 	}
-	if attempt != (setupAttempt{ID: id, Root: root}) {
+	if attempt.ID != id || attempt.Root != root {
 		return errors.New("setup attempt does not belong to this project")
 	}
 	book, err := p.loadCookbook(selection)
 	if err != nil {
 		return err
+	}
+	if book.Config.Runner == composeRunner {
+		if err := book.verifyManagedExecutable(); err != nil {
+			return err
+		}
 	}
 	evidence := filepath.Join(dir, "evidence")
 	if err := os.Mkdir(evidence, 0700); err != nil {
@@ -251,8 +265,8 @@ func (c cli) prove(dir, selection string) error {
 	}
 	record := verification{
 		Version: 1, Root: root, Selection: selection, Cookbook: book.Dir, SpecDir: book.SpecDir,
-		Boundary: book.Config.Boundary,
-		Files:    book.Files, Prerequisites: book.Config.Prerequisites, Proof: proof,
+		Boundary: book.Config.Boundary, Runner: book.Config.Runner,
+		Files: book.Files, Prerequisites: book.Config.Prerequisites, Proof: proof,
 	}
 	if _, err := p.match(record); err != nil {
 		return fmt.Errorf("cookbook changed during proof: %w", err)

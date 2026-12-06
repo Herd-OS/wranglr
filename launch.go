@@ -9,6 +9,7 @@ import (
 type verification struct {
 	Version                                      int
 	Root, Selection, Cookbook, SpecDir, Boundary string
+	Runner                                       string `json:"Runner,omitempty"`
 	Files                                        []fileIdentity
 	Prerequisites                                []string
 	Proof                                        proofSummary
@@ -35,7 +36,7 @@ func (p project) matchCookbook(record verification, pinnedSpecDir string) (cookb
 	if err != nil {
 		return cookbook{}, fmt.Errorf("inspect selected cookbook: %w", err)
 	}
-	if record.Cookbook != book.Dir || record.SpecDir != book.SpecDir || record.Boundary != book.Config.Boundary ||
+	if record.Cookbook != book.Dir || record.SpecDir != book.SpecDir || record.Boundary != book.Config.Boundary || record.Runner != book.Config.Runner ||
 		!slices.Equal(record.Files, book.Files) || !slices.Equal(record.Prerequisites, book.Config.Prerequisites) {
 		return cookbook{}, errors.New("the selected cookbook, spec directory or its verified inputs changed")
 	}

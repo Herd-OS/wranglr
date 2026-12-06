@@ -316,16 +316,15 @@ The setup agent:
 1. Reads applicable repository instructions, README, development/test documentation,
    package/build files and existing Docker, Compose or devcontainer setup.
 2. Starts with the project's documented sandbox/development environment and
-   confirms it is suitable with the owner. If none is suitable, suggests Docker
-   Compose by default, without imposing it. Asks about missing dependencies,
+   confirms it is suitable with the owner. The owner can opt in to the maintained
+   Compose cookbook for the supported local shape. Asks about missing dependencies,
    credentials, environment preference and required manual actions.
 3. Writes the cookbook, its project config and any necessary Dockerfiles,
    Compose files and small setup/execution scripts. Use the project's established
    spec directory when clear; otherwise keep the default unless the owner selects
-   another location. Reuse existing project assets where useful; inspect and
-   test any adaptation rather than assuming devcontainer compatibility. Generate
-   Docker/Compose files only when that is the selected environment; otherwise
-   write the corresponding ordinary launch/setup instructions and scripts.
+   another location. For the maintained Compose selection, stages the shipped
+   runner and the owner-reviewed image and checks described as data. For a
+   custom cookbook, inspects and adapts the chosen environment with the owner.
 4. Reviews the planned commands and environment with the owner before setup
    effects, credential provisioning or live model checks. Provisioning a remote
    machine or making privileged host changes requires explicit owner approval.
@@ -422,21 +421,19 @@ successful setup does not authorize silently using subsequently edited commands.
 
 ### Environment Scope
 
-The cookbook is the execution agreement, not a selection from built-in supported
-providers. Docker Compose, a separate VM over SSH and LXC are environment
-choices the setup agent can configure with the owner. If the Lead itself runs
-on a VM, that VM is the host for this purpose. A separate checkout on the Lead's
-host isolates Git work, not credentials; it does not qualify as a sandbox.
+The cookbook is the execution agreement. A maintained personal Compose cookbook
+supports one opt-in local Linux amd64 job service with reviewed image, private
+job storage and isolated authentication. Docker Compose, a separate VM over SSH
+and LXC remain available through owner-reviewed custom cookbooks. A separate
+checkout on the Lead host isolates Git work and shares host credentials. Use
+an independent execution boundary for sandbox work.
 
-Readiness depends on the actual cookbook: verify its launch, result collection,
-resume, validation and cleanup commands end to end before unattended use. A
-familiar technology name or existing devcontainer file is not a readiness claim.
-Unverified behavior remains a concrete setup blocker, not a missing provider to
-implement. Do not build generic VM providers, fleet management or a sandbox SDK.
-The owner chooses the acceptable environment; Wranglr records that choice rather
-than attempting to certify every environment's security. Use Compose for the
-initial end-to-end test fixture, not as a universal shipped recipe or a promise
-that arbitrary Compose projects work without setup.
+Readiness depends on the actual cookbook. Verify launch, result collection,
+resume, validation and cleanup end to end before unattended use. The supported
+Compose selection has a separate implementation acceptance gate and allows
+zero automatic corrections. Existing custom cookbooks or devcontainers require
+their own verification. Each owner chooses an acceptable environment and Wranglr
+records that choice.
 
 ## Engineering Workflow
 

@@ -340,6 +340,9 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 
 func (r *jobExecution) resumeImplementation(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs, integrity string) (jobOutcome, error) {
 	out := r.implementationSummary(nil)
+	if inputs.Book.Config.Runner == composeRunner {
+		return blockedRecovery(out, errors.New("managed Compose refuses writer resume"))
+	}
 	if approved.revalidationOnly() {
 		return blockedRecovery(out, errors.New("revalidation-only cannot reopen the candidate for a correction"))
 	}

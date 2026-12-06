@@ -62,18 +62,22 @@ func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, 
 	for _, input := range b.Config.StopInputs {
 		stopInputs = append(stopInputs, filepath.Clean(input))
 	}
+	identify := inputIdentifier(identifyFile)
+	if b.Config.Runner == composeRunner {
+		identify = boundedInputs(ctx)
+	}
 	for _, file := range b.Files {
 		if operation.name == "stop" && !slices.Contains(stopInputs, file.Path) {
 			continue
 		}
-		if err := file.verify(root); err != nil {
+		if err := file.verifyWith(root, identify); err != nil {
 			return nil, nil, fmt.Errorf("%w before %s", err, operation.name)
 		}
 		if file.Path == path {
 			executable = file
 		}
 	}
-	snapshot, cleanup, err := pinExecutable(root, executable)
+	snapshot, cleanup, err := pinExecutable(ctx, root, executable, b.Config.Runner == composeRunner)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -100,7 +104,20 @@ func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, 
 
 // Execute a private copy of the bytes that were verified. A concurrent save
 // to the cookbook path cannot substitute a different entry point at exec.
-func pinExecutable(root *os.Root, executable fileIdentity) (string, func(), error) {
+func pinExecutable(ctx context.Context, root *os.Root, executable fileIdentity, managed bool) (string, func(), error) {
+	if managed {
+		file, err := os.CreateTemp("", "wranglr-recipe-")
+		if err != nil {
+			return "", nil, err
+		}
+		cleanup := func() { _ = os.Remove(file.Name()) }
+		err = streamManagedFile(ctx, root, executable, file)
+		if err := errors.Join(err, file.Chmod(0700), file.Close()); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+		return file.Name(), cleanup, nil
+	}
 	path, err := filepath.Rel(root.Name(), executable.Target)
 	if err != nil {
 		return "", nil, err
@@ -546,6 +563,11 @@ func (b cookbook) operation(ctx context.Context, operation recipeOperation, time
 		Exit int `json:"exit"`
 	}{invocation.command.ProcessState.ExitCode()})
 	if err := errors.Join(invocation.err, evidenceErr, invocation.contextErr); err != nil {
+		var changed bool
+		if b.Config.Runner == composeRunner && operation.name == "turn" &&
+			readJSON(dir, composeSetupAuthBlocker, &changed) == nil && changed {
+			err = errors.Join(err, errComposeAuthRefresh)
+		}
 		return dir, fmt.Errorf("%s: %w", label, err)
 	}
 	return dir, nil

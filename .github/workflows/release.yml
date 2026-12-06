@@ -37,7 +37,8 @@ jobs:
         with:
           node-version: '26.13.1'
           package-manager-cache: false
-      - run: node scripts/release/package.mjs "$RUNNER_TEMP/wranglr-package"
+      - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
+      - run: node scripts/release/package.mjs --with-plugin-smoke "$RUNNER_TEMP/wranglr-package"
         env:
           RELEASE_TARGET: ${{ matrix.target }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

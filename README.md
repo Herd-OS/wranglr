@@ -143,7 +143,8 @@ wranglr fork SESSION_ID
 
 Setup opens a separate interactive Codex session. It asks for a Git checkout
 path when started outside one. The setup agent considers the documented
-development environment first and offers Compose when none is suitable. Choose
+development environment first and offers a maintained personal Compose recipe
+for a supported local shape. Choose
 an execution boundary, review the files, and explicitly approve the live proof
 and any isolated proof authentication. After successful proof and cleanup,
 exit the session to save your selection.
@@ -157,6 +158,20 @@ override a previously verified repository cookbook. Verified state is stored
 under `$XDG_STATE_HOME/wranglr/` (default `~/.local/state/wranglr/`).
 The [cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md)
 defines configuration, readiness and proof evidence.
+
+The [managed Compose selection](plugins/wranglr/skills/wranglr-setup/references/cookbook.md#managed-compose-selection)
+ships a versioned runner for one local Linux amd64 service. It uses a
+reviewed, pinned image with project dependencies, the Codex CLI and its
+`codex-code-mode-host` and `codex-exec-server` companion executables, a
+separately approved isolated native Codex login and literal checks. Setup
+stages the kit before an explicit personal install. Docker enforces read-only
+checkout and Git access for native setup proof and ordinary readiness. Codex and its tools
+share the separately approved job network during model turns. A successful
+setup proof saves verification.
+Managed implementation has a separate pre-release native acceptance gate.
+Each project still verifies its cookbook and uses a sealed plan with explicit
+zero corrections. Existing personal and repository custom cookbooks remain
+available for other environments.
 
 Run setup again to inspect, reverify or repair the cookbook. Review changes
 before applying them. A cancelled or incomplete session preserves the last

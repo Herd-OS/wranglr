@@ -48,6 +48,9 @@ type implementationAttempt struct {
 }
 
 func startImplementation(ctx context.Context, dir string, outcome jobOutcome, approved approvedPlan, book cookbook, gitVersion string) (jobOutcome, error) {
+	if err := book.Config.checkManagedPlan(approved.planningBrief); err != nil {
+		return outcome, err
+	}
 	checks, err := book.Config.resolveImplementationChecks(approved.RequiredChecks)
 	if err != nil {
 		return outcome, err
@@ -96,7 +99,7 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 }
 
 func stageImplementationInputs(ctx context.Context, dir, evidence string, approved approvedPlan, book cookbook, checks []implementationCheck) (jobInputs, fileDigest, error) {
-	inputs, err := stageJobInputs(evidence, approved, book)
+	inputs, err := stageJobInputs(ctx, evidence, approved, book)
 	if err != nil {
 		return inputs, fileDigest{}, err
 	}
@@ -296,6 +299,12 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	if err != nil {
 		return "turn", "blocked", err
 	}
+	if err := inputs.Book.Config.checkManagedPlan(current.planningBrief); err != nil {
+		return "turn", "blocked", err
+	}
+	if inputs.Book.Config.Runner == composeRunner && integrity != "" {
+		return "turn", "blocked", errors.New("managed Compose refuses writer resume")
+	}
 	if handoffDigest(current) != r.Implementation.HandoffSHA256 {
 		return "turn", "blocked", errors.New("sealed approval changed before native dispatch")
 	}
@@ -396,6 +405,13 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	err = inspectImplementationBundle(verifyCtx, r.EvidenceDir, collectDir, approved, previous, collection.Candidate, func(store, mode string) error {
 		if err := saveImplementationDiff(verifyCtx, store, collectDir, approved.CommitID, collection.Candidate); err != nil {
 			return err
+		}
+		if inputs.Book.Config.Runner == composeRunner {
+			// Include the host's diff and exit receipt before publishing a
+			// collected candidate or destroying its only checkout.
+			if err := syncImplementationInventory(collectDir, "collect", req, true); err != nil {
+				return err
+			}
 		}
 		if err := r.recordImplementationCollection(verifyCtx, dir, collectDir, attempt, collection, validation); err != nil {
 			return err

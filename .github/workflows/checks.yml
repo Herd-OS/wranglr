@@ -68,11 +68,12 @@ jobs:
           node-version: '26.13.1'
           package-manager-cache: false
       - run: node --test --test-isolation=none scripts/release/*.test.mjs
+      - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
       - name: Package candidate
         id: candidate
         run: |
           tag=$(node -p '"v" + require("./plugins/wranglr/.codex-plugin/plugin.json").version')
-          node scripts/release/package.mjs --candidate "$tag" "$CANDIDATE_COMMIT" "$RUNNER_TEMP/wranglr-package"
+          node scripts/release/package.mjs --with-plugin-smoke --candidate "$tag" "$CANDIDATE_COMMIT" "$RUNNER_TEMP/wranglr-package"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
         env:
           RELEASE_TARGET: ${{ matrix.target }}
@@ -96,5 +97,3 @@ jobs:
           name: candidate-${{ matrix.target }}
           path: ${{ runner.temp }}/wranglr-package/
           if-no-files-found: error
-      - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
-      - run: node scripts/plugin-check/git-smoke.mjs

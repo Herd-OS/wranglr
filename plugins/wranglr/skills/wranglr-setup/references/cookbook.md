@@ -58,7 +58,128 @@ values into the execution boundary. Host wrappers own the approved transport.
 They must transfer files explicitly for remote execution, with no shared
 directory or matching absolute path assumption.
 
+## Managed Compose selection
+
+Use this personal selection for a local rootful Docker daemon at
+`/var/run/docker.sock` on Linux amd64. The packaged Linux and macOS binaries
+can materialize and inspect the kit. The managed execution boundary is
+supported only on the named Linux host and image shape. For an existing
+Compose topology, shared services, custom networks, or a different auth
+method, review a custom cookbook with the owner.
+
+Supply one reviewed local Linux amd64 image by exact Docker image ID. The
+image supplies Git, the project's declared dependencies and these three
+executables from the same trusted Codex CLI 0.174.0 Linux amd64 installation:
+
+| In-image path | Required SHA-256 |
+| --- | --- |
+| `/usr/local/bin/codex` | `3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f` |
+| `/usr/local/bin/codex-code-mode-host` | `97fccc459ee93f9592217edeb50b203165f7a30792d817afbe5759ce159c02b1` |
+| `/usr/local/bin/codex-exec-server` | `70627402c2061ad42807e3f8225e3d852805c9b7a85e7c692ad1d22ad638c9bd` |
+
+Copy the three regular, executable files into the image together. A
+successful `codex --version` does not establish that native tools work.
+Prepare rejects missing or mismatched executables before native discovery.
+Use the Bookworm SCM base from the credential-free discovery procedure
+below, or review the project's pinned base and build inputs with the
+owner. Provision the image separately; keep credentials out of the build
+and image. The runner uses the local image by ID and neither builds an
+image nor pulls dependencies during dispatch.
+
+Use a separate settings file during the active setup attempt. Its contents
+describe the image, tool versions, a separately approved credential file
+locator, and exact literal check commands. Use the Engine version from
+`docker version` and the exact string from `docker compose version --short`.
+Use the value from `docker image inspect --format` for the immutable image ID.
+The optional `spec_dir` is relative to the Git root.
+
+```toml
+image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+engine_version = "29.0.0"
+compose_version = "2.40.1"
+auth_file = "/run/user/1000/wranglr-secrets/codex-isolated/auth.json"
+setup_check = "verify project"
+spec_dir = "docs/specs"
+
+[[checks]]
+name = "verify project"
+argv = ["./scripts/check-project", "--strict"]
+failure_exits = [1]
+```
+
+Pass these distinct arguments to the exact Wranglr executable supplied in
+the setup prompt.
+
+- Stage with `setup-compose ATTEMPT stage SETTINGS`. Review the staged
+  `cookbook.md`, `wranglr.toml`, `compose.toml`, `compose.json` and regular
+  executable `wranglr-compose`. Wranglr identifies the canonical personal
+  destination and leaves an occupied destination alone.
+- After explicit owner approval, install with
+  `setup-compose ATTEMPT install --owner-confirmed`. This action installs
+  the reviewed kit. It grants no runtime authorization.
+- Obtain separate approval before any Docker activity, isolated auth use or
+  native proof turn. Use the normal personal `setup-proof` flow to save the
+  verified files. A repair or upgrade uses side-by-side review and preserves
+  the previous verified files. Occupied personal destinations can use the
+  existing custom-cookbook path.
+
+The owner provisions one canonical regular `0600` `auth.json` from a
+separate native ChatGPT login using Codex's file credential store. Keep it
+outside the project, cookbook and Wranglr state. The runner mounts only this
+file read-only for native turns. After model-free preflight, the supervisor
+copies the file into the private Codex home on the existing container tmpfs.
+Native Codex can update its private copy, including by atomic refresh.
+The native process and tools it runs as the native UID can read the copy
+during the turn. Authorize the disposable login with that exposure in mind.
+The supervisor reaps native processes, removes the private home including
+refresh files, and verifies absence. If evidence indicates any copy outside
+that home, stop and reconcile before handoff. The host verifies exact container removal before accepting evidence.
+Checks receive neither the bind nor a copy and have no network. The owner
+controls the lifetime of the external login and removes it after acceptance.
+
+Only native model turns join the explicitly owner-approved job network.
+Codex and its tools share that network. Tools can reach any destination
+allowed by the network, and a read-only checkout does not prevent its
+contents from leaving it. Confirm the scope with the owner before approval.
+Preparation, collection, project validation and credential-free
+qualification run offline.
+
+Setup resume reconstructs the private Codex home with the exact observed
+root rollout and a fresh copy of the approved source. A refresh during
+setup start can make the external source stale. Any uncertainty about
+the copy after start, or a source change before resume, blocks continuation.
+Resolve the isolated login with the owner before a new authorized proof. The runner never writes refreshed credentials
+to the source or carries them to another container.
+
+The host registers an exact daemon and owner record before creating any
+resource. One Compose service at a time receives a named job volume. The
+volume owns independent Git, private supervisor files and the exact setup
+rollout used for proof continuation.
+The service receives bounded explicit transfers rather than mounts of host
+requests, evidence, checkouts or homes. It receives no Docker socket or Git
+publication credentials. The guest supervisor owns native and check process
+deadlines, terminates descendants in the job PID namespace, and returns raw
+streams and observed status. The host verifies actual resource identity and
+PID-zero exit. On uncertain transport, exact scoped stop fences new claims
+and reconciles the registered container, bridge and volume. Terminal retain
+preserves potentially unreturned work in the job volume.
+
+For managed Compose only, Docker enforces read-only access during the v1
+proof's native start and resume and the ordinary v2 readiness turn. The
+guest mounts the checkout subdirectory, including its Git metadata, read-only
+at the prepared path. A disjoint, supervisor-only subdirectory holds
+runner state. The guest verifies the Git binding and tests the mount as
+the native UID before launch, then rechecks Git after the turn. Private
+native state, scratch and process outputs use the existing private storage.
+The pinned CLI runs without its nested filesystem sandbox inside this
+verified Docker boundary. Report Docker-enforced read-only access.
+
+
 ## Setup proof
+
+Managed Compose follows the same proof wire. For its native turns, use the
+Docker-enforced read-only boundary above in place of Codex-native read-only
+sandboxing.
 
 The four operations receive `proof_id`, `revision` (full Git object ID),
 `evidence_dir` (the private host directory for the entire proof), and
@@ -131,6 +252,11 @@ would otherwise apply filters or newline conversion.
 | Turn | Receives `checkout`, `skill`, `codex_version`, `result_schema` (host file), and `turn_seconds`. Immediately recheck the prepared checkout and runtime facts. Confirm that native skill discovery for this checkout and private Codex state resolves the explicit invocation to the pinned skill path. Refuse an ambiguous or substituted selector. Transfer the schema and run exactly one fresh native `codex exec --json --output-schema FILE --output-last-message FILE` in that checkout with `--sandbox read-only` and explicit `$wranglr-execution` invocation. Give the skill the spec path and ask for its sandbox readiness result. Keep the marker and expected spec hash out of the prompt. Use no validation, delegation, implementation or resume. Preserve native JSONL on stdout, diagnostics on stderr and Codex's exit status. Return the last message as `result.json`. When the native process returns with a known exit status, return `turn.json` with the independently observed pre-turn fields from `prepared.json`, `native_exit`, and `elapsed_milliseconds` measured around the native process only and rounded up. |
 | Collect | Receives `checkout`. Independently observe the Git facts after the turn and return them as `collected.json`, with `result` containing the saved last-message object. |
 | Stop | Uses the exact `job_id`. Stop or inspect only job-owned execution and remove its disposable resources and isolated authentication, even after partial prepare or lost transport. Return `stopped.json` with `job_id`, `quiescent: true` and `job_resources_removed: true` only after confirming both in the actual boundary. Retain host evidence and shared owner infrastructure. |
+
+Managed Compose uses the Docker-enforced read-only boundary above for this
+ordinary readiness turn in place of the table's `--sandbox read-only` flag.
+The native CLI, schema, observed events and receipts follow the same
+contract.
 
 The `skill` object has `plugin`, `plugin_version`, `name`, `manifest_sha256`,
 and `files`, an array of relative `path` and `sha256` pairs for the packaged
@@ -300,6 +426,74 @@ turn launch refusal. Allowed kinds are `prerequisite`, `authentication`,
 `process_start`, `infrastructure` and `isolation`. Once an effect is
 uncertain, report the transport or execution failure without retrying it.
 
+#### Managed Compose role evidence
+
+For the first-party Compose runner, the implementation receipt field
+`discovered_role` records verified launch configuration. The runner verifies
+that the single explicit `wranglr_implementer` selector in its private Codex
+configuration points to the pinned role file, checks the file path and SHA-256,
+and verifies the configuration and working directory used at launch. It
+excludes ambient role sources, project overrides and alternate selectors, and
+repeats these checks before dispatch. The evidence establishes the configured
+binding. The runner must independently
+verify native skill discovery at the pinned path, with a unique enabled match
+for the checkout. All existing receipt bindings and verifier checks apply.
+Other cookbooks and focused review and resolution turns retain their existing
+evidence requirements.
+
+#### Credential-free Compose qualification
+
+The initial credential-free discovery gate used the Linux amd64 Bookworm
+SCM image at
+`docker.io/library/buildpack-deps@sha256:7f1df9258f51f0379175ec1c069f66b5b93b4b86c8a2e796a084cfc689262160`
+and Codex CLI 0.174.0 with executable SHA-256
+`3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f`.
+The first gate recorded verified launch configuration, a unique native
+skill match, refusal of a conflicting project role and exact container
+removal. The production prepare and turn paths now share those checks.
+
+Before paid acceptance, authorize credential-free qualification of the
+actual managed service on the reviewed local daemon. Use the matching
+packaged binary and installed plugin from a clean candidate, a fresh
+disposable local Git fixture and a separately identified Compose project.
+Record the candidate OID and executable hashes, pinned local image ID,
+platform, daemon identity, Engine and Compose versions.
+
+1. Stage and freeze the kit with one literal passing Git check and a
+   canonical absent auth-file locator under a private scratch directory.
+   Use the v1 recipe envelope to invoke only frozen `compose-v2 prepare`
+   with the fixture Git root and exact committed OID. Verify the actual
+   project check, native skill and `read-only.json`. The offline probe
+   uses the actual read-only native-turn mount shape, with no network or
+   login. As UID/GID 65534, it verifies the committed files and Git
+   metadata, gets `EROFS` when attempting writes to the checkout and a
+   Git ref, and verifies writable private scratch.
+2. Exercise the frozen v2 implementation `prepare` with the inert fixture's
+   approved bundle and pinned assets, without invoking `turn`. Require the
+   receipt's configured role path and digest, exact Git facts and unique
+   native execution skill. In a fresh independent proof repeat with a
+   committed competing project role and require refusal before native
+   discovery. Record both observations and refuse ambiguity.
+3. Capture the runner's actual daemon inspect responses during the
+   invocations. The runner inspects and removes each container before
+   returning. A credential-free qualification can use a temporary local Docker
+   client pass-through that logs only inspect arguments and results and
+   otherwise forwards the exact command, streams and exit status. Confirm
+   network mode `none`, the read-only root and private `/tmp` tmpfs.
+   For the probe, require disjoint subpath mounts of the one owned
+   volume, a read-only checkout with Git metadata and a writable
+   supervisor-only directory. Confirm there is no writable checkout
+   alias, credential mount or unrelated input. Read the exact ID and PID-zero exited state from the captured
+   responses, then query those IDs for absence after the frozen
+   `compose-v2 stop`. Check absence of the registered local volume and
+   any job network on the same daemon. Use the saved ownership record
+   if transport is lost.
+
+The preliminary shell mount experiment established feasibility. Qualify
+the packaged runner using the frozen operations above. Native exact-ID
+resume, the approved shared network and removal of an actual copied login
+remain separate acceptance observations.
+
 ### Collection
 
 Collect receives the expected `session_id`, context, role, proposed
@@ -441,6 +635,40 @@ extending candidate, final logs and confirmed removal of disposable
 resources and auth. Record OIDs, nonsecret evidence references, active time
 and any unexercised path. Stop on a refusal, lost evidence or timeout.
 Keep Git local and do not provision publication credentials.
+
+### Inert managed Compose acceptance
+
+Complete the credential-free qualification above before authorizing the
+pre-release native acceptance. Use the reviewed Linux amd64 image with all
+three pinned Codex executables, the matching packaged release and installed
+plugin, a clean personal selection and a disposable local Git fixture. Keep
+the fixture Git local with no remote credentials. Use a distinct Compose
+project and separately approve the exact owner-provisioned isolated native
+login file, Docker effects and native turns.
+
+Run the ordinary v1 setup proof through the configured literal project check,
+native start and exact-ID resume. Then run ordinary v2 readiness with one
+fresh read-only native turn. Verify Git binding, native skill, raw evidence
+and destruction. Seal the implementation fixture as a tiny inert text change
+with `limits.active_seconds: 600`, explicit zero corrections, one passing
+literal check and publication authorization false. Run
+`wranglr job run JOB_ID --implement` after its separate authorization. Verify
+the actual launch configuration and native skill, exact candidate and sealed
+spec bytes and mode, literal check argv, returned bundle, diff and original
+streams, permanent fencing and resource removal. Require confirmed absence
+of each copied login and its refresh files and of the exact credential-bound
+containers. Have the owner remove the isolated source after use. Show that
+the positive allowance and generic default fail planning and dispatch before
+native work. Record the OIDs, runtime, image, architecture, active budget and
+private nonsecret evidence paths for the pre-release decision. Each project
+still verifies its own cookbook and sealed plan through normal setup and
+approval.
+
+Stop on refusal, timeout, missing evidence or uncertain cleanup. The setup
+proof, credential-free discovery gate, and offline fixture reviews do not
+grant authority for native acceptance. Do not reopen the writer or publish
+during this variant. Keep the existing native repair acceptance above for
+cookbooks that implement that contract.
 
 ## Focused implementation reviews
 

@@ -24,6 +24,28 @@ const fixtureID = "11111111-2222-3333-4444-555555555555"
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "exec":
+			if os.Getenv("WRANGLR_COMPOSE_NATIVE_FIXTURE") != "" {
+				os.Exit(runManagedNativeFixture())
+			}
+		case composeRunner:
+			os.Exit((cli{os.Stdin, os.Stdout, os.Stderr}).run(os.Args[1:]))
+		case "fixture-compose-docker":
+			if err := runManagedDockerFixture(os.Args[2:]); err != nil {
+				var failure composeOfflineFailure
+				if errors.As(err, &failure) {
+					os.Exit(int(failure))
+				}
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		case "app-server":
+			if err := runComposeDiscoveryFixture(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
 		case "fixture-codex":
 			os.Exit(fakeCodex(os.Args[2:]))
 		case "fixture-recipe":

@@ -224,6 +224,9 @@ func preparePlan(brief planningBrief) (preparedPlan, error) {
 	if err != nil {
 		return preparedPlan{}, fmt.Errorf("verify source cookbook: %w", err)
 	}
+	if err := book.Config.checkManagedPlan(brief); err != nil {
+		return preparedPlan{}, err
+	}
 	jobs, err := jobsDirectory()
 	if err != nil {
 		return preparedPlan{}, err

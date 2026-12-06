@@ -271,6 +271,19 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 }
 
 func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
+	if p.Setup.Runner == composeRunner {
+		project, err := projectAt(p.Source)
+		if err != nil {
+			return approvedPlan{}, err
+		}
+		book, err := project.match(p.Setup)
+		if err != nil {
+			return approvedPlan{}, err
+		}
+		if err := book.Config.checkManagedPlan(p.planningBrief); err != nil {
+			return approvedPlan{}, err
+		}
+	}
 	if err := p.checkApproval(approval); err != nil {
 		return approvedPlan{}, err
 	}
