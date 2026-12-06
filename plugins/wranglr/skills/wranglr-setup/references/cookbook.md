@@ -68,13 +68,23 @@ Compose topology, shared services, custom networks, or a different auth
 method, review a custom cookbook with the owner.
 
 Supply one reviewed local Linux amd64 image by exact Docker image ID. The
-image supplies Git and the pinned Codex CLI at `/usr/local/bin/codex`.
-The initial base is the Bookworm SCM image from the credential-free
-discovery procedure below. To adapt the image, review its pinned base and
-build inputs, install only the declared project dependencies, and copy in the
-pinned Codex executable. Provision the image separately with the owner.
-Keep credentials out of the build and image. The runner uses the local image
-by ID during dispatch. It neither builds an image nor pulls dependencies.
+image supplies Git, the project's declared dependencies and these three
+executables from the same trusted Codex CLI 0.174.0 Linux amd64 installation:
+
+| In-image path | Required SHA-256 |
+| --- | --- |
+| `/usr/local/bin/codex` | `3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f` |
+| `/usr/local/bin/codex-code-mode-host` | `97fccc459ee93f9592217edeb50b203165f7a30792d817afbe5759ce159c02b1` |
+| `/usr/local/bin/codex-exec-server` | `70627402c2061ad42807e3f8225e3d852805c9b7a85e7c692ad1d22ad638c9bd` |
+
+Copy the three regular, executable files into the image together. A
+successful `codex --version` does not establish that native tools work.
+Prepare rejects missing or mismatched executables before native discovery.
+Use the Bookworm SCM base from the credential-free discovery procedure
+below, or review the project's pinned base and build inputs with the
+owner. Provision the image separately; keep credentials out of the build
+and image. The runner uses the local image by ID and neither builds an
+image nor pulls dependencies during dispatch.
 
 Use a separate settings file during the active setup attempt. Its contents
 describe the image, tool versions, a separately approved credential file
@@ -629,8 +639,8 @@ Keep Git local and do not provision publication credentials.
 ### Inert managed Compose acceptance
 
 Complete the credential-free qualification above before authorizing the
-pre-release native acceptance. Use the reviewed Linux amd64 image with the
-pinned Codex version and digest, the matching packaged release and installed
+pre-release native acceptance. Use the reviewed Linux amd64 image with all
+three pinned Codex executables, the matching packaged release and installed
 plugin, a clean personal selection and a disposable local Git fixture. Keep
 the fixture Git local with no remote credentials. Use a distinct Compose
 project and separately approve the exact owner-provisioned isolated native
