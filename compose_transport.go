@@ -19,10 +19,11 @@ const composeBoundaryErrorFile = "boundary-error.json"
 
 var errComposeBoundary = errors.New("managed guest did not verify the requested operation")
 var errComposeReadOnlyMount = errors.New("Docker read-only mount probe could not verify checkout and Git reads, EROFS writes, private state isolation and writable scratch")
+var errComposeModelTools = errors.New("job image is missing verified Codex model tools; install the pinned Linux amd64 Codex 0.174.0 codex-code-mode-host and codex-exec-server executables alongside codex in /usr/local/bin, then pin the rebuilt image")
 
 type composeBoundaryFailure struct {
-	ReadOnlyMount, RoleConflict, AuthRefresh bool
-	Offline                                  composeOfflineFailure
+	ReadOnlyMount, RoleConflict, AuthRefresh, ModelTools bool
+	Offline                                              composeOfflineFailure
 }
 
 // Offline guest diagnostics carry only a fixed phase code. Early failures can
@@ -260,6 +261,9 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 			}
 			if marker.RoleConflict {
 				boundaryFailure = errors.Join(boundaryFailure, errComposeRoleConflict)
+			}
+			if marker.ModelTools && (action == "prepare" || composeModelTurn(action)) {
+				boundaryFailure = errors.Join(boundaryFailure, errComposeModelTools)
 			}
 			if composeOfflineOperation(action) && marker.Offline.reason() != "" {
 				boundaryFailure = errors.Join(boundaryFailure, marker.Offline)

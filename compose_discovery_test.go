@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -229,6 +230,53 @@ func TestComposeDiscoveryPreflightRejectsUnpinnedExecutable(t *testing.T) {
 	entries, err := os.ReadDir(scratch)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "codex" {
 		t.Fatalf("unpinned Codex started or scratch state remained (marker %s): %v, %v", marker, entries, err)
+	}
+}
+
+func TestComposeModelToolExecutable(t *testing.T) {
+	const name = "codex-code-mode-host"
+	pinned := []byte("pinned model tool")
+	digest := fmt.Sprintf("%x", sha256.Sum256(pinned))
+	for _, tc := range []struct {
+		name string
+		data []byte
+		mode os.FileMode
+		link bool
+		want bool
+	}{
+		{"missing", nil, 0, false, false},
+		{"wrong bytes", []byte("other model tool"), 0755, false, false},
+		{"non-executable", pinned, 0644, false, false},
+		{"writable by job UID", pinned, 0777, false, false},
+		{"symlink", pinned, 0755, true, false},
+		{"pinned", pinned, 0755, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			path := filepath.Join(bin, name)
+			if tc.link {
+				if err := os.Symlink("target", path); err != nil {
+					t.Fatal(err)
+				}
+				path = filepath.Join(bin, "target")
+			}
+			if tc.data != nil {
+				if err := os.WriteFile(path, tc.data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, tc.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			root, err := os.OpenRoot(bin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if got := matchesComposeExecutable(t.Context(), root, name, digest); got != tc.want {
+				t.Fatalf("executable match = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 

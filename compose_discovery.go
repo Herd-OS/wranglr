@@ -19,6 +19,8 @@ import (
 
 const composeDiscoveryVersion = "codex-cli 0.174.0"
 const composeDiscoveryRuntime = "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f"
+const composeCodeModeHost = "97fccc459ee93f9592217edeb50b203165f7a30792d817afbe5759ce159c02b1"
+const composeExecServer = "70627402c2061ad42807e3f8225e3d852805c9b7a85e7c692ad1d22ad638c9bd"
 const composeSelector = "wranglr_implementer"
 const composeSkillPath = "codex/skills/" + executionSkillName + "/SKILL.md"
 

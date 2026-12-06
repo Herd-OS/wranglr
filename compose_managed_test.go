@@ -669,6 +669,11 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			if err := requireAbsent(p.home, composeNativeAuthName); err != nil {
 				return errors.New("native preflight had access to a staged login copy")
 			}
+			if action == "prepare" {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-missing-model-tools")); err == nil {
+					return errors.Join(errComposeModelTools, errors.New("private fixture diagnostic"))
+				}
+			}
 			if composeModelTurn(action) {
 				trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
 				if err != nil {
@@ -1347,6 +1352,7 @@ func TestManagedComposeCredentialFreePrepareFailures(t *testing.T) {
 		{"fixture-drop-prepare-archive", "no complete offline evidence archive", false},
 		{"fixture-missing-prepared-state", composeGuestPreparedState.reason(), true},
 		{"fixture-check-supervision", composeGuestCheckProcess.reason(), true},
+		{"fixture-missing-model-tools", errComposeModelTools.Error(), false},
 	} {
 		t.Run(tc.fault, func(t *testing.T) {
 			f, brief := managedPlanningFixture(t)

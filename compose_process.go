@@ -93,15 +93,24 @@ func verifyComposeNative(ctx context.Context, p composeDiscovery) error {
 		return err
 	}
 	defer root.Close()
-	identity, err := identifyInputFile(ctx, root, filepath.Base(p.codex), nil)
-	if err != nil || identity.Target != p.codex || identity.Mode.Perm()&0001 == 0 || identity.SHA256 != composeDiscoveryRuntime {
+	if !matchesComposeExecutable(ctx, root, filepath.Base(p.codex), composeDiscoveryRuntime) {
 		return errors.New("job image does not contain the pinned Linux amd64 Codex executable")
+	}
+	if !matchesComposeExecutable(ctx, root, "codex-code-mode-host", composeCodeModeHost) ||
+		!matchesComposeExecutable(ctx, root, "codex-exec-server", composeExecServer) {
+		return errComposeModelTools
 	}
 	version, err := p.command(ctx, p.codex, "--version").Output()
 	if err != nil || strings.TrimSpace(string(version)) != composeDiscoveryVersion {
 		return errors.New("job image runtime version differs from discovery")
 	}
 	return p.discover(ctx)
+}
+
+func matchesComposeExecutable(ctx context.Context, root *os.Root, name, digest string) bool {
+	identity, err := identifyInputFile(ctx, root, name, nil)
+	return err == nil && identity.Target == filepath.Join(root.Name(), name) &&
+		identity.Mode.Perm()&0005 == 0005 && identity.Mode.Perm()&0022 == 0 && identity.SHA256 == digest
 }
 
 func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
@@ -141,6 +150,12 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 	}
 	defer func() { turnErr = errors.Join(turnErr, removeComposeNative(p.dir)) }()
 	if err := g.preflight(control, p); err != nil {
+		if errors.Is(err, errComposeModelTools) {
+			if req.Implementation == nil {
+				return errComposeModelTools
+			}
+			return g.refuseTurn("isolation", errComposeModelTools.Error())
+		}
 		return g.refuseTurn("isolation", "pinned runtime, explicit role, native skill verification failed")
 	}
 	if g.action == composeReadOnlyTurn {

@@ -168,7 +168,8 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		}
 		phase = composeGuestTransfer
 		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyMount: errors.Is(err, errComposeReadOnlyMount),
-			AuthRefresh: errors.Is(err, errComposeAuthRefresh), RoleConflict: errors.Is(err, errComposeRoleConflict), Offline: offline}); err != nil {
+			AuthRefresh: errors.Is(err, errComposeAuthRefresh), RoleConflict: errors.Is(err, errComposeRoleConflict),
+			ModelTools: errors.Is(err, errComposeModelTools), Offline: offline}); err != nil {
 			return err
 		}
 	}
