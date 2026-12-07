@@ -72,6 +72,7 @@ jobs:
       - name: Package candidate
         id: candidate
         run: |
+          # Use a tag different from the source manifest to catch hard-coded versions.
           tag=v99.42.17
           test "$tag" != "$(node -p '"v" + require("./plugins/wranglr/.codex-plugin/plugin.json").version')"
           node scripts/release/package.mjs --with-plugin-smoke --candidate "$tag" "$CANDIDATE_COMMIT" "$RUNNER_TEMP/wranglr-package"
