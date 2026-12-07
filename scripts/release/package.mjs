@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { machine, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assetName, checksumRow, releaseEvent, targets, validateSource, verifyCheckout } from './inputs.mjs';
+import { assetName, checksumRow, pluginAssetName, releaseEvent, targets, validateSource, verifyCheckout } from './inputs.mjs';
 
 const args = process.argv.slice(2);
 const installedPluginSmoke = args[0] === '--with-plugin-smoke';
@@ -28,28 +28,49 @@ assert.equal(machine(), goarch === 'amd64' ? 'x86_64' : 'arm64', 'unexpected run
 assert.equal(run('go', ['env', 'GOHOSTOS', 'GOHOSTARCH']).trim(), `${goos}\n${goarch}`, 'expected a native Go runner');
 
 const version = source.tag.slice(1);
-const manifest = JSON.parse(readFileSync('plugins/wranglr/.codex-plugin/plugin.json', 'utf8'));
-assert.equal(manifest.version, version, 'release tag and plugin manifest version differ');
-const pluginCheck = 'TestRequiredPluginVersionMatchesPackagedManifest';
-const test = run('go', ['test', '-count=1', '-json', '-run', `^${pluginCheck}$`, '.']);
-assert.ok(test.trimEnd().split('\n').some((line) => {
-  const event = JSON.parse(line);
-  return event.Action === 'pass' && event.Test === pluginCheck;
-}), 'CLI plugin version check did not pass');
-
+const versionFlags = (pkg) => `-X '${pkg}.cliVersion=wranglr ${version}'`;
 const directory = resolve(args.at(-1));
 const name = assetName(source.tag, target);
 const asset = join(directory, name);
-mkdirSync(directory);
-run('go', ['build', '-trimpath', '-buildvcs=true', '-ldflags', `-X 'main.cliVersion=wranglr ${version}'`, '-o', asset, '.']);
-const stamp = run('go', ['version', '-m', asset]).split('\n').map((line) => line.trim());
-for (const setting of ['CGO_ENABLED=0', `GOOS=${goos}`, `GOARCH=${goarch}`, 'vcs=git',
-  `vcs.revision=${source.commit}`, 'vcs.modified=false']) {
-  assert.ok(stamp.includes(`build\t${setting}`), `missing binary build setting ${setting}`);
-}
-
+const plugin = pluginAssetName(source.tag);
 const scratch = mkdtempSync(join(tmpdir(), 'wranglr-release-'));
 try {
+  const paths = ['.agents/plugins/marketplace.json', 'plugins/wranglr'];
+  const staging = join(scratch, 'staging');
+  mkdirSync(staging);
+  const archive = run('git', ['archive', '--format=tar', source.commit, ...paths], { encoding: 'buffer' });
+  const sourceArchive = join(scratch, 'source.tar');
+  writeFileSync(sourceArchive, archive);
+  run('tar', ['-xf', sourceArchive, '-C', staging]);
+  const manifestPath = 'plugins/wranglr/.codex-plugin/plugin.json';
+  const manifest = join(staging, manifestPath);
+  const metadata = JSON.parse(readFileSync(manifest, 'utf8'));
+  writeFileSync(manifest, JSON.stringify({ ...metadata, version }, null, 2) + '\n');
+
+  mkdirSync(directory);
+  run('tar', ['-czf', join(directory, plugin), '-C', staging, '.agents', 'plugins'], {
+    env: { ...env, COPYFILE_DISABLE: '1' },
+  });
+  const marketplace = join(scratch, 'marketplace');
+  mkdirSync(marketplace);
+  run('tar', ['-xzf', join(directory, plugin), '-C', marketplace]);
+  const pluginCheck = 'TestRequiredPluginVersionMatchesPackagedManifest';
+  const testPackage = run('go', ['list', '-f', '{{.ImportPath}}', '.']).trim();
+  const test = run('go', ['test', '-count=1', '-json', '-ldflags', versionFlags(testPackage), '-run', `^${pluginCheck}$`, '.'], {
+    env: { ...env, WRANGLR_PACKAGED_MANIFEST: join(marketplace, manifestPath) },
+  });
+  assert.ok(test.trimEnd().split('\n').some((line) => {
+    const event = JSON.parse(line);
+    return event.Action === 'pass' && event.Test === pluginCheck;
+  }), 'CLI plugin version check did not pass');
+
+  run('go', ['build', '-trimpath', '-buildvcs=true', '-ldflags', versionFlags('main'), '-o', asset, '.']);
+  const stamp = run('go', ['version', '-m', asset]).split('\n').map((line) => line.trim());
+  for (const setting of ['CGO_ENABLED=0', `GOOS=${goos}`, `GOARCH=${goarch}`, 'vcs=git',
+    `vcs.revision=${source.commit}`, 'vcs.modified=false']) {
+    assert.ok(stamp.includes(`build\t${setting}`), `missing binary build setting ${setting}`);
+  }
+
   const installed = join(scratch, 'wranglr');
   copyFileSync(asset, installed);
   const emptyPath = join(scratch, 'empty-path');
@@ -62,9 +83,9 @@ try {
   assert.match(smoke('--help'), /^Usage: wranglr /);
   assert.equal(smoke('--version'), `wranglr ${version}\n`, 'incorrect release CLI version');
   if (installedPluginSmoke) {
-    const script = fileURLToPath(new URL('../plugin-check/git-smoke.mjs', import.meta.url));
+    const script = fileURLToPath(new URL('../plugin-check/local-release-smoke.mjs', import.meta.url));
     const report = join(scratch, 'managed-compose-smoke.json');
-    run(process.execPath, [script, installed, report], {
+    run(process.execPath, [script, marketplace, installed, report], {
       env: { PATH: process.env.PATH },
       timeout: 180_000,
     });
@@ -76,9 +97,9 @@ try {
   }
   const bytes = readFileSync(asset);
   assert.ok(bytes.equals(readFileSync(installed)), 'packaged bytes differ from the smoked binary');
-  const sum = checksumRow(name, bytes);
+  const sum = Buffer.concat([checksumRow(name, bytes), checksumRow(plugin, readFileSync(join(directory, plugin)))]);
   writeFileSync(join(directory, 'SHA256SUMS'), sum, { flag: 'wx' });
-  console.log(`Native smoke passed for ${source.tag} at ${source.commit} (plugin ${manifest.version}).`);
+  console.log(`Native smoke passed for ${source.tag} at ${source.commit} (plugin ${version}).`);
   process.stdout.write(sum);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

@@ -1023,7 +1023,11 @@ func TestInterruptedTurnStillStops(t *testing.T) {
 
 func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
 	var manifest struct{ Version string }
-	data := contents(t, "plugins/wranglr/.codex-plugin/plugin.json")
+	path := os.Getenv("WRANGLR_PACKAGED_MANIFEST")
+	if path == "" {
+		path = "plugins/wranglr/.codex-plugin/plugin.json"
+	}
+	data := contents(t, path)
 	if err := json.Unmarshal([]byte(data), &manifest); err != nil || manifest.Version != pluginVersion {
 		t.Fatalf("required plugin version %q does not match package %q: %v", pluginVersion, manifest.Version, err)
 	}

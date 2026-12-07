@@ -55,37 +55,50 @@ Verify that `--version` prints `wranglr X.Y.Z` for the selected tag.
 
 ### Codex plugin
 
-Use the same tag as the installed binary. The Git-backed install, refresh,
-and switch commands were exercised with Codex CLI 0.172.0 using a disposable
-Git fixture.
+Download `wranglr-plugin_vX.Y.Z.tar.gz` from the same release as the binary.
+From the download directory, verify it with the release's `SHA256SUMS`, then
+extract it to a persistent location. Codex CLI 0.172.0 is used to test the
+native installation during packaging.
 
 ```sh
-codex plugin marketplace add --json --ref vX.Y.Z https://github.com/Herd-OS/wranglr.git &&
-codex plugin add --json wranglr@wranglr-local
+(
+  set -eu
+  tag=vX.Y.Z
+  archive="wranglr-plugin_${tag}.tar.gz"
+  row=$(mktemp "${TMPDIR:-/tmp}/wranglr-sha.XXXXXXXX")
+  trap 'rm -f "$row"' EXIT
+  awk -v asset="$archive" '
+    $2 == asset || $2 == "*" asset {
+      if (++matches != 1 || length($1) != 64 || $1 ~ /[^0-9a-f]/ ||
+          $0 != $1 "  " asset) exit 1
+      row = $0
+    }
+    END { if (matches != 1) exit 1; print row }
+  ' SHA256SUMS >"$row"
+  case "$(uname -s)" in
+    Linux) sha256sum -c "$row" ;;
+    Darwin) shasum -a 256 -c "$row" ;;
+    *) exit 1 ;;
+  esac
+  root="${XDG_DATA_HOME:-$HOME/.local/share}/wranglr/marketplaces"
+  mkdir -p "$root"
+  mkdir "$root/$tag"
+  tar -xzf "$archive" -C "$root/$tag"
+  codex plugin marketplace add --json "$root/$tag"
+  codex plugin add --json wranglr@wranglr-local
+)
 ```
 
-To refresh the configured ref, run the following. A tag pin stays on that tag.
-
-```sh
-codex plugin marketplace upgrade wranglr-local --json
-```
-
-To switch versions in either direction, first run
+To upgrade or roll back, reinstall the matching binary and switch the plugin
+source. First run
 `codex plugin marketplace list --json` and confirm that `wranglr-local` is
-the intended Wranglr Git source. Then remove that marketplace and select the
-desired tag.
-
-```sh
-codex plugin marketplace remove --json wranglr-local &&
-codex plugin marketplace add --json --ref vX.Y.Z https://github.com/Herd-OS/wranglr.git &&
-codex plugin add --json wranglr@wranglr-local
-```
-
-For rollback, reinstall the last verified binary using its release checksum
-and switch the plugin to its matching tag. If Wranglr reports a version
-mismatch, reconcile the binary and plugin to one tag. These steps are scoped
-to the Wranglr binary and marketplace. Preserve other Codex config, caches
-and credentials, project settings, and job evidence.
+the intended Wranglr marketplace. Remove it with
+`codex plugin marketplace remove --json wranglr-local`, then use the block
+above for the selected release. If you previously verified and extracted that
+release, reuse its directory for the two `codex plugin` commands instead.
+For releases without a plugin archive, use the installation instructions in
+that release's tagged README. Preserve other Codex config, caches and
+credentials, project settings, and job evidence.
 
 Run `wranglr doctor` to check the pair and project readiness. Use
 `wranglr setup` for setup or repair. See the cookbook agreement for project
@@ -261,9 +274,12 @@ without login or inference. GitHub Actions runs the Go checks on Linux and macOS
 and the plugin check on Linux for pull requests and pushes to `main`.
 
 The release candidate jobs also run on Linux x86-64 and macOS Apple Silicon.
-They retain the native binaries and checksum rows from the candidate commit,
-and record the version, revisions and commands used in the credential-free
-Git-backed plugin smoke. The published-release workflow attaches assets only
-after both native packaging jobs pass. For a failed or uncertain attachment,
+They use a test tag different from the development manifest version, then
+retain the native binaries, plugin archives and checksum rows. Each job
+extracts its archive, installs that marketplace in a temporary Codex home
+and verifies the resulting CLI/plugin pair without credentials or inference.
+The published-release workflow uses the GitHub release tag to set both
+versions and attaches assets only after both native packaging jobs pass.
+For a failed or uncertain attachment,
 inspect the workflow and the release asset list before any owner-directed
 recovery.

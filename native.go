@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,10 +21,25 @@ import (
 const (
 	nativeTimeout = 15 * time.Second
 	pluginID      = "wranglr@wranglr-local"
-	pluginVersion = "0.1.0"
 	setupSkill    = "wranglr:wranglr-setup"
 	leadSkill     = "wranglr:wranglr-lead"
 )
+
+//go:embed plugins/wranglr/.codex-plugin/plugin.json
+var sourcePluginManifest []byte
+
+var pluginVersion = requiredPluginVersion(cliVersion)
+
+func requiredPluginVersion(version string) string {
+	if version != "wranglr 0.0.0-dev" {
+		return strings.TrimPrefix(version, "wranglr ")
+	}
+	var manifest struct{ Version string }
+	if err := json.Unmarshal(sourcePluginManifest, &manifest); err != nil || manifest.Version == "" {
+		panic("invalid embedded plugin version")
+	}
+	return manifest.Version
+}
 
 var versionPattern = regexp.MustCompile(`^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?`)
 

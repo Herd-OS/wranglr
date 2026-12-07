@@ -7,6 +7,7 @@ import { join } from 'node:path';
 export const repository = 'Herd-OS/wranglr';
 export const targets = ['darwin_arm64', 'linux_amd64'];
 export const assetName = (tag, target) => `wranglr_${tag}_${target}`;
+export const pluginAssetName = (tag) => `wranglr-plugin_${tag}.tar.gz`;
 export const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 export function validateSource(tag, commit) {
@@ -74,21 +75,29 @@ export function verifiedAssets(directory, tag) {
   assert.equal(bundles.length, targets.length, 'unexpected artifact directory entries');
   const assets = new Map();
   const sums = [];
+  const plugin = pluginAssetName(tag);
+  let pluginBytes;
   for (const target of targets) {
     const name = assetName(tag, target);
     const bundle = join(directory, target);
     const entries = readdirSync(bundle, { withFileTypes: true });
-    assert.equal(entries.length, 2, `unexpected artifact contents for ${target}`);
-    for (const expected of [name, 'SHA256SUMS']) {
+    assert.equal(entries.length, 3, `unexpected artifact contents for ${target}`);
+    for (const expected of [name, plugin, 'SHA256SUMS']) {
       assert.ok(entries.some((entry) => entry.name === expected && entry.isFile()),
         `expected regular artifact file ${expected} for ${target}`);
     }
     const bytes = readFileSync(join(bundle, name));
+    const archive = readFileSync(join(bundle, plugin));
     const sum = readFileSync(join(bundle, 'SHA256SUMS'));
-    assert.ok(sum.equals(checksumRow(name, bytes)), `invalid checksum row for ${name}`);
+    const binaryRow = checksumRow(name, bytes);
+    assert.ok(sum.equals(Buffer.concat([binaryRow, checksumRow(plugin, archive)])), `invalid checksum rows for ${target}`);
     assets.set(name, bytes);
-    sums.push(sum);
+    sums.push(binaryRow);
+    // Both runners install their archive; publish one copy of the shared plugin.
+    if (target === 'linux_amd64') pluginBytes = archive;
   }
+  assets.set(plugin, pluginBytes);
+  sums.push(checksumRow(plugin, pluginBytes));
   assets.set('SHA256SUMS', Buffer.concat(sums));
   return assets;
 }
