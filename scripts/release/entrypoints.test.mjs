@@ -5,15 +5,16 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { assetName, checksumRow, targets } from './inputs.mjs';
+import { assetName, checksumRow, pluginAssetName, targets } from './inputs.mjs';
 
 const tag = 'v0.1.0';
 const target = process.platform === 'darwin' ? 'darwin_arm64' : 'linux_amd64';
 const manifestPath = 'plugins/wranglr/.codex-plugin/plugin.json';
+const plugin = pluginAssetName(tag);
 const main = `package main
-import ("fmt"; "os")
+import ("fmt"; "os"; "strings")
 var cliVersion = "wranglr 0.0.0-dev"
-const pluginVersion = "0.1.0"
+var pluginVersion = strings.TrimPrefix(cliVersion, "wranglr ")
 func main() {
     if os.Args[1] == "--help" { fmt.Println("Usage: wranglr [command]"); return }
     fmt.Println(cliVersion)
@@ -60,15 +61,23 @@ test('release and publisher entry points enforce tag, binary and native row chec
   }
 
   mkdirSync(join(cwd, 'plugins/wranglr/.codex-plugin'), { recursive: true });
+  mkdirSync(join(cwd, '.agents/plugins'), { recursive: true });
+  writeFileSync(join(cwd, '.agents/plugins/marketplace.json'), '{}');
   writeFileSync(join(cwd, 'go.mod'), 'module example.invalid/release-fixture\n\ngo 1.27.4\n');
   writeFileSync(join(cwd, 'main.go'), main);
   writeFileSync(join(cwd, 'main_test.go'), `package main
-import "testing"
+import ("encoding/json"; "os"; "testing")
 func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
-    if pluginVersion != "0.1.0" { t.Fatal("compiled plugin version mismatch") }
+    data, err := os.ReadFile(os.Getenv("WRANGLR_PACKAGED_MANIFEST"))
+    if err != nil { t.Fatal(err) }
+    var manifest struct { Version string }
+    if err := json.Unmarshal(data, &manifest); err != nil || pluginVersion != manifest.Version {
+        t.Fatal("compiled plugin version mismatch")
+    }
 }
 `);
-  writeFileSync(join(cwd, manifestPath), '{"version":"0.1.0"}');
+  const sourceManifest = '{"version":"0.0.1","name":"wranglr"}';
+  writeFileSync(join(cwd, manifestPath), sourceManifest);
   git('init', '-q');
   commit('fixture source');
   git('checkout', '-q', '--detach');
@@ -79,26 +88,30 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
     const output = join(root, kind);
     script('./package.mjs', [output]);
     const name = assetName(tag, target);
-    assert.deepEqual(readFileSync(join(output, 'SHA256SUMS')), checksumRow(name, readFileSync(join(output, name))));
+    assert.deepEqual(readFileSync(join(output, 'SHA256SUMS')), Buffer.concat([
+      checksumRow(name, readFileSync(join(output, name))), checksumRow(plugin, readFileSync(join(output, plugin))),
+    ]));
+    assert.deepEqual(JSON.parse(run('tar', ['-xOzf', join(output, plugin), manifestPath])),
+      { version: tag.slice(1), name: 'wranglr' });
+    assert.equal(readFileSync(join(cwd, manifestPath), 'utf8'), sourceManifest);
   }
   setEvent('v00.1.0');
   assert.ok(!existsSync(rejectPackage('malformed', /expected a stable/)));
-  setEvent('v0.1.1');
-  git('tag', 'v0.1.1');
-  assert.ok(!existsSync(rejectPackage('manifest', /release tag and plugin manifest version differ/)));
   setEvent();
   assert.ok(!existsSync(rejectPackage('wrong-host', /unexpected runner CPU|expected a native Go runner/, {
     RELEASE_TARGET: targets.find((entry) => entry !== target),
   })));
 
   const bundles = join(root, 'artifacts');
+  const pluginArchive = Buffer.from([0x1f, 0x8b]);
   const binaries = targets.map((platform, index) => [assetName(tag, platform), Buffer.from([0x00, 0xff, index, 0xc1])]);
   for (const [index, [name, bytes]] of binaries.entries()) {
     const platform = targets[index];
     const dir = join(bundles, platform);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, name), bytes);
-    writeFileSync(join(dir, 'SHA256SUMS'), checksumRow(name, bytes));
+    writeFileSync(join(dir, plugin), pluginArchive);
+    writeFileSync(join(dir, 'SHA256SUMS'), Buffer.concat([checksumRow(name, bytes), checksumRow(plugin, pluginArchive)]));
   }
   assert.throws(() => script('./publish.mjs', [bundles]), /missing publisher credential/);
   const transport = join(root, 'transport.mjs');
@@ -149,8 +162,9 @@ globalThis.fetch = async (url, { body }) => {
   publish(bundles);
   const writes = readFileSync(requests, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
     .filter((request) => request.body !== undefined);
-  const summary = Buffer.concat(binaries.map(([name, bytes]) => checksumRow(name, bytes)));
-  assert.deepEqual(writes, [...binaries, ['SHA256SUMS', summary]].map(([name, body]) => ({
+  const releaseAssets = [...binaries, [plugin, pluginArchive]];
+  const summary = Buffer.concat(releaseAssets.map(([name, bytes]) => checksumRow(name, bytes)));
+  assert.deepEqual(writes, [...releaseAssets, ['SHA256SUMS', summary]].map(([name, body]) => ({
     url: `https://uploads.github.com/repos/Herd-OS/wranglr/releases/123/assets?name=${name}`,
     body: body.toString('base64'),
   })));
@@ -184,14 +198,14 @@ fi
     });
   }
 
-  writeFileSync(join(cwd, 'main.go'), main.replace('pluginVersion = "0.1.0"', 'pluginVersion = "0.2.0"'));
+  writeFileSync(join(cwd, 'main.go'), main.replace('var pluginVersion =', 'var _ =') + '\nconst pluginVersion = "0.2.0"\n');
   commit('wrong compiled plugin expectation');
   assert.ok(!existsSync(rejectPackage('moved', /peeled tag differs from the event commit/)));
   assert.throws(() => script('./publish.mjs', [bundles]), /peeled tag differs from the event commit/);
   git('tag', '-f', tag);
-  assert.ok(!existsSync(rejectPackage('plugin-expectation', /compiled plugin version mismatch/)));
-  writeFileSync(join(cwd, 'main.go'), main.replaceAll('cliVersion', 'otherVersion'));
-  commit('missing linker variable');
+  rejectPackage('plugin-expectation', /compiled plugin version mismatch/);
+  writeFileSync(join(cwd, 'main.go'), main.replace('fmt.Println(cliVersion)', 'fmt.Println("wrong version")'));
+  commit('incorrect reported CLI version');
   git('tag', '-f', tag);
   rejectPackage('linked-version', /incorrect release CLI version/);
 });

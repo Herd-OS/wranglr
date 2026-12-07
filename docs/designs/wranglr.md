@@ -169,10 +169,10 @@ invoke the same Lead skill directly in an existing Codex conversation.
 
 Do not implement a skill installer, marketplace, role registry or skill updater
 in Wranglr. Codex installs the plugin through its native plugin/marketplace
-commands and refreshes its Git-backed marketplace through native mechanisms.
-Distribute the plugin through a Git-backed marketplace source that users add
-directly in Codex. Consumer repositories need no plugin files. Local development
-can use a checkout as the source. No hosted MCP server is required.
+commands. Distribute the versioned plugin marketplace as a checksum-verified
+GitHub Release archive. Users extract it and add that directory in Codex.
+Consumer repositories need no plugin files. Local development can use a
+checkout as the source. No hosted MCP server is required.
 
 Submission to the official OpenAI marketplace is out of scope for these
 milestones. Do not plan a manual submission phase or make a listing a release
@@ -1036,12 +1036,13 @@ no leaked execution resources or duplicate PR.
 
 Exercise the binary and native plugin on Linux and macOS without a language
 runtime dependency, including a real project with only personal setup. Verify
-native plugin install and refresh, actual job-side role discovery, and preservation
+native plugin installation and version switching, actual job-side role discovery, and preservation
 of existing job bundles and user configuration when resources change or are missing.
 Verify that publishing a GitHub Release triggers Actions to build from its tagged
-commit and attach the versioned platform binaries and checksums to that release.
-Make compatible plugin versions available from the Git-backed source. No official
-marketplace submission or listing is needed to complete this milestone.
+commit and attach the versioned platform binaries, plugin archive and checksums
+to that release. The release tag sets the version of both the binaries and the
+packaged plugin. No official marketplace submission or listing is needed to
+complete this milestone.
 Document setup and repair, cookbook and auth selection, invocation, recovery and
 limitations. Release automation must not make Actions a local build dependency
 or introduce a custom updater.
@@ -1058,7 +1059,7 @@ repository.
 
 | Phase | Outcome | Prerequisites |
 | --- | --- | --- |
-| M4.1 | Publish tagged Linux/macOS binaries and checksums through GitHub Releases. Verify native installation without a language runtime, Git-backed plugin installation and refresh, compatible versions, and documented setup and recovery. | M3.4 merged. |
+| M4.1 | Publish tagged Linux/macOS binaries, the matching plugin archive and checksums through GitHub Releases. Verify native installation without a language runtime, plugin installation through Codex, compatible versions, and documented setup and recovery. | M3.4 merged. |
 | M4.2 | Deliver a small Wranglr follow-up from personal setup through human PR review without manual agent handoffs. Exercise native job-side role discovery, preservation of existing bundles and owner config, and report any operational limits. | M4.1 merged. |
 
 **Gate:** complete one real feature through human PR review without manual agent

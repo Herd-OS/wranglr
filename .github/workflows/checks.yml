@@ -72,7 +72,9 @@ jobs:
       - name: Package candidate
         id: candidate
         run: |
-          tag=$(node -p '"v" + require("./plugins/wranglr/.codex-plugin/plugin.json").version')
+          # Use a tag different from the source manifest to catch hard-coded versions.
+          tag=v99.42.17
+          test "$tag" != "$(node -p '"v" + require("./plugins/wranglr/.codex-plugin/plugin.json").version')"
           node scripts/release/package.mjs --with-plugin-smoke --candidate "$tag" "$CANDIDATE_COMMIT" "$RUNNER_TEMP/wranglr-package"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
         env:
@@ -81,12 +83,13 @@ jobs:
         shell: bash
         env:
           CANDIDATE_TAG: ${{ steps.candidate.outputs.tag }}
+          RELEASE_TARGET: ${{ matrix.target }}
         run: |
           cd "$RUNNER_TEMP/wranglr-package"
           if [[ "$RUNNER_OS" == Linux ]]; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi
           installed="$(mktemp -d)"
           mkdir "$installed/empty-path"
-          install -m 755 wranglr_* "$installed/wranglr"
+          install -m 755 "wranglr_${CANDIDATE_TAG}_${RELEASE_TARGET}" "$installed/wranglr"
           cd "$installed"
           env -i PATH="$installed/empty-path" ./wranglr --help >help
           grep -q '^Usage: wranglr ' help

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
-  assetName, checksumRow, digest, nativeArtifactIDs, releaseEvent, targets, validateSource, verifiedAssets, verifyCheckout,
+  assetName, checksumRow, digest, nativeArtifactIDs, pluginAssetName, releaseEvent, targets, validateSource, verifiedAssets, verifyCheckout,
 } from './inputs.mjs';
 import { publish } from './publish.mjs';
 
@@ -92,24 +92,28 @@ test('artifact inventory rejects duplicates before the download action can selec
   assert.throws(() => ids([linux, { ...darwin, id: linux.id }]), /duplicate workflow artifact ID/);
 });
 
-test('artifact assembly requires exactly one native-matching row per executable', (t) => {
+test('artifact assembly verifies each executable and archive before selecting the Linux plugin', (t) => {
   const root = scratch(t);
+  const plugin = pluginAssetName(tag);
   const names = ['darwin_arm64', 'linux_amd64'].map((target) => {
     const dir = join(root, target);
     const name = assetName(tag, target);
     mkdirSync(dir);
     writeFileSync(join(dir, name), target);
-    writeFileSync(join(dir, 'SHA256SUMS'), checksumRow(name, target));
+    writeFileSync(join(dir, plugin), `archive ${target}`);
+    writeFileSync(join(dir, 'SHA256SUMS'), Buffer.concat([checksumRow(name, target), checksumRow(plugin, `archive ${target}`)]));
     return name;
   });
   const assets = verifiedAssets(root, tag);
-  assert.deepEqual([...assets.keys()], [...names, 'SHA256SUMS']);
+  assert.deepEqual([...assets.keys()], [...names, plugin, 'SHA256SUMS']);
+  assert.equal(assets.get(plugin).toString(), 'archive linux_amd64');
   assert.equal(assets.get('SHA256SUMS').toString(),
     '6399fb33634d3c7090258603773f07997e0736dceae7096977e8365e93a7a350  wranglr_v0.1.0_darwin_arm64\n' +
-    '6e42b235a426c6ab149ad1b1f5ae3c0894409575c45d47698630034658cf0963  wranglr_v0.1.0_linux_amd64\n');
+    '6e42b235a426c6ab149ad1b1f5ae3c0894409575c45d47698630034658cf0963  wranglr_v0.1.0_linux_amd64\n' +
+    checksumRow(plugin, 'archive linux_amd64').toString());
   const linux = join(root, 'linux_amd64');
   const sums = join(linux, 'SHA256SUMS');
-  const correct = checksumRow(names[1], 'linux_amd64').toString();
+  const correct = readFileSync(sums, 'utf8');
   for (const bad of ['', correct + correct, correct.replace(/^./, '0'), correct.replace('amd64', 'arm64')]) {
     writeFileSync(sums, bad);
     assert.throws(() => verifiedAssets(root, tag), /invalid checksum row/);
@@ -118,6 +122,9 @@ test('artifact assembly requires exactly one native-matching row per executable'
   writeFileSync(join(linux, names[1]), 'changed after smoke');
   assert.throws(() => verifiedAssets(root, tag), /invalid checksum row/);
   writeFileSync(join(linux, names[1]), 'linux_amd64');
+  writeFileSync(join(linux, plugin), 'changed plugin archive');
+  assert.throws(() => verifiedAssets(root, tag), /invalid checksum rows/);
+  writeFileSync(join(linux, plugin), 'archive linux_amd64');
   writeFileSync(join(linux, 'extra'), '');
   assert.throws(() => verifiedAssets(root, tag), /unexpected artifact contents/);
   rmSync(join(linux, 'extra'));
