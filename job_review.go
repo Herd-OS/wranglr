@@ -148,6 +148,10 @@ func verifyReviewManifest(ctx context.Context, parent, digest string, expected r
 	if err := decodeJobJSONWithKeys(data, &observed, true); err != nil || !reflect.DeepEqual(observed, expected) {
 		return errors.New("staged review manifest differs from validated evidence")
 	}
+	return verifyReviewManifestDirectory(ctx, dir, expected)
+}
+
+func verifyReviewManifestDirectory(ctx context.Context, dir string, expected reviewManifest) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -194,6 +198,9 @@ Tell the child that complete requires gaps exactly []. Coverage incomplete requi
 Put out-of-scope observations and curated check limitations that did not leave applicable scope unreviewed in scope_covered or relevant findings.
 Use the review skill and relay the child report under the supplied schema. Preserve the child's coverage and gaps. Do not promote it to complete, drop gaps, or retry.`,
 		pass, pass, a.Candidate, r.Binding.Parent, r.Binding.Commit, r.Binding.Branch, r.Binding.SpecPath) + linkedReviewScope(repair)
+	if r.managedDirectReview() {
+		prompt = composeReviewBrief(r.Binding, pass, a.Candidate)
+	}
 	req := jobRequest{Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir,
 		Mode: "review", Attempt: ordinal, Seconds: seconds, Prompt: prompt,
 		Codex: r.Implementation.Prepared.Codex, Checkout: r.Implementation.Prepared.Checkout,

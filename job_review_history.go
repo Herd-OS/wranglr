@@ -17,11 +17,20 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	}
 	dispatch := req.Review
 	if receipt.jobBinding != req.jobBinding || receipt.reviewIdentity != dispatch.reviewIdentity ||
-		receipt.Attempt != req.Attempt || receipt.Mode != req.Mode || receipt.Codex != req.Codex ||
-		receipt.ResolvedRole != dispatch.Role || receipt.ResolvedSkill != dispatch.Skill {
+		receipt.Attempt != req.Attempt || receipt.Mode != req.Mode || receipt.Codex != req.Codex {
 		return run, errors.New("review receipt differs from the sealed assignment")
 	}
 	context := receipt.Context
+	direct := r.managedDirectReview() && req.Mode == "review"
+	if direct {
+		if !validComposeDirectReview(req, receipt) {
+			return run, errors.New("review did not establish the managed direct launch")
+		}
+	} else if receipt.Direct != nil || receipt.Route == composeDirectReviewRoute {
+		return run, errors.New("direct launch cannot satisfy delegated review verification")
+	} else if receipt.ResolvedRole != dispatch.Role || receipt.ResolvedSkill != dispatch.Skill {
+		return run, errors.New("review receipt differs from the sealed assignment")
+	}
 	original := req.Mode == resolutionVerify && req.Resolution.Route == "original"
 	if original && (req.Resolution.Reviewer == nil || context != req.Resolution.Reviewer.Context || receipt.Root != req.Resolution.Reviewer.Root) {
 		return run, errors.New("verifier did not use the original reviewer's context")
@@ -29,7 +38,7 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	if receipt.FreshHome == original || (!original && identities.homes[context.Private]) {
 		return run, errors.New("review isolation, native policy or private home could not be verified")
 	}
-	if !context.valid() || context.Boundary != r.Implementation.Prepared.Context.Boundary ||
+	if !context.validIdentities() || !direct && !context.valid() || context.Boundary != r.Implementation.Prepared.Context.Boundary ||
 		context.Checkout != receipt.Pre.View.Checkout || context.Workdir != receipt.Pre.View.Workdir ||
 		!filepath.IsAbs(context.Workdir) || filepath.Clean(context.Workdir) != context.Workdir ||
 		receipt.ApprovalPolicy != "never" || !receipt.IsolatedInputs {
@@ -63,7 +72,7 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	switch {
 	case status.successful() && receipt.NativeStatus == "exit" && exit != nil && *exit == 0:
 		role := "wranglr_review_" + dispatch.Pass
-		if receipt.Assignments != 1 || receipt.InvokedRole != role || !validReviewRoute(req, receipt) {
+		if !direct && (receipt.Assignments != 1 || receipt.InvokedRole != role || !validReviewRoute(req, receipt)) {
 			return run, errors.New("review did not establish the native delegation route")
 		}
 		root, err := os.OpenRoot(dir)

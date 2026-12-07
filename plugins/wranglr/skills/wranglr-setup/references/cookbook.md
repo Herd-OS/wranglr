@@ -438,8 +438,28 @@ repeats these checks before dispatch. The evidence establishes the configured
 binding. The runner must independently
 verify native skill discovery at the pinned path, with a unique enabled match
 for the checkout. All existing receipt bindings and verifier checks apply.
-Other cookbooks and focused review and resolution turns retain their existing
-evidence requirements.
+Custom cookbook reviews and review-resolution turns retain their existing
+delegation and verification requirements.
+
+#### Managed direct reviews
+
+The managed kit defaults to implementation without reviews. To opt in, set
+`implementation_reviews = true` in the settings for a new kit. Stage and review
+the kit, install with owner approval, and complete the normal setup proof and
+reverification before sealing a new plan. Keep explicit zero corrections.
+The review setting is frozen with the cookbook. Managed checkpoints and
+review resolution remain disabled.
+
+After validation, Wranglr directly launches complexity, correctness and
+test-effectiveness in order. Each pass gets the same validated commit and
+original check evidence in a new read-only view, its shipped pass instructions,
+and a fresh ephemeral native Codex root and private home. Docker enforces
+read-only access to the checkout, Git metadata and curated streams. Native
+delegation is disabled. The host admits original events and a directly captured
+report under the existing coverage and timing rules. The production runner
+qualifies each view without network or login before attaching the live turn
+to the owner-approved network. Tools can reach every destination that network
+allows, and read-only mounts do not prevent data from leaving the container.
 
 #### Credential-free Compose qualification
 

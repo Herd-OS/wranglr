@@ -253,6 +253,11 @@ func TestManagedComposePlanAndDispatchLimits(t *testing.T) {
 
 func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
 	t.Helper()
+	return managedPlanningFixtureWithReviews(t, false)
+}
+
+func managedPlanningFixtureWithReviews(t *testing.T, reviews bool) (fixture, planningBrief) {
+	t.Helper()
 	f, brief := implementationFixture(t)
 	brief.RequiredChecks = []string{"verify", "literal"}
 	p, err := projectAt(f.root)
@@ -264,6 +269,7 @@ func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
 		t.Fatal(err)
 	}
 	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
+	settings.Reviews = reviews
 	if err := os.WriteFile(settings.AuthFile, []byte(composeFixtureAuth), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -568,6 +574,9 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 			}
 			return err
 		}
+		if obj.Action == composeReviewTurn && f.reviewFault() == "transport-loss" {
+			return errors.New("fixture lost review acknowledgement after native execution")
+		}
 		if composeModelTurn(obj.Action) {
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-lost-after-turn")); err == nil {
 				return errors.New("fixture lost acknowledgement after native execution")
@@ -654,6 +663,9 @@ func (f composeDockerFixture) createContainer(args []string) error {
 			item.Name = model.Volumes[m.Source].Name
 			mount := composeVolumeMount{Type: m.Type, Source: item.Name, Target: m.Target, ReadOnly: m.RO}
 			mount.VolumeOptions.Subpath = m.Volume.Subpath
+			if obj.Action == composeReviewProbe && f.reviewFault() == "mount-alias" {
+				item.RW = true
+			}
 			obj.HostConfig.Mounts = append(obj.HostConfig.Mounts, mount)
 		}
 		obj.Mounts = append(obj.Mounts, item)
@@ -677,6 +689,9 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	}
 	if (source != "") != composeModelTurn(action) {
 		return errors.New("fixture expected an isolated login bind on the native turn only")
+	}
+	if source == "" && (action == composeReviewPrepare || action == composeReviewProbe) {
+		source = filepath.Join(f.home, "absent-offline-login")
 	}
 	trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
@@ -710,6 +725,13 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 		return err
 	}
 	g := composeGuestRun{dir: dir, action: action, codex: exe, nativeDir: filepath.Join(f.home, "fake-tmpfs"),
+		reviewViewDir: filepath.Join(dir, filepath.Base(composeReviewView)),
+		reviewMount: func(ctx context.Context, p composeDiscovery, req jobRequest) error {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-review-mount-refusal")); err == nil {
+				return errComposeReadOnlyMount
+			}
+			return verifyComposeTree(ctx, filepath.Join(p.checkout, "checkout"), req.Review.Candidate)
+		},
 		authSource: source,
 		chown:      func(string, int) error { return nil }, protect: func(p composeDiscovery) error {
 			for path := range p.files {
@@ -768,6 +790,10 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-check-supervision")); err == nil {
 				return composeNativeStatus{}, errors.New("private fixture diagnostic")
 			}
+		}
+		if action == composeReviewTurn {
+			cmd.Env = append(cmd.Env, "WRANGLR_COMPOSE_NATIVE_FIXTURE="+f.home, "WRANGLR_COMPOSE_ACTION="+action)
+			return f.captureReview(ctx, cmd, dir, out, diagnostic)
 		}
 		if composeModelTurn(action) {
 			trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
@@ -923,6 +949,9 @@ func TestManagedComposeReconcilesTransportAndFencesDelayedWork(t *testing.T) {
 
 func runManagedNativeFixture() int {
 	args := os.Args[1:]
+	if os.Getenv("WRANGLR_COMPOSE_ACTION") == composeReviewTurn {
+		return runManagedReviewFixture(args)
+	}
 	if len(args) < 8 || !slices.Equal(args[:4], []string{"exec", "--strict-config", "--json", "--output-schema"}) ||
 		args[5] != "--output-last-message" || args[len(args)-1] != "-" {
 		panic(fmt.Sprintf("unexpected native launch argv %v", args))

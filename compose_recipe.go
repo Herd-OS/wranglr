@@ -251,7 +251,8 @@ func (c cli) managedProof(ctx context.Context, op string, settings composeSettin
 }
 
 func (c cli) managedJob(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
-	if req.Review != nil || req.Resolution != nil || req.ReviewFence || req.Context != nil || req.Integrity != "" {
+	if req.Resolution != nil || req.Context != nil || req.Integrity != "" ||
+		req.ReviewFence && (!settings.Reviews || op != "stop" || req.Mode != "implementation_destroy") {
 		return errors.New("managed Compose does not enable checkpoints, review or resumed implementation")
 	}
 	if err := checkComposeArtifactDir(req.EvidenceDir, req.ArtifactDir); err != nil {
@@ -259,6 +260,9 @@ func (c cli) managedJob(ctx context.Context, op string, settings composeSettings
 	}
 	if err := validateComposeBinding(req.jobBinding); err != nil {
 		return err
+	}
+	if req.Review != nil {
+		return c.managedComposeReview(ctx, op, settings, req)
 	}
 	implement := req.Implementation != nil
 	valid := false
@@ -289,7 +293,7 @@ func (c cli) managedJob(ctx context.Context, op string, settings composeSettings
 		stopped := jobStopped{req.JobID, true, !retain}
 		switch req.Mode {
 		case "implementation_destroy":
-			return saveJSON(req.ArtifactDir, "stopped.json", implementationDestroyed{jobStopped: stopped, Mode: req.Mode, Fenced: true})
+			return saveJSON(req.ArtifactDir, "stopped.json", implementationDestroyed{jobStopped: stopped, Mode: req.Mode, Fenced: true, ReviewsRemoved: req.ReviewFence})
 		case "implementation_retain":
 			no, yes := false, true
 			return saveJSON(req.ArtifactDir, "stopped.json", implementationRetained{
@@ -364,9 +368,13 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 		return err
 	}
 	defer os.RemoveAll(scratch)
+	receipt := "turn.json"
+	if req.Job.Review != nil {
+		receipt = "review.json"
+	}
 	exchangeErr := e.exchange(ctx, composeTurnAction(req), req, files, scratch, map[string]int64{
 		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
-		"blocked.json": smallFileLimit, "turn.json": smallFileLimit, "native-status.json": smallFileLimit,
+		"blocked.json": smallFileLimit, receipt: smallFileLimit, "native-status.json": smallFileLimit,
 	})
 	if exchangeErr != nil && !errors.Is(exchangeErr, errComposeBoundary) {
 		return exchangeErr
@@ -377,7 +385,7 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 			return err
 		}
 	}
-	for _, name := range []string{"result.json", "turn.json", "blocked.json"} {
+	for _, name := range []string{"result.json", receipt, "blocked.json"} {
 		from := filepath.Join(scratch, name)
 		if _, err := os.Lstat(from); errors.Is(err, os.ErrNotExist) {
 			continue

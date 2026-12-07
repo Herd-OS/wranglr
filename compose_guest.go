@@ -40,19 +40,21 @@ type composeGuestState struct {
 }
 
 type composeGuestRun struct {
-	dir, in, out string
-	action       string
-	req          composeGuestRequest
-	state        composeGuestState
-	chown        func(string, int) error
-	process      func(context.Context, *exec.Cmd, string, string, string) (composeNativeStatus, error)
-	codex        string
-	preflight    func(context.Context, composeDiscovery) error
-	readOnly     func(context.Context, composeDiscovery, string) error
-	protect      func(composeDiscovery) error
-	reap         func() error
-	nativeDir    string
-	authSource   string
+	dir, in, out  string
+	action        string
+	req           composeGuestRequest
+	state         composeGuestState
+	chown         func(string, int) error
+	process       func(context.Context, *exec.Cmd, string, string, string) (composeNativeStatus, error)
+	codex         string
+	preflight     func(context.Context, composeDiscovery) error
+	readOnly      func(context.Context, composeDiscovery, string) error
+	protect       func(composeDiscovery) error
+	reap          func() error
+	nativeDir     string
+	authSource    string
+	reviewViewDir string
+	reviewMount   func(context.Context, composeDiscovery, jobRequest) error
 }
 
 func (c cli) composeGuest(action string) error {
@@ -66,6 +68,7 @@ func (c cli) composeGuest(action string) error {
 		dir: composeWork, action: action, chown: composeChownTree, process: composeRunProcess,
 		codex: composeGuestCodex, preflight: verifyComposeNative, protect: protectComposeNative,
 		readOnly: verifyComposeReadOnly, reap: composeReap, nativeDir: composeNativeDir, authSource: composeGuestAuth,
+		reviewViewDir: composeReviewView, reviewMount: verifyComposeReviewMount,
 	})
 }
 
@@ -80,6 +83,9 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		}
 	}()
 	private := g.private()
+	if composeReviewViewAction(action) {
+		private = "/tmp"
+	}
 	if err := os.Mkdir(private, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
@@ -106,6 +112,17 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		}
 	case "turn", composeReadOnlyTurn:
 		allowed["schema.json"] = smallFileLimit
+	case composeReviewPrepare:
+		// The curated inventory is checked again against the manifest after extraction.
+		for i := range 9999 {
+			for _, stream := range []string{"stdout", "stderr"} {
+				allowed[implementationLog(i, stream)] = implementationByteLimit
+			}
+		}
+		allowed["approved.bundle"], allowed["candidate.bundle"] = implementationByteLimit, implementationByteLimit
+		allowed[reviewManifestFile] = smallFileLimit
+		allowed["schema.json"] = smallFileLimit
+	case composeReviewTurn, composeReviewProbe, composeReviewClear:
 	case "collect", "check", "proof-validate", "proof-collect", composeReadOnlyProbe:
 	default:
 		return errors.New("unrecognized managed guest operation")
@@ -127,7 +144,7 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		(composeModelTurn(action) && action != composeTurnAction(g.req)) {
 		return errors.New("managed turn does not match its approved mount policy")
 	}
-	if action != "prepare" {
+	if action != "prepare" && !composeReviewViewAction(action) {
 		phase = composeGuestPreparedState
 		if err := readJSON(private, "state.json", &g.state); err != nil {
 			return err
@@ -156,6 +173,12 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		err = g.check(control)
 	case "proof-collect":
 		err = g.proofCollect(control)
+	case composeReviewPrepare:
+		err = g.prepareComposeReview(control)
+	case composeReviewTurn, composeReviewProbe:
+		err = g.runComposeReview(control)
+	case composeReviewClear:
+		err = removeComposeNative(filepath.Join(g.dir, filepath.Base(composeReviewView)))
 	}
 	if err != nil {
 		// Preserve only already captured artifacts. The marker is consumed

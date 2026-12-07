@@ -15,6 +15,19 @@ func (r *jobExecution) finishImplementation(ctx context.Context, dir string, boo
 	// the boundary. For other results, obtain a non-destructive observation.
 	canDestroy := outcome != "repair_pending" && outcome != "ambiguous" && r.Stage == "collect" && attempt.CollectionSHA256 != ""
 	canDestroy = canDestroy || reviewOutcome(outcome) || outcome == resolutionDone
+	if step == "review" && r.managedDirectReview() && !canDestroy {
+		verify, cancel := context.WithTimeout(context.Background(), operationTimeout)
+		collect := filepath.Join(r.implementationAttemptDir(len(r.Implementation.Attempts)), "collect")
+		receipt, err := readCollectionReceipt(collect)
+		if err == nil {
+			_, _, err = r.reviewCollection(verify, len(r.Implementation.Attempts), receipt)
+		}
+		cancel()
+		canDestroy = err == nil
+		if err != nil {
+			failure = errors.Join(failure, fmt.Errorf("validated collection changed before review cleanup: %w", err))
+		}
+	}
 	cleanupFailed := false
 	if (outcome == "ready" || outcome == "repair_pending") && ctx.Err() != nil {
 		outcome, failure = "interrupted", ctx.Err()
