@@ -35,7 +35,7 @@ const (
 )
 
 func composeModelTurn(action string) bool {
-	return action == "turn" || action == composeReadOnlyTurn
+	return action == "turn" || action == composeReadOnlyTurn || action == composeReviewTurn
 }
 
 func composeReadOnlyAction(action string) bool {
@@ -43,6 +43,9 @@ func composeReadOnlyAction(action string) bool {
 }
 
 func composeTurnAction(req composeGuestRequest) string {
+	if req.Job.Review != nil {
+		return composeReviewTurn
+	}
 	if req.Version == 1 || req.Job.Implementation == nil {
 		return composeReadOnlyTurn
 	}
@@ -324,7 +327,9 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 		return errors.New("Compose container differs from the approved isolated launch shape")
 	}
 	want := map[string]bool{composeGuestBinary: false}
-	if composeReadOnlyAction(action) {
+	if composeReviewViewAction(action) {
+		want[composeReviewView] = false
+	} else if composeReadOnlyAction(action) {
 		want[composeWork+"/checkout"], want[composeWork+"/.runner"] = false, false
 	} else {
 		want[composeWork] = false
@@ -355,6 +360,14 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 						spec.ReadOnly == readOnly && spec.VolumeOptions.Subpath == subpath
 				}) {
 				return errors.New("read-only Compose checkout or private state mount differs from the approved subpath")
+			}
+		case composeReviewView:
+			if m.Type != "volume" || m.RW || m.Name != e.owner.Volume.Name ||
+				!slices.ContainsFunc(r.HostConfig.Mounts, func(spec composeVolumeMount) bool {
+					return spec.Type == "volume" && spec.Source == m.Name && spec.Target == m.Destination &&
+						spec.ReadOnly && spec.VolumeOptions.Subpath == filepath.Base(composeReviewView)
+				}) {
+				return errors.New("review requires exactly the owned read-only view subpath")
 			}
 		case composeGuestBinary:
 			if m.Type != "bind" || m.RW || m.Source != e.binary {
@@ -536,7 +549,9 @@ func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	svc["entrypoint"], svc["command"] = []string{composeGuestBinary}, []string{composeRunner, "guest", action}
 	svc["network_mode"] = "none"
 	volumes := []any{composeBind(e.binary, composeGuestBinary)}
-	if composeReadOnlyAction(action) {
+	if composeReviewViewAction(action) {
+		volumes = append(volumes, composeVolume(composeReviewView, filepath.Base(composeReviewView), true))
+	} else if composeReadOnlyAction(action) {
 		volumes = append(volumes, composeVolume(composeWork+"/checkout", "checkout", true), composeVolume(composeWork+"/.runner", ".runner", false))
 	} else {
 		volumes = append(volumes, composeVolume(composeWork, "", false))

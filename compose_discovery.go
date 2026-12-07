@@ -33,15 +33,32 @@ type composeDiscovery struct {
 }
 
 func composeNativeFiles(dir string, implementation bool) (map[string][]byte, error) {
-	files := map[string][]byte{}
 	sources := map[string]string{
 		composeSkillPath: executionSkillDir + "/SKILL.md",
 		filepath.Join(filepath.Dir(composeSkillPath), "agents/openai.yaml"): executionSkillDir + "/agents/openai.yaml",
 	}
+	if implementation {
+		sources[implementerFile] = implementerSource
+	}
+	data, err := toml.Marshal(composeNativeConfigFor(dir, implementation))
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{"codex/config.toml": data}
+	for path, source := range sources {
+		raw, err := jobInstruction(source, false)
+		if err != nil {
+			return nil, err
+		}
+		files[path] = raw
+	}
+	return files, nil
+}
+
+func composeNativeConfigFor(dir string, implementation bool) map[string]any {
 	// Docker enforces the workspace access mode for each managed turn.
 	config := map[string]any{"sandbox_mode": "danger-full-access", "approval_policy": "never"}
 	if implementation {
-		sources[implementerFile] = implementerSource
 		config["agents"] = map[string]any{"max_threads": 1, "max_depth": 1, composeSelector: map[string]string{
 			"description": "Sole Wranglr writer", "config_file": filepath.Join(dir, implementerFile),
 		}}
@@ -61,19 +78,7 @@ func composeNativeFiles(dir string, implementation bool) (map[string][]byte, err
 		"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
 	}}
 	config["cli_auth_credentials_store"] = "file"
-	data, err := toml.Marshal(config)
-	if err != nil {
-		return nil, err
-	}
-	files["codex/config.toml"] = data
-	for path, source := range sources {
-		raw, err := jobInstruction(source, false)
-		if err != nil {
-			return nil, err
-		}
-		files[path] = raw
-	}
-	return files, nil
+	return config
 }
 
 func (p composeDiscovery) stageFiles() error {
@@ -213,6 +218,11 @@ func (p composeDiscovery) discover(ctx context.Context) error {
 	if err := errors.Join(result, drainErr, waitErr, ctx.Err()); err != nil {
 		return fmt.Errorf("Codex discovery failed: %w", err)
 	}
+	if p.files[composeSkillPath] == nil {
+		if err := p.checkReviewFeatures(ctx); err != nil {
+			return err
+		}
+	}
 	return p.checkFiles(ctx)
 }
 
@@ -260,6 +270,9 @@ func (p composeDiscovery) readDiscovery(in io.Writer, out io.Reader) error {
 	if err := p.checkNativeConfig(config); err != nil {
 		return err
 	}
+	if p.files[composeSkillPath] == nil {
+		return nil
+	}
 	var skills struct {
 		Data []struct {
 			Cwd    string
@@ -289,11 +302,33 @@ func (p composeDiscovery) readDiscovery(in io.Writer, out io.Reader) error {
 	return nil
 }
 
+func (p composeDiscovery) checkReviewFeatures(ctx context.Context) error {
+	raw, err := p.command(ctx, p.codex, "features", "list").Output()
+	if err != nil {
+		return err
+	}
+	disabled := make(map[string]bool)
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[len(fields)-1] == "false" {
+			disabled[fields[0]] = true
+		}
+	}
+	for _, name := range composeReviewDisabledFeatures {
+		if !disabled[name] {
+			return fmt.Errorf("effective direct review feature %s is not disabled", name)
+		}
+	}
+	return nil
+}
+
 type composeNativeConfig struct {
 	Config struct {
-		Agents   map[string]any
-		Sandbox  string `json:"sandbox_mode"`
-		Approval string `json:"approval_policy"`
+		Agents                map[string]any
+		Sandbox               string `json:"sandbox_mode"`
+		Approval              string `json:"approval_policy"`
+		DeveloperInstructions string `json:"developer_instructions"`
+		WebSearch             string `json:"web_search"`
 	}
 	Layers []struct {
 		Name           struct{ Type, File, Profile string }
@@ -337,6 +372,10 @@ func (p composeDiscovery) checkNativeConfig(result composeNativeConfig) error {
 	if p.files[implementerFile] == nil {
 		if result.Config.Agents["enabled"] != false {
 			return errors.New("read-only native phase must have delegation disabled")
+		}
+		if p.files[composeSkillPath] == nil && (result.Config.DeveloperInstructions != expected["developer_instructions"] ||
+			result.Config.WebSearch != "disabled") {
+			return errors.New("effective direct review instructions or tool policy changed")
 		}
 		return nil
 	}

@@ -76,9 +76,10 @@ type reviewManifest struct {
 }
 
 type reviewReceipt struct {
-	AuthRemoved bool             `json:"copied_auth_removed,omitempty"`
-	Saved       *savedReviewer   `json:"saved_context,omitempty"`
-	Followup    *resolutionProof `json:"followup,omitempty"`
+	Direct      *composeDirectReviewEvidence `json:"direct_launch,omitempty"`
+	AuthRemoved bool                         `json:"copied_auth_removed,omitempty"`
+	Saved       *savedReviewer               `json:"saved_context,omitempty"`
+	Followup    *resolutionProof             `json:"followup,omitempty"`
 	jobBinding
 	reviewIdentity
 	Attempt        int               `json:"attempt"`
@@ -95,10 +96,10 @@ type reviewReceipt struct {
 	ApprovalPolicy string            `json:"approval_policy"`
 	FreshHome      bool              `json:"fresh_home_verified"`
 	IsolatedInputs bool              `json:"allowlisted_inputs_verified"`
-	ResolvedRole   fileDigest        `json:"discovered_role"`
-	ResolvedSkill  fileDigest        `json:"discovered_skill"`
-	InvokedRole    string            `json:"invoked_role"`
-	Assignments    int               `json:"assignments"`
+	ResolvedRole   fileDigest        `json:"discovered_role,omitzero"`
+	ResolvedSkill  fileDigest        `json:"discovered_skill,omitzero"`
+	InvokedRole    string            `json:"invoked_role,omitempty"`
+	Assignments    int               `json:"assignments,omitempty"`
 	Route          string            `json:"route"`
 }
 

@@ -657,7 +657,7 @@ func protectComposeNative(p composeDiscovery) error {
 		}
 	}
 	system := filepath.Join(p.home, "skills", ".system")
-	if err := os.Mkdir(system, 0700); err != nil {
+	if err := os.MkdirAll(system, 0700); err != nil {
 		return err
 	}
 	if err := os.Chown(system, composeNativeUID, composeNativeUID); err != nil {

@@ -170,8 +170,11 @@ share the separately approved job network during model turns. A successful
 setup proof saves verification.
 Managed implementation has a separate pre-release native acceptance gate.
 Each project still verifies its cookbook and uses a sealed plan with explicit
-zero corrections. Existing personal and repository custom cookbooks remain
-available for other environments.
+zero corrections. Set `implementation_reviews = true` in the settings of a
+new managed kit to request direct complexity, correctness and test-effectiveness
+reviews after validation. Stage, review, install and reverify that kit through
+setup before sealing a new plan. Existing personal and repository custom
+cookbooks remain available for other environments.
 
 Run setup again to inspect, reverify or repair the cookbook. Review changes
 before applying them. A cancelled or incomplete session preserves the last

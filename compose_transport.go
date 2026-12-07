@@ -79,7 +79,8 @@ func (f composeOfflineFailure) reason() string {
 func (f composeOfflineFailure) Error() string { return "managed guest: " + f.reason() }
 
 func composeOfflineOperation(action string) bool {
-	return action == "prepare" || action == "proof-validate" || action == "check" || action == composeReadOnlyProbe
+	return action == "prepare" || action == "proof-validate" || action == "check" || action == composeReadOnlyProbe ||
+		action == composeReviewPrepare || action == composeReviewClear || action == composeReviewProbe
 }
 
 type composeGuestRequest struct {
@@ -90,6 +91,7 @@ type composeGuestRequest struct {
 	Check    implementationCheck
 	Position int
 	BudgetMS int64
+	Review   *composePreparedReview `json:",omitempty"`
 }
 
 type composeTransferFile struct {

@@ -30,6 +30,7 @@ const (
 )
 
 type composeSettings struct {
+	Reviews        bool                  `toml:"implementation_reviews,omitempty"`
 	SpecDir        *string               `toml:"spec_dir,omitempty"`
 	EngineVersion  string                `toml:"engine_version"`
 	ComposeVersion string                `toml:"compose_version"`
@@ -84,11 +85,12 @@ func composeConfig(s composeSettings) cookbookConfig {
 	enabled := true
 	return cookbookConfig{
 		Runner: composeRunner, Version: jobAgreement, Implementation: &enabled,
-		SpecDir:       s.SpecDir,
-		Boundary:      "Managed Compose (one local Linux amd64 job service)",
-		Inputs:        []string{"cookbook.md", "wranglr.toml", composeEntry, composeSettingsFile, composeTemplateFile},
-		StopInputs:    []string{"wranglr.toml", composeEntry, composeSettingsFile},
-		Prerequisites: []string{"docker"}, ImplementationChecks: s.Checks,
+		ImplementationReviews: s.Reviews,
+		SpecDir:               s.SpecDir,
+		Boundary:              "Managed Compose (one local Linux amd64 job service)",
+		Inputs:                []string{"cookbook.md", "wranglr.toml", composeEntry, composeSettingsFile, composeTemplateFile},
+		StopInputs:            []string{"wranglr.toml", composeEntry, composeSettingsFile},
+		Prerequisites:         []string{"docker"}, ImplementationChecks: s.Checks,
 		Readiness: composeArgv("readiness"), Prepare: composeArgv("prepare"), Turn: composeArgv("turn"),
 		Collect: composeArgv("collect"), Stop: composeArgv("stop"),
 	}
@@ -98,7 +100,7 @@ func (c cookbookConfig) checkManagedShape() error {
 	if c.Runner == "" {
 		return nil
 	}
-	if c.Runner != composeRunner || !c.implementationEnabled() || c.checkpointEnabled() || c.ImplementationReviews || c.ImplementationReviewResolution {
+	if c.Runner != composeRunner || !c.implementationEnabled() || c.checkpointEnabled() || c.ImplementationReviewResolution {
 		return errors.New("unsupported managed runner configuration")
 	}
 	expected := composeConfig(composeSettings{})
@@ -235,7 +237,14 @@ func composeKitMetadata(raw []byte) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string][]byte{"cookbook.md": []byte(composeCookbook), "wranglr.toml": config,
+	cookbook := composeCookbook
+	if settings.Reviews {
+		cookbook = strings.Replace(composeCookbook, "corrections and no focused reviews or checkpoints.",
+			"corrections and three direct focused reviews after validation. Each review\n"+
+				"gets an independent read-only view and a fresh private native process.\n"+
+				"Review resolution and checkpoints are disabled.", 1)
+	}
+	return map[string][]byte{"cookbook.md": []byte(cookbook), "wranglr.toml": config,
 		composeSettingsFile: raw, composeTemplateFile: []byte(composeTemplate)}, nil
 }
 
