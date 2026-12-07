@@ -260,7 +260,8 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	if corrections == nil || seconds == nil || *corrections < 0 || *seconds < 0 {
 		return errors.New("provide known nonnegative planning corrections and active seconds")
 	}
-	if *corrections > *p.Limits.CorrectionsPerCategory || *seconds > *p.Limits.ActiveSeconds {
+	if !p.Limits.allowsPlanningCorrections(corrections, p.Setup, p.Repair == nil && p.RepairProof == nil) ||
+		*seconds > *p.Limits.ActiveSeconds {
 		return errors.New("planning consumption exceeds the agreed limits")
 	}
 	if proof := p.RepairProof; proof != nil && (approval.Decision != proof.Decision || binding.SHA256 != proof.SpecSHA256 ||

@@ -228,10 +228,9 @@ func (r jobExecution) validPrior(expected jobOutcome) bool {
 }
 
 func (r jobExecution) validConsumption() bool {
-	limit, corrections := r.Limits.ActiveSeconds, r.Limits.CorrectionsPerCategory
-	active, carried := r.CarriedConsumption.ActiveSeconds, r.CarriedConsumption.Corrections
-	if limit == nil || corrections == nil || active == nil || carried == nil ||
-		*limit <= 0 || *corrections < 0 || *active < 0 || *active >= *limit || *carried < 0 || *carried > *corrections {
+	limit, active := r.Limits.ActiveSeconds, r.CarriedConsumption.ActiveSeconds
+	if limit == nil || active == nil || *limit <= 0 || *active < 0 || *active >= *limit ||
+		!r.Limits.allowsPlanningCorrections(r.CarriedConsumption.Corrections, r.Setup, r.Version == 1 && r.Checkpoint == nil) {
 		return false
 	}
 	available := *limit - *active

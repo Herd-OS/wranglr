@@ -129,6 +129,26 @@ func (c cookbookConfig) checkManagedPlan(brief planningBrief) error {
 	return err
 }
 
+// Check the saved binding only; unused status does not reverify the live kit.
+func (v verification) hasBoundManagedRunner() bool {
+	if v.Runner != composeRunner || v.Selection != "personal" || v.Version != 1 ||
+		!v.Proof.complete() || !filepath.IsAbs(v.Cookbook) {
+		return false
+	}
+	found := false
+	for _, file := range v.Files {
+		if file.Path != composeEntry {
+			continue
+		}
+		if found || file.Target != filepath.Join(v.Cookbook, composeEntry) ||
+			!proposalDigest.MatchString(file.SHA256) || !file.Mode.IsRegular() || file.Mode.Perm()&0111 == 0 {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func (c cli) setupCompose(args []string) error {
 	if len(args) != 3 {
 		return errors.New("usage: setup-compose ATTEMPT stage CONFIG or setup-compose ATTEMPT install --owner-confirmed")

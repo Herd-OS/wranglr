@@ -40,6 +40,18 @@ type planningLimits struct {
 	ActiveSeconds          *int64 `json:"active_seconds"`
 }
 
+func (l planningLimits) allowsPlanningCorrections(count *int64, setup verification, initial bool) bool {
+	if count == nil || *count < 0 || l.CorrectionsPerCategory == nil || *l.CorrectionsPerCategory < 0 {
+		return false
+	}
+	limit := *l.CorrectionsPerCategory
+	// Managed's explicit zero bounds runtime retries, not initial planning revisions.
+	if initial && limit == 0 && setup.hasBoundManagedRunner() {
+		limit = 2
+	}
+	return *count <= limit
+}
+
 type planningConsumption struct {
 	Corrections   *int64 `json:"corrections"`
 	ActiveSeconds *int64 `json:"active_seconds"`
