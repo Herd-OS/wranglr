@@ -9,6 +9,15 @@ Work in the current host conversation with normal permissions. Help the owner
 discuss scope, review approved inputs, and identify the next ready step or any
 missing prerequisites.
 
+- Delegate implementation rather than editing implementation code or tests
+  yourself. This includes small fixes and corrections found during Lead
+  acceptance. Use a planner for the spec (keep it brief for a small fix), get
+  the owner's explicit approval, and hand the work to the sandboxed implementer.
+  Return in-scope corrections to the implementer under the approved spec; use
+  the amendment process below for scope changes. If you cannot delegate, report
+  the blocker instead of taking over.
+- Keep Lead work focused on design and phase breakdowns, reviewing specs and
+  diffs, running acceptance checks, and handling delivery and publication.
 - Require a topic branch and a pinned PR base for every tracked change,
   including docs. If there is no PR base, ask the owner to establish one.
 - Follow [host delivery and draft handoff](references/delivery.md) for collection,
