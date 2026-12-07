@@ -126,9 +126,15 @@ With Codex CLI 0.172.0, run these commands from the repository root. Local
 installation requires no login.
 
 ```sh
-codex plugin marketplace add --json "$PWD"
+codex plugin marketplace add --json "$PWD/plugins"
 codex plugin add --json wranglr@wranglr-local
 ```
+
+To switch an existing installation to the checkout, first run
+`codex plugin marketplace list --json` and confirm that `wranglr-local` is
+the intended Wranglr marketplace. Follow the targeted removal instructions
+above, then run the two commands here. Leave unrelated plugins, configuration,
+and credentials alone.
 
 Open an interactive Codex session after installation. Normal Codex session
 requirements apply. In a prompt, type `$` and select the skill by name, or use
