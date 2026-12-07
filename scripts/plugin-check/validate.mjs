@@ -151,8 +151,8 @@ function checkPlaceholder(path, text) {
   }
 }
 
-export function validatePackage(checkout, { checkReadme = true } = {}) {
-  const root = realpathSync.native(checkout);
+export function validatePackage(marketplaceRoot, { readmeRoot } = {}) {
+  const root = realpathSync.native(marketplaceRoot);
   const marketplacePath = localTarget(root, root, '.agents/plugins/marketplace.json', 'file');
   const index = parseFile(marketplacePath, JSON.parse);
   const entry = index?.plugins?.[0];
@@ -197,8 +197,10 @@ export function validatePackage(checkout, { checkReadme = true } = {}) {
     checkPlaceholder(path, body);
     checkMarkdown(path, bundle, body, true);
   }
-  if (checkReadme) {
-    const readme = localTarget(root, root, 'README.md', 'file');
-    checkMarkdown(readme, root, readFileSync(readme, 'utf8'), false);
+  if (readmeRoot !== undefined) {
+    const boundary = realpathSync.native(readmeRoot);
+    const readme = localTarget(boundary, boundary, 'README.md', 'file');
+    checkMarkdown(readme, boundary, readFileSync(readme, 'utf8'), false);
   }
+  return manifest;
 }

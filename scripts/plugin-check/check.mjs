@@ -31,7 +31,7 @@ export function assertInstalled(list) {
   assert.ok(installed, `Codex did not report ${selector} as installed`);
 }
 
-function smoke(checkout) {
+function smoke(checkout, marketplaceRoot) {
   const scratch = mkdtempSync(join(tmpdir(), 'wranglr-plugin-'));
   try {
     const env = isolatedCodexEnv(scratch);
@@ -43,7 +43,7 @@ function smoke(checkout) {
       timeout: 30_000,
     });
     assertCodexVersion(run('--version'));
-    run('plugin', 'marketplace', 'add', '--json', checkout);
+    run('plugin', 'marketplace', 'add', '--json', marketplaceRoot);
     run('plugin', 'add', '--json', selector);
     assertInstalled(JSON.parse(run('plugin', 'list', '--json', '--marketplace', marketplace)));
     console.log(`Codex installed ${selector} from the local checkout.`);
@@ -54,7 +54,8 @@ function smoke(checkout) {
 
 if (import.meta.main) {
   const checkout = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-  validatePackage(checkout);
+  const marketplaceRoot = join(checkout, 'plugins');
+  validatePackage(marketplaceRoot, { readmeRoot: checkout });
   console.log('Plugin metadata, Markdown, and local references passed.');
-  smoke(checkout);
+  smoke(checkout, marketplaceRoot);
 }

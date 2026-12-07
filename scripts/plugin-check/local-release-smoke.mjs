@@ -1,14 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { assertCodexVersion, assertInstalled, codex, isolatedCodexEnv, selector } from './check.mjs';
 import { managedKitSmoke } from './compose-smoke.mjs';
-import { marketplace, plugin, validatePackage } from './validate.mjs';
+import { marketplace, validatePackage } from './validate.mjs';
 
 const [source, binary, report] = process.argv.slice(2).map((arg) => resolve(arg));
-validatePackage(source, { checkReadme: false });
-const { version } = JSON.parse(readFileSync(join(source, 'plugins', plugin, '.codex-plugin/plugin.json'), 'utf8'));
+const { version } = validatePackage(source);
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'wranglr-local-release-')));
 try {
   const env = isolatedCodexEnv(scratch);

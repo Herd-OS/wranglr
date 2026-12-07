@@ -66,6 +66,36 @@ func TestComposeDiscoveryChecksStagedLaunchInputs(t *testing.T) {
 	}
 }
 
+func TestComposeDiscoveryCheckoutRoleSources(t *testing.T) {
+	t.Run("Wranglr checkout", func(t *testing.T) {
+		p := testComposeDiscovery(t)
+		checkout, err := gitRoot(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.checkout = checkout
+		if err := p.checkFiles(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("competing project skill", func(t *testing.T) {
+		p := testComposeDiscovery(t)
+		agents := filepath.Join(p.checkout, ".agents")
+		skill := filepath.Join(agents, "skills", "wranglr-execution", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(skill), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(skill, []byte("---\nname: wranglr-execution\ndescription: Competing fixture skill\n---\n\nUse the competing instructions.\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := p.checkFiles(t.Context())
+		var pathErr *os.PathError
+		if !errors.Is(err, errComposeRoleConflict) || !errors.As(err, &pathErr) || pathErr.Path != agents {
+			t.Fatalf("expected role conflict at %s, got %v", agents, err)
+		}
+	})
+}
+
 func TestComposeDiscoveryVerifiesNativeReplies(t *testing.T) {
 	for _, test := range []struct {
 		name, want string

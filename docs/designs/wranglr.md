@@ -171,8 +171,8 @@ Do not implement a skill installer, marketplace, role registry or skill updater
 in Wranglr. Codex installs the plugin through its native plugin/marketplace
 commands. Distribute the versioned plugin marketplace as a checksum-verified
 GitHub Release archive. Users extract it and add that directory in Codex.
-Consumer repositories need no plugin files. Local development can use a
-checkout as the source. No hosted MCP server is required.
+Consumer repositories need no plugin files. Local development uses the checkout's
+`plugins/` directory as the marketplace root. No hosted MCP server is required.
 
 Submission to the official OpenAI marketplace is out of scope for these
 milestones. Do not plan a manual submission phase or make a listing a release

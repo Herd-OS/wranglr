@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { assertInstalled } from './check.mjs';
 import { validatePackage } from './validate.mjs';
 
-const marketplace = '.agents/plugins/marketplace.json';
+const indexPath = '.agents/plugins/marketplace.json';
+const marketplace = `plugins/${indexPath}`;
 const bundle = 'plugins/wranglr';
 const manifest = `${bundle}/.codex-plugin/plugin.json`;
 const skills = `${bundle}/skills`;
@@ -14,6 +15,7 @@ const lead = `${skills}/wranglr-lead`;
 const skill = `${lead}/SKILL.md`;
 const policy = `${lead}/agents/openai.yaml`;
 const plannerLink = '[Planner fixture](templates/planner.md)';
+const pluginManifest = { name: 'wranglr', version: '0.0.0-fixture', skills: './skills/' };
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'wranglr-validator-test-'));
@@ -23,9 +25,9 @@ function fixture(t) {
     'reference.md': '# Reference fixture\n',
     [marketplace]: JSON.stringify({
       name: 'wranglr-local',
-      plugins: [{ name: 'wranglr', source: { source: 'local', path: `./${bundle}` } }],
+      plugins: [{ name: 'wranglr', source: { source: 'local', path: './wranglr' } }],
     }),
-    [manifest]: JSON.stringify({ name: 'wranglr', version: '0.0.0-fixture', skills: './skills/' }),
+    [manifest]: JSON.stringify(pluginManifest),
     [`${lead}/templates/planner.md`]: '# Planner fixture\n',
   };
   for (const name of ['wranglr-lead', 'wranglr-setup', 'wranglr-execution', 'wranglr-review']) {
@@ -40,6 +42,10 @@ function fixture(t) {
     writeFileSync(target, content);
   }
   return root;
+}
+
+function validateCheckout(root) {
+  return validatePackage(join(root, 'plugins'), { readmeRoot: root });
 }
 
 function replace(root, path, before, after) {
@@ -63,7 +69,36 @@ test('accepts a nested list and fence, local links and an external link', (t) =>
     '',
     '[planner]: templates/planner.md',
   ].join('\n'));
-  assert.doesNotThrow(() => validatePackage(root));
+  assert.deepEqual(validateCheckout(root), pluginManifest);
+});
+
+test('resolves a legacy archive from its own index without a README or ancestor fallback', (t) => {
+  const root = fixture(t);
+  rmSync(join(root, 'README.md'));
+  mkdirSync(join(root, dirname(indexPath)), { recursive: true });
+  renameSync(join(root, marketplace), join(root, indexPath));
+  replace(root, indexPath, './wranglr', './plugins/wranglr');
+  assert.deepEqual(validatePackage(root), pluginManifest);
+  assert.throws(() => validatePackage(join(root, 'plugins')), {
+    message: /plugins[\\/]\.agents[\\/]plugins[\\/]marketplace\.json: missing or inaccessible/,
+  });
+});
+
+test('rejects an index symlink that points outside the marketplace root', (t) => {
+  const root = fixture(t);
+  renameSync(join(root, marketplace), join(root, 'marketplace.json'));
+  symlinkSync(join(root, 'marketplace.json'), join(root, marketplace));
+  assert.throws(() => validateCheckout(root), /escapes/);
+});
+
+test('checks README links against the explicitly supplied README root', (t) => {
+  const root = fixture(t);
+  const readmeRoot = join(root, 'docs');
+  mkdirSync(readmeRoot);
+  renameSync(join(root, 'README.md'), join(readmeRoot, 'README.md'));
+  symlinkSync(join(root, 'reference.md'), join(readmeRoot, 'reference.md'));
+  assert.throws(() => validatePackage(join(root, 'plugins'), { readmeRoot }), /escapes/);
+  assert.deepEqual(validatePackage(join(root, 'plugins')), pluginManifest);
 });
 
 const rejectedEdits = [
@@ -84,8 +119,8 @@ const rejectedEdits = [
   ['file expected for link', skill, 'templates/planner.md', 'templates', /expected a file/],
   ['package link escapes', skill, 'templates/planner.md', '../../../../README.md', /escapes/],
   ['repository link escapes', 'README.md', 'reference.md', '../', /escapes/],
-  ['missing marketplace source', marketplace, './plugins/wranglr', './plugins/missing', /missing or inaccessible/],
-  ['marketplace source escapes', marketplace, './plugins/wranglr', '../', /escapes/],
+  ['missing marketplace source', marketplace, './wranglr', './missing', /missing or inaccessible/],
+  ['marketplace source escapes', marketplace, './wranglr', '../', /escapes/],
   ['missing manifest skills directory', manifest, './skills/', './missing/', /missing or inaccessible/],
   ['manifest skills path escapes', manifest, './skills/', '../../', /escapes/],
 ];
@@ -94,7 +129,7 @@ for (const [label, path, before, after, error] of rejectedEdits) {
   test(`rejects ${label}`, (t) => {
     const root = fixture(t);
     replace(root, path, before, after);
-    assert.throws(() => validatePackage(root), error);
+    assert.throws(() => validateCheckout(root), error);
   });
 }
 
@@ -108,30 +143,30 @@ for (const [label, source, error] of [
   test(`rejects ${label}`, (t) => {
     const root = fixture(t);
     writeFileSync(join(root, `${lead}/example.md`), source);
-    assert.throws(() => validatePackage(root), error);
+    assert.throws(() => validateCheckout(root), error);
   });
 }
 
 test('rejects a missing policy file', (t) => {
   const root = fixture(t);
   rmSync(join(root, policy));
-  assert.throws(() => validatePackage(root), /missing or inaccessible/);
+  assert.throws(() => validateCheckout(root), /missing or inaccessible/);
 });
 
 test('rejects a package reference that escapes via symlink', (t) => {
   const root = fixture(t);
   symlinkSync(join(root, 'README.md'), join(root, lead, 'escape.md'));
   replace(root, skill, 'templates/planner.md', 'escape.md');
-  assert.throws(() => validatePackage(root), /escapes/);
+  assert.throws(() => validateCheckout(root), /escapes/);
 });
 
 test('rejects a marketplace source that escapes via symlink', (t) => {
   const root = fixture(t);
   const outside = mkdtempSync(join(tmpdir(), 'wranglr-validator-outside-'));
   t.after(() => rmSync(outside, { recursive: true, force: true }));
-  symlinkSync(outside, join(root, 'outside'), 'dir');
-  replace(root, marketplace, './plugins/wranglr', './outside');
-  assert.throws(() => validatePackage(root), /escapes/);
+  symlinkSync(outside, join(root, 'plugins/outside'), 'dir');
+  replace(root, marketplace, './wranglr', './outside');
+  assert.throws(() => validateCheckout(root), /escapes/);
 });
 
 test('rejects a parent segment after an in-package symlink that reaches outside the package', (t) => {
@@ -140,7 +175,7 @@ test('rejects a parent segment after an in-package symlink that reaches outside 
   writeFileSync(join(root, 'plugins/templates/planner.md'), '# Outside the package\n');
   symlinkSync(join(root, bundle), join(root, lead, 'jump'), 'dir');
   replace(root, skill, 'templates/planner.md', 'jump/../templates/planner.md');
-  assert.throws(() => validatePackage(root), /escapes/);
+  assert.throws(() => validateCheckout(root), /escapes/);
 });
 
 test('accepts parent segments when the actual targets stay inside the package', (t) => {
@@ -152,15 +187,17 @@ test('accepts parent segments when the actual targets stay inside the package', 
     '[Planner](templates/../templates/planner.md)',
     '[Manifest](jump/../../../../.codex-plugin/plugin.json)',
   ].join('\n'));
-  assert.doesNotThrow(() => validatePackage(root));
+  assert.doesNotThrow(() => validateCheckout(root));
 });
 
 test('uses the actual marketplace source reached after a symlink and parent segment', (t) => {
   const root = fixture(t);
-  mkdirSync(join(root, 'plugins/sibling'));
-  symlinkSync(join(root, 'plugins/sibling'), join(root, 'jump'), 'dir');
-  replace(root, marketplace, './plugins/wranglr', './jump/../wranglr');
-  assert.doesNotThrow(() => validatePackage(root));
+  const deep = join(root, 'plugins/sibling/deep');
+  mkdirSync(deep, { recursive: true });
+  renameSync(join(root, bundle), join(dirname(deep), 'wranglr'));
+  symlinkSync(deep, join(root, 'plugins/jump'), 'dir');
+  replace(root, marketplace, './wranglr', './jump/../wranglr');
+  assert.doesNotThrow(() => validateCheckout(root));
 });
 
 test('requires the exact selector and installed state in native JSON', () => {

@@ -35,20 +35,21 @@ const asset = join(directory, name);
 const plugin = pluginAssetName(source.tag);
 const scratch = mkdtempSync(join(tmpdir(), 'wranglr-release-'));
 try {
-  const paths = ['.agents/plugins/marketplace.json', 'plugins/wranglr'];
+  const paths = ['plugins/.agents/plugins/marketplace.json', 'plugins/wranglr'];
   const staging = join(scratch, 'staging');
   mkdirSync(staging);
   const archive = run('git', ['archive', '--format=tar', source.commit, ...paths], { encoding: 'buffer' });
   const sourceArchive = join(scratch, 'source.tar');
   writeFileSync(sourceArchive, archive);
   run('tar', ['-xf', sourceArchive, '-C', staging]);
-  const manifestPath = 'plugins/wranglr/.codex-plugin/plugin.json';
-  const manifest = join(staging, manifestPath);
+  const stagedRoot = join(staging, 'plugins');
+  const manifestPath = 'wranglr/.codex-plugin/plugin.json';
+  const manifest = join(stagedRoot, manifestPath);
   const metadata = JSON.parse(readFileSync(manifest, 'utf8'));
   writeFileSync(manifest, JSON.stringify({ ...metadata, version }, null, 2) + '\n');
 
   mkdirSync(directory);
-  run('tar', ['-czf', join(directory, plugin), '-C', staging, '.agents', 'plugins'], {
+  run('tar', ['-czf', join(directory, plugin), '-C', stagedRoot, '.agents', 'wranglr'], {
     env: { ...env, COPYFILE_DISABLE: '1' },
   });
   const marketplace = join(scratch, 'marketplace');

@@ -9,7 +9,8 @@ import { assetName, checksumRow, pluginAssetName, targets } from './inputs.mjs';
 
 const tag = 'v0.1.0';
 const target = process.platform === 'darwin' ? 'darwin_arm64' : 'linux_amd64';
-const manifestPath = 'plugins/wranglr/.codex-plugin/plugin.json';
+const indexPath = '.agents/plugins/marketplace.json';
+const manifestPath = 'wranglr/.codex-plugin/plugin.json';
 const plugin = pluginAssetName(tag);
 const main = `package main
 import ("fmt"; "os"; "strings")
@@ -61,8 +62,16 @@ test('release and publisher entry points enforce tag, binary and native row chec
   }
 
   mkdirSync(join(cwd, 'plugins/wranglr/.codex-plugin'), { recursive: true });
-  mkdirSync(join(cwd, '.agents/plugins'), { recursive: true });
-  writeFileSync(join(cwd, '.agents/plugins/marketplace.json'), '{}');
+  mkdirSync(join(cwd, 'plugins/.agents/plugins'), { recursive: true });
+  writeFileSync(join(cwd, 'plugins', indexPath), JSON.stringify({
+    name: 'wranglr-local',
+    plugins: [{
+      name: 'wranglr',
+      source: { source: 'local', path: './wranglr' },
+      policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      category: 'Developer Tools',
+    }],
+  }, null, 4) + '\n');
   writeFileSync(join(cwd, 'go.mod'), 'module example.invalid/release-fixture\n\ngo 1.27.4\n');
   writeFileSync(join(cwd, 'main.go'), main);
   writeFileSync(join(cwd, 'main_test.go'), `package main
@@ -77,12 +86,14 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
 }
 `);
   const sourceManifest = '{"version":"0.0.1","name":"wranglr"}';
-  writeFileSync(join(cwd, manifestPath), sourceManifest);
+  writeFileSync(join(cwd, 'plugins', manifestPath), sourceManifest);
   git('init', '-q');
   commit('fixture source');
   git('checkout', '-q', '--detach');
   setEvent();
 
+  const options = { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] };
+  const committedIndex = execFileSync('git', ['show', `${env.GITHUB_SHA}:plugins/${indexPath}`], options);
   for (const [kind, tagArgs] of [['lightweight', [tag]], ['annotated', ['-fa', '-m', 'fixture tag', tag]]]) {
     git('tag', ...tagArgs);
     const output = join(root, kind);
@@ -91,9 +102,12 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
     assert.deepEqual(readFileSync(join(output, 'SHA256SUMS')), Buffer.concat([
       checksumRow(name, readFileSync(join(output, name))), checksumRow(plugin, readFileSync(join(output, plugin))),
     ]));
+    const archivedIndex = execFileSync('tar', ['-xOzf', join(output, plugin), indexPath], options);
+    assert.deepEqual(archivedIndex, committedIndex);
+    assert.equal(JSON.parse(archivedIndex).plugins[0].source.path, './wranglr');
     assert.deepEqual(JSON.parse(run('tar', ['-xOzf', join(output, plugin), manifestPath])),
       { version: tag.slice(1), name: 'wranglr' });
-    assert.equal(readFileSync(join(cwd, manifestPath), 'utf8'), sourceManifest);
+    assert.equal(readFileSync(join(cwd, 'plugins', manifestPath), 'utf8'), sourceManifest);
   }
   setEvent('v00.1.0');
   assert.ok(!existsSync(rejectPackage('malformed', /expected a stable/)));
