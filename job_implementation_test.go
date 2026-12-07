@@ -38,11 +38,14 @@ func implementationFixture(t *testing.T) (fixture, planningBrief) {
 
 func approveImplementation(t *testing.T, brief planningBrief, seconds, allowance int64) approvedPlan {
 	t.Helper()
-	planningTime, planningCorrections := int64(22), int64(2)
+	return approveImplementationWithPlanningCount(t, brief, seconds, allowance, min(2, allowance))
+}
+
+func approveImplementationWithPlanningCount(t *testing.T, brief planningBrief, seconds, allowance, planningCorrections int64) approvedPlan {
+	t.Helper()
+	planningTime := int64(22)
 	total := seconds + planningTime
 	brief.Limits = planningLimits{&allowance, &total}
-	// Planning corrections must fit the approved per-category limit.
-	planningCorrections = min(planningCorrections, allowance)
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
 	writeDraft(t, prepared, fixtureSpec)

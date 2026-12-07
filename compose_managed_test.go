@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -251,6 +252,135 @@ func TestManagedComposePlanAndDispatchLimits(t *testing.T) {
 	}
 }
 
+func TestManagedComposePlanningRevisionHandoff(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	f, brief := managedPlanningFixture(t)
+	zero, limit := int64(0), int64(3600)
+	brief.Limits = planningLimits{&zero, &limit}
+	var plan preparedPlan
+	planSuccess(t, brief, &plan, "prepare")
+	preparation := filepath.Join(plan.directory(), "prepared.json")
+	preparedBytes := contents(t, preparation)
+	verificationPath := filepath.Join(f.p.state, "verified.json")
+	verifiedBytes := contents(t, verificationPath)
+	writeDraft(t, plan, "# First draft\n")
+	stale := reviewDraft(t, plan)
+	const revised = "# Revised draft\r\n\nExact bytes.\r\n"
+	writeDraft(t, plan, revised)
+	approval := reviewDraft(t, plan)
+	one, active := int64(1), int64(80)
+	approval.Consumption = planningConsumption{&one, &active}
+	stale.Consumption = approval.Consumption
+	planFails(t, stale, "working spec differs", "seal", plan.JobID)
+	negative, three := int64(-1), int64(3)
+	for _, tc := range []struct {
+		count *int64
+		want  string
+	}{{nil, "known nonnegative"}, {&negative, "known nonnegative"}, {&three, "exceeds the agreed limits"}} {
+		bad := approval
+		bad.Consumption.Corrections = tc.count
+		planFails(t, bad, tc.want, "seal", plan.JobID)
+	}
+	assertAbsent(t, filepath.Join(plan.directory(), handoffFile))
+	assertAbsent(t, filepath.Join(plan.directory(), pendingSeal))
+
+	persisted, err := readJobPreparation(plan.directory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*preparedPlan)
+		ok     bool
+	}{
+		{"personal only", func(p *preparedPlan) { p.Setup.Runner = "" }, false},
+		{"other runner", func(p *preparedPlan) { p.Setup.Runner = "other" }, false},
+		{"runner without personal selection", func(p *preparedPlan) { p.Setup.Selection = "" }, false},
+		{"incomplete proof", func(p *preparedPlan) { p.Setup.Proof = proofSummary{} }, false},
+		{"missing runtime limit", func(p *preparedPlan) { p.Limits.CorrectionsPerCategory = nil }, false},
+		{"linked repair", func(p *preparedPlan) { p.Repair = &repairInput{} }, false},
+		{"ordinary positive limit", func(p *preparedPlan) { p.Setup.Runner = ""; p.Limits.CorrectionsPerCategory = &one }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := persisted
+			tc.change(&plan)
+			if err := plan.checkApproval(approval); (err == nil) != tc.ok {
+				t.Fatalf("checkApproval: %v, want success=%t", err, tc.ok)
+			}
+		})
+	}
+
+	var sealed approvedPlan
+	planSuccess(t, approval, &sealed, "seal", plan.JobID)
+	loaded, err := readSealedJob(plan.directory())
+	if err != nil || !reflect.DeepEqual(loaded, sealed) || !reflect.DeepEqual(loaded.preparedPlan, plan) ||
+		!reflect.DeepEqual(loaded.Approval, approval) || !reflect.DeepEqual(loaded.Limits, brief.Limits) ||
+		contents(t, preparation) != preparedBytes || contents(t, verificationPath) != verifiedBytes {
+		t.Fatalf("reload changed the exact handoff, preparation or setup: %v", err)
+	}
+	if parent := git(t, plan.Checkout, "rev-list", "--parents", "-n", "1", "HEAD"); parent != sealed.CommitID+" "+brief.BaseID+"\n" {
+		t.Fatalf("wrong sealed parent or tip: %q", parent)
+	}
+	if diff := git(t, plan.Checkout, "diff-tree", "--no-commit-id", "-r", "--name-status", "HEAD"); diff != "A\t"+plan.SpecPath+"\n" {
+		t.Fatalf("wrong sealed diff: %q", diff)
+	}
+	if blob := git(t, plan.Checkout, "cat-file", "blob", sealed.CommitID+":"+plan.SpecPath); blob != revised ||
+		loaded.Approval.Binding.SHA256 != digestBytes([]byte(revised)) || stale.Binding.SHA256 == approval.Binding.SHA256 {
+		t.Fatalf("wrong approved bytes or digest: %q, %+v", blob, loaded.Approval.Binding)
+	}
+	if admitted, book, err := admitJob(plan.directory()); err != nil || !reflect.DeepEqual(admitted, loaded) || book.Config.Runner != composeRunner {
+		t.Fatalf("unchanged verified setup did not admit: %s %v", book.Config.Runner, err)
+	}
+	assertUnused := func() {
+		t.Helper()
+		stdout, stderr, code := callManagedCLI("job", "status", plan.JobID)
+		var out jobOutcome
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil || code != 0 || out.Outcome != "unused" ||
+			!reflect.DeepEqual(out.Consumption, &approval.Consumption) || out.RemainingSeconds == nil || *out.RemainingSeconds != 3520 {
+			t.Fatalf("wrong unused accounting: %d %s %s %v", code, stdout, stderr, err)
+		}
+	}
+	assertUnused()
+	drift := loaded.Setup
+	drift.Proof.ID = "setup-different-proof"
+	writeJobRecord(t, f.p.state, "verified.json", drift)
+	if _, _, err := admitJob(plan.directory()); err == nil || !strings.Contains(err.Error(), "verified source setup differs") {
+		t.Fatalf("mismatched verification admitted: %v", err)
+	}
+	assertUnused()
+	write(t, verificationPath, verifiedBytes, 0600)
+
+	overCap := loaded
+	overCap.Approval.Consumption.Corrections = &three
+	writeJobRecord(t, plan.directory(), handoffFile, overCap)
+	if _, err := readSealedJob(plan.directory()); err == nil || !strings.Contains(err.Error(), "exceeds the agreed limits") {
+		t.Fatalf("sealed read accepted an over-cap planning count: %v", err)
+	}
+	unbound := loaded
+	unbound.Setup.Files = nil
+	writeJobRecord(t, plan.directory(), "prepared.json", unbound.preparedPlan)
+	writeJobRecord(t, plan.directory(), handoffFile, unbound)
+	if _, err := readSealedJob(plan.directory()); err == nil || !strings.Contains(err.Error(), "exceeds the agreed limits") {
+		t.Fatalf("sealed read granted the Managed allowance without a bound runner: %v", err)
+	}
+
+	var capped preparedPlan
+	planSuccess(t, brief, &capped, "prepare")
+	writeDraft(t, capped, "# At the cap\n")
+	atCap := reviewDraft(t, capped)
+	two, above := int64(2), limit+1
+	atCap.Consumption = planningConsumption{&two, &above}
+	planFails(t, atCap, "exceeds the agreed limits", "seal", capped.JobID)
+	assertAbsent(t, filepath.Join(capped.directory(), handoffFile))
+	atCap.Consumption.ActiveSeconds = &limit
+	planSuccess(t, atCap, &sealed, "seal", capped.JobID)
+	if _, _, err := admitJob(capped.directory()); err == nil || !strings.Contains(err.Error(), "no remaining active time") {
+		t.Fatalf("approval at the active-time cap admitted: %v", err)
+	}
+}
+
 func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
 	t.Helper()
 	return managedPlanningFixtureWithReviews(t, false)
@@ -331,7 +461,11 @@ func TestManagedComposeRealHostPipeline(t *testing.T) {
 	for _, tc := range []struct{ name, value, expected string }{{"passing", "final", "ready"}, {"failure", "intermediate", "validation_failed"}, {"infrastructure", "other", "blocked"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, brief := managedPlanningFixture(t)
-			a := approveImplementation(t, brief, 600, 0)
+			var corrections int64
+			if tc.name == "failure" {
+				corrections = 1
+			}
+			a := approveImplementationWithPlanningCount(t, brief, 600, 0, corrections)
 			write(t, filepath.Join(a.directory(), "fixture-candidate"), tc.value, 0600)
 			stdout, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
 			var result jobOutcome
@@ -341,8 +475,24 @@ func TestManagedComposeRealHostPipeline(t *testing.T) {
 			if result.CleanupPending {
 				t.Fatalf("unexpected host checkout or cleanup: %+v", result)
 			}
-			if !strings.Contains(stdout, "candidate") {
+			if !revisionPattern.MatchString(result.Candidate) {
 				t.Fatalf("candidate was not returned: %s", stdout)
+			}
+			if tc.name == "failure" {
+				if code != 1 || result.Validation != "check_failed" || result.EvidenceDir == "" ||
+					result.ValidationCorrections == nil || *result.ValidationCorrections != 0 ||
+					result.Consumption == nil || result.Consumption.Corrections == nil || *result.Consumption.Corrections != 1 {
+					t.Fatalf("validation failure lost planning count or gained a runtime retry: %d %s %s", code, stdout, stderr)
+				}
+				collection, err := readCollectionReceipt(filepath.Join(result.EvidenceDir, "implementation-1", "collect"))
+				if err != nil || collection.Candidate != result.Candidate || len(collection.Checks) != 1 {
+					t.Fatalf("missing failed candidate check evidence: %+v %v", collection.Checks, err)
+				}
+				check := collection.Checks[0]
+				if exit, err := check.normalExit(); err != nil || exit == nil || *exit != 1 || check.Status != "exit" ||
+					check.Name != "verify" || check.Revision != result.Candidate || !check.InputsVerified {
+					t.Fatalf("wrong check failure evidence: %+v %v", check, err)
+				}
 			}
 			ownerDir := filepath.Join(a.directory(), "compose-owner")
 			var owner composeOwner
@@ -406,11 +556,67 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 	if !strings.Contains(string(data), "launch prepare\nlaunch proof-validate\nlaunch read-only-probe\nlaunch read-only-turn\npreflight turn\nnative turn\nlaunch read-only-turn\npreflight turn\nnative turn\nlaunch proof-collect\n") {
 		t.Fatalf("wrong proof step order: %s", data)
 	}
-	a := approveImplementation(t, brief, 600, 0)
+	a := approveImplementationWithPlanningCount(t, brief, 600, 0, 1)
 	stdout, stderr, code := callManagedCLI("job", "run", a.JobID)
 	var result jobOutcome
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil || code != 0 || result.Outcome != "ready" || result.CleanupPending {
 		t.Fatalf("v2 readiness: %d %s %s %v", code, stdout, stderr, err)
+	}
+	record := readExecution(t, a)
+	if record.Version != 1 || record.ElapsedActiveSeconds == nil || *record.ElapsedActiveSeconds <= 0 {
+		t.Fatalf("missing readiness timing: %+v", record)
+	}
+	total := *a.Approval.Consumption.ActiveSeconds + *record.ElapsedActiveSeconds
+	remaining := *a.Limits.ActiveSeconds - total
+	trace := filepath.Join(a.directory(), "compose-owner", "docker-trace")
+	before := contents(t, trace)
+	for _, command := range []string{"status", "stop", "stop", "run"} {
+		stdout, stderr, code := callManagedCLI("job", command, a.JobID)
+		wantOutcome, wantCode, wantPrior := "ready", 0, ""
+		if command == "run" {
+			wantOutcome, wantCode, wantPrior = "already_attempted", 1, "ready"
+		}
+		var out jobOutcome
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil || code != wantCode || out.Outcome != wantOutcome ||
+			out.PriorOutcome != wantPrior || out.CleanupPending || out.BoundaryState != "removed" ||
+			out.Consumption == nil || !reflect.DeepEqual(*out.Consumption, planningConsumption{a.Approval.Consumption.Corrections, &total}) ||
+			out.RemainingSeconds == nil || *out.RemainingSeconds != remaining || out.ReservedSeconds != 0 {
+			t.Fatalf("job %s lost readiness outcome or accounting: %d %s %s %v", command, code, stdout, stderr, err)
+		}
+	}
+	if contents(t, trace) != before {
+		t.Fatal("status, stop or repeated run launched another recipe")
+	}
+
+	zero, two, three := int64(0), int64(2), int64(3)
+	for _, tc := range []struct {
+		name    string
+		version int
+		runner  string
+		count   int64
+		ok      bool
+	}{
+		{"managed at cap", 1, composeRunner, two, true},
+		{"managed over cap", 1, composeRunner, three, false},
+		{"ordinary zero", 1, "", zero, true},
+		{"ordinary over zero", 1, "", 1, false},
+		{"checkpoint zero", 2, composeRunner, zero, true},
+		{"checkpoint over zero", 2, composeRunner, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := record
+			r.Version, r.Setup.Runner, r.CarriedConsumption.Corrections = tc.version, tc.runner, &tc.count
+			if r.Version == 2 {
+				r.Checkpoint = &checkpointExecution{}
+			}
+			if got := r.validConsumption(); got != tc.ok {
+				t.Fatalf("validConsumption=%t, want %t", got, tc.ok)
+			}
+		})
+	}
+	record.Setup.Files = nil
+	if record.validConsumption() {
+		t.Fatal("readiness accounting granted the Managed allowance without a bound runner")
 	}
 }
 

@@ -75,11 +75,12 @@ Record explicit
 `limits.corrections_per_category: 0` in the preparation brief. This runner
 performs one initial writer turn, collects and checks the exact candidate, and
 makes zero automatic validation corrections. A failed deterministic check
-returns its evidence. The managed selection has no checkpoint, focused review,
-review resolution, linked repair or writer resume. Native managed runner
-acceptance is a separate pre-release gate described in the cookbook
-agreement. Verify this project's cookbook and seal its plan through the
-ordinary project workflow.
+returns its evidence. Initial plans for verified personal Managed Compose
+allow up to two dispatched planning corrections, separate from the zero runtime
+allowance. The managed selection has no checkpoint, review resolution, linked
+repair or writer resume. Native managed runner acceptance is a separate
+pre-release gate described in the cookbook agreement. Verify this project's
+cookbook and seal its plan through the ordinary project workflow.
 
 Project code or dependency checks for research must run through the approved
 cookbook environment. If it is unavailable, record the gap.
@@ -97,12 +98,16 @@ exact literal argv and deterministic failure exits for each ordered
 can take as long as needed. Planning permission, design approval, Lead review
 and silence grant no spec approval.
 
-Send revisions to the same native handle. Quiesce the planner again, run review
-on the new bytes and review and present the new binding before seeking approval.
-Count each dispatched correction assignment once. Sum active planning time,
-including corrections, excluding Lead review and human wait. Preserve uncertain
-consumption and report it or exhausted allowances to the owner before proceeding.
-Record whole seconds rounded up over the cumulative active time.
+Send revisions through the same planner assignment and native handle. Quiesce
+the planner again, run review on the new bytes, and Lead-review them. Present
+the revised copy and its exact new binding for owner approval. Count each
+dispatched correction assignment once, even if unsuccessful; the initial
+planning turn is not a correction. Sum active planning time, including
+corrections, excluding Lead review and human wait. Escalate to the owner
+before exceeding the allowance or when consumption is uncertain. Record
+whole seconds rounded up over the cumulative active time. The CLI validates
+the reported count, not the number of model calls; it does not maintain a
+planner ledger.
 
 On exact approval, close the planner with native lifecycle controls where
 available. Otherwise explicitly end the assignment and verify there is no
