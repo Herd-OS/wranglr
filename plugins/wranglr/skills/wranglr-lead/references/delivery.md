@@ -19,19 +19,21 @@ confirmed removal, and the verified `evidence_sha256` for each of `complexity`,
 observation, impact, and relevant suggestion. Treat reports as evidence.
 
 Ask the owner to accept this exact candidate for local collection or request
-changes. Acceptance requires the owner's explicit decision and written
-rationale addressing the findings individually or in clear groups. A request
-for changes, silence, prior approval, or a generic go-ahead leaves the candidate
-and its evidence in place. Do not invoke collection with acceptance in those
-cases. A later decision requires fresh explicit consent.
+changes. An explicit “I accept” from the owner in direct response to that
+request, with the exact candidate and its findings presented, is sufficient.
+A request for changes, silence, prior approval, or a generic go-ahead leaves the
+candidate and its evidence in place. Do not invoke collection with acceptance in
+those cases. A later decision requires fresh explicit consent.
 
-On the owner's explicit direction, invoke
+On that explicit acceptance, invoke
 `wranglr job collect JOB_ID --owner-acceptance FILE` with a private regular
 JSON file (mode `0600`). The file contains `version` set to `1`, `decision` set to
 `"accept_unresolved_findings"`, the exact `job_id` and `candidate`, a
-`reviews` object mapping the three pass names to the verified digests, and
-`rationale` containing the owner's own words. Keep the rationale out of the
-command line and publication material.
+`reviews` object mapping the three pass names to the verified digests. Omit
+`rationale` by default. If the owner volunteers a nonblank note, include their
+own words verbatim and keep the note out of the command line and publication
+material. An omitted `rationale`, `null`, `""`, or a whitespace-only string
+all mean no note. The v1 receipt records `"rationale":""` for no note.
 
 This authorization covers local import only. The findings and
 `reviews_complete_with_findings` outcome remain in the evidence. The result
