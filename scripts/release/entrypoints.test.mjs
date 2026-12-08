@@ -13,11 +13,14 @@ const indexPath = '.agents/plugins/marketplace.json';
 const manifestPath = 'wranglr/.codex-plugin/plugin.json';
 const plugin = pluginAssetName(tag);
 const main = `package main
-import ("fmt"; "os"; "strings")
+import (_ "embed"; "fmt"; "os"; "strings")
+//go:embed plugins/${manifestPath}
+var embeddedManifest []byte
 var cliVersion = "wranglr 0.0.0-dev"
 var pluginVersion = strings.TrimPrefix(cliVersion, "wranglr ")
 func main() {
     if os.Args[1] == "--help" { fmt.Println("Usage: wranglr [command]"); return }
+    if os.Args[1] == "fixture-manifest" { os.Stdout.Write(embeddedManifest); return }
     fmt.Println(cliVersion)
 }
 `;
@@ -75,7 +78,7 @@ test('release and publisher entry points enforce tag, binary and native row chec
   writeFileSync(join(cwd, 'go.mod'), 'module example.invalid/release-fixture\n\ngo 1.27.4\n');
   writeFileSync(join(cwd, 'main.go'), main);
   writeFileSync(join(cwd, 'main_test.go'), `package main
-import ("encoding/json"; "os"; "testing")
+import ("bytes"; "encoding/json"; "os"; "testing")
 func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
     data, err := os.ReadFile(os.Getenv("WRANGLR_PACKAGED_MANIFEST"))
     if err != nil { t.Fatal(err) }
@@ -83,6 +86,7 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
     if err := json.Unmarshal(data, &manifest); err != nil || pluginVersion != manifest.Version {
         t.Fatal("compiled plugin version mismatch")
     }
+    if !bytes.Equal(data, embeddedManifest) { t.Fatal("embedded plugin bytes mismatch") }
 }
 `);
   const sourceManifest = '{"version":"0.0.1","name":"wranglr"}';
@@ -198,17 +202,43 @@ globalThis.fetch = async (url, { body }) => {
 
   const wrapper = join(root, 'tool');
   mkdirSync(wrapper);
-  writeFileSync(join(wrapper, 'go'), `#!/bin/sh
-if [ "$1" = version ]; then
+  writeFileSync(join(wrapper, 'go'), `#!/bin/bash
+if [ "$1" = version ] && [ -n "$STAMP_FROM" ]; then
   "$REAL_GO" "$@" | sed "s/\${STAMP_FROM}/\${STAMP_TO}/"
-else
-  exec "$REAL_GO" "$@"
+  exit $?
 fi
+if [ "$1" = build ]; then
+  args=()
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = -overlay ] && [ "$OMIT_BUILD_OVERLAY" = 1 ]; then
+      shift 2 || exit $?
+      continue
+    fi
+    if [ "$1" = -o ]; then output=$2; fi
+    args+=("$1")
+    shift
+  done
+  "$REAL_GO" "\${args[@]}" || exit $?
+  if [ -n "$APPEND_STALE_MANIFEST" ]; then
+    cat "$APPEND_STALE_MANIFEST" >> "$output" || exit $?
+  fi
+  exit 0
+fi
+exec "$REAL_GO" "$@"
 `, { mode: 0o755 });
-  const realGo = run('sh', ['-c', 'command -v go']);
+  const wrappedGo = {
+    PATH: [wrapper, env.PATH].join(delimiter),
+    REAL_GO: run('sh', ['-c', 'command -v go']),
+  };
+  rejectPackage('missing-build-overlay', /binary lacks the exact packaged plugin manifest/, {
+    ...wrappedGo, OMIT_BUILD_OVERLAY: '1',
+  });
+  rejectPackage('stale-manifest', /binary still contains the checkout plugin manifest/, {
+    ...wrappedGo, APPEND_STALE_MANIFEST: join(cwd, 'plugins', manifestPath),
+  });
   for (const [from, to] of [[env.GITHUB_SHA, '0'.repeat(40)], ['vcs.modified=false', 'vcs.modified=true']]) {
     rejectPackage(`stamp-${to}`, new RegExp(`missing binary build setting .*${from}`), {
-      PATH: [wrapper, env.PATH].join(delimiter), REAL_GO: realGo, STAMP_FROM: from, STAMP_TO: to,
+      ...wrappedGo, STAMP_FROM: from, STAMP_TO: to,
     });
   }
 

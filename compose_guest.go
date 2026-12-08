@@ -649,23 +649,24 @@ func checkComposeSkill(dir string, skill *jobSkill) error {
 		!slices.EqualFunc(skill.Files, []fileDigest{{Path: "SKILL.md"}, {Path: "agents/openai.yaml"}}, func(a, b fileDigest) bool { return a.Path == b.Path }) {
 		return errors.New("invalid packaged execution skill identity")
 	}
-	for name, source := range map[string]string{"plugin.json": "plugins/wranglr/.codex-plugin/plugin.json", "skill.md": executionSkillDir + "/SKILL.md", "skill-ui.yaml": executionSkillDir + "/agents/openai.yaml"} {
-		data, err := jobInstruction(source, false)
-		if err != nil {
-			return err
+	for _, file := range []struct{ name, source, digest string }{
+		{"plugin.json", "", skill.Manifest},
+		{"skill.md", executionSkillDir + "/SKILL.md", skill.Files[0].SHA256},
+		{"skill-ui.yaml", executionSkillDir + "/agents/openai.yaml", skill.Files[1].SHA256},
+	} {
+		data := sourcePluginManifest
+		if file.source != "" {
+			var err error
+			data, err = jobInstruction(file.source, false)
+			if err != nil {
+				return err
+			}
 		}
-		from, err := os.ReadFile(filepath.Join(dir, name))
+		from, err := os.ReadFile(filepath.Join(dir, file.name))
 		if err != nil || digestBytes(from) != digestBytes(data) {
 			return errors.New("transferred execution skill differs from the shipped package")
 		}
-		want := skill.Manifest
-		if name == "skill.md" {
-			want = skill.Files[0].SHA256
-		}
-		if name == "skill-ui.yaml" {
-			want = skill.Files[1].SHA256
-		}
-		if digestBytes(from) != want {
+		if digestBytes(from) != file.digest {
 			return errors.New("transferred execution skill differs from its sealed digest")
 		}
 	}

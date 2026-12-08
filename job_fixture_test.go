@@ -396,7 +396,7 @@ func (f fakeBoundary) awaitRelease(step string) {
 }
 
 func (f fakeBoundary) prepared() jobPrepared {
-	manifest := fixtureValue(jobPackage.ReadFile("plugins/wranglr/.codex-plugin/plugin.json"))
+	manifest := sourcePluginManifest
 	var plugin struct{ Name, Version string }
 	fixtureOK(json.Unmarshal(manifest, &plugin))
 	skill := jobSkill{Plugin: plugin.Name + "@wranglr-local", Version: plugin.Version, Name: "wranglr-execution", Manifest: digestBytes(manifest)}

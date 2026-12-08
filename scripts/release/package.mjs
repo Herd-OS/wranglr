@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { machine, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assetName, checksumRow, pluginAssetName, releaseEvent, targets, validateSource, verifyCheckout } from './inputs.mjs';
+
+function verifyManifestPayload(binary, packaged, checkout) {
+  assert.ok(binary.includes(packaged), 'binary lacks the exact packaged plugin manifest');
+  if (!packaged.equals(checkout)) {
+    assert.ok(!binary.includes(checkout), 'binary still contains the checkout plugin manifest');
+  }
+}
 
 const args = process.argv.slice(2);
 const installedPluginSmoke = args[0] === '--with-plugin-smoke';
@@ -29,11 +36,17 @@ assert.equal(run('go', ['env', 'GOHOSTOS', 'GOHOSTARCH']).trim(), `${goos}\n${go
 
 const version = source.tag.slice(1);
 const versionFlags = (pkg) => `-X '${pkg}.cliVersion=wranglr ${version}'`;
-const directory = resolve(args.at(-1));
+const checkout = realpathSync(process.cwd());
+const output = resolve(args.at(-1));
+const directory = join(realpathSync(dirname(output)), basename(output));
+const scratchRoot = realpathSync(tmpdir());
+for (const path of [directory, scratchRoot]) {
+  assert.ok(path !== checkout && !path.startsWith(checkout + sep), 'release output and scratch must be outside the checkout');
+}
 const name = assetName(source.tag, target);
 const asset = join(directory, name);
 const plugin = pluginAssetName(source.tag);
-const scratch = mkdtempSync(join(tmpdir(), 'wranglr-release-'));
+const scratch = mkdtempSync(join(scratchRoot, 'wranglr-release-'));
 try {
   const paths = ['plugins/.agents/plugins/marketplace.json', 'plugins/wranglr'];
   const staging = join(scratch, 'staging');
@@ -49,23 +62,28 @@ try {
   writeFileSync(manifest, JSON.stringify({ ...metadata, version }, null, 2) + '\n');
 
   mkdirSync(directory);
-  run('tar', ['-czf', join(directory, plugin), '-C', stagedRoot, '.agents', 'wranglr'], {
+  const pluginArchive = join(scratch, plugin);
+  run('tar', ['-czf', pluginArchive, '-C', stagedRoot, '.agents', 'wranglr'], {
     env: { ...env, COPYFILE_DISABLE: '1' },
   });
   const marketplace = join(scratch, 'marketplace');
   mkdirSync(marketplace);
-  run('tar', ['-xzf', join(directory, plugin), '-C', marketplace]);
+  run('tar', ['-xzf', pluginArchive, '-C', marketplace]);
+  const packagedManifest = join(marketplace, manifestPath);
+  const checkoutManifest = join(checkout, 'plugins', manifestPath);
+  const overlay = join(scratch, 'manifest-overlay.json');
+  writeFileSync(overlay, JSON.stringify({ Replace: { [checkoutManifest]: packagedManifest } }));
   const pluginCheck = 'TestRequiredPluginVersionMatchesPackagedManifest';
   const testPackage = run('go', ['list', '-f', '{{.ImportPath}}', '.']).trim();
-  const test = run('go', ['test', '-count=1', '-json', '-ldflags', versionFlags(testPackage), '-run', `^${pluginCheck}$`, '.'], {
-    env: { ...env, WRANGLR_PACKAGED_MANIFEST: join(marketplace, manifestPath) },
+  const test = run('go', ['test', '-overlay', overlay, '-count=1', '-json', '-ldflags', versionFlags(testPackage), '-run', `^${pluginCheck}$`, '.'], {
+    env: { ...env, WRANGLR_PACKAGED_MANIFEST: packagedManifest },
   });
   assert.ok(test.trimEnd().split('\n').some((line) => {
     const event = JSON.parse(line);
     return event.Action === 'pass' && event.Test === pluginCheck;
-  }), 'CLI plugin version check did not pass');
+  }), 'CLI packaged manifest check did not pass');
 
-  run('go', ['build', '-trimpath', '-buildvcs=true', '-ldflags', versionFlags('main'), '-o', asset, '.']);
+  run('go', ['build', '-overlay', overlay, '-trimpath', '-buildvcs=true', '-ldflags', versionFlags('main'), '-o', asset, '.']);
   const stamp = run('go', ['version', '-m', asset]).split('\n').map((line) => line.trim());
   for (const setting of ['CGO_ENABLED=0', `GOOS=${goos}`, `GOARCH=${goarch}`, 'vcs=git',
     `vcs.revision=${source.commit}`, 'vcs.modified=false']) {
@@ -74,6 +92,7 @@ try {
 
   const installed = join(scratch, 'wranglr');
   copyFileSync(asset, installed);
+  verifyManifestPayload(readFileSync(installed), readFileSync(packagedManifest), readFileSync(checkoutManifest));
   const emptyPath = join(scratch, 'empty-path');
   mkdirSync(emptyPath);
   const smoke = (arg) => {
@@ -98,7 +117,11 @@ try {
   }
   const bytes = readFileSync(asset);
   assert.ok(bytes.equals(readFileSync(installed)), 'packaged bytes differ from the smoked binary');
-  const sum = Buffer.concat([checksumRow(name, bytes), checksumRow(plugin, readFileSync(join(directory, plugin)))]);
+  const pluginAsset = join(directory, plugin);
+  copyFileSync(pluginArchive, pluginAsset);
+  const pluginBytes = readFileSync(pluginAsset);
+  assert.ok(pluginBytes.equals(readFileSync(pluginArchive)), 'packaged archive differs from the verified archive');
+  const sum = Buffer.concat([checksumRow(name, bytes), checksumRow(plugin, pluginBytes)]);
   writeFileSync(join(directory, 'SHA256SUMS'), sum, { flag: 'wx' });
   console.log(`Native smoke passed for ${source.tag} at ${source.commit} (plugin ${version}).`);
   process.stdout.write(sum);
