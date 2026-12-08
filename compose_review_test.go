@@ -56,7 +56,12 @@ func runManagedReviewFixture(args []string) int {
 	if candidate != manifest.Candidate {
 		panic("review candidate and check manifest disagree")
 	}
-	if len(manifest.Checks) != 2 || string(fixtureValue(os.ReadFile(filepath.Join(view, "checks", "check-0002.stdout")))) != "literal ; $argument with spaces" {
+	fault := f.reviewFault()
+	if fault == "owner-findings-empty-checks" {
+		if len(manifest.Checks) != 0 || len(manifest.Unrun) != 0 {
+			panic("empty sealed plan supplied check rows")
+		}
+	} else if len(manifest.Checks) != 2 || string(fixtureValue(os.ReadFile(filepath.Join(view, "checks", "check-0002.stdout")))) != "literal ; $argument with spaces" {
 		panic("review does not have the original check evidence")
 	}
 	prompt := string(fixtureValue(io.ReadAll(os.Stdin)))
@@ -81,19 +86,29 @@ func runManagedReviewFixture(args []string) int {
 	fixtureOK(trace.Close())
 	report := reviewResult{Pass: pass, Candidate: candidate, Coverage: "complete", Scope: "fixture candidate and checks",
 		Gaps: []reviewGap{}, Findings: []reviewFinding{}}
-	switch f.reviewFault() {
+	switch fault {
 	case "timeout":
 		time.Sleep(30 * time.Second)
 	case "coverage-gap":
 		if pass == "correctness" {
 			report.Coverage, report.Gaps = "incomplete", []reviewGap{{Scope: "unseen branch", Reason: "fixture gap"}}
 		}
+	case "owner-findings", "owner-findings-empty-checks":
+		if pass == "correctness" {
+			position := "1"
+			report.Findings = []reviewFinding{{
+				Location:    reviewLocation{Kind: "source", Revision: &candidate, Reference: "application.txt", Position: &position},
+				Observation: "The fixture uses one fixed value.",
+				Impact:      "An alternate value is not exercised.",
+				Suggestion:  "Add an alternate-value case.",
+			}}
+		}
 	case "report-candidate":
 		report.Candidate = strings.Repeat("c", len(candidate))
 	}
 	fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
 	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", index+7)
-	if f.reviewFault() == "stale-root" {
+	if fault == "stale-root" {
 		root = fixtureID
 	}
 	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", root)
@@ -109,6 +124,8 @@ func TestManagedComposeReviewPipelineFixture(t *testing.T) {
 		launches      int
 	}{
 		{"", "reviews_complete_no_findings", 3},
+		{"owner-findings", "reviews_complete_with_findings", 3},
+		{"owner-findings-empty-checks", "reviews_complete_with_findings", 3},
 		{"coverage-gap", "reviews_incomplete", 3},
 		{"report-candidate", "ambiguous", 1},
 		{"stale-root", "ambiguous", 1},
@@ -123,14 +140,15 @@ func TestManagedComposeReviewPipelineFixture(t *testing.T) {
 			name = "passing"
 		}
 		t.Run(name, func(t *testing.T) {
-			_, brief := managedPlanningFixtureWithReviews(t, true)
+			wantChecks := 2
+			if tc.name == "owner-findings-empty-checks" {
+				wantChecks = 0
+			}
 			seconds := int64(60)
 			if tc.name == "timeout" {
 				seconds = 6
 			}
-			a := approveImplementation(t, brief, seconds, 0)
-			write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
-			write(t, filepath.Join(a.directory(), "fixture-review-fault"), tc.name, 0600)
+			_, a := newManagedReviewFixture(t, tc.name, "final", seconds)
 			if tc.name == "mount-refusal" {
 				write(t, filepath.Join(a.directory(), "fixture-review-mount-refusal"), "", 0600)
 			}
@@ -151,7 +169,7 @@ func TestManagedComposeReviewPipelineFixture(t *testing.T) {
 				t.Fatalf("exact job resources remain: %+v %v", owner, err)
 			}
 			trace := contents(t, filepath.Join(ownerDir, "docker-trace"))
-			if n := strings.Count(trace, "launch check\n"); n != 2 {
+			if n := strings.Count(trace, "launch check\n"); n != wantChecks {
 				t.Fatalf("review repeated or missed checks: %s", trace)
 			}
 			roots, homes, launched := map[string]bool{}, map[string]bool{}, 0
@@ -201,6 +219,19 @@ func TestManagedComposeReviewPipelineFixture(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newManagedReviewFixture(t *testing.T, fault, value string, seconds int64) (fixture, approvedPlan) {
+	t.Helper()
+	checks := []string{"verify", "literal"}
+	if fault == "owner-findings-empty-checks" {
+		checks = []string{}
+	}
+	f, brief := managedPlanningFixtureWithReviews(t, true, checks)
+	a := approveImplementation(t, brief, seconds, 0)
+	write(t, filepath.Join(a.directory(), "fixture-candidate"), value, 0600)
+	write(t, filepath.Join(a.directory(), "fixture-review-fault"), fault, 0600)
+	return f, a
 }
 
 func TestManagedDirectReviewRejectsWrongEvidence(t *testing.T) {

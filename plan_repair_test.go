@@ -16,7 +16,7 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	brief.PublicationAuthorized = true
 	original := approveImplementation(t, brief, 90, 3)
 	originalStatus := requireJobState(t, f, original.JobID, "run", 0, "reviews_complete_no_findings", "removed", "--implement")
-	old := fixtureValue(collectJob(t.Context(), original.JobID))
+	old := fixtureValue(collectJob(t.Context(), original.JobID, ""))
 	originalSeal := contents(t, filepath.Join(original.directory(), handoffFile))
 	originalCalls := jobCalls(t, f, original.JobID)
 	source := deliveryCheckoutState(t, original.Source)
@@ -190,7 +190,7 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	if code == 0 || !strings.Contains(stderr, "original reservation") || len(jobCalls(t, f, otherSeal.JobID)) != 0 {
 		t.Fatalf("unbound job reached dispatch: %d %s", code, stderr)
 	}
-	if _, err := collectJob(t.Context(), otherSeal.JobID); err == nil {
+	if _, err := collectJob(t.Context(), otherSeal.JobID, ""); err == nil {
 		t.Fatal("refused job became collectible")
 	}
 
@@ -230,16 +230,17 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 			t.Fatalf("review %s received wrong linked scope: %s", pass, req.Prompt)
 		}
 	}
+	assertIneligibleOwnerFixture(t, f, fresh, status, `recorded outcome is "reviews_complete_no_findings"`)
 	// Historical collection uses the sealed claim witness even if a different
 	// Lead operation holds the original directory lock.
 	lock := fixtureValue(os.Open(original.directory()))
 	fixtureOK(syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
-	selected, collectErr := collectJob(t.Context(), fresh.JobID)
+	selected, collectErr := collectJob(t.Context(), fresh.JobID, "")
 	fixtureOK(lock.Close())
 	fixtureOK(collectErr)
 	expected := deliveryResult{fresh.JobID, filepath.Join(fresh.directory(), "delivery.git"), fresh.branchRef(), q, fresh.CommitID, original.SpecPath,
 		original.Approval.Binding.SHA256, status.Candidate, "passed", "reviews_complete_no_findings", status.EvidenceDir,
-		filepath.Join(status.EvidenceDir, "implementation-1", "collect")}
+		filepath.Join(status.EvidenceDir, "implementation-1", "collect"), ""}
 	if selected != expected || selected.DeliveryGitDir == old.DeliveryGitDir {
 		t.Fatalf("collection not bound to fresh job: %+v", selected)
 	}

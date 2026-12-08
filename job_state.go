@@ -403,6 +403,10 @@ func readJobJSON(dir, name string, result any) error {
 }
 
 func readJobBytes(dir, name string) ([]byte, error) {
+	return readBoundedJobFile(dir, name, false)
+}
+
+func readBoundedJobFile(dir, name string, private bool) ([]byte, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
@@ -423,6 +427,15 @@ func readJobBytes(dir, name string) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
+	if private {
+		opened, err := file.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if opened.Mode().Perm()&0077 != 0 {
+			return nil, fmt.Errorf("%s must be private (no group or other permissions)", name)
+		}
+	}
 	data, err := io.ReadAll(io.LimitReader(file, smallFileLimit+1))
 	if len(data) > smallFileLimit {
 		return nil, fmt.Errorf("%s exceeds 1 MiB", name)

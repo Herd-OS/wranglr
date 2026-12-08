@@ -140,10 +140,14 @@ func TestJobCollectReviewedCandidates(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := deliveryResult{a.JobID, store, a.branchRef(), a.BaseID, a.CommitID, a.SpecPath, digestBytes([]byte(fixtureSpec)),
-				selected.Candidate, validation, tc.outcome, status.EvidenceDir, collection}
+				selected.Candidate, validation, tc.outcome, status.EvidenceDir, collection, ""}
 			if result != want {
 				t.Fatalf("delivery metadata %+v, want %+v", result, want)
 			}
+			if strings.Contains(string(data), `"owner_acceptance_receipt"`) {
+				t.Fatalf("ordinary delivery acquired an acceptance receipt path: %s", data)
+			}
+			assertAbsent(t, filepath.Join(store, ownerAcceptanceReceiptFile))
 			assertAbsent(t, sentinel)
 			t.Setenv("GIT_CONFIG_COUNT", "0")
 			assertDeliveryGit(t, result, a)
@@ -200,7 +204,7 @@ func TestJobCollectNonDeliverableOutcomes(t *testing.T) {
 	}{
 		{implementationFixtureConfig, "", "ready", "removed", "must support focused", 0},
 		{reviewFixtureConfig, "review-gaps", "reviews_incomplete", "removed", "no deliverable", 1},
-		{reviewFixtureConfig, "review-corrupt-later", "reviews_complete_with_findings", "removed", "no deliverable", 0},
+		{reviewFixtureConfig, "review-corrupt-later", "reviews_complete_with_findings", "removed", "without exact owner acceptance", 0},
 		{resolutionFixtureConfig, "resolution-lost", resolutionBlocked, "quiescent_retained", "confirmed removal", 1},
 		{resolutionFixtureConfig, "", resolutionBlocked, "removed", "no deliverable", 1},
 		{reviewFixtureConfig, "lost-stop", "ambiguous", "unknown", "confirmed removal", 1},
@@ -423,10 +427,15 @@ esac`)
 func TestJobCollectUsage(t *testing.T) {
 	var out, diag bytes.Buffer
 	c := cli{out: &out, err: &diag}
-	if code := c.run([]string{"job", "--help"}); code != 0 || !strings.Contains(out.String(), "job collect JOB_ID") {
+	if code := c.run([]string{"job", "--help"}); code != 0 || !strings.Contains(out.String(), "job collect JOB_ID [--owner-acceptance FILE]") {
 		t.Fatalf("collect missing from job help: %d %s", code, &out)
 	}
-	for _, args := range [][]string{{"job", "collect"}, {"job", "collect", "plan-id", "--publish"}} {
+	for _, args := range [][]string{
+		{"job", "collect"}, {"job", "collect", "plan-id", "--publish"},
+		{"job", "collect", "plan-id", "--owner-acceptance"},
+		{"job", "collect", "plan-id", "--owner-acceptance", ""},
+		{"job", "collect", "plan-id", "--owner-acceptance", "file", "--owner-acceptance", "file"},
+	} {
 		out.Reset()
 		diag.Reset()
 		if code := c.run(args); code != 2 || out.Len() != 0 || !strings.Contains(diag.String(), "job collect JOB_ID") {

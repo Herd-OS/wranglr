@@ -12,18 +12,19 @@ import (
 )
 
 type deliveryResult struct {
-	JobID          string `json:"job_id"`
-	DeliveryGitDir string `json:"delivery_git_dir"`
-	TopicRef       string `json:"topic_ref"`
-	BaseID         string `json:"base_id"`
-	SpecCommit     string `json:"spec_commit"`
-	SpecPath       string `json:"spec_path"`
-	SpecSHA256     string `json:"spec_sha256"`
-	Candidate      string `json:"candidate"`
-	Validation     string `json:"validation"`
-	Outcome        string `json:"outcome"`
-	EvidenceDir    string `json:"evidence_dir"`
-	CollectionDir  string `json:"collection_dir"`
+	JobID                  string `json:"job_id"`
+	DeliveryGitDir         string `json:"delivery_git_dir"`
+	TopicRef               string `json:"topic_ref"`
+	BaseID                 string `json:"base_id"`
+	SpecCommit             string `json:"spec_commit"`
+	SpecPath               string `json:"spec_path"`
+	SpecSHA256             string `json:"spec_sha256"`
+	Candidate              string `json:"candidate"`
+	Validation             string `json:"validation"`
+	Outcome                string `json:"outcome"`
+	EvidenceDir            string `json:"evidence_dir"`
+	CollectionDir          string `json:"collection_dir"`
+	OwnerAcceptanceReceipt string `json:"owner_acceptance_receipt,omitempty"`
 }
 
 type deliveryGitKey struct{}
@@ -38,20 +39,20 @@ type inspectedDelivery struct {
 	store, validation                      string
 }
 
-func collectJob(ctx context.Context, id string) (deliveryResult, error) {
+func collectJob(ctx context.Context, id, acceptanceFile string) (deliveryResult, error) {
 	dir, unlock, err := lockJob(id)
 	if err != nil {
 		return deliveryResult{}, err
 	}
 	defer unlock()
-	result, err := collectLockedJob(ctx, dir, id)
+	result, err := collectLockedJob(ctx, dir, id, acceptanceFile, hostOwnerAcceptanceStorage)
 	if err != nil {
 		return deliveryResult{}, fmt.Errorf("collect job %s: %w", id, err)
 	}
 	return result, nil
 }
 
-func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, error) {
+func collectLockedJob(ctx context.Context, dir, id, acceptanceFile string, storage ownerAcceptanceStorage) (deliveryResult, error) {
 	if err := requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)); err != nil {
 		return deliveryResult{}, fmt.Errorf("preservation evidence prevents collection; inspect job status: %w", err)
 	}
@@ -77,7 +78,20 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 	if !record.Implementation.ReviewsEnabled {
 		return deliveryResult{}, errors.New("the recorded cookbook must support focused implementation reviews for delivery")
 	}
-	if record.Outcome != "reviews_complete_no_findings" && record.Outcome != resolutionDone {
+	var acceptance *ownerAcceptance
+	switch {
+	case acceptanceFile != "":
+		if record.Outcome != ownerFindingsOutcome {
+			return deliveryResult{}, fmt.Errorf("owner acceptance requires %s; recorded outcome is %q", ownerFindingsOutcome, record.Outcome)
+		}
+		var err error
+		acceptance, err = readOwnerAcceptance(acceptanceFile)
+		if err != nil {
+			return deliveryResult{}, err
+		}
+	case record.Outcome == ownerFindingsOutcome:
+		return deliveryResult{}, errors.New("findings are not collectable without exact owner acceptance (--owner-acceptance FILE)")
+	case record.Outcome != "reviews_complete_no_findings" && record.Outcome != resolutionDone:
 		return deliveryResult{}, fmt.Errorf("implementation outcome %q has no deliverable reviewed candidate", record.Outcome)
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
@@ -105,9 +119,14 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 	if err := snapshotDeliveryBundle(ctx, evidence, delivery.approvalBundle, record.BundleSHA256); err != nil {
 		return deliveryResult{}, err
 	}
-	approved, _, err := record.recordedImplementationInputs(dir, identify)
+	approved, inputs, err := record.recordedImplementationInputs(dir, identify)
 	if err != nil {
 		return deliveryResult{}, err
+	}
+	if acceptance != nil {
+		if err := checkOwnerAcceptanceEligibility(record, approved, inputs.Book.Config); err != nil {
+			return deliveryResult{}, err
+		}
 	}
 	_, historyErr, reviewErr := record.verifyImplementationEvidence(ctx, approved, cleanup, &delivery)
 	if err := errors.Join(historyErr, reviewErr); err != nil {
@@ -121,7 +140,16 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 	if selected.store == "" || selected.validation != want {
 		return deliveryResult{}, errors.New("delivery requires verified validation at the selected revision")
 	}
-	if err := publishDeliveryStore(ctx, selected, approved.branchRef(), destination); err != nil {
+	var receipt *ownerAcceptanceReceipt
+	var receiptPath string
+	if acceptance != nil {
+		receipt, err = bindOwnerAcceptance(*acceptance, record, selected)
+		if err != nil {
+			return deliveryResult{}, err
+		}
+		receiptPath = filepath.Join(destination, ownerAcceptanceReceiptFile)
+	}
+	if err := publishDeliveryStore(ctx, selected, approved.branchRef(), destination, receipt, storage); err != nil {
 		return deliveryResult{}, err
 	}
 	return deliveryResult{
@@ -129,6 +157,7 @@ func collectLockedJob(ctx context.Context, dir, id string) (deliveryResult, erro
 		SpecCommit: approved.CommitID, SpecPath: approved.SpecPath, SpecSHA256: approved.binding().SpecSHA256,
 		Candidate: selected.candidate, Validation: selected.validation, Outcome: record.Outcome,
 		EvidenceDir: evidence, CollectionDir: selected.collectionDir,
+		OwnerAcceptanceReceipt: receiptPath,
 	}, nil
 }
 
@@ -200,7 +229,7 @@ func snapshotDeliveryBundle(ctx context.Context, parent, destination, expectedSH
 	return nil
 }
 
-func publishDeliveryStore(ctx context.Context, selected inspectedDelivery, ref, destination string) error {
+func prepareDeliveryRefs(ctx context.Context, selected inspectedDelivery, ref string) error {
 	get := func(args ...string) (string, error) { return implementationGitOutput(ctx, selected.store, args...) }
 	if _, err := get("update-ref", "--no-deref", ref, selected.candidate); err != nil {
 		return err
@@ -216,11 +245,29 @@ func publishDeliveryStore(ctx context.Context, selected inspectedDelivery, ref, 
 	if err != nil || head != ref+"\n" {
 		return errors.Join(err, errors.New("delivery HEAD must point to the verified topic"))
 	}
+	return nil
+}
+
+func publishDeliveryStore(ctx context.Context, selected inspectedDelivery, ref, destination string,
+	receipt *ownerAcceptanceReceipt, storage ownerAcceptanceStorage) error {
+	if err := prepareDeliveryRefs(ctx, selected, ref); err != nil {
+		return err
+	}
+	if receipt != nil {
+		if err := storage.stage(ctx, selected.store, *receipt); err != nil {
+			return err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := renameDeliveryStore(selected.store, destination); err != nil {
 		return fmt.Errorf("install delivery repository at %s: %w", destination, err)
+	}
+	if receipt != nil {
+		if err := errors.Join(storage.syncJobDirectory(filepath.Dir(destination)), ctx.Err()); err != nil {
+			return ownerAcceptanceReconciliationError(destination, err)
+		}
 	}
 	return nil
 }
