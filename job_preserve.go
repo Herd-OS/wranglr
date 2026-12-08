@@ -128,6 +128,9 @@ func recoveryPreservation(ctx context.Context, dir string, expected jobOutcome, 
 		out.Preservation = report
 		out.BoundaryState, out.CleanupPending = "removed", false
 		out.NextAction = "inspect the recorded execution and removal evidence"
+		if executionErr != nil || out.Outcome == "ambiguous" || out.Outcome == "blocked" {
+			out.NextAction = "inspect the recorded execution and removal evidence; reconcile the unresolved implementation outcome"
+		}
 		return out, executionErr
 	}
 	if !existing && executionErr == nil && out.Outcome == "repair_pending" && out.BoundaryState == "quiescent_retained" {

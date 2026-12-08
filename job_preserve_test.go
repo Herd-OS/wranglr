@@ -162,11 +162,33 @@ func TestPreserveInterruptedImplementation(t *testing.T) {
 	assertWork()
 
 	requireJobState(t, f, a.JobID, "stop", 0, "stopped", "removed")
+	calls = jobCalls(t, f, a.JobID)
+	const reconcileAction = "inspect the recorded execution and removal evidence; reconcile the unresolved implementation outcome"
 	removed := requireJobState(t, f, a.JobID, "status", 0, "ambiguous", "removed")
-	if removed.Preservation.State != "superseded_by_removal" || removed.Preservation.Checkout != "" ||
+	if removed.Preservation == nil || removed.Preservation.State != "superseded_by_removal" || removed.Preservation.Checkout != "" ||
+		removed.CleanupPending || removed.NextAction != reconcileAction ||
 		requireAbsent(saved, "receipt.json") == nil {
-		t.Fatal("confirmed removal did not supersede the historical observation")
+		t.Fatalf("incorrect status after confirmed removal: %+v, preservation %+v", removed, removed.Preservation)
 	}
+	if !slices.Equal(calls, jobCalls(t, f, a.JobID)) {
+		t.Fatal("ambiguous status replayed a boundary operation")
+	}
+	t.Run("blocked execution verification after removal", func(t *testing.T) {
+		marker := filepath.Join(job, publicationMarker(jobRecordTemp))
+		write(t, marker, "", 0600)
+		t.Cleanup(func() { fixtureOK(os.Remove(marker)) })
+
+		out, code, diag := runSandboxCLI(t, f, a.JobID, "status")
+		if code != 1 || out.Outcome != "blocked" || out.BoundaryState != "removed" ||
+			!strings.Contains(diag, "orphaned job record replacement; no new run started") ||
+			out.Preservation == nil || out.Preservation.State != "superseded_by_removal" || out.Preservation.Checkout != "" ||
+			out.CleanupPending || out.NextAction != reconcileAction {
+			t.Fatalf("incorrect blocked status after confirmed removal: %+v, preservation %+v, exit %d, stderr %q", out, out.Preservation, code, diag)
+		}
+		if !slices.Equal(calls, jobCalls(t, f, a.JobID)) {
+			t.Fatal("blocked status replayed a boundary operation")
+		}
+	})
 }
 
 func TestPreserveWithoutVerifiedCheckout(t *testing.T) {
@@ -192,6 +214,14 @@ func TestPreserveKeepsVerifiedRepairResumable(t *testing.T) {
 	out := requireJobState(t, f, a.JobID, "stop", 1, "repair_pending", "quiescent_retained", "--preserve")
 	if !slices.Equal(before, jobCalls(t, f, a.JobID)) || requireAbsent(out.EvidenceDir, jobPreservationDir) != nil {
 		t.Fatal("preserve fenced a verified resumable repair")
+	}
+
+	requireJobState(t, f, a.JobID, "stop", 0, "stopped", "removed")
+	mkdir(t, filepath.Join(out.EvidenceDir, jobPreservationDir))
+	removed := requireJobState(t, f, a.JobID, "status", 0, "stopped", "removed")
+	if removed.Preservation == nil || removed.Preservation.State != "superseded_by_removal" ||
+		removed.CleanupPending || removed.NextAction != "inspect the recorded execution and removal evidence" {
+		t.Fatalf("incorrect settled status after confirmed removal: %+v, preservation %+v", removed, removed.Preservation)
 	}
 }
 
