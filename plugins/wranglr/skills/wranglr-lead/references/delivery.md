@@ -25,7 +25,7 @@ A request for changes, silence, prior approval, or a generic go-ahead leaves the
 candidate and its evidence in place. Do not invoke collection with acceptance in
 those cases. A later decision requires fresh explicit consent.
 
-On the owner's explicit direction, invoke
+On that explicit acceptance, invoke
 `wranglr job collect JOB_ID --owner-acceptance FILE` with a private regular
 JSON file (mode `0600`). The file contains `version` set to `1`, `decision` set to
 `"accept_unresolved_findings"`, the exact `job_id` and `candidate`, a
