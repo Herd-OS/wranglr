@@ -29,6 +29,12 @@ func TestMain(m *testing.M) {
 				os.Exit(runManagedNativeFixture())
 			}
 		case composeRunner:
+			if _, err := os.Stat(doctorComposeHelperSentinel); err == nil {
+				if err := os.WriteFile(doctorComposeHelperSentinel, []byte("called"), 0600); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+			}
 			os.Exit((cli{os.Stdin, os.Stdout, os.Stderr}).run(os.Args[1:]))
 		case "fixture-compose-docker":
 			if err := runManagedDockerFixture(os.Args[2:]); err != nil {

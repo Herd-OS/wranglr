@@ -24,6 +24,79 @@ import (
 
 const composeFixtureAuth = `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-refresh"}}`
 
+const doctorComposeHelperSentinel = "fixture-doctor-helper-call"
+
+func TestDoctorManagedComposeHelperIdentity(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("Managed Compose readiness requires Linux amd64")
+	}
+	for _, scenario := range []string{"exact match", "different bytes", "different mode"} {
+		t.Run(scenario, func(t *testing.T) {
+			f, _ := managedPlanningFixture(t)
+			t.Chdir(f.root)
+			record, book, err := f.p.verified()
+			if err != nil {
+				t.Fatal(err)
+			}
+			helper := filepath.Join(book.Dir, composeEntry)
+			helperCall := filepath.Join(book.Dir, doctorComposeHelperSentinel)
+			docker := filepath.Join(f.base, "bin", "docker")
+			dockerCall := filepath.Join(f.base, "fixture-doctor-docker-call")
+			write(t, helperCall, "", 0600)
+			write(t, docker, "#!/bin/sh\nprintf called >"+shellArg(dockerCall)+"\n"+
+				strings.TrimPrefix(contents(t, docker), "#!/bin/sh\n"), 0700)
+
+			switch scenario {
+			case "different bytes":
+				// Overwriting the entry preserves its existing mode.
+				write(t, helper, "#!/bin/sh\nprintf called >"+shellArg(helperCall)+"\nexit 1\n", 0700)
+			case "different mode":
+				info, err := os.Stat(helper)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(helper, info.Mode().Perm()^0040); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario != "exact match" {
+				book, err = f.p.loadCookbook(record.Selection)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.Files = book.Files
+				if err := saveJSON(f.p.state, "verified.json", record); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			stdout, stderr, code := callManagedCLI("doctor")
+			if scenario == "exact match" {
+				if code != 0 || !strings.Contains(stdout, "Recipe readiness: passed") {
+					t.Fatalf("doctor exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+				}
+				if contents(t, helperCall) != "called" || contents(t, dockerCall) != "called" {
+					t.Fatal("readiness did not reach the helper and fake Docker")
+				}
+				return
+			}
+			if code != 1 || !strings.Contains(stdout, "Verified cookbook: personal at ") ||
+				strings.Contains(stdout+stderr, "Recipe readiness: passed") ||
+				!strings.Contains(stderr, "frozen wranglr-compose matches the running executable") ||
+				!strings.Contains(stderr, "Use the release executable that staged the kit") ||
+				!strings.Contains(stderr, "run wranglr setup to stage and prove a kit with the intended release") {
+				t.Fatalf("doctor exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+			}
+			if contents(t, helperCall) != "" {
+				t.Fatal("doctor invoked the rejected helper")
+			}
+			if _, err := os.Stat(dockerCall); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected no Docker call, sentinel stat: %v", err)
+			}
+		})
+	}
+}
+
 func managedTestSettings(path string) composeSettings {
 	return composeSettings{
 		Image: "sha256:" + strings.Repeat("a", 64), AuthFile: path, EngineVersion: "29.0.0", ComposeVersion: "2.40.1",
