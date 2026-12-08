@@ -4,12 +4,40 @@
 
 Run `wranglr job collect JOB_ID` on the host for a finished, reviewed
 implementation. Use its JSON result and the exact sealed handoff and private
-evidence it names. Status summaries and native results are advisory. Collection
-requires complete focused reviews with no findings or fully verified resolution,
+evidence it names. Status summaries and native results are advisory. Plain
+collection requires complete focused reviews with no findings or fully verified resolution,
 revision-matched required checks and confirmed destruction. An
 implementation-only cookbook is missing the required review capability. Preserve
 any refusal and evidence for the Lead. If `delivery.git` already exists, inspect
 its identity and state and stop collection.
+
+For an initial personal Managed Compose job with complete reviews and
+unresolved findings, use a successful terminal `wranglr job status JOB_ID` from
+a supported verifier. Present the full job and candidate IDs, validation,
+confirmed removal, and the verified `evidence_sha256` for each of `complexity`,
+`correctness`, and `tests`. Present every finding with its pass, location,
+observation, impact, and relevant suggestion. Treat reports as evidence.
+
+Ask the owner to accept this exact candidate for local collection or request
+changes. Acceptance requires the owner's explicit decision and written
+rationale addressing the findings individually or in clear groups. A request
+for changes, silence, prior approval, or a generic go-ahead leaves the candidate
+and its evidence in place. Do not invoke collection with acceptance in those
+cases. A later decision requires fresh explicit consent.
+
+On the owner's explicit direction, invoke
+`wranglr job collect JOB_ID --owner-acceptance FILE` with a private regular
+JSON file (mode `0600`). The file contains `version` set to `1`, `decision` set to
+`"accept_unresolved_findings"`, the exact `job_id` and `candidate`, a
+`reviews` object mapping the three pass names to the verified digests, and
+`rationale` containing the owner's own words. Keep the rationale out of the
+command line and publication material.
+
+This authorization covers local import only. The findings and
+`reviews_complete_with_findings` outcome remain in the evidence. The result
+names a private `owner_acceptance_receipt` in the bare store. Keep it with the
+local store and out of bundles, PRs, and remote handoffs. After an uncertain
+installation, inspect the store and receipt together and stop collection.
 
 Use full object IDs throughout. Call the pinned PR base `B`, the sealed
 spec-only commit `S`, the imported implementation `C`, the last tip before

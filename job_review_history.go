@@ -331,9 +331,10 @@ func (r jobExecution) reviewIdentities() reviewNativeIdentities {
 func (r *jobExecution) verifyReviewSlots(ctx context.Context, store, mode, parent string, ordinal int,
 	collection implementationCollection, slots []reviewSlot, identities reviewNativeIdentities, repair *repairInput) error {
 	for i, slot := range slots {
+		pass := slot.Identity.Pass
 		req, err := r.reviewRequest(ctx, ordinal, i, slot.Seconds, mode, collection, repair)
 		if err != nil || req.Review.reviewIdentity != slot.Identity {
-			return fmt.Errorf("stored review intent differs from pinned inputs: %v", err)
+			return fmt.Errorf("review %s: stored review intent differs from pinned inputs: %v", pass, err)
 		}
 		if slot.Elapsed == nil && slot.RefusalSHA256 == "" {
 			r.reviewSummaries = append(r.reviewSummaries, reviewSummary{Pass: slot.Identity.Pass, State: "incomplete",
@@ -342,15 +343,15 @@ func (r *jobExecution) verifyReviewSlots(ctx context.Context, store, mode, paren
 		}
 		dir, status, err := verifyImplementationInvocation(parent, reviewOperation(slot.Identity.Pass), req)
 		if err != nil {
-			return err
+			return fmt.Errorf("review %s invocation: %w", pass, err)
 		}
 		if err := syncImplementationInventory(dir, "turn", req, true); err != nil {
-			return err
+			return fmt.Errorf("review %s inventory: %w", pass, err)
 		}
 		if slot.RefusalSHA256 != "" {
 			_, digest, refusal := readImplementationRefusal(ctx, dir, req, status)
 			if digest != slot.RefusalSHA256 {
-				return fmt.Errorf("review refusal changed: %v", refusal)
+				return fmt.Errorf("review %s refusal changed: %v", pass, refusal)
 			}
 			r.reviewSummaries = append(r.reviewSummaries, reviewSummary{Pass: slot.Identity.Pass, State: "not_run",
 				Reason: refusal.Error(), Evidence: dir, EvidenceSHA256: digest})

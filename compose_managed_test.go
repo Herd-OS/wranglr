@@ -383,13 +383,13 @@ func TestManagedComposePlanningRevisionHandoff(t *testing.T) {
 
 func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
 	t.Helper()
-	return managedPlanningFixtureWithReviews(t, false)
+	return managedPlanningFixtureWithReviews(t, false, []string{"verify", "literal"})
 }
 
-func managedPlanningFixtureWithReviews(t *testing.T, reviews bool) (fixture, planningBrief) {
+func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []string) (fixture, planningBrief) {
 	t.Helper()
 	f, brief := implementationFixture(t)
-	brief.RequiredChecks = []string{"verify", "literal"}
+	brief.RequiredChecks = checks
 	p, err := projectAt(f.root)
 	if err != nil {
 		t.Fatal(err)

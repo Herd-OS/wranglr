@@ -18,7 +18,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job status JOB_ID
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID [--preserve]
-       wranglr job collect JOB_ID
+       wranglr job collect JOB_ID [--owner-acceptance FILE]
 
 Run sandbox readiness, a resumable read-only checkpoint, or approved implementation.
 Results are JSON on stdout.
@@ -29,12 +29,27 @@ func (c cli) job(args []string) int {
 	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
 		fmt.Fprint(c.out, jobUsage)
 		return 0
-	case len(args) == 2 && args[0] == "collect":
+	case len(args) == 2 && args[0] == "collect",
+		len(args) == 4 && args[0] == "collect" && args[2] == "--owner-acceptance" && args[3] != "":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		result, err := collectJob(ctx, args[1])
+		var acceptanceFile string
+		if len(args) == 4 {
+			acceptanceFile = args[3]
+		}
+		result, err := collectJob(ctx, args[1], acceptanceFile)
+		if err != nil {
+			return c.report(err)
+		}
+		accepted := result.OwnerAcceptanceReceipt != ""
+		if accepted {
+			err = ctx.Err()
+		}
 		if err == nil {
 			err = json.NewEncoder(c.out).Encode(result)
+		}
+		if accepted && err != nil {
+			err = ownerAcceptanceReconciliationError(result.DeliveryGitDir, err)
 		}
 		return c.report(err)
 	case len(args) == 2 && (args[0] == "run" || args[0] == "status" || args[0] == "resume" || args[0] == "stop"),
