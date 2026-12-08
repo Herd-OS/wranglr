@@ -1027,10 +1027,52 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
 	if path == "" {
 		path = "plugins/wranglr/.codex-plugin/plugin.json"
 	}
-	data := contents(t, path)
-	if err := json.Unmarshal([]byte(data), &manifest); err != nil || manifest.Version != pluginVersion {
-		t.Fatalf("required plugin version %q does not match package %q: %v", pluginVersion, manifest.Version, err)
+	data := []byte(contents(t, path))
+	if err := json.Unmarshal(data, &manifest); err != nil || manifest.Version != pluginVersion {
+		t.Errorf("required plugin version %q does not match package %q: %v", pluginVersion, manifest.Version, err)
 	}
+	if !bytes.Equal(sourcePluginManifest, data) {
+		t.Errorf("embedded manifest bytes differ from packaged manifest (embedded %s, package %s)",
+			digestBytes(sourcePluginManifest), digestBytes(data))
+	}
+	evidence := t.TempDir()
+	skillDir := filepath.Join(evidence, "skill")
+	skill, marker, err := stageJobSkill(evidence, skillDir, false)
+	if err != nil {
+		t.Fatalf("stageJobSkill: %v", err)
+	}
+	if skill.Plugin != "wranglr@wranglr-local" || skill.Version != manifest.Version || skill.Name != "wranglr-execution" || marker == "" {
+		t.Fatalf("wrong staged execution skill identity or missing marker: %+v, marker %q", skill, marker)
+	}
+	staged := contents(t, filepath.Join(evidence, "plugin.json"))
+	if staged != string(data) || skill.Manifest != digestBytes(data) {
+		t.Fatal("staged manifest bytes or sealed digest differ from packaged manifest")
+	}
+	guest := t.TempDir()
+	guestManifest := filepath.Join(guest, "plugin.json")
+	write(t, guestManifest, staged, 0600)
+	write(t, filepath.Join(guest, "skill.md"), contents(t, filepath.Join(skillDir, "SKILL.md")), 0600)
+	write(t, filepath.Join(guest, "skill-ui.yaml"), contents(t, filepath.Join(skillDir, "agents", "openai.yaml")), 0600)
+	if err := checkComposeSkill(guest, &skill); err != nil {
+		t.Fatalf("guest rejected staged execution skill: %v", err)
+	}
+	t.Run("changed_bytes_with_matching_digest", func(t *testing.T) {
+		changed := staged + "\n"
+		write(t, guestManifest, changed, 0600)
+		t.Cleanup(func() { write(t, guestManifest, staged, 0600) })
+		sealed := skill
+		sealed.Manifest = digestBytes([]byte(changed))
+		if err := checkComposeSkill(guest, &sealed); err == nil || err.Error() != "transferred execution skill differs from the shipped package" {
+			t.Fatalf("guest did not reject changed manifest bytes: %v", err)
+		}
+	})
+	t.Run("correct_bytes_with_wrong_digest", func(t *testing.T) {
+		sealed := skill
+		sealed.Manifest = digestBytes(nil)
+		if err := checkComposeSkill(guest, &sealed); err == nil || err.Error() != "transferred execution skill differs from its sealed digest" {
+			t.Fatalf("guest did not reject wrong sealed manifest digest: %v", err)
+		}
+	})
 }
 
 func TestProofEventsRejectInvalidStreams(t *testing.T) {

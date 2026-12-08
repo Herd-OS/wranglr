@@ -19,7 +19,7 @@ const executionSkillName = "wranglr-execution"
 
 const jobAgreement = 2
 
-//go:embed plugins/wranglr/agents/*.toml plugins/wranglr/skills/wranglr-review/SKILL.md plugins/wranglr/.codex-plugin/plugin.json plugins/wranglr/skills/wranglr-execution/SKILL.md plugins/wranglr/skills/wranglr-execution/agents/openai.yaml
+//go:embed plugins/wranglr/agents/*.toml plugins/wranglr/skills/wranglr-review/SKILL.md plugins/wranglr/skills/wranglr-execution/SKILL.md plugins/wranglr/skills/wranglr-execution/agents/openai.yaml
 var jobPackage embed.FS
 
 type jobBinding struct {
@@ -321,10 +321,7 @@ func jobInstruction(name string, resolution bool) ([]byte, error) {
 }
 
 func stageJobSkill(dir, skillDir string, resolution bool) (jobSkill, string, error) {
-	manifest, err := jobPackage.ReadFile("plugins/wranglr/.codex-plugin/plugin.json")
-	if err != nil {
-		return jobSkill{}, "", err
-	}
+	manifest := sourcePluginManifest
 	var plugin struct{ Name, Version string }
 	if err := json.Unmarshal(manifest, &plugin); err != nil || plugin.Name+"@wranglr-local" != pluginID || plugin.Version != pluginVersion {
 		return jobSkill{}, "", errors.New("execution skill package has an incompatible plugin identity")
