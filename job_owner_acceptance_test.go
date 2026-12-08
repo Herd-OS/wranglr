@@ -42,6 +42,17 @@ func saveOwnerFixtureDecision(t *testing.T, f fixture, decision ownerAcceptance)
 	return path
 }
 
+func ownerFixtureDecisionJSON(decision ownerAcceptance, rationale string) string {
+	fields := map[string]any{
+		"version": decision.Version, "decision": decision.Decision, "job_id": decision.JobID,
+		"candidate": decision.Candidate, "reviews": decision.Reviews,
+	}
+	if rationale != "" {
+		fields["rationale"] = json.RawMessage(rationale)
+	}
+	return string(fixtureValue(json.Marshal(fields)))
+}
+
 func requireOwnerCollectRefusal(t *testing.T, f fixture, a approvedPlan, path, diagnostic string) {
 	t.Helper()
 	output, diag, code := runCollectCLI(t, f, a.JobID, "--owner-acceptance", path)
@@ -101,7 +112,9 @@ func assertOwnerFixtureDelivery(t *testing.T, result deliveryResult, a approvedP
 func TestOwnerAcceptanceCollect(t *testing.T) {
 	t.Run("no response then exact acceptance", func(t *testing.T) {
 		f, a, status, decision := newOwnerFindingsJob(t, "owner-findings")
-		path := saveOwnerFixtureDecision(t, f, decision)
+		decision.Rationale = ""
+		path := filepath.Join(f.base, "owner decision.json")
+		write(t, path, ownerFixtureDecisionJSON(decision, ""), 0600)
 		assertCollectIsolation(t, f, a)
 		assertOwnerFixtureEvidenceUnchanged(t, a)
 		requireCollectRefusal(t, f, a, "without exact owner acceptance")
@@ -124,6 +137,13 @@ func TestOwnerAcceptanceCollect(t *testing.T) {
 		}
 
 		before := contents(t, result.OwnerAcceptanceReceipt)
+		var audit struct {
+			Decision map[string]json.RawMessage `json:"decision"`
+		}
+		fixtureOK(json.Unmarshal([]byte(before), &audit))
+		if got := string(audit.Decision["rationale"]); got != `""` {
+			t.Fatalf("receipt decision rationale is %q, want an empty JSON string", got)
+		}
 		git(t, result.DeliveryGitDir, "update-ref", result.TopicRef, result.SpecCommit, result.Candidate)
 		requireOwnerCollectRefusal(t, f, a, path, "delivery destination")
 		requireCollectRefusal(t, f, a, "delivery destination")
@@ -186,7 +206,6 @@ func TestOwnerAcceptanceWrongDecision(t *testing.T) {
 		{"uppercase digest", "review tests", func(d *ownerAcceptance) {
 			d.Reviews["tests"] = "A" + d.Reviews["tests"][1:]
 		}},
-		{"whitespace", "rationale must be nonblank", func(d *ownerAcceptance) { d.Rationale = "\t \u2003\n" }},
 		{"decline", "decision accept_unresolved_findings", func(d *ownerAcceptance) { d.Decision = "request_changes" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,12 +239,45 @@ func TestOwnerAcceptanceWrongDecision(t *testing.T) {
 			})
 		})
 	}
-	t.Run("missing rationale", func(t *testing.T) {
-		check(t, "rationale must be nonblank", func(d ownerAcceptance) string {
-			raw := string(fixtureValue(json.Marshal(d)))
-			return raw[:strings.Index(raw, `,"rationale"`)] + "}"
+}
+
+func TestOwnerAcceptanceOptionalRationale(t *testing.T) {
+	decision := ownerAcceptance{
+		Version: 1, Decision: "accept_unresolved_findings", JobID: "fixture-job", Candidate: strings.Repeat("a", 40),
+		Reviews: map[string]string{
+			"complexity": digestBytes([]byte("complexity")), "correctness": digestBytes([]byte("correctness")),
+			"tests": digestBytes([]byte("tests")),
+		},
+	}
+	for _, tc := range []struct {
+		name, rationale string
+		invalid         bool
+	}{
+		{"omitted", "", false},
+		{"null", `null`, false},
+		{"empty", `""`, false},
+		{"whitespace", `"\t \u2003\n"`, false},
+		{"number", `42`, true},
+		{"object", `{"private":"fixture note"}`, true},
+		{"array", `["fixture note"]`, true},
+		{"boolean", `true`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "decision.json")
+			write(t, path, ownerFixtureDecisionJSON(decision, tc.rationale), 0600)
+			got, err := readOwnerAcceptance(path)
+			if tc.invalid {
+				const want = "invalid owner acceptance JSON; expected one object with exact, unique keys and field types"
+				if got != nil || err == nil || err.Error() != want {
+					t.Fatalf("wanted sanitized refusal %q, got %+v, %v", want, got, err)
+				}
+				return
+			}
+			if err != nil || got == nil || !reflect.DeepEqual(*got, decision) {
+				t.Fatalf("wanted valid decision with an empty rationale, got %+v, %v", got, err)
+			}
 		})
-	})
+	}
 }
 
 func differentOwnerFixtureDigest(value string) string {

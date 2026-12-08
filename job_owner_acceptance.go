@@ -53,8 +53,6 @@ func readOwnerAcceptance(path string) (*ownerAcceptance, error) {
 		return nil, errors.New("owner acceptance requires a job_id")
 	case !revisionPattern.MatchString(decision.Candidate):
 		return nil, errors.New("owner acceptance candidate must be a full lowercase Git object ID")
-	case strings.TrimSpace(decision.Rationale) == "":
-		return nil, errors.New("owner acceptance rationale must be nonblank")
 	}
 	for _, pass := range reviewPasses {
 		if !proposalDigest.MatchString(decision.Reviews[pass]) {
@@ -63,6 +61,9 @@ func readOwnerAcceptance(path string) (*ownerAcceptance, error) {
 	}
 	if len(decision.Reviews) != len(reviewPasses) {
 		return nil, errors.New("owner acceptance contains an unknown review pass")
+	}
+	if strings.TrimSpace(decision.Rationale) == "" {
+		decision.Rationale = ""
 	}
 	return &decision, nil
 }
