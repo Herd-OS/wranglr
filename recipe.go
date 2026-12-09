@@ -64,6 +64,17 @@ func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, 
 	}
 	identify := inputIdentifier(identifyFile)
 	if b.Config.Runner == composeRunner {
+		if operation.name == "turn" {
+			// Check the native host home before dropping CODEX_HOME from the
+			// recipe environment. The managed runner rechecks the source file.
+			settings, err := b.boundComposeSettings()
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := checkHostCodexScope(settings.AuthFile, ""); err != nil {
+				return nil, nil, err
+			}
+		}
 		identify = boundedInputs(ctx)
 	}
 	for _, file := range b.Files {
@@ -222,9 +233,10 @@ type limitedOutput struct {
 	truncated bool
 }
 
+const limitedOutputBytes = 16 << 10
+
 func (out *limitedOutput) Write(data []byte) (int, error) {
-	const limit = 16 << 10
-	remaining := limit - out.buffer.Len()
+	remaining := limitedOutputBytes - out.buffer.Len()
 	if len(data) > remaining {
 		out.truncated = true
 	}

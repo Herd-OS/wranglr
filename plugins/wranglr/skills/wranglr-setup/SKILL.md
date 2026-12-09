@@ -7,8 +7,11 @@ description: Create, repair, or verify a Wranglr cookbook with the project owner
 
 Work with the owner at the canonical Git root supplied by `wranglr setup`.
 Read the project's instructions, development environment and validation docs.
-Prefer a suitable documented environment. Offer the managed Compose selection
-for the supported local shape if the owner chooses it.
+Prefer a suitable documented environment. Offer a new managed Compose preview
+for the supported local shape when the setup prompt supplies a managed login
+binding and the owner chooses it. Startup handles native sign-in for the
+default managed login. If the owner skipped sign-in, continue with custom
+setup. Existing cookbooks keep their selection workflow and proof requirements.
 A checkout on the Lead host does not qualify as the execution boundary.
 
 1. Ask the owner to choose the environment and confirm its boundary. Explain
@@ -26,8 +29,10 @@ A checkout on the Lead host does not qualify as the execution boundary.
    [managed workflow](references/cookbook.md#managed-compose-selection) for
    check selection, authorized discovery, staging and preview review. Use the
    supplied executable and active attempt. The approved boundary and inputs
-   authorize private staging. Get explicit approval to install the exact
-   current preview. For other shapes, use the
+   authorize private staging. Relay all five exact helper-reported paths and
+   the full current Preview ID, plus the staged binary SHA-256 and mode,
+   before requesting explicit install approval. Repeat the review and get
+   fresh approval after any restage, even if the ID repeats. For other shapes, use the
    [cookbook agreement](references/cookbook.md) and obtain owner approval for
    the specific effects before authoring the necessary files.
    For personal setup preserve the consumer worktree, index, and refs. Do not
@@ -41,7 +46,9 @@ A checkout on the Lead host does not qualify as the execution boundary.
    proof credentials during cleanup and follow the managed reference for the
    persistent isolated source. Leave host authentication alone. Report any
    missing prerequisite before requesting proof approval. End the attempt if
-   a prerequisite or authorization remains missing.
+   a prerequisite or authorization remains missing. Managed startup sign-in
+   grants no approval for installation, Docker activity, live proof or use
+   of the bound credential in proof.
 5. After the owner separately approves the selected cookbook and proof, run the supplied
    Wranglr executable in the project root with these distinct arguments:
    `setup-proof`, the supplied private attempt directory, `personal` or

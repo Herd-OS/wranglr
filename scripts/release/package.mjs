@@ -112,8 +112,9 @@ try {
     const evidence = JSON.parse(readFileSync(report, 'utf8'));
     assert.equal(evidence.version, version, 'installed plugin smoke verified a different release');
     assert.equal(evidence.bytes, readFileSync(installed).length, 'installed plugin smoke verified a different binary size');
-    assert.ok(Number.isSafeInteger(evidence.milliseconds) && evidence.milliseconds >= 0, 'missing managed kit copy timing');
-    console.log(`Managed Compose kit installed and frozen from ${evidence.version} (${evidence.bytes} bytes, setup and copy ${evidence.milliseconds} ms).`);
+    assert.ok(Number.isSafeInteger(evidence.milliseconds) && evidence.milliseconds >= 0, 'missing setup smoke timing');
+    const result = target === 'linux_amd64' ? 'Managed Compose kit installed and frozen' : 'Setup TUI reached';
+    console.log(`${result} with ${evidence.version} (${evidence.bytes} bytes, ${evidence.milliseconds} ms).`);
   }
   const bytes = readFileSync(asset);
   assert.ok(bytes.equals(readFileSync(installed)), 'packaged bytes differ from the smoked binary');

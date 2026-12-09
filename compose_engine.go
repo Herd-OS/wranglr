@@ -575,7 +575,7 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 		return err
 	}
 	if composeModelTurn(action) {
-		if err := checkComposeAuth(e.settings.AuthFile); err != nil {
+		if err := checkComposeAuth(e.settings.AuthFile, ""); err != nil {
 			return err
 		}
 		if err := e.allocate(ctx, "network", &e.owner.Network); err != nil {
@@ -675,10 +675,13 @@ func replaceComposeModel(dir string, data []byte) error {
 	return os.Rename(file.Name(), filepath.Join(dir, "model.json"))
 }
 
-func checkComposeAuth(path string) error {
+func checkComposeAuth(path, projectRoot string) error {
 	target, err := canonicalPath(path)
 	if err != nil || target != path {
 		return errors.New("approved isolated native login path is unsafe; use a canonical private path provisioned by the owner")
+	}
+	if err := checkHostCodexScope(path, projectRoot); err != nil {
+		return err
 	}
 	info, statErr := os.Lstat(path)
 	if errors.Is(statErr, os.ErrNotExist) {

@@ -160,10 +160,20 @@ wranglr
 wranglr fork SESSION_ID
 ```
 
-Setup opens a separate interactive Codex session. It asks for a Git checkout
-path when started outside one. The setup agent considers the documented
-development environment first and offers a maintained personal Compose recipe
-for a supported local shape. Choose
+Setup asks for a Git checkout path when started outside one. On a fresh
+Linux amd64 setup, press Enter to choose **Set up a Docker sandbox (recommended)**.
+Wranglr prepares or reuses an isolated Codex login for Managed Compose.
+Choose **Use my own sandbox** to skip sign-in and continue with a custom
+cookbook. If input ends before a choice, setup continues to the conversation
+without managed sign-in. Wranglr keeps the managed login under
+`${XDG_DATA_HOME:-$HOME/.local/share}/wranglr-isolated-codex`. An existing
+verified managed selection keeps its pinned path. Wranglr handles sign-in
+only for the default managed path. Existing custom setups and other
+platforms go straight to the setup conversation.
+
+The setup conversation opens in the ordinary host Codex TUI in the same
+invocation. The agent considers the documented development environment first.
+Choose
 an execution boundary, review the files, and explicitly approve the live proof
 and any isolated proof authentication. After successful proof and cleanup,
 exit the session to save verification, then run `wranglr doctor` from the
@@ -184,7 +194,12 @@ ships a versioned runner for one local Linux amd64 service. It uses a
 reviewed, pinned image with project dependencies, the Codex CLI and its
 `codex-code-mode-host` and `codex-exec-server` companion executables, a
 separately approved isolated native Codex login and literal checks. Setup
-stages the kit before an explicit personal install. Docker enforces read-only
+stages the kit before an explicit personal install. Review the five exact
+preview paths and the full current Preview ID before approving installation.
+Review and approve again after each restage, even if the ID repeats. Sign-in
+only prepares the credential. Installation, Docker activity, live proof and
+use of that exact credential for proof each require owner authorization.
+Docker enforces read-only
 checkout and Git access for native setup proof and ordinary readiness. Codex and its tools
 share the separately approved job network during model turns. A successful
 setup proof leaves verification pending until you exit the setup session.
