@@ -677,9 +677,15 @@ func replaceComposeModel(dir string, data []byte) error {
 
 func checkComposeAuth(path string) error {
 	target, err := canonicalPath(path)
+	if err != nil || target != path {
+		return errors.New("approved isolated native login path is unsafe; use a canonical private path provisioned by the owner")
+	}
 	info, statErr := os.Lstat(path)
-	if err != nil || statErr != nil || target != path || !validComposeAuthFile(info) {
-		return errors.New("approved isolated native login file is missing or unsafe (requires a canonical regular 0600 file)")
+	if errors.Is(statErr, os.ErrNotExist) {
+		return errors.New("approved isolated native login file is missing; have the owner provision the separate login at the pinned auth_file path before setup proof or a native turn")
+	}
+	if statErr != nil || !validComposeAuthFile(info) {
+		return errors.New("approved isolated native login file is unsafe; have the owner provide a private regular 0600 file at the pinned auth_file path")
 	}
 	return nil
 }

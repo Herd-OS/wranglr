@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,9 @@ const (
 	composeSettingsFile = "compose.toml"
 	composeTemplateFile = "compose.json"
 	composeStage        = "compose-runner"
+	composeScratch      = "compose-runner-scratch"
+	composeBackup       = "compose-runner-backup"
+	composeSwap         = "compose-runner-swap"
 )
 
 type composeSettings struct {
@@ -150,8 +154,22 @@ func (v verification) hasBoundManagedRunner() bool {
 }
 
 func (c cli) setupCompose(args []string) error {
-	if len(args) != 3 {
-		return errors.New("usage: setup-compose ATTEMPT stage CONFIG or setup-compose ATTEMPT install --owner-confirmed")
+	const usage = "usage: setup-compose ATTEMPT stage SETTINGS | restage SETTINGS | install --owner-confirmed PREVIEW_ID"
+	if len(args) < 2 {
+		return errors.New(usage)
+	}
+	action := args[1]
+	switch action {
+	case "stage", "restage":
+		if len(args) != 3 {
+			return errors.New(usage)
+		}
+	case "install":
+		if len(args) != 4 || args[2] != "--owner-confirmed" || !proposalDigest.MatchString(args[3]) {
+			return errors.New(usage)
+		}
+	default:
+		return errors.New(usage)
 	}
 	root, err := gitRoot("")
 	if err != nil {
@@ -161,12 +179,21 @@ func (c cli) setupCompose(args []string) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Clean(args[0])
+	dir := args[0]
 	id := filepath.Base(dir)
 	if filepath.Dir(dir) != project.state || !strings.HasPrefix(id, "setup-") {
 		return errors.New("setup-compose requires the active personal setup attempt")
 	}
-	lock, err := os.Open(filepath.Join(dir, "proof.lock"))
+	actual, err := canonicalPath(dir)
+	if err != nil || actual != dir {
+		return errors.New("setup-compose requires the active personal setup attempt")
+	}
+	attemptRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer attemptRoot.Close()
+	lock, _, err := openImplementationFile(attemptRoot, "proof.lock")
 	if err != nil {
 		return err
 	}
@@ -177,53 +204,126 @@ func (c cli) setupCompose(args []string) error {
 	if err := project.checkActiveAttempt(id); err != nil {
 		return err
 	}
+	for _, name := range []string{"evidence", "handoff.json"} {
+		if err := requireAbsent(dir, name); err != nil {
+			return fmt.Errorf("managed materialization requires an attempt without proof or handoff: %w", err)
+		}
+	}
+	for _, name := range []string{composeSwap, composeScratch, composeBackup} {
+		if err := requireAbsent(dir, name); err != nil {
+			return fmt.Errorf("interrupted managed preview; close setup and start fresh: %w", err)
+		}
+	}
+	raw, err := readBoundedJobFile(dir, "attempt.json", true)
 	var attempt setupAttempt
-	if err := readJSON(dir, "attempt.json", &attempt); err != nil || attempt.ID != id || attempt.Root != root {
+	if err != nil || json.Unmarshal(raw, &attempt) != nil || attempt.ID != id || attempt.Root != root {
 		return errors.New("setup attempt binding differs from the active project")
 	}
 	destination, err := project.personalDir()
 	if err != nil {
 		return err
 	}
+	if destination != attempt.Personal {
+		return errors.New("personal destination differs from the active setup prompt")
+	}
 	if err := requireAbsent(filepath.Dir(destination), filepath.Base(destination)); err != nil {
 		return fmt.Errorf("personal destination is occupied; keep the existing files or use the existing cookbook selection: %w", err)
 	}
-	staged := filepath.Join(dir, composeStage)
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	digest, err := composeExecutableDigest(executable)
-	if err != nil || digest != attempt.LauncherSHA256 {
+	running, err := runningComposeLauncher(executable)
+	if err != nil || running.SHA256 != attempt.LauncherSHA256 || running.Mode != attempt.LauncherMode {
 		return errors.New("managed materialization requires the exact executable that opened this setup attempt")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
-	switch {
-	case args[1] == "stage":
-		if err := stageComposeKitWithPin(ctx, staged, executable, args[2], digest); err != nil {
+	launcher, binary, err := openComposeLauncher(ctx, executable, running)
+	if err != nil {
+		return err
+	}
+	defer launcher.Close()
+
+	staged := filepath.Join(dir, composeStage)
+	stateDirs, err := managedComposeStateDirs(project)
+	if err != nil {
+		return err
+	}
+	for _, state := range stateDirs {
+		if within(state, destination) {
+			return errors.New("personal managed destination must be outside Wranglr state")
+		}
+	}
+	scope := append(stateDirs, root, destination)
+	if action == "stage" {
+		if err := requireAbsent(dir, composeStage); err != nil {
 			return err
 		}
-		if err := checkComposeAuthScope(staged, root, project.state, destination); err != nil {
+	} else {
+		preview, err := openComposePreview(staged)
+		if err != nil {
 			return err
 		}
-		fmt.Fprintf(c.out, "Staged managed Compose at %s for review. Personal destination: %s\n", staged, destination)
-	case args[1] == "install" && args[2] == "--owner-confirmed":
-		if err := checkComposeAuthScope(staged, root, project.state, destination); err != nil {
+		defer preview.Close()
+		files, err := identifyComposePreview(ctx, preview, binary, scope...)
+		if err != nil {
 			return err
 		}
-		if err := installComposeKit(ctx, staged, executable, destination); err != nil {
-			return err
+		if action == "install" {
+			if composePreviewID(files) != args[3] {
+				return errors.New("preview ID differs from the current managed preview; inspect it before approving installation")
+			}
+			if err := installComposeKit(ctx, preview, files, destination); err != nil {
+				return err
+			}
+			fmt.Fprintf(c.out, "Installed managed Compose at %s. Use the separate setup proof after owner authorization.\n", destination)
+			return nil
 		}
-		fmt.Fprintf(c.out, "Installed managed Compose at %s. Use the separate setup proof after owner authorization.\n", destination)
-	default:
-		return errors.New("explicitly stage or owner-confirm the managed Compose installation")
+	}
+	files, err := stageComposePreview(ctx, dir, args[2], launcher, binary, scope)
+	if err != nil {
+		return err
+	}
+	if err := publishComposePreview(dir, action == "restage"); err != nil {
+		return fmt.Errorf("could not publish the managed preview; close setup and start fresh: %w", err)
+	}
+	fmt.Fprintf(c.out, "Staged managed Compose at %s for review. Personal destination: %s\nPreview ID: %s\n", staged, destination, composePreviewID(files))
+	return nil
+}
+
+func managedComposeStateDirs(p project) ([]string, error) {
+	state, err := xdgPath("XDG_STATE_HOME", ".local/state")
+	if err != nil {
+		return nil, err
+	}
+	state = filepath.Join(state, "wranglr")
+	dirs := []string{p.state}
+	for _, path := range []string{state, filepath.Join(state, "verification"), filepath.Join(state, "jobs")} {
+		dir, err := canonicalPath(path)
+		if err != nil {
+			return nil, err
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs, nil
+}
+
+func checkComposeAuthScope(path string, directories ...string) error {
+	actual, err := canonicalPath(path)
+	if err != nil || actual != path {
+		return errors.New("select a canonical isolated credential path")
+	}
+	for _, dir := range directories {
+		if within(dir, actual) {
+			return errors.New("the isolated credential file must be outside the project, cookbook and Wranglr state")
+		}
 	}
 	return nil
 }
 
-func checkComposeAuthScope(staged string, directories ...string) error {
-	root, err := os.OpenRoot(staged)
+func (b cookbook) checkManagedAuth() error {
+	root, err := os.OpenRoot(b.Dir)
 	if err != nil {
 		return err
 	}
@@ -232,20 +332,16 @@ func checkComposeAuthScope(staged string, directories ...string) error {
 	if err != nil {
 		return err
 	}
-	settings, err := parseComposeSettings(raw)
-	if err != nil {
-		return err
-	}
-	actual, err := canonicalPath(settings.AuthFile)
-	if err != nil || actual != settings.AuthFile {
-		return errors.New("select a canonical isolated credential path")
-	}
-	for _, dir := range directories {
-		if within(dir, actual) {
-			return errors.New("the isolated credential file must be outside the project, cookbook and Wranglr job state")
+	for _, file := range b.Files {
+		if file.Path == composeSettingsFile && file.SHA256 == digestBytes(raw) {
+			settings, err := parseComposeSettings(raw)
+			if err != nil {
+				return err
+			}
+			return checkComposeAuth(settings.AuthFile)
 		}
 	}
-	return nil
+	return errors.New("managed settings changed before setup proof")
 }
 
 func composeKitMetadata(raw []byte) (map[string][]byte, error) {
@@ -289,10 +385,6 @@ func verifyComposeKitMetadata(root *os.Root, managedConfig []byte) (map[string][
 	return expected, nil
 }
 
-func stageComposeKit(ctx context.Context, dir, executable, settingsPath string) (err error) {
-	return stageComposeKitWithPin(ctx, dir, executable, settingsPath, "")
-}
-
 // Resolve aliases on the way to the executable without following its leaf.
 // The managed input checks must still reject a symlink in place of the file.
 func canonicalComposeExecutable(path string) (string, error) {
@@ -323,25 +415,73 @@ func identifyComposeExecutable(ctx context.Context, root *os.Root, name string) 
 	return identity, err
 }
 
-func stageComposeKitWithPin(ctx context.Context, dir, executable, settingsPath, pin string) (err error) {
-	settingsPath, err = filepath.Abs(settingsPath)
+func openComposeLauncher(ctx context.Context, executable string, pin fileIdentity) (*os.Root, fileIdentity, error) {
+	root, err := openComposeExecutableRoot(executable)
+	if err != nil {
+		return nil, fileIdentity{}, err
+	}
+	binary, err := identifyComposeExecutable(ctx, root, filepath.Base(executable))
+	if err == nil && (binary.SHA256 != pin.SHA256 || binary.Mode != pin.Mode || binary.Mode.Perm()&0111 == 0) {
+		err = errors.New("setup launcher path changed before materialization")
+	}
+	if err != nil {
+		root.Close()
+		return nil, fileIdentity{}, err
+	}
+	return root, binary, nil
+}
+
+func stageComposePreview(ctx context.Context, dir, settingsPath string, launcher *os.Root, binary fileIdentity, scope []string) (_ []fileIdentity, err error) {
+	scratch := filepath.Join(dir, composeScratch)
+	if err := os.Mkdir(scratch, 0700); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(scratch))
+		}
+	}()
+	if err := writeComposePreview(ctx, scratch, settingsPath, launcher, binary); err != nil {
+		return nil, err
+	}
+	preview, err := openComposePreview(scratch)
+	if err != nil {
+		return nil, err
+	}
+	defer preview.Close()
+	return identifyComposePreview(ctx, preview, binary, scope...)
+}
+
+func writeComposePreview(ctx context.Context, dir, settingsPath string, launcher *os.Root, binary fileIdentity) error {
+	settingsPath, err := filepath.Abs(settingsPath)
 	if err != nil {
 		return err
 	}
-	parent, err := os.OpenRoot(filepath.Dir(settingsPath))
+	actual, err := canonicalPath(settingsPath)
+	if err != nil || actual != settingsPath {
+		return errors.New("managed preview settings must use a canonical path without symlinks")
+	}
+	data, err := readBoundedJobFile(filepath.Dir(settingsPath), filepath.Base(settingsPath), false)
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
-	data, err := readFile(parent, filepath.Base(settingsPath))
-	if err != nil {
-		return err
+	var fields map[string]any
+	if err := toml.Unmarshal(data, &fields); err != nil {
+		return errors.New("invalid managed Compose settings TOML")
+	}
+	// Match the struct decoder's case-insensitive field lookup.
+	reviewsSet := false
+	for key := range fields {
+		if strings.ToLower(key) == "implementation_reviews" {
+			reviewsSet = true
+			break
+		}
+	}
+	if !reviewsSet {
+		data = append([]byte("implementation_reviews = true\n"), data...)
 	}
 	expected, err := composeKitMetadata(data)
 	if err != nil {
-		return err
-	}
-	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
 	for name, contents := range expected {
@@ -349,83 +489,201 @@ func stageComposeKitWithPin(ctx context.Context, dir, executable, settingsPath, 
 			return err
 		}
 	}
-	source, err := openComposeExecutableRoot(executable)
-	if err != nil {
-		return err
-	}
-	defer source.Close()
 	target, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer target.Close()
-	identity, err := identifyComposeExecutable(ctx, source, filepath.Base(executable))
-	if err != nil {
-		return err
-	}
-	if pin != "" && pin != identity.SHA256 {
-		return errors.New("setup launcher path changed before staging")
-	}
-	identity.Path = composeEntry
-	if err := copyManagedFile(ctx, source, target, identity); err != nil {
+	binary.Path = composeEntry
+	if err := copyManagedFile(ctx, launcher, target, binary); err != nil {
 		return err
 	}
 	return syncDirectory(dir)
 }
 
-func installComposeKit(ctx context.Context, staged, executable, destination string) error {
-	source, err := os.OpenRoot(staged)
-	if err != nil {
+func publishComposePreview(dir string, replace bool) error {
+	staged := filepath.Join(dir, composeStage)
+	scratch := filepath.Join(dir, composeScratch)
+	if !replace {
+		if err := requireAbsent(dir, composeStage); err != nil {
+			return err
+		}
+		if err := os.Rename(scratch, staged); err != nil {
+			return err
+		}
+		return syncDirectory(dir)
+	}
+	backup := filepath.Join(dir, composeBackup)
+	marker := filepath.Join(dir, composeSwap)
+	if err := requireAbsent(dir, composeBackup); err != nil {
 		return err
 	}
-	defer source.Close()
-	expected, err := verifyComposeKitMetadata(source, nil)
-	if err != nil {
+	if err := writeSyncedFile(marker, nil); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(staged)
-	if err != nil || len(entries) != len(expected)+1 {
-		return errors.New("staged managed kit must contain the five expected files")
-	}
-	self, err := openComposeExecutableRoot(executable)
-	if err != nil {
+	if err := syncDirectory(dir); err != nil {
 		return err
 	}
-	defer self.Close()
-	binary, err := identifyComposeExecutable(ctx, self, filepath.Base(executable))
-	if err != nil {
+	if err := os.Rename(staged, backup); err != nil {
 		return err
+	}
+	if err := os.Rename(scratch, staged); err != nil {
+		return err
+	}
+	if err := syncDirectory(dir); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(backup); err != nil {
+		return err
+	}
+	if err := syncDirectory(dir); err != nil {
+		return err
+	}
+	return os.Remove(marker)
+}
+
+func openComposePreview(path string) (*os.Root, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0700 {
+		return nil, errors.New("managed preview must be a private directory, without aliases")
+	}
+	return os.OpenRoot(path)
+}
+
+func identifyComposePreview(ctx context.Context, source *os.Root, binary fileIdentity, scope ...string) ([]fileIdentity, error) {
+	dir, err := source.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(6)
+	if err != nil || len(entries) != 5 {
+		return nil, errors.New("staged managed kit must contain the five expected files")
+	}
+	for _, entry := range entries {
+		info, err := source.Lstat(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || !info.Mode().IsRegular() || stat.Nlink != 1 {
+			return nil, fmt.Errorf("staged file %q must be regular and unaliased", entry.Name())
+		}
+	}
+	raw, err := readFile(source, composeSettingsFile)
+	if err != nil {
+		return nil, err
+	}
+	expected, err := composeKitMetadata(raw)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := parseComposeSettings(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkComposeAuthScope(settings.AuthFile, scope...); err != nil {
+		return nil, err
 	}
 	stagedBinary, err := identifyComposeExecutable(ctx, source, composeEntry)
 	if err != nil || stagedBinary.SHA256 != binary.SHA256 || stagedBinary.Mode != binary.Mode {
-		return errors.New("staged managed binary differs from the executable driving setup")
+		return nil, errors.New("staged managed binary differs from the executable driving setup")
 	}
 	files := []fileIdentity{stagedBinary}
 	for name, data := range expected {
 		file, err := identifyInputFile(ctx, source, name, data)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("managed kit metadata differs at %s: %w", name, err)
+		}
+		if file.Mode != 0600 || file.Target != filepath.Join(source.Name(), name) {
+			return nil, fmt.Errorf("staged file %q must be a direct regular 0600 file", name)
 		}
 		files = append(files, file)
 	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+	return files, nil
+}
+
+func composePreviewID(files []fileIdentity) string {
+	digest := sha256.New()
+	sorted := slices.SortedFunc(slices.Values(files), func(a, b fileIdentity) int {
+		return strings.Compare(a.Path, b.Path)
+	})
+	for _, file := range sorted {
+		fmt.Fprintf(digest, "%s\x00%o\x00%s\n", file.Path, file.Mode, file.SHA256)
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil))
+}
+
+func installComposeKit(ctx context.Context, source *os.Root, files []fileIdentity, destination string) error {
+	parentPath, name := filepath.Dir(destination), filepath.Base(destination)
+	actual, err := canonicalPath(parentPath)
+	if err != nil || actual != parentPath {
+		return errors.New("personal destination parent changed before installation")
+	}
+	if err := os.MkdirAll(parentPath, 0700); err != nil {
 		return err
 	}
-	// Reserving the exact canonical destination fails closed on concurrent owner files.
-	if err := os.Mkdir(destination, 0700); err != nil {
+	parent, err := os.OpenRoot(parentPath)
+	if err != nil {
 		return err
 	}
-	target, err := os.OpenRoot(destination)
+	defer parent.Close()
+	held, err := parent.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !composeDirectoryMatches(parentPath, held) {
+		return errors.New("personal destination parent changed before installation")
+	}
+	// A held canonical parent confines reservation and copy to the reviewed location.
+	if err := parent.Mkdir(name, 0700); err != nil {
+		return err
+	}
+	reserved, err := parent.Lstat(name)
+	if err != nil || !reserved.IsDir() {
+		return errors.New("personal destination changed during reservation")
+	}
+	target, err := parent.OpenRoot(name)
 	if err != nil {
 		return err
 	}
 	defer target.Close()
+	opened, err := target.Stat(".")
+	if err != nil || !os.SameFile(reserved, opened) {
+		return errors.New("personal destination changed during reservation")
+	}
 	for _, file := range files {
 		if err := copyManagedFile(ctx, source, target, file); err != nil {
 			return fmt.Errorf("installation interrupted at %q; inspect that new directory before retrying: %w", destination, err)
 		}
 	}
-	return errors.Join(syncDirectory(destination), syncDirectory(filepath.Dir(destination)))
+	if err := errors.Join(syncComposeDirectory(target), syncComposeDirectory(parent)); err != nil {
+		return err
+	}
+	if !composeDirectoryMatches(destination, opened) {
+		return errors.New("personal destination changed during installation")
+	}
+	return nil
+}
+
+func composeDirectoryMatches(path string, held os.FileInfo) bool {
+	actual, err := canonicalPath(path)
+	if err != nil || actual != path {
+		return false
+	}
+	current, err := os.Lstat(path)
+	return err == nil && os.SameFile(held, current)
+}
+
+func syncComposeDirectory(root *os.Root) error {
+	file, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
 }
 
 func copyManagedFile(ctx context.Context, source, target *os.Root, identity fileIdentity) error {
@@ -487,25 +745,25 @@ func (b cookbook) verifyManagedExecutable() error {
 	return errors.New("managed Compose proof needs the exact running release copied by setup; keep the previous selection or stage with the matching release")
 }
 
-func composeExecutableDigest(executable string) (string, error) {
+func runningComposeLauncher(executable string) (fileIdentity, error) {
 	if runtime.GOOS == "linux" {
 		executable = "/proc/self/exe"
 	}
 	f, err := os.Open(executable)
 	if err != nil {
-		return "", err
+		return fileIdentity{}, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > implementationByteLimit {
-		return "", errors.New("setup launcher is not a bounded regular executable")
+		return fileIdentity{}, errors.New("setup launcher is not a bounded regular executable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
 	h := sha256.New()
 	n, err := io.Copy(h, io.LimitReader(contextReader{ctx, f}, info.Size()+1))
 	if err != nil || n != info.Size() {
-		return "", errors.Join(err, io.ErrUnexpectedEOF)
+		return fileIdentity{}, errors.Join(err, io.ErrUnexpectedEOF)
 	}
-	return fmt.Sprintf("%x", h.Sum(nil)), nil
+	return fileIdentity{SHA256: fmt.Sprintf("%x", h.Sum(nil)), Mode: info.Mode()}, nil
 }

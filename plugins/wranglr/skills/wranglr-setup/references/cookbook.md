@@ -86,18 +86,21 @@ owner. Provision the image separately; keep credentials out of the build
 and image. The runner uses the local image by ID and neither builds an
 image nor pulls dependencies during dispatch.
 
-Use a separate settings file during the active setup attempt. Its contents
-describe the image, tool versions, a separately approved credential file
-locator, and exact literal check commands. Use the Engine version from
-`docker version` and the exact string from `docker compose version --short`.
-Use the value from `docker image inspect --format` for the immutable image ID.
+Once the owner selects Personal Managed Compose and approves the boundary
+and inputs, write the non-secret settings inside the supplied private attempt
+and stage the preview. That approval covers staging. Use native sandbox
+approvals where required. The settings describe the image, tool versions,
+isolated login path and exact literal check commands. Use the owner-reviewed
+Engine version, exact Compose version and immutable image ID. If these pins require local discovery, obtain separate Docker
+authorization before running `docker version`, `docker compose version --short`
+or `docker image inspect --format`.
 The optional `spec_dir` is relative to the Git root.
 
 ```toml
 image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 engine_version = "29.0.0"
 compose_version = "2.40.1"
-auth_file = "/run/user/1000/wranglr-secrets/codex-isolated/auth.json"
+auth_file = "/home/alex/.local/share/wranglr-isolated-codex/auth.json"
 setup_check = "verify project"
 spec_dir = "docs/specs"
 
@@ -110,32 +113,54 @@ failure_exits = [1]
 Pass these distinct arguments to the exact Wranglr executable supplied in
 the setup prompt.
 
-- Stage with `setup-compose ATTEMPT stage SETTINGS`. Review the staged
-  `cookbook.md`, `wranglr.toml`, `compose.toml`, `compose.json` and regular
-  executable `wranglr-compose`. Wranglr identifies the canonical personal
-  destination and leaves an occupied destination alone.
-- After explicit owner approval, install with
-  `setup-compose ATTEMPT install --owner-confirmed`. This action installs
-  the reviewed kit. It grants no runtime authorization.
-- Obtain separate approval before any Docker activity, isolated auth use or
-  native proof turn. Use the normal personal `setup-proof` flow to save the
-  verified files. A repair or upgrade uses side-by-side review and preserves
-  the previous verified files. Occupied personal destinations can use the
-  existing custom-cookbook path.
+- Run `setup-compose ATTEMPT stage SETTINGS` for an empty preview. An omitted
+  `implementation_reviews` becomes `true` for new kits. Explicit `false` keeps
+  reviews off. Resolution and checkpoints stay off, and sealed plans require
+  explicit zero corrections.
+- Show the actual staged contents of `cookbook.md`, `wranglr.toml`,
+  `compose.toml` and `compose.json`. Show the SHA-256 and mode of the staged
+  `wranglr-compose` binary, the canonical personal destination from the setup
+  prompt, the approved boundary and the reported preview ID. Explain that
+  staging creates a private preview without installing or granting runtime
+  access. Ask the owner to explicitly approve installing this preview.
+- To revise a valid uninstalled preview, update the private settings and run
+  `setup-compose ATTEMPT restage SETTINGS` in the same attempt. Show the new
+  preview and ask again after every successful restage, even if its ID matches
+  the earlier preview. Identical bytes and modes produce the same ID. After an
+  interrupted swap, close the setup session and start fresh.
+- After explicit approval, run
+  `setup-compose ATTEMPT install --owner-confirmed PREVIEW_ID` with the ID from
+  the approved preview. The helper preserves an occupied destination. A repair
+  or upgrade uses side-by-side review and preserves the previous verified files.
+  Occupied personal destinations can use the existing custom-cookbook path.
+- Check that the isolated login is provisioned before asking for proof approval.
+  A missing file at a valid path permits preview and install and blocks proof.
+  Report that blocker without opening or reading the file. Obtain separate
+  approval for Docker activity, isolated auth use and native proof before
+  running the personal `setup-proof` command. Successful proof and cleanup
+  leave verification pending. Exit the setup session to save it, then run
+  `wranglr doctor` from the project checkout.
 
-The owner provisions one canonical regular `0600` `auth.json` from a
-separate native ChatGPT login using Codex's file credential store. Keep it
-outside the project, cookbook and Wranglr state. The runner mounts only this
-file read-only for native turns. After model-free preflight, the supervisor
-copies the file into the private Codex home on the existing container tmpfs.
-Native Codex can update its private copy, including by atomic refresh.
-The native process and tools it runs as the native UID can read the copy
-during the turn. Authorize the disposable login with that exposure in mind.
-The supervisor reaps native processes, removes the private home including
-refresh files, and verifies absence. If evidence indicates any copy outside
-that home, stop and reconcile before handoff. The host verifies exact container removal before accepting evidence.
+For routine use, the owner provisions a persistent private isolated regular
+`0600` `auth.json` from a separate native ChatGPT login using Codex's file
+credential store. Use a canonical path such as the example, outside the
+project, cookbook and Wranglr state, and leave the normal host Codex login
+alone. A path under `/run/user/...` is a disposable proof-only choice that the
+owner provisions and removes. The installed kit pins the external source path.
+Removing that file disables native turns. Changing the path requires normal
+owner-reviewed setup with a new verification.
+
+The runner mounts only the isolated source file read-only for native turns.
+After model-free preflight, the supervisor copies it into the private Codex
+home on the existing container tmpfs. Native Codex can update its private copy,
+including by atomic refresh. The native process and tools it runs as the
+native UID can read the copy during the turn. Authorize use of the isolated
+login with that exposure in mind. The supervisor reaps native processes,
+removes the private home including refresh files, and verifies absence. If
+evidence indicates any copy outside that home, stop and reconcile before
+handoff. The host verifies exact container removal before accepting evidence.
 Checks receive neither the bind nor a copy and have no network. The owner
-controls the lifetime of the external login and removes it after acceptance.
+controls the lifetime of the external source.
 
 Only native model turns join the explicitly owner-approved job network.
 Codex and its tools share that network. Tools can reach any destination

@@ -133,6 +133,50 @@ func TestManagedComposeReadinessImageVolumes(t *testing.T) {
 	}
 }
 
+func stageManagedTestKit(ctx context.Context, dir, executable, settings string, pin fileIdentity) error {
+	if pin == (fileIdentity{}) {
+		var err error
+		pin, err = runningComposeLauncher(executable)
+		if err != nil {
+			return err
+		}
+	}
+	source, binary, err := openComposeLauncher(ctx, executable, pin)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	return writeComposePreview(ctx, dir, settings, source, binary)
+}
+
+func installManagedTestKit(ctx context.Context, stage, executable, destination string, pin fileIdentity) error {
+	if pin == (fileIdentity{}) {
+		var err error
+		pin, err = runningComposeLauncher(executable)
+		if err != nil {
+			return err
+		}
+	}
+	source, binary, err := openComposeLauncher(ctx, executable, pin)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	preview, err := openComposePreview(stage)
+	if err != nil {
+		return err
+	}
+	defer preview.Close()
+	files, err := identifyComposePreview(ctx, preview, binary)
+	if err != nil {
+		return err
+	}
+	return installComposeKit(ctx, preview, files, destination)
+}
+
 func TestManagedComposeStagesAndFreezesExactKit(t *testing.T) {
 	dir := canonicalTempDir(t)
 	stage := filepath.Join(dir, "stage")
@@ -150,13 +194,19 @@ func TestManagedComposeStagesAndFreezesExactKit(t *testing.T) {
 	if err := os.WriteFile(config, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := stageComposeKit(t.Context(), stage, executable, config); err != nil {
+	if err := stageManagedTestKit(t.Context(), stage, executable, config, fileIdentity{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := installComposeKit(t.Context(), stage, executable, installed); err != nil {
+	if got := contents(t, filepath.Join(stage, composeSettingsFile)); got != "implementation_reviews = true\n"+string(data) {
+		t.Fatalf("staged settings did not materialize top-level default: %s", got)
+	}
+	if contents(t, config) != string(data) {
+		t.Fatal("staging edited its settings input")
+	}
+	if err := installManagedTestKit(t.Context(), stage, executable, installed, fileIdentity{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := installComposeKit(t.Context(), stage, executable, installed); !errors.Is(err, os.ErrExist) {
+	if err := installManagedTestKit(t.Context(), stage, executable, installed, fileIdentity{}); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("occupied location: %v", err)
 	}
 	p := project{root: filepath.Join(dir, "consumer"), personal: installed}
@@ -166,6 +216,10 @@ func TestManagedComposeStagesAndFreezesExactKit(t *testing.T) {
 	book, err := p.loadCookbook("personal")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !book.Config.ImplementationReviews || book.Config.ImplementationReviewResolution || book.Config.checkpointEnabled() ||
+		!strings.Contains(contents(t, filepath.Join(installed, "cookbook.md")), "three direct focused reviews") {
+		t.Fatal("the staged default did not enable only direct reviews")
 	}
 	if err := book.verifyManagedExecutable(); err != nil {
 		t.Fatal(err)
@@ -199,6 +253,272 @@ func TestManagedComposeStagesAndFreezesExactKit(t *testing.T) {
 		t.Fatalf("stop must be independent of the non-stop model: %v", err)
 	}
 	clean()
+
+	t.Run("explicit false and legacy omission", func(t *testing.T) {
+		falseRaw := append([]byte("\"Implementation_Reviews\" = false\n"), data...)
+		write(t, config, string(falseRaw), 0600)
+		explicit := filepath.Join(dir, "explicit-false")
+		fixtureOK(stageManagedTestKit(t.Context(), explicit, executable, config, fileIdentity{}))
+		if got := contents(t, filepath.Join(explicit, composeSettingsFile)); got != string(falseRaw) {
+			t.Fatalf("explicit false was changed: %s", got)
+		}
+		assertReviewsOff := func(path string) cookbook {
+			t.Helper()
+			p.personal = path
+			book, err := p.loadCookbook("personal")
+			fixtureOK(err)
+			if book.Config.ImplementationReviews || book.Config.ImplementationReviewResolution ||
+				book.Config.checkpointEnabled() || contents(t, filepath.Join(path, "cookbook.md")) != composeCookbook {
+				t.Fatal("reviews, resolution or checkpoints changed")
+			}
+			return book
+		}
+		assertReviewsOff(explicit)
+
+		// Recreate a stored kit from the historical raw settings and metadata.
+		legacy, err := composeKitMetadata(data)
+		fixtureOK(err)
+		for name, raw := range legacy {
+			write(t, filepath.Join(explicit, name), string(raw), 0600)
+		}
+		loaded := assertReviewsOff(explicit)
+		frozenDir := filepath.Join(dir, "legacy-frozen")
+		legacyBook, err := snapshotCookbook(t.Context(), frozenDir, loaded)
+		fixtureOK(err)
+		if legacyBook.Config.ImplementationReviews || legacyBook.Config.ImplementationReviewResolution {
+			t.Fatal("freezing enabled reviews or resolution on legacy settings")
+		}
+		for name, raw := range legacy {
+			if contents(t, filepath.Join(frozenDir, name)) != string(raw) {
+				t.Fatalf("legacy %s changed during freezing", name)
+			}
+		}
+	})
+
+}
+
+func holdManagedSetupAttempt(t *testing.T, f fixture) (string, setupAttempt) {
+	t.Helper()
+	dir := filepath.Join(f.p.state, "setup-managed")
+	mkdir(t, dir)
+	write(t, filepath.Join(dir, "proof.lock"), "", 0600)
+	binary, err := runningComposeLauncher(f.tool)
+	fixtureOK(err)
+	destination, err := f.p.personalDir()
+	fixtureOK(err)
+	record := setupAttempt{ID: filepath.Base(dir), Root: f.root, LauncherSHA256: binary.SHA256, LauncherMode: binary.Mode, Personal: destination}
+	fixtureOK(saveJSON(dir, "attempt.json", record))
+	path := filepath.Join(f.p.state, "setup.lock")
+	write(t, path, record.ID, 0600)
+	lock, err := os.Open(path)
+	fixtureOK(err)
+	t.Cleanup(func() { lock.Close() })
+	fixtureOK(syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	return dir, record
+}
+
+func TestManagedComposePreviewCLI(t *testing.T) {
+	f := newFixture(t)
+	dir, record := holdManagedSetupAttempt(t, f)
+	preview := filepath.Join(dir, composeStage)
+	auth := filepath.Join(f.base, "unprovisioned", "auth.json")
+	settings := filepath.Join(dir, "settings.toml")
+	raw, err := toml.Marshal(managedTestSettings(auth))
+	fixtureOK(err)
+	write(t, settings, string(raw), 0600)
+	dockerCalled := filepath.Join(f.base, "docker-called")
+	write(t, filepath.Join(f.base, "bin", "docker"), "#!/bin/sh\ntouch "+shellArg(dockerCalled)+"\nexit 1\n", 0700)
+	command := func(args ...string) (int, string) {
+		return invoke("", append([]string{"setup-compose", dir}, args...)...)
+	}
+	reject := func(reason string, args ...string) {
+		t.Helper()
+		code, out := command(args...)
+		if code != 1 || !strings.Contains(out, reason) {
+			t.Fatalf("%v: expected %q, got status %d and %s", args, reason, code, out)
+		}
+		assertAbsent(t, record.Personal)
+	}
+	stage := func(action string) string {
+		t.Helper()
+		code, out := command(action, settings)
+		_, line, ok := strings.Cut(out, "Preview ID: ")
+		id := strings.TrimSpace(line)
+		if code != 0 || !ok || !proposalDigest.MatchString(id) || !strings.Contains(out, record.Personal) {
+			t.Fatalf("%s: %d %s", action, code, out)
+		}
+		var encoded strings.Builder
+		for _, name := range []string{"compose.json", "compose.toml", "cookbook.md", "wranglr-compose", "wranglr.toml"} {
+			path := filepath.Join(preview, name)
+			info, err := os.Stat(path)
+			fixtureOK(err)
+			fmt.Fprintf(&encoded, "%s\x00%o\x00%s\n", name, info.Mode(), digestBytes([]byte(contents(t, path))))
+		}
+		if want := digestBytes([]byte(encoded.String())); id != want {
+			t.Fatalf("preview ID = %s, want %s for the five staged files", id, want)
+		}
+		for _, name := range []string{composeSwap, composeScratch, composeBackup} {
+			assertAbsent(t, filepath.Join(dir, name))
+		}
+		assertAbsent(t, record.Personal)
+		return id
+	}
+	reject("no such file", "restage", settings)
+	reject("no such file", "install", "--owner-confirmed", strings.Repeat("a", 64))
+	settingsAlias := filepath.Join(dir, "settings-alias.toml")
+	fixtureOK(os.Symlink(settings, settingsAlias))
+	reject("settings must use a canonical path", "stage", settingsAlias)
+	fixtureOK(os.Remove(settingsAlias))
+	first := stage("stage")
+	reject("already exists", "stage", settings)
+	write(t, settings, "implementation_reviews = false\n"+string(raw), 0600)
+	current := stage("restage")
+	if current == first {
+		t.Fatal("changed settings reused the old preview ID")
+	}
+	reject("preview ID differs", "install", "--owner-confirmed", first)
+	if stage("restage") != current {
+		t.Fatal("identical replacement changed the preview ID")
+	}
+	reject("PREVIEW_ID", "install", "--owner-confirmed")
+
+	// Both strict settings errors and a candidate that builds successfully but
+	// fails auth scope must leave the current preview usable.
+	for _, candidate := range []struct{ input, reason string }{
+		{"unknown_settings_key = true\n" + string(raw), "compose.toml requires"},
+		{strings.Replace(string(raw), auth, filepath.Join(f.root, "auth.json"), 1), "outside the project"},
+		{strings.Replace(string(raw), auth, filepath.Join(f.base, "state", "wranglr", "jobs", "auth.json"), 1), "outside the project"},
+	} {
+		write(t, settings, candidate.input, 0600)
+		reject(candidate.reason, "restage", settings)
+		for _, name := range []string{composeSwap, composeScratch, composeBackup} {
+			assertAbsent(t, filepath.Join(dir, name))
+		}
+		if got := contents(t, filepath.Join(preview, composeSettingsFile)); got != "implementation_reviews = false\n"+string(raw) {
+			t.Fatalf("failed candidate changed the prior settings: %s", got)
+		}
+	}
+
+	for _, name := range []string{"evidence", "handoff.json", composeSwap, composeScratch, composeBackup} {
+		path := filepath.Join(dir, name)
+		switch name {
+		case composeSwap:
+			write(t, path, "", 0600)
+		case composeScratch, composeBackup:
+			mkdir(t, path)
+		default:
+			// Even dangling proof and handoff symlinks count as occupied.
+			fixtureOK(os.Symlink("missing", path))
+		}
+		reject(name, "stage", settings)
+		reject(name, "restage", settings)
+		reject(name, "install", "--owner-confirmed", current)
+		fixtureOK(os.Remove(path))
+	}
+	proofLock, err := os.Open(filepath.Join(dir, "proof.lock"))
+	fixtureOK(err)
+	defer proofLock.Close()
+	fixtureOK(syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	reject("active proof or materialization", "install", "--owner-confirmed", current)
+	fixtureOK(syscall.Flock(int(proofLock.Fd()), syscall.LOCK_UN))
+
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(f.base, "other-config"))
+	reject("differs from the active setup prompt", "install", "--owner-confirmed", current)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(f.base, "config"))
+	// Even an explicitly recorded canonical destination cannot write into
+	// job data through an XDG config alias.
+	jobState := filepath.Join(f.base, "state", "wranglr", "jobs")
+	mkdir(t, jobState)
+	config := filepath.Join(f.base, "alias-config")
+	configWranglr := filepath.Join(config, "wranglr")
+	mkdir(t, configWranglr)
+	fixtureOK(os.Symlink(jobState, filepath.Join(configWranglr, "projects")))
+	t.Setenv("XDG_CONFIG_HOME", config)
+	aliased := record
+	aliased.Personal = filepath.Join(jobState, filepath.Base(record.Personal))
+	fixtureOK(saveJSON(dir, "attempt.json", aliased))
+	reject("destination must be outside Wranglr state", "install", "--owner-confirmed", current)
+	assertAbsent(t, aliased.Personal)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(f.base, "config"))
+	fixtureOK(saveJSON(dir, "attempt.json", record))
+
+	bad := record
+	bad.LauncherSHA256 = strings.Repeat("0", 64)
+	fixtureOK(saveJSON(dir, "attempt.json", bad))
+	reject("exact executable", "install", "--owner-confirmed", current)
+	bad = record
+	bad.LauncherMode ^= 0040
+	fixtureOK(saveJSON(dir, "attempt.json", bad))
+	reject("exact executable", "restage", settings)
+	reject("exact executable", "install", "--owner-confirmed", current)
+	fixtureOK(saveJSON(dir, "attempt.json", record))
+
+	mkdir(t, filepath.Dir(auth))
+	fixtureOK(os.Symlink(filepath.Join(f.root, "not-an-auth-file"), auth))
+	reject("canonical isolated credential path", "install", "--owner-confirmed", current)
+	fixtureOK(os.Remove(auth))
+
+	moved := filepath.Join(dir, "moved-preview")
+	fixtureOK(os.Rename(preview, moved))
+	fixtureOK(os.Symlink(moved, preview))
+	reject("preview must be a private directory", "install", "--owner-confirmed", current)
+	fixtureOK(os.Remove(preview))
+	fixtureOK(os.Rename(moved, preview))
+
+	book := filepath.Join(preview, "cookbook.md")
+	original := contents(t, book)
+	write(t, book, "tampered", 0600)
+	reject("metadata differs", "install", "--owner-confirmed", current)
+	reject("metadata differs", "restage", settings)
+	write(t, book, original, 0600)
+	fixtureOK(os.Chmod(book, 0644))
+	reject("0600", "install", "--owner-confirmed", current)
+	fixtureOK(os.Chmod(book, 0600))
+	extra := filepath.Join(preview, "extra")
+	fixtureOK(os.Link(book, filepath.Join(dir, "cookbook-alias")))
+	reject("regular and unaliased", "install", "--owner-confirmed", current)
+	fixtureOK(os.Remove(filepath.Join(dir, "cookbook-alias")))
+	write(t, extra, "extra", 0600)
+	reject("five expected files", "install", "--owner-confirmed", current)
+	fixtureOK(os.Remove(extra))
+	fixtureOK(os.Remove(book))
+	outside := filepath.Join(dir, "outside.md")
+	write(t, outside, original, 0600)
+	fixtureOK(os.Symlink(outside, book))
+	reject("regular and unaliased", "install", "--owner-confirmed", current)
+	fixtureOK(os.Remove(book))
+	write(t, book, original, 0600)
+
+	mkdir(t, record.Personal)
+	keep := filepath.Join(record.Personal, "owner-file")
+	write(t, keep, "keep", 0600)
+	if code, out := command("install", "--owner-confirmed", current); code != 1 || !strings.Contains(out, "occupied") || contents(t, keep) != "keep" {
+		t.Fatalf("occupied install: %d %s", code, out)
+	}
+	fixtureOK(os.Remove(keep))
+	fixtureOK(os.Remove(record.Personal))
+	if code, out := command("install", "--owner-confirmed", current); code != 0 || !strings.Contains(out, "Installed managed Compose") {
+		t.Fatalf("current preview install: %d %s", code, out)
+	}
+	entries, err := os.ReadDir(record.Personal)
+	fixtureOK(err)
+	if len(entries) != 5 {
+		t.Fatalf("installed %d files", len(entries))
+	}
+	for _, entry := range entries {
+		from, to := filepath.Join(preview, entry.Name()), filepath.Join(record.Personal, entry.Name())
+		fromInfo, err := os.Stat(from)
+		fixtureOK(err)
+		toInfo, err := entry.Info()
+		fixtureOK(err)
+		if fromInfo.Mode() != toInfo.Mode() || contents(t, from) != contents(t, to) {
+			t.Fatalf("installation changed %s", entry.Name())
+		}
+	}
+	for _, path := range []string{auth, dockerCalled, filepath.Join(dir, "evidence"),
+		filepath.Join(dir, "handoff.json"), filepath.Join(f.p.state, "verified.json")} {
+		assertAbsent(t, path)
+	}
 }
 
 func TestManagedComposeInputCopyFailsClosed(t *testing.T) {
@@ -249,26 +569,29 @@ func TestManagedComposeExecutableAncestorAlias(t *testing.T) {
 	config := filepath.Join(dir, "settings.toml")
 	write(t, config, string(settings), 0600)
 	stage := filepath.Join(dir, "stage")
-	pin := digestBytes(release)
-	if err := stageComposeKitWithPin(t.Context(), stage, executable, config, pin); err != nil {
+	pin := fileIdentity{SHA256: digestBytes(release), Mode: 0700}
+	if err := stageManagedTestKit(t.Context(), stage, executable, config, pin); err != nil {
 		t.Fatal(err)
 	}
-	if err := installComposeKit(t.Context(), stage, executable, filepath.Join(dir, "installed")); err != nil {
+	if err := installManagedTestKit(t.Context(), stage, executable, filepath.Join(dir, "installed"), pin); err != nil {
 		t.Fatal(err)
 	}
 	assertRefused := func(label, reason string) {
 		t.Helper()
 		destination := filepath.Join(dir, label+"-install")
-		if err := stageComposeKitWithPin(t.Context(), filepath.Join(dir, label+"-stage"), executable, config, pin); err == nil || !strings.Contains(err.Error(), reason) {
+		if err := stageManagedTestKit(t.Context(), filepath.Join(dir, label+"-stage"), executable, config, pin); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Fatalf("%s staging: %v", label, err)
 		}
-		if err := installComposeKit(t.Context(), stage, executable, destination); err == nil {
+		if err := installManagedTestKit(t.Context(), stage, executable, destination, pin); err == nil {
 			t.Fatalf("%s executable was installed", label)
 		}
 		assertAbsent(t, destination)
 	}
+	fixtureOK(os.Chmod(path, 0755))
+	assertRefused("mode", "changed before materialization")
+	fixtureOK(os.Chmod(path, 0700))
 	write(t, path, "replaced release", 0700)
-	assertRefused("replaced", "changed before staging")
+	assertRefused("replaced", "changed before materialization")
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +795,6 @@ func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []stri
 		t.Fatal(err)
 	}
 	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
-	settings.Reviews = reviews
 	if err := os.WriteFile(settings.AuthFile, []byte(composeFixtureAuth), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +803,7 @@ func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []stri
 		t.Fatal(err)
 	}
 	input := filepath.Join(f.base, "compose-input.toml")
-	if err := os.WriteFile(input, raw, 0600); err != nil {
+	if err := os.WriteFile(input, fmt.Appendf(nil, "implementation_reviews = %t\n%s", reviews, raw), 0600); err != nil {
 		t.Fatal(err)
 	}
 	exe, err := os.Executable()
@@ -498,7 +820,7 @@ func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []stri
 	if err := os.Rename(location, filepath.Join(f.base, "previous-cookbook")); err != nil {
 		t.Fatal(err)
 	}
-	if err := stageComposeKit(t.Context(), location, exe, input); err != nil {
+	if err := stageManagedTestKit(t.Context(), location, exe, input, fileIdentity{}); err != nil {
 		t.Fatal(err)
 	}
 	book, err := p.loadCookbook("personal")
@@ -609,18 +931,29 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, book, err := p.verified()
-	if err != nil {
-		t.Fatal(err)
+	t.Chdir(f.root)
+	dir, _ := holdManagedSetupAttempt(t, f)
+	auth := filepath.Join(f.base, "isolated-native-login.json")
+	verifiedPath := filepath.Join(p.state, "verified.json")
+	verified := contents(t, verifiedPath)
+	fixtureOK(os.Remove(auth))
+	dockerCalled := filepath.Join(f.base, "unexpected-docker-call")
+	bin := filepath.Join(f.base, "bin")
+	write(t, filepath.Join(bin, "docker"), "#!/bin/sh\ntouch "+shellArg(dockerCalled)+"\nexit 1\n", 0700)
+	args := []string{"setup-proof", dir, "personal", "--owner-confirmed"}
+	expect(t, 1, "isolated native login file is missing", args...)
+	write(t, auth, composeFixtureAuth, 0644)
+	expect(t, 1, "isolated native login file is unsafe", args...)
+	for _, path := range []string{dockerCalled, filepath.Join(dir, "evidence"), filepath.Join(dir, "handoff.json")} {
+		assertAbsent(t, path)
 	}
-	dir := filepath.Join(t.TempDir(), "setup-fixture")
-	evidence := filepath.Join(dir, "evidence")
-	if err := os.MkdirAll(evidence, 0700); err != nil {
-		t.Fatal(err)
-	}
-	proof, err := book.prove(t.Context(), f.root, "setup-fixture", evidence)
-	if err != nil || !proof.complete() {
-		t.Fatalf("v1 proof: %+v %v", proof, err)
+	fixtureOK(os.Chmod(auth, 0600))
+	installManagedDockerStub(t, bin)
+	expect(t, 0, "Setup proof and cleanup confirmed. Verification is not saved yet. Exit this setup session to save it, then run wranglr doctor from the project checkout.", args...)
+	var handoff setupHandoff
+	fixtureOK(readJSON(dir, "handoff.json", &handoff))
+	if !handoff.Verified.Proof.complete() || contents(t, verifiedPath) != verified {
+		t.Fatal("successful managed proof did not leave verification pending in its handoff")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "compose-owner", "docker-trace"))
 	if err != nil {
@@ -629,6 +962,9 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 	if !strings.Contains(string(data), "launch prepare\nlaunch proof-validate\nlaunch read-only-probe\nlaunch read-only-turn\npreflight turn\nnative turn\nlaunch read-only-turn\npreflight turn\nnative turn\nlaunch proof-collect\n") {
 		t.Fatalf("wrong proof step order: %s", data)
 	}
+	fixtureOK(os.Remove(auth))
+	expect(t, 0, "Recipe readiness: passed", "doctor")
+	write(t, auth, composeFixtureAuth, 0600)
 	a := approveImplementationWithPlanningCount(t, brief, 600, 0, 1)
 	stdout, stderr, code := callManagedCLI("job", "run", a.JobID)
 	var result jobOutcome

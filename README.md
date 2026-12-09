@@ -166,7 +166,8 @@ development environment first and offers a maintained personal Compose recipe
 for a supported local shape. Choose
 an execution boundary, review the files, and explicitly approve the live proof
 and any isolated proof authentication. After successful proof and cleanup,
-exit the session to save your selection.
+exit the session to save verification, then run `wranglr doctor` from the
+project checkout.
 
 Each canonical Git root has its own selection, including same-name clones.
 A personal cookbook is the default and lives under
@@ -186,12 +187,12 @@ separately approved isolated native Codex login and literal checks. Setup
 stages the kit before an explicit personal install. Docker enforces read-only
 checkout and Git access for native setup proof and ordinary readiness. Codex and its tools
 share the separately approved job network during model turns. A successful
-setup proof saves verification.
+setup proof leaves verification pending until you exit the setup session.
 Managed implementation has a separate pre-release native acceptance gate.
 Each project still verifies its cookbook and uses a sealed plan with explicit
-zero corrections. Set `implementation_reviews = true` in the settings of a
-new managed kit to request direct complexity, correctness and test-effectiveness
-reviews after validation. Stage, review, install and reverify that kit through
+zero corrections. New managed kits default to direct complexity, correctness
+and test-effectiveness reviews after validation. Set
+`implementation_reviews = false` in the settings to turn them off. Stage, review, install and reverify that kit through
 setup before sealing a new plan. Existing personal and repository custom
 cookbooks remain available for other environments.
 

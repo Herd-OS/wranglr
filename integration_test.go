@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -140,6 +141,11 @@ func fakeCodex(args []string) int {
 				panic(err)
 			}
 			status := (cli{os.Stdin, os.Stdout, os.Stderr}).run([]string{"setup-proof", attempt, os.Getenv("WRANGLR_SELECTION"), "--owner-confirmed"})
+			if status == 0 && os.Getenv("WRANGLR_EXPECT_PENDING_VERIFICATION") != "" {
+				if _, err := os.Lstat(filepath.Join(filepath.Dir(attempt), "verified.json")); !errors.Is(err, os.ErrNotExist) {
+					panic("managed proof wrote verification before the setup session exited")
+				}
+			}
 			if status == 0 && os.Getenv("WRANGLR_CHANGE_AFTER_PROOF") != "" {
 				os.WriteFile(os.Getenv("WRANGLR_CHANGE_AFTER_PROOF"), []byte("changed after proof"), 0600)
 			}
@@ -705,6 +711,31 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	if contents(t, recordPath) != before {
 		t.Fatal("invalid final handoff replaced record")
 	}
+
+	t.Setenv("WRANGLR_CHANGE_AFTER_PROOF", "")
+	t.Run("managed verification is saved on launcher exit", func(t *testing.T) {
+		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+			t.Skip("managed proof fixture requires Linux amd64")
+		}
+		f, _ := managedPlanningFixture(t)
+		t.Chdir(f.root)
+		recordPath := filepath.Join(f.p.state, "verified.json")
+		fixtureOK(os.Remove(recordPath))
+		t.Setenv("WRANGLR_SELECTION", "personal")
+		t.Setenv("WRANGLR_EXPECT_PENDING_VERIFICATION", "yes")
+		status, output := invoke("", "setup")
+		pending := strings.Index(output, "Verification is not saved yet.")
+		saved := strings.Index(output, "Verification saved. Run wranglr doctor from the project checkout.")
+		if status != 0 || pending < 0 || saved <= pending || strings.Contains(output, "Recipe readiness:") {
+			t.Fatalf("managed launcher did not report pending proof then saved verification: %d %s", status, output)
+		}
+		var record verification
+		fixtureOK(readJSON(f.p.state, "verified.json", &record))
+		if record.Runner != composeRunner || !record.Proof.complete() {
+			t.Fatalf("launcher saved an incomplete managed verification: %+v", record)
+		}
+	})
+
 }
 
 func TestDoctorRechecksInputsAfterReadiness(t *testing.T) {

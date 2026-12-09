@@ -52,19 +52,24 @@ const encoded = (label) => {
 const attempt = encoded('Private setup attempt: ');
 const executable = encoded('Wranglr executable: ');
 assert.equal(executable, ${JSON.stringify(expectedExecutable)});
-const install = (action, input) => {
-  const child = spawnSync(executable, ['setup-compose', attempt, action, input],
+const runSetupCompose = (action, ...inputs) => {
+  const child = spawnSync(executable, ['setup-compose', attempt, action, ...inputs],
     {encoding:'utf8', timeout:30000, stdio:['ignore','pipe','pipe']});
   if (child.error) throw child.error;
   assert.equal(child.status, 0, action + ' failed:\\n' + child.stdout + child.stderr);
   return child.stdout;
 };
-const staged = install('stage', ${JSON.stringify(settings)});
-const installed = install('install', '--owner-confirmed');
-writeFileSync(${JSON.stringify(installLog)}, staged + installed);
+const staged = runSetupCompose('stage', ${JSON.stringify(settings)});
+const preview = staged.match(/^Preview ID: ([a-f0-9]{64})$/m);
+assert.ok(preview, staged);
 const rejected = spawnSync(executable, ['setup-compose', attempt, 'install', '--owner-confirmed'], {encoding:'utf8', stdio:['ignore','pipe','pipe']});
 assert.notEqual(rejected.status,0);
-assert.match(rejected.stderr,/occupied/);
+assert.match(rejected.stderr,/PREVIEW_ID/);
+const installed = runSetupCompose('install', '--owner-confirmed', preview[1]);
+writeFileSync(${JSON.stringify(installLog)}, staged + installed);
+const occupied = spawnSync(executable, ['setup-compose', attempt, 'install', '--owner-confirmed', preview[1]], {encoding:'utf8', stdio:['ignore','pipe','pipe']});
+assert.notEqual(occupied.status,0);
+assert.match(occupied.stderr,/occupied/);
 `);
   writeFileSync(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, { mode: 0o755 });
   // PATH contains a credential-free Codex shim and system Git. Any Docker

@@ -26,9 +26,9 @@ A checkout on the Lead host does not qualify as the execution boundary.
    cookbook and environment files using the [cookbook agreement](references/cookbook.md).
    For the managed selection, follow the
    [materialization procedure](references/cookbook.md#managed-compose-selection)
-   with the exact executable and active attempt from the setup prompt. Stage
-   the runner, show the actual files and boundary, then install only after the
-   owner explicitly approves. Use the custom cookbook path for other shapes.
+   with the exact executable and active attempt from the setup prompt. The
+   owner-approved boundary and inputs authorize staging the private preview.
+   Show the current preview and ask for explicit approval to install it. Use the custom cookbook path for other shapes.
    For personal setup preserve the consumer worktree, index, and refs. Do not
    implicitly edit or commit consumer files. Use normal native permissions and
    approval prompt if writing the selected personal directory requires it.
@@ -36,9 +36,11 @@ A checkout on the Lead host does not qualify as the execution boundary.
    input, with the owner. Explicitly ask before executing the live proof,
    provisioning credentials, making privileged host changes, or provisioning
    remote infrastructure. Use only owner-approved isolated proof authentication.
-   Keep it out of Git, cookbook files and logs, remove it during proof cleanup,
-   and leave host authentication alone. If authorization or prerequisites are
-   missing, report the blocker and end the attempt.
+   Keep authentication material out of Git, cookbook files and logs. Remove
+   proof credentials during cleanup and follow the managed reference for the
+   persistent isolated source. Leave host authentication alone. Report any
+   missing prerequisite before requesting proof approval. End the attempt if
+   a prerequisite or authorization remains missing.
 5. After the owner separately approves the selected cookbook and proof, run the supplied
    Wranglr executable in the project root with these distinct arguments:
    `setup-proof`, the supplied private attempt directory, `personal` or
@@ -51,5 +53,7 @@ A checkout on the Lead host does not qualify as the execution boundary.
    handoff. Report its outcome. On unconfirmed cleanup, tell the owner what
    remains uncertain and obtain approval before further actions.
 
-End the setup assignment here. Ask the owner to exit the session to save a
-successful proof. Never transition to Lead or feature execution.
+End the setup assignment here. After successful proof and cleanup, tell the
+owner verification is pending until they exit this setup session. After exit,
+they can run `wranglr doctor` from the project checkout. Never transition to Lead
+or feature execution.
