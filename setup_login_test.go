@@ -19,6 +19,7 @@ import (
 )
 
 const fakeSetupCredential = "fake managed ChatGPT credential"
+const fakeSetupArg0Dir = "tmp/arg0-linux/codex-arg0Ab09"
 const fakeCodexPathAliasWarning = `WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir "/tmp" (codex_home: "/tmp/wranglr-disposable/wranglr-isolated-codex")`
 const freshSandboxChoice = "How should Wranglr run your coding jobs?\n" +
 	"1. Set up a Docker sandbox (recommended)\n" +
@@ -28,6 +29,7 @@ const sandboxSignInExplanation = "Sign in with your usual ChatGPT account to let
 	"This login is separate from your regular Codex login. When you finish, setup will continue here."
 
 var setupAuthEnvKeys = []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_HOME_OVERRIDE", "OPENAI_BASE_URL", "GITHUB_TOKEN", "CODEX_SQLITE_HOME", "CHATGPT_AUTH_TOKEN"}
+var fakeSetupAliases = []string{"apply_patch", "applypatch", "codex-linux-sandbox"}
 
 func checkSetupLoginInvocation(base string, args []string) {
 	wantPin, err := os.ReadFile(filepath.Join(base, "setup-login-binding"))
@@ -105,7 +107,6 @@ func fakeSetupLogin(base string, args []string) int {
 		}
 	}
 	if len(args) == 4 && args[3] == "status" {
-		fmt.Fprintln(os.Stderr, fakeCodexPathAliasWarning)
 		value, err := os.ReadFile(auth)
 		fixtureOK(err)
 		switch string(value) {
@@ -144,6 +145,16 @@ func fakeSetupLogin(base string, args []string) int {
 		return 8
 	case "unrecognized":
 		fixtureOK(os.WriteFile(auth, []byte("unexpected credentials"), 0600))
+	case "success-with-aliases":
+		scratch := filepath.Join(dir, fakeSetupArg0Dir)
+		fixtureOK(os.MkdirAll(scratch, 0700))
+		fixtureOK(os.WriteFile(filepath.Join(scratch, ".lock"), nil, 0600))
+		tool, err := os.Executable()
+		fixtureOK(err)
+		for _, alias := range fakeSetupAliases {
+			fixtureOK(os.Symlink(tool, filepath.Join(scratch, alias)))
+		}
+		fallthrough
 	case "success":
 		fixtureOK(os.WriteFile(auth, []byte(fakeSetupCredential), 0600))
 	default:
@@ -200,9 +211,11 @@ func TestManagedLoginStatusOutput(t *testing.T) {
 	for _, tc := range []struct {
 		name, stdout, stderr string
 		exit                 int
-		loggedIn             bool
+		loggedIn, loggedOut  bool
 	}{
 		{name: "cleanup warning", stderr: "WARNING: failed to clean up stale arg0 temp dirs: Permission denied (os error 13)\nLogged in using ChatGPT\n", loggedIn: true},
+		{name: "alias creation warning", stderr: fakeCodexPathAliasWarning + "\nLogged in using ChatGPT\n", loggedIn: true},
+		{name: "alias creation warning when signed out", stderr: fakeCodexPathAliasWarning + "\nNot logged in\n", exit: 1, loggedOut: true},
 		{name: "warning only", stderr: fakeCodexPathAliasWarning + "\n", exit: 1},
 		{name: "unknown status", stderr: "Login unavailable\n", exit: 1},
 		{name: "status inside a warning", stderr: fakeCodexPathAliasWarning + " Not logged in\n", exit: 1},
@@ -225,9 +238,10 @@ func TestManagedLoginStatusOutput(t *testing.T) {
 			write(t, filepath.Join(dir, "codex"),
 				fmt.Sprintf("#!/bin/sh\nprintf '%%s' %s\nprintf '%%s' %s >&2\nexit %d\n", shellArg(tc.stdout), shellArg(tc.stderr), tc.exit), 0700)
 			loggedIn, err := managedLoginStatus(t.Context(), dir)
-			if loggedIn != tc.loggedIn || tc.loggedIn && err != nil ||
-				!tc.loggedIn && (err == nil || !strings.Contains(err.Error(), "unexpected managed login status")) {
-				t.Fatalf("logged in = %t, err = %v, want logged in = %t", loggedIn, err, tc.loggedIn)
+			wantErr := !tc.loggedIn && !tc.loggedOut
+			if loggedIn != tc.loggedIn || (err != nil) != wantErr ||
+				err != nil && !strings.Contains(err.Error(), "unexpected managed login status") {
+				t.Fatalf("logged in = %t, err = %v, want logged in = %t, want error = %t", loggedIn, err, tc.loggedIn, wantErr)
 			}
 		})
 	}
@@ -236,6 +250,8 @@ func TestManagedLoginStatusOutput(t *testing.T) {
 func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 	f, auth := setupLoginFixture(t)
 	f.expectSetupLoginBinding(t, auth)
+	mode := filepath.Join(f.base, "setup-login-mode")
+	write(t, mode, "success-with-aliases", 0600)
 	// A blank Enter selects Docker after discovery on the same stream.
 	t.Chdir(f.base)
 	const warning = "Docker sandbox setup: If a sandbox login isn't already available, Codex will\n" +
@@ -255,11 +271,23 @@ func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 			t.Fatalf("%s mode = %o, want %o", file, info.Mode().Perm(), mode)
 		}
 	}
-	_, out := f.checkCalls(t, []string{"setup"}, "1\n", 1, "cancelled or incomplete", nativeSetupCalls("login status"), "")
+	calls, out := f.checkCalls(t, []string{"setup"}, "1\n", 1, "cancelled or incomplete", nativeSetupCalls("login status"), "")
+	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", auth)
 	if strings.Contains(out, "Sign in with your usual ChatGPT account") {
 		t.Fatalf("reusing a valid login showed the sign-in explanation: %q", out)
 	}
+	if got := contents(t, auth); got != fakeSetupCredential {
+		t.Fatal("reusing a valid login changed the fixture credential")
+	}
+	scratch := filepath.Join(filepath.Dir(auth), fakeSetupArg0Dir)
+	for _, alias := range fakeSetupAliases {
+		target, err := os.Readlink(filepath.Join(scratch, alias))
+		if err != nil || target != f.tool {
+			t.Fatalf("alias %s after reuse: target %q, err %v, want %q", alias, target, err, f.tool)
+		}
+	}
 
+	write(t, mode, "success", 0600)
 	write(t, auth, "explicitly logged out", 0600)
 	f.checkCalls(t, []string{"setup"}, "1\n", 1, "Fake native login stream", nativeSetupCalls("login status", "login", "login status"), "")
 }
@@ -440,6 +468,13 @@ func TestSetupManagedLoginFailuresStopBeforeTUI(t *testing.T) {
 }
 
 func TestSetupManagedLoginRejectsUnsafePaths(t *testing.T) {
+	symlink := func(rel string) func(*testing.T, fixture, string) {
+		return func(t *testing.T, _ fixture, auth string) {
+			path := filepath.Join(filepath.Dir(auth), rel)
+			mkdir(t, filepath.Dir(path))
+			fixtureOK(os.Symlink(t.TempDir(), path))
+		}
+	}
 	for _, tc := range []struct {
 		name, message string
 		change        func(*testing.T, fixture, string)
@@ -466,6 +501,41 @@ func TestSetupManagedLoginRejectsUnsafePaths(t *testing.T) {
 			mkdir(t, filepath.Dir(auth))
 			fixtureOK(os.Link(filepath.Join(f.base, "inherited codex", "auth.json"), auth))
 		}},
+		{"symlinked credential", "unsafe existing file", func(t *testing.T, f fixture, auth string) {
+			mkdir(t, filepath.Dir(auth))
+			fixtureOK(os.Symlink(filepath.Join(f.base, "inherited codex", "auth.json"), auth))
+		}},
+		{"symlinked config", "without local Codex configuration", symlink("config.toml")},
+		{"symlinked scratch ancestor", "unsafe existing file", symlink("tmp/arg0-linux")},
+		{"symlinked scratch lock", "unsafe existing file", symlink(fakeSetupArg0Dir + "/.lock")},
+		{"alias too deep", "unsafe existing file", symlink(fakeSetupArg0Dir + "/nested/apply_patch")},
+		{"alias too shallow", "unsafe existing file", symlink("tmp/arg0-linux/apply_patch")},
+		{"alias outside tmp", "unsafe existing file", symlink("tmp-other/arg0-linux/codex-arg0Ab09/apply_patch")},
+		{"alias outside arg0-linux", "unsafe existing file", symlink("tmp/arg0-linux-other/codex-arg0Ab09/apply_patch")},
+		{"alias with wrong directory prefix", "unsafe existing file", symlink("tmp/arg0-linux/otherAb09/apply_patch")},
+		{"alias with empty suffix", "unsafe existing file", symlink("tmp/arg0-linux/codex-arg0/apply_patch")},
+		{"alias with punctuation in suffix", "unsafe existing file", symlink("tmp/arg0-linux/codex-arg0Ab-09/apply_patch")},
+		{"alias with non-ASCII suffix", "unsafe existing file", symlink("tmp/arg0-linux/codex-arg0é/apply_patch")},
+		{"untrusted regular file at helper alias path", "unsafe existing file", func(t *testing.T, _ fixture, auth string) {
+			scratch := filepath.Join(filepath.Dir(auth), fakeSetupArg0Dir)
+			mkdir(t, scratch)
+			path := filepath.Join(scratch, "apply_patch")
+			write(t, path, "untrusted file", 0600)
+			fixtureOK(os.Chmod(path, 0666))
+		}},
+		{"hard-linked helper alias", "unsafe existing file", func(t *testing.T, f fixture, auth string) {
+			scratch := filepath.Join(filepath.Dir(auth), fakeSetupArg0Dir)
+			mkdir(t, scratch)
+			alias := filepath.Join(scratch, "apply_patch")
+			fixtureOK(os.Symlink(f.tool, alias))
+			fixtureOK(os.Link(alias, filepath.Join(f.base, "other link")))
+		}},
+		{"unknown alias after valid alias", "unsafe existing file", func(t *testing.T, f fixture, auth string) {
+			scratch := filepath.Join(filepath.Dir(auth), fakeSetupArg0Dir)
+			mkdir(t, scratch)
+			fixtureOK(os.Symlink(f.tool, filepath.Join(scratch, "apply_patch")))
+			fixtureOK(os.Symlink(f.tool, filepath.Join(scratch, "unknown")))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, auth := setupLoginFixture(t)
@@ -477,6 +547,19 @@ func TestSetupManagedLoginRejectsUnsafePaths(t *testing.T) {
 				t.Fatalf("unsafe login created a setup attempt: %v", attempts)
 			}
 		})
+	}
+}
+
+func TestInspectManagedLoginWithStaleHelperAlias(t *testing.T) {
+	home := filepath.Join(canonicalTempDir(t), "managed-home")
+	scratch := filepath.Join(home, fakeSetupArg0Dir)
+	mkdir(t, scratch)
+	fixtureOK(os.Symlink(filepath.Join(home, "missing-executable"), filepath.Join(scratch, "apply_patch")))
+	held, err := os.Lstat(home)
+	fixtureOK(err)
+	present, err := inspectManagedLogin(home, held)
+	if present || err != nil {
+		t.Fatalf("inspecting login with a stale helper alias and no credential: present %t, err %v", present, err)
 	}
 }
 
