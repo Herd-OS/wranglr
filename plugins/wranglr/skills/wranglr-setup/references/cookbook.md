@@ -86,15 +86,55 @@ owner. Provision the image separately; keep credentials out of the build
 and image. The runner uses the local image by ID and neither builds an
 image nor pulls dependencies during dispatch.
 
+### Select pins and checks
+
+Reuse matching evidence for the same supported local daemon and context and
+the exact selected image ID. Tags can help locate candidates. Pin the full
+immutable ID and discard stale or mismatched observations. If pins are missing,
+obtain authorization for the specific read-only Docker discovery before running
+it. Group only the needed reads in one tool call when supported. Use
+`docker version` for the Engine server version and `docker compose version --short`
+for the Compose version. Use `docker image ls --no-trunc` if you still need to
+identify candidates. After selection, use `docker image inspect --format`
+only on the selected full image ID and only for facts still needed, including
+the exact ID and Linux amd64. Include this inspection in the same call if the
+image is already selected and grouping is feasible. Use the fewest calls the
+tools and native approval mechanisms support. A discovery authorization covers
+only the approved reads. Do not inspect all images, build or pull, start
+containers, switch contexts, or make other Docker changes during discovery.
+
+Before staging, read the project's CI configuration, the scripts it invokes,
+and project validation docs. Use that evidence to propose a fast representative
+proof check and at least one real named implementation test supported by the
+approved offline image when available. Ask the owner for guidance or a choice
+when the evidence is missing or ambiguous. Get approval for each check's exact
+name, literal argv and failure exits. Keep proposed checks distinct from
+observed runs. Choosing checks requires no full CI run, downloads, container
+starts, preflight test execution, or wider access.
+
+Set `setup_check` to the name of an entry in `[[checks]]`. Prefer a focused
+test for both roles when it fits the three-minute total prepare deadline. If
+proof uses a fast non-test check, keep the supported named implementation test
+as a separate entry in `[[checks]]`. Vet, lint, build and generic checks count
+as tests only if they run tests. A command that selects no tests or only skips
+tests provides no test coverage. If the approved image supports no test, say
+that no test check is configured and explain why.
+
+For Wranglr, `.github/workflows/checks.yml` invokes `scripts/check-cli`,
+which runs vet and tests separately. For a named test, consider
+`/usr/local/bin/wranglr-go-check status-collection` only if the selected image
+provides it. Otherwise select bounded, non-skipping tests from the CI suite
+that the image supports. Keep full CI out of the proof and confirm that the
+selected proof check fits prepare using available evidence.
+
+### Stage, review and install
+
 Once the owner selects Personal Managed Compose and approves the boundary
 and inputs, write the non-secret settings inside the supplied private attempt
-and stage the preview. That approval covers staging. Use native sandbox
-approvals where required. The settings describe the image, tool versions,
-isolated login path and exact literal check commands. Use the owner-reviewed
-Engine version, exact Compose version and immutable image ID. If these pins require local discovery, obtain separate Docker
-authorization before running `docker version`, `docker compose version --short`
-or `docker image inspect --format`.
-The optional `spec_dir` is relative to the Git root.
+and stage the preview. That approval covers staging and restaging the approved
+inputs. Use normal native approvals where required. The settings pin the
+owner-reviewed Engine and Compose versions, immutable image ID, isolated login
+path and literal checks. The optional `spec_dir` is relative to the Git root.
 
 ```toml
 image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -117,29 +157,44 @@ the setup prompt.
   `implementation_reviews` becomes `true` for new kits. Explicit `false` keeps
   reviews off. Resolution and checkpoints stay off, and sealed plans require
   explicit zero corrections.
-- Show the actual staged contents of `cookbook.md`, `wranglr.toml`,
-  `compose.toml` and `compose.json`. Show the SHA-256 and mode of the staged
-  `wranglr-compose` binary, the canonical personal destination from the setup
-  prompt, the approved boundary and the reported preview ID. Explain that
-  staging creates a private preview without installing or granting runtime
-  access. Ask the owner to explicitly approve installing this preview.
+- After every successful stage or restage, start the owner-facing review with
+  a summary of the actual current preview. Include the following.
+
+  - Managed runner (`compose-v2`) and approved boundary.
+  - Pinned Engine and Compose versions and full immutable image ID.
+  - Proof check and all named implementation checks with exact argv and
+    failure exits, plus any test gap and its reason.
+  - Effective implementation reviews on or off and isolated login availability
+    (present, missing or unverified). Use only file metadata to report
+    availability. Presence alone does not establish usability.
+  - Canonical personal destination and the full helper-reported `Preview ID`.
+  - Status as staged only, with installation and execution still unapproved.
+
+  Give exact paths to the current staged `cookbook.md`, `wranglr.toml`,
+  `compose.toml` and `compose.json`, and the SHA-256 and mode of the staged
+  `wranglr-compose` binary. Provide exact contents or diffs on request or when
+  paths alone do not let the owner review the files. Confirm the owner has
+  had the opportunity to review them before asking for explicit approval to
+  install that exact preview.
 - To revise a valid uninstalled preview, update the private settings and run
-  `setup-compose ATTEMPT restage SETTINGS` in the same attempt. Show the new
-  preview and ask again after every successful restage, even if its ID matches
-  the earlier preview. Identical bytes and modes produce the same ID. After an
-  interrupted swap, close the setup session and start fresh.
+  `setup-compose ATTEMPT restage SETTINGS` in the same attempt. Repeat the
+  review above and get fresh explicit install approval even if the ID matches
+  the earlier preview. The helper binds the five staged file identities,
+  including their bytes and modes. After an interrupted swap, close the setup
+  session and start fresh.
 - After explicit approval, run
   `setup-compose ATTEMPT install --owner-confirmed PREVIEW_ID` with the ID from
-  the approved preview. The helper preserves an occupied destination. A repair
-  or upgrade uses side-by-side review and preserves the previous verified files.
-  Occupied personal destinations can use the existing custom-cookbook path.
+  the approved current preview. The helper refuses a mismatched ID or an
+  occupied destination. A repair or upgrade uses side-by-side review and
+  preserves the previous verified files. Occupied personal destinations can
+  use the existing custom-cookbook path.
 - Check that the isolated login is provisioned before asking for proof approval.
   A missing file at a valid path permits preview and install and blocks proof.
   Report that blocker without opening or reading the file. Obtain separate
-  approval for Docker activity, isolated auth use and native proof before
-  running the personal `setup-proof` command. Successful proof and cleanup
-  leave verification pending. Exit the setup session to save it, then run
-  `wranglr doctor` from the project checkout.
+  approval for Docker activity, isolated auth use and live proof before running
+  `setup-proof ATTEMPT personal --owner-confirmed`. Successful proof and
+  cleanup leave verification pending. Exit the setup session to save it,
+  then run `wranglr doctor` from the project checkout.
 
 For routine use, the owner provisions a persistent private isolated regular
 `0600` `auth.json` from a separate native ChatGPT login using Codex's file
