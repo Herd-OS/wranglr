@@ -21,6 +21,17 @@ require Git with object-format and ref transaction support. Before preparing,
 bind the scope, canonical source checkout, pinned base `B`, default, base and
 topic refs, verified cookbook and intended delivery.
 
+When the owner requests implementation, with either local or draft delivery,
+resolve [qualification](../../wranglr-setup/references/cookbook.md#approved-sandbox-implementation)
+for the selected build, runtime and enabled capabilities before running
+`wranglr plan prepare`. Stop before preparation if qualification is unresolved.
+Report missing, mismatched or unqualified release evidence immediately as a
+maintainer blocker.
+
+A separately requested spec-only task may proceed through planning while
+implementation qualification is unresolved. Disclose the qualification gap
+and state that the planning handoff confers no dispatch eligibility.
+
 For a draft, reuse an earlier exact owner grant if it matches the intended
 job, scope, `B`, GitHub host/owner/repository, Git push endpoint and full
 base and topic refs. Otherwise, resolve those details from the owner and
@@ -41,10 +52,7 @@ For implementation, verify the selected version 2 runner, actual boundary
 and the `implementation`, `implementation_reviews` and
 `implementation_review_resolution` settings. Require implementation to be
 enabled. For collection, require focused reviews as specified in
-[delivery](delivery.md#collect-and-inspect). Establish that
-[qualification](../../wranglr-setup/references/cookbook.md#approved-sandbox-implementation)
-covers the selected build, runtime and enabled capabilities before real
-dispatch. Record any qualification blocker.
+[delivery](delivery.md#collect-and-inspect).
 
 Establish the validation plan before preparing. Include in the planner brief
 and exact owner review the verified runner, boundary and settings, each
@@ -178,7 +186,7 @@ job directory. If the helper reports a changed checkout, proposal or ambiguous
 seal state, preserve evidence and reconcile with the owner before taking further
 action. A repeat with the exact approval only verifies a completed seal. The
 result includes the approved base ID, spec commit ID, path, digest, and setup
-identity for independent validation at job admission. For an implementation
-plan, use the sealed handoff for
+identity for independent validation at job admission. When the owner requested
+implementation, use the sealed handoff for
 [direct implementation dispatch](../SKILL.md#sandbox-implementation).
 Start any later authorized and ready phase with a fresh planner.
