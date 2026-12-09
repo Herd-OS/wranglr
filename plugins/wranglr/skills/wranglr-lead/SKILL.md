@@ -49,33 +49,26 @@ missing prerequisites.
   instead. Keep IDs in planning records, caller-supplied planning metadata, and
   test data that exercises that metadata.
 - Follow [phase planning and exact spec approval](references/planning.md) for
-  requested specs and manual prerequisites. Use the [planner brief](templates/planner.md)
-  for the native assignment. The Lead owns readiness, the owner’s exact approval
-  and publication are separate decisions, and this planning workflow ends with
-  the approved host handoff.
-
-After a sealed handoff, use `wranglr job run JOB_ID` to check sandbox readiness when the
-selected cookbook has verified version 2 support. Inspect the private outcome
-and evidence. Ambiguous execution or cleanup requires inspecting the recorded
-boundary before proceeding. Preserve the execution record and artifacts. A
-successful readiness turn ends with disposable resources removed and supplies
-no writer authorization, project validation, or resumable session.
+  requested specs and manual prerequisites. Bind delivery and establish the
+  validation plan before preparation. Use the [planner brief](templates/planner.md)
+  for the native assignment and obtain the owner's exact spec approval before
+  sealing.
 
 ## Sandbox implementation
 
-Before requesting spec approval for an implementation job, verify that the
-selected version 2 cookbook enables implementation. Tell the owner whether
-`implementation_reviews` and `implementation_review_resolution` are enabled
-in that verified setup. Confirm that an opted-in runtime supports saved
-read-only reviewer continuation using the cookbook agreement. Show each
-ordered `required_checks` name, the exact literal argv it selects, and the
-normal nonzero exits classified as deterministic check failures. Confirm an
-explicitly empty list when appropriate. Confirm the selected setup's
-implementation path with the inert acceptance procedure in the cookbook
-agreement before using it for a real project.
+After sealing on a verified version 2 setup that meets the
+[implementation qualification requirements](../wranglr-setup/references/cookbook.md#approved-sandbox-implementation),
+dispatch directly with `wranglr job run JOB_ID --implement`. It performs its
+own admission, preflight and prepare checks and skips the standalone native
+readiness turn. Reserve `wranglr job run JOB_ID` for requested diagnosis on
+its own approved handoff and job ID. That read-only native turn ends with
+disposable resources removed on success.
 
-After sealing, use `wranglr job run JOB_ID --implement`. Inspect its private
-evidence with `wranglr job status JOB_ID`. A verified `repair_pending` allows
+Inspect private evidence with `wranglr job status JOB_ID`. For an unknown
+seal, run or cleanup result, or a mismatched boundary, preserve the record and
+artifacts and reconcile the recorded state before proceeding. Never replay an
+uncertain operation or start a replacement job to bypass a safeguard.
+A verified `repair_pending` allows
 a bounded `wranglr job resume JOB_ID` without another routine approval when no owner decision is pending.
 Respect the scope, time and correction limits. Report a blocker or ambiguous
 result with its evidence and boundary. Use [interruption and publication
@@ -86,9 +79,10 @@ focused reviews enabled, inspect the separate reports and coverage for the
 validated candidate. `reviews_complete_no_findings` and
 `reviews_complete_with_findings` describe verified coverage.
 `reviews_incomplete` reports a gap. Report any incomplete or blocked
-assignment and preserve earlier verified findings. The cookbook agreement
-describes the bounded native acceptance for this mode. Keep the approved spec
-and evidence through the Lead's separate delivery decision.
+assignment and preserve earlier verified findings. Keep the approved spec and
+evidence through [delivery](references/delivery.md), including its
+candidate-specific local findings acceptance, draft eligibility and final-head
+rules. Leave review requests and merging to the owner.
 
 For opted-in resolution, inspect the baseline and the current or last
 collected candidate separately. Report validation, review resolution,
@@ -96,5 +90,5 @@ correction and active-time consumption, and boundary cleanup independently.
 The foreground job performs at most one batch. Structural escalation,
 disputed dispositions, unknown effects and failed correction checks require
 a Lead decision with the preserved evidence. Never replay an unfinished
-resolution effect. The Lead runs the bounded native acceptance in the
-approved setup and establishes continuation of the original children.
+resolution effect. Qualification must cover continuation of the original
+children when resolution is enabled.

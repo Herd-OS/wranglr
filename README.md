@@ -203,7 +203,8 @@ Docker enforces read-only
 checkout and Git access for native setup proof and ordinary readiness. Codex and its tools
 share the separately approved job network during model turns. A successful
 setup proof leaves verification pending until you exit the setup session.
-Managed implementation has a separate pre-release native acceptance gate.
+Managed implementation uses the maintainer's native qualification record for
+the exact packaged build, applicable runner and runtime, and enabled capabilities.
 Each project still verifies its cookbook and uses a sealed plan with explicit
 zero corrections. New managed kits default to direct complexity, correctness
 and test-effectiveness reviews after validation. Set
@@ -224,15 +225,19 @@ Missing or invalid UUIDs produce usage guidance before any readiness or Codex
 checks. Actual setup proof and native session acceptance require owner approval
 and are outside CI.
 
-After the Lead seals an approved plan with a verified version 2 cookbook, run
-`wranglr job run JOB_ID` for one read-only sandbox readiness turn followed by
-cleanup. Use `wranglr job run JOB_ID --checkpoint` to start a read-only probe
+For requested diagnosis, use a separate approved handoff and job ID with a
+verified version 2 cookbook. Run `wranglr job run JOB_ID` for one read-only
+sandbox readiness turn followed by cleanup. Use
+`wranglr job run JOB_ID --checkpoint` to start a read-only probe
 with a verified cookbook that explicitly enables checkpoints. Once the job
 reports `paused`, `wranglr job resume JOB_ID` continues the exact saved root
 once and attempts removal.
 
-Use `wranglr job run JOB_ID --implement` with a verified cookbook that opts
-into sandbox implementation. It runs one native writer, verifies its
+After the Lead seals the approved implementation plan, run
+`wranglr job run JOB_ID --implement` directly with a qualified, verified
+version 2 cookbook that opts into sandbox implementation. It runs its own
+admission, preflight and prepare checks and skips the standalone native
+readiness turn. It runs one native writer, verifies its
 committed candidate and the approved checks, and saves the bundle, diff and
 logs in private job evidence. `repair_pending` authorizes one bounded check
 correction through `wranglr job resume JOB_ID`. `ready` means the candidate
