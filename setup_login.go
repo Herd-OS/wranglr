@@ -56,7 +56,10 @@ func (c cli) setupManagedAuth(p project, input *bufio.Reader, previous verificat
 			}
 		}
 		selected, err := c.chooseManagedLogin(input,
-			"How should Wranglr run your coding jobs?\n"+
+			"Docker sandbox setup: If a sandbox login isn't already available, Codex will\n"+
+				"ask you to sign in again. Use your usual ChatGPT account. This separate login\n"+
+				"is for sandbox jobs; your regular Codex login stays unchanged.\n\n"+
+				"How should Wranglr run your coding jobs?\n"+
 				"1. Set up a Docker sandbox (recommended)\n"+
 				"2. Use my own sandbox\n"+
 				"Choose [1]: ", true)

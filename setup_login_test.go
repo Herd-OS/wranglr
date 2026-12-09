@@ -238,8 +238,11 @@ func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 	f.expectSetupLoginBinding(t, auth)
 	// A blank Enter selects Docker after discovery on the same stream.
 	t.Chdir(f.base)
+	const warning = "Docker sandbox setup: If a sandbox login isn't already available, Codex will\n" +
+		"ask you to sign in again. Use your usual ChatGPT account. This separate login\n" +
+		"is for sandbox jobs; your regular Codex login stays unchanged.\n\n"
 	calls, _ := f.checkCalls(t, []string{"setup"}, f.root+"\n\n", 1,
-		freshSandboxChoice+sandboxSignInExplanation+"\nFake native login stream", nativeSetupCalls("login", "login status"), "")
+		warning+freshSandboxChoice+sandboxSignInExplanation+"\nFake native login stream", nativeSetupCalls("login", "login status"), "")
 	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", auth)
 	t.Chdir(f.root)
 	if got := contents(t, auth); got != fakeSetupCredential {
