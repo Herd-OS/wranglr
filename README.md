@@ -160,6 +160,14 @@ wranglr
 wranglr fork SESSION_ID
 ```
 
+Wranglr requests native Codex Auto-review for Lead, fork, and the final setup
+conversation. This session override takes precedence over a local
+`approvals_reviewer = "user"` setting. Codex still applies its configured
+approval policy, permissions, and managed requirements. Set
+`WRANGLR_CODEX_AUTO_REVIEW=0` on the Wranglr invocation to use Codex's normal
+reviewer resolution, including your local preference where managed requirements
+allow it. Every other value enables the override.
+
 Setup asks for a Git checkout path when started outside one. On a fresh
 Linux amd64 setup, press Enter to choose **Set up a Docker sandbox (recommended)**.
 Wranglr prepares or reuses an isolated Codex login for Managed Compose.

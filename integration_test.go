@@ -21,6 +21,7 @@ import (
 )
 
 const fixtureID = "11111111-2222-3333-4444-555555555555"
+const autoReviewOverride = `approvals_reviewer="auto_review"`
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
@@ -77,18 +78,27 @@ func fakeCodex(args []string) int {
 	defer file.Close()
 	log := json.NewEncoder(file)
 	log.Encode(args)
+	if len(args) >= 3 && slices.Equal(args[:3], []string{"-c", autoReviewOverride, "--cd"}) {
+		args = args[2:]
+	}
 	checkSetupLoginInvocation(filepath.Dir(path), args)
 	if args[0] == "login" {
 		return fakeSetupLogin(filepath.Dir(path), args)
 	}
 	switch args[0] {
 	case "--version":
+		if !slices.Equal(args, []string{"--version"}) {
+			panic("unexpected native version arguments")
+		}
 		if os.Getenv("WRANGLR_OLD_CODEX") != "" {
 			fmt.Println("codex-cli 0.171.9")
 		} else {
 			fmt.Println("codex-cli 0.172.0")
 		}
 	case "app-server":
+		if !slices.Equal(args, []string{"app-server", "--listen", "stdio://"}) {
+			panic("unexpected native skill discovery arguments")
+		}
 		decoder := json.NewDecoder(os.Stdin)
 		for {
 			var request struct {
@@ -138,6 +148,7 @@ func fakeCodex(args []string) int {
 			}
 		}
 	case "--cd":
+		checkFixtureLaunchDir(args[1])
 		if len(args) == 4 && strings.HasPrefix(args[3], "$wranglr:wranglr-setup\n") && os.Getenv("WRANGLR_SELECTION") != "" {
 			_, context, _ := strings.Cut(args[3], "Private setup attempt: ")
 			var attempt string
@@ -176,11 +187,23 @@ func fakeCodex(args []string) int {
 			return status
 		}
 	case "fork":
-		return 0
+		forkArgs := args[1:]
+		if len(forkArgs) >= 2 && slices.Equal(forkArgs[:2], []string{"-c", autoReviewOverride}) {
+			forkArgs = forkArgs[2:]
+		}
+		checkFixtureLaunchDir(forkArgs[1])
 	default:
 		panic("unexpected Codex args")
 	}
 	return 0
+}
+
+func checkFixtureLaunchDir(root string) {
+	dir, err := os.Getwd()
+	fixtureOK(err)
+	if dir != root {
+		panic(fmt.Sprintf("native launch cwd = %q, want %q", dir, root))
+	}
 }
 
 func fakeRecipe(args []string, input io.Reader) int {
@@ -584,7 +607,9 @@ func (f fixture) checkCalls(t *testing.T, args []string, input string, status in
 	calls := fixtureCalls(t, f.codexLog)[codexBefore:]
 	var actualNative []string
 	for _, call := range calls {
-		if call[0] == "login" && len(call) == 4 && call[3] == "status" {
+		if len(call) >= 3 && slices.Equal(call[:3], []string{"-c", autoReviewOverride, "--cd"}) {
+			actualNative = append(actualNative, "--cd")
+		} else if call[0] == "login" && len(call) == 4 && call[3] == "status" {
 			actualNative = append(actualNative, "login status")
 		} else {
 			actualNative = append(actualNative, call[0])
@@ -605,20 +630,26 @@ func (f fixture) checkCalls(t *testing.T, args []string, input string, status in
 	return calls, out
 }
 
-func checkPrompt(t *testing.T, args, prefix []string, phrases ...string) {
+func checkPrompt(t *testing.T, args, prefix []string, start string, phrases ...string) {
 	t.Helper()
 	if len(args) != len(prefix)+1 || !slices.Equal(args[:len(prefix)], prefix) {
 		t.Fatalf("incorrect native launch arguments: %q, want %q plus a prompt", args, prefix)
 	}
+	prompt := args[len(prefix)]
+	if !strings.HasPrefix(prompt, start) {
+		t.Fatalf("prompt = %q, want prefix %q", prompt, start)
+	}
 	for _, phrase := range phrases {
-		if !strings.Contains(args[len(prefix)], phrase) {
-			t.Fatalf("prompt lacked %q: %q", phrase, args[len(prefix)])
+		if !strings.Contains(prompt, phrase) {
+			t.Fatalf("prompt lacked %q: %q", phrase, prompt)
 		}
 	}
 }
 
 func TestSetupSelectionAndLaunch(t *testing.T) {
 	f := newFixture(t)
+	t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", "")
+	fixtureOK(os.Unsetenv("WRANGLR_CODEX_AUTO_REVIEW"))
 	repo := filepath.Join(f.root, ".wranglr")
 	f.writeCookbook(t, repo, "", "")
 	f.writeCookbook(t, f.p.personal, "", "spec_dir = 'planning/live specs'\n")
@@ -626,13 +657,15 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	doctorArgs := []string{"doctor"}
 	forkArgs := []string{"fork", fixtureID}
 	setupCalls := append(slices.Clone(modelFreeCalls), "--cd")
+	forkCalls := append(slices.Clone(modelFreeCalls), "fork")
+	launchPrefix := []string{"-c", autoReviewOverride, "--cd", f.root, "--"}
 	proof := []string{"readiness", "prepare", "start", "resume", "collect", "stop"}
 	f.checkCalls(t, nil, "", 1, setupRequired, nil, "")
 	f.checkCalls(t, forkArgs, "", 1, setupRequired, nil, "")
 	f.checkCalls(t, doctorArgs, "", 1, setupRequired, modelFreeCalls, "")
 	t.Setenv("WRANGLR_SELECTION", "repository")
 	calls, _ := f.checkCalls(t, setupArgs, "", 0, "Verified repository cookbook", setupCalls, repo, proof...)
-	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", repo)
+	checkPrompt(t, calls[len(calls)-1], launchPrefix, "$wranglr:wranglr-setup\n", repo)
 
 	write(t, filepath.Join(f.root, "tracked"), "staged", 0600)
 	git(t, f.root, "add", "tracked")
@@ -649,22 +682,55 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	f.checkCalls(t, setupArgs, "", 1, "setup needs a target", nil, "")
 	f.checkCalls(t, setupArgs, "/unknown/wranglr-project\n", 1, "setup needs a target", nil, "")
 	calls, _ = f.checkCalls(t, setupArgs, f.root+"\n", 0, "Verified personal cookbook", setupCalls, f.p.personal, proof...)
-	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", f.p.personal)
+	checkPrompt(t, calls[len(calls)-1], launchPrefix, "$wranglr:wranglr-setup\n", f.p.personal)
 	t.Chdir(f.root)
 	if !slices.Equal(initial, gitState()) {
 		t.Fatal("personal setup changed consumer Git state")
 	}
 
 	f.checkCalls(t, doctorArgs, "", 0, "Recipe readiness: passed", modelFreeCalls, f.p.personal, "readiness")
-	calls, _ = f.checkCalls(t, nil, "", 0, "", append(slices.Clone(modelFreeCalls), "--cd"), f.p.personal, "readiness")
-	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"},
+	launchDir := filepath.Join(f.root, "subdirectory")
+	mkdir(t, launchDir)
+	t.Chdir(launchDir)
+	calls, _ = f.checkCalls(t, nil, "", 0, "", setupCalls, f.p.personal, "readiness")
+	leadLaunch := calls[len(calls)-1]
+	checkPrompt(t, leadLaunch, launchPrefix,
 		"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs")
+	var forkPrompt string
 	for _, id := range []string{fixtureID, "018ABCDF-0123-7ABC-8DEF-ABCDEF012345"} {
-		calls, _ = f.checkCalls(t, []string{"fork", id}, "", 0, "", append(slices.Clone(modelFreeCalls), "fork"), f.p.personal, "readiness")
-		checkPrompt(t, calls[len(calls)-1], []string{"fork", "--cd", f.root, "--", id},
+		calls, _ = f.checkCalls(t, []string{"fork", id}, "", 0, "", forkCalls, f.p.personal, "readiness")
+		launch := calls[len(calls)-1]
+		checkPrompt(t, launch, []string{"fork", "-c", autoReviewOverride, "--cd", f.root, "--", id},
 			"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs",
 			"Ignore inherited requests", "Confirm the side task and its repository", "only on request")
+		if id == fixtureID {
+			forkPrompt = launch[len(launch)-1]
+		}
 	}
+	t.Run("opt-out restores original argv", func(t *testing.T) {
+		t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", "0")
+		calls, _ := f.checkCalls(t, setupArgs, "", 0, "Verified personal cookbook", setupCalls, f.p.personal, proof...)
+		checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", f.p.personal)
+		calls, _ = f.checkCalls(t, nil, "", 0, "", setupCalls, f.p.personal, "readiness")
+		if got, want := calls[len(calls)-1], leadLaunch[2:]; !slices.Equal(got, want) {
+			t.Fatalf("opt-out Lead argv = %q, want %q", got, want)
+		}
+		calls, _ = f.checkCalls(t, forkArgs, "", 0, "", forkCalls, f.p.personal, "readiness")
+		want := []string{"fork", "--cd", f.root, "--", fixtureID, forkPrompt}
+		if got := calls[len(calls)-1]; !slices.Equal(got, want) {
+			t.Fatalf("opt-out fork argv = %q, want %q", got, want)
+		}
+	})
+	t.Run("other values keep the override", func(t *testing.T) {
+		for _, value := range []string{"", "false", " 0"} {
+			t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", value)
+			calls, _ := f.checkCalls(t, nil, "", 0, "", setupCalls, f.p.personal, "readiness")
+			if got := calls[len(calls)-1]; !slices.Equal(got, leadLaunch) {
+				t.Fatalf("Lead argv with %q = %q, want %q", value, got, leadLaunch)
+			}
+		}
+	})
+	t.Chdir(f.root)
 	for _, args := range [][]string{
 		{"fork"}, {"fork", ""}, {"fork", "session-name"}, {"fork", "--last"},
 		{"fork", "11111111222233334444555555555555"},

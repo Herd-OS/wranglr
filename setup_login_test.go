@@ -249,6 +249,7 @@ func TestManagedLoginStatusOutput(t *testing.T) {
 
 func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 	f, auth := setupLoginFixture(t)
+	t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", "")
 	f.expectSetupLoginBinding(t, auth)
 	mode := filepath.Join(f.base, "setup-login-mode")
 	write(t, mode, "success-with-aliases", 0600)
@@ -259,7 +260,7 @@ func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 		"is for sandbox jobs; your regular Codex login stays unchanged.\n\n"
 	calls, _ := f.checkCalls(t, []string{"setup"}, f.root+"\n\n", 1,
 		warning+freshSandboxChoice+sandboxSignInExplanation+"\nFake native login stream", nativeSetupCalls("login", "login status"), "")
-	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", auth)
+	checkPrompt(t, calls[len(calls)-1], []string{"-c", autoReviewOverride, "--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", auth)
 	t.Chdir(f.root)
 	if got := contents(t, auth); got != fakeSetupCredential {
 		t.Fatalf("managed login did not persist after the TUI exited: %q", got)
@@ -271,6 +272,7 @@ func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 			t.Fatalf("%s mode = %o, want %o", file, info.Mode().Perm(), mode)
 		}
 	}
+	t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", "0")
 	calls, out := f.checkCalls(t, []string{"setup"}, "1\n", 1, "cancelled or incomplete", nativeSetupCalls("login status"), "")
 	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", auth)
 	if strings.Contains(out, "Sign in with your usual ChatGPT account") {

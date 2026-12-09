@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -320,6 +321,13 @@ func requireSkill(skills []nativeSkill, name string) error {
 }
 
 func (c cli) interactive(root string, args ...string) error {
+	if os.Getenv("WRANGLR_CODEX_AUTO_REVIEW") != "0" {
+		offset := 0
+		if args[0] == "fork" {
+			offset = 1
+		}
+		args = slices.Insert(args, offset, "-c", `approvals_reviewer="auto_review"`)
+	}
 	cmd := exec.Command("codex", args...)
 	cmd.Dir = root
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.in, c.out, c.err
