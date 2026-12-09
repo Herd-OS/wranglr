@@ -321,6 +321,12 @@ func inspectManagedLogin(home string, held os.FileInfo) (bool, error) {
 		if path == filepath.Join(home, "config.toml") || path == filepath.Join(home, ".codex") {
 			return errors.New("the managed login home must use native defaults without local Codex configuration")
 		}
+		// Codex creates these helper symlinks at startup. Inspect only the leaf
+		// metadata, since an earlier launcher's target may no longer exist.
+		if info.Mode()&os.ModeSymlink != 0 && ownedByUser(info) &&
+			info.Sys().(*syscall.Stat_t).Nlink == 1 && isManagedLoginHelperAlias(home, path) {
+			return nil
+		}
 		if !ownedByUser(info) || info.Mode().Perm()&0022 != 0 ||
 			!info.IsDir() && (!info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1) {
 			return fmt.Errorf("unsafe existing file in managed login home: %q", path)
@@ -334,6 +340,32 @@ func inspectManagedLogin(home string, held os.FileInfo) (bool, error) {
 		return nil
 	})
 	return present, err
+}
+
+func isManagedLoginHelperAlias(home, path string) bool {
+	rel, err := filepath.Rel(home, path)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if len(parts) != 4 || parts[0] != "tmp" || parts[1] != "arg0-linux" {
+		return false
+	}
+	switch parts[3] {
+	case "apply_patch", "applypatch", "codex-linux-sandbox":
+	default:
+		return false
+	}
+	suffix, ok := strings.CutPrefix(parts[2], "codex-arg0")
+	if !ok || suffix == "" {
+		return false
+	}
+	for _, ch := range suffix {
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func managedLoginCommand(ctx context.Context, home string, args ...string) *exec.Cmd {
