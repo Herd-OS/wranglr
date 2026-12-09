@@ -93,8 +93,8 @@ func runManagedReviewFixture(args []string) int {
 		if pass == "correctness" {
 			report.Coverage, report.Gaps = "incomplete", []reviewGap{{Scope: "unseen branch", Reason: "fixture gap"}}
 		}
-	case "owner-findings", "owner-findings-empty-checks":
-		if pass == "correctness" {
+	case "owner-findings", "owner-findings-empty-checks", "draft-findings":
+		if (fault == "draft-findings" && pass == "tests") || (fault != "draft-findings" && pass == "correctness") {
 			position := "1"
 			report.Findings = []reviewFinding{{
 				Location:    reviewLocation{Kind: "source", Revision: &candidate, Reference: "application.txt", Position: &position},

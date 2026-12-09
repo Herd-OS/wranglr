@@ -68,20 +68,20 @@ func readOwnerAcceptance(path string) (*ownerAcceptance, error) {
 	return &decision, nil
 }
 
-func checkOwnerAcceptanceEligibility(record jobExecution, approved approvedPlan, config cookbookConfig) error {
+func checkFindingsCollectionEligibility(record jobExecution, approved approvedPlan, config cookbookConfig, action string) error {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" ||
 		!approved.Setup.hasBoundManagedRunner() || config.Runner != composeRunner {
-		return errors.New("owner acceptance requires a verified personal Managed Compose job on Linux amd64")
+		return fmt.Errorf("%s requires a verified personal Managed Compose job on Linux amd64", action)
 	}
 	body := record.Implementation
 	if len(body.Attempts) != 1 || *approved.Limits.CorrectionsPerCategory != 0 ||
 		approved.Repair != nil || approved.RepairProof != nil || body.RepairIntentSHA256 != "" ||
 		body.ResolutionEnabled || body.Attempts[0].Resolution != nil {
-		return errors.New("owner acceptance requires an initial implementation with zero allowed corrections and no repair or resolution")
+		return fmt.Errorf("%s requires an initial implementation with zero allowed corrections and no repair or resolution", action)
 	}
 	attempt := body.Attempts[0]
 	if attempt.RetainSHA256 != "" || attempt.RecheckSHA256 != "" {
-		return errors.New("owner acceptance refuses validation repair dispatch evidence")
+		return fmt.Errorf("%s refuses validation repair dispatch evidence", action)
 	}
 	return nil
 }

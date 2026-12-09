@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -18,7 +19,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job status JOB_ID
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID [--preserve]
-       wranglr job collect JOB_ID [--owner-acceptance FILE]
+       wranglr job collect JOB_ID [--owner-acceptance FILE | --for-draft]
 
 Run sandbox readiness, a resumable read-only checkpoint, or approved implementation.
 Results are JSON on stdout.
@@ -30,14 +31,19 @@ func (c cli) job(args []string) int {
 		fmt.Fprint(c.out, jobUsage)
 		return 0
 	case len(args) == 2 && args[0] == "collect",
+		len(args) == 3 && args[0] == "collect" && args[2] == "--for-draft",
 		len(args) == 4 && args[0] == "collect" && args[2] == "--owner-acceptance" && args[3] != "":
+		if strings.HasPrefix(args[1], "-") ||
+			(len(args) == 4 && (args[3] == "--for-draft" || strings.HasPrefix(args[3], "--for-draft="))) {
+			break
+		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		var acceptanceFile string
+		options := collectOptions{forDraft: len(args) == 3}
 		if len(args) == 4 {
-			acceptanceFile = args[3]
+			options.acceptanceFile = args[3]
 		}
-		result, err := collectJob(ctx, args[1], acceptanceFile)
+		result, err := collectJob(ctx, args[1], options)
 		if err != nil {
 			return c.report(err)
 		}
@@ -72,10 +78,9 @@ func (c cli) job(args []string) int {
 			err = fmt.Errorf("job %s at %s: %w", outcome.JobID, outcome.EvidenceDir, err)
 		}
 		return c.report(errors.Join(err, json.NewEncoder(c.out).Encode(outcome)))
-	default:
-		fmt.Fprint(c.err, jobUsage)
-		return 2
 	}
+	fmt.Fprint(c.err, jobUsage)
+	return 2
 }
 
 func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, error) {

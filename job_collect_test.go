@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -427,7 +428,7 @@ esac`)
 func TestJobCollectUsage(t *testing.T) {
 	var out, diag bytes.Buffer
 	c := cli{out: &out, err: &diag}
-	if code := c.run([]string{"job", "--help"}); code != 0 || !strings.Contains(out.String(), "job collect JOB_ID [--owner-acceptance FILE]") {
+	if code := c.run([]string{"job", "--help"}); code != 0 || !strings.Contains(out.String(), "job collect JOB_ID [--owner-acceptance FILE | --for-draft]") {
 		t.Fatalf("collect missing from job help: %d %s", code, &out)
 	}
 	for _, args := range [][]string{
@@ -435,6 +436,13 @@ func TestJobCollectUsage(t *testing.T) {
 		{"job", "collect", "plan-id", "--owner-acceptance"},
 		{"job", "collect", "plan-id", "--owner-acceptance", ""},
 		{"job", "collect", "plan-id", "--owner-acceptance", "file", "--owner-acceptance", "file"},
+		{"job", "collect", "plan-id", "--for-draft", "--owner-acceptance", "file"},
+		{"job", "collect", "plan-id", "--owner-acceptance", "file", "--for-draft"},
+		{"job", "collect", "plan-id", "--owner-acceptance", "--for-draft"},
+		{"job", "collect", "plan-id", "--for-draft", "--for-draft"},
+		{"job", "collect", "--for-draft", "plan-id"},
+		{"job", "collect", "plan-id", "--for-draft", "true"},
+		{"job", "collect", "plan-id", "--for-draft=true"},
 	} {
 		out.Reset()
 		diag.Reset()
@@ -442,4 +450,68 @@ func TestJobCollectUsage(t *testing.T) {
 			t.Fatalf("unexpected syntax handling for %s: %d %s %s", args, code, &out, &diag)
 		}
 	}
+}
+
+func TestJobCollectForDraft(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+	brief.PublicationAuthorized = true
+	a := approveImplementation(t, brief, 60, 0)
+	dir := a.directory()
+	store := filepath.Join(dir, "delivery.git")
+	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
+	write(t, filepath.Join(dir, "fixture-review-fault"), "draft-findings", 0600)
+	requireJobState(t, f, a.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
+	status := requireJobState(t, f, a.JobID, "status", 0, ownerFindingsOutcome, "removed")
+	if status.Validation != "passed" || len(status.Reviews) != 3 {
+		t.Fatalf("fixture lacks verified checks and reviews: %+v", status)
+	}
+	tests := status.Reviews[2]
+	if tests.Pass != "tests" || tests.Report == nil || len(tests.Report.Findings) != 1 {
+		t.Fatalf("fixture lacks an unresolved test finding: %+v", tests)
+	}
+	assertCollectIsolation(t, f, a)
+	assertOwnerFixtureEvidenceUnchanged(t, a)
+	requireCollectRefusal(t, f, a, "without exact owner acceptance")
+	assertAbsent(t, store)
+
+	t.Run("drifted review report", func(t *testing.T) {
+		path := filepath.Join(tests.Evidence, "result.json")
+		original := contents(t, path)
+		t.Cleanup(func() { write(t, path, original, 0600) })
+		drifted := strings.Replace(original, "one fixed value", "a new value", 1)
+		if drifted == original {
+			t.Fatal("fixture report was not changed")
+		}
+		write(t, path, drifted, 0600)
+		requireDraftCollectRefusal(t, f, a, "review tests evidence or timing changed")
+	})
+
+	data, diag, code := runCollectCLI(t, f, a.JobID, "--for-draft")
+	if code != 0 || diag != "" {
+		t.Fatalf("draft collect exit %d: %s, stdout %s", code, diag, data)
+	}
+	var result deliveryResult
+	fixtureOK(decodeJobJSON(data, &result))
+	var fields map[string]json.RawMessage
+	fixtureOK(json.Unmarshal(data, &fields))
+	want := deliveryResult{
+		JobID: a.JobID, DeliveryGitDir: store, TopicRef: a.branchRef(), BaseID: a.BaseID,
+		SpecCommit: a.CommitID, SpecPath: a.SpecPath, SpecSHA256: a.binding().SpecSHA256,
+		Candidate: status.Candidate, Validation: "passed", Outcome: ownerFindingsOutcome, EvidenceDir: status.EvidenceDir,
+		CollectionDir: filepath.Join(status.EvidenceDir, "implementation-1", "collect"),
+	}
+	if result != want || len(fields) != 12 {
+		t.Fatalf("draft delivery JSON %s, want %+v with 12 fields", data, want)
+	}
+	assertDeliveryGit(t, result, a)
+	assertAbsent(t, filepath.Join(store, ownerAcceptanceReceiptFile))
+}
+
+func requireDraftCollectRefusal(t *testing.T, f fixture, a approvedPlan, diagnostic string) {
+	t.Helper()
+	if output, diag, code := runCollectCLI(t, f, a.JobID, "--for-draft"); code != 1 || len(output) != 0 || !strings.Contains(diag, diagnostic) {
+		t.Fatalf("expected draft collect refusal containing %q: exit %d stdout %s stderr %s", diagnostic, code, output, diag)
+	}
+	assertAbsent(t, filepath.Join(a.directory(), "delivery.git"))
 }

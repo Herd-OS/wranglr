@@ -39,20 +39,25 @@ type inspectedDelivery struct {
 	store, validation                      string
 }
 
-func collectJob(ctx context.Context, id, acceptanceFile string) (deliveryResult, error) {
+type collectOptions struct {
+	acceptanceFile string
+	forDraft       bool
+}
+
+func collectJob(ctx context.Context, id string, options collectOptions) (deliveryResult, error) {
 	dir, unlock, err := lockJob(id)
 	if err != nil {
 		return deliveryResult{}, err
 	}
 	defer unlock()
-	result, err := collectLockedJob(ctx, dir, id, acceptanceFile, hostOwnerAcceptanceStorage)
+	result, err := collectLockedJob(ctx, dir, id, options, hostOwnerAcceptanceStorage)
 	if err != nil {
 		return deliveryResult{}, fmt.Errorf("collect job %s: %w", id, err)
 	}
 	return result, nil
 }
 
-func collectLockedJob(ctx context.Context, dir, id, acceptanceFile string, storage ownerAcceptanceStorage) (deliveryResult, error) {
+func collectLockedJob(ctx context.Context, dir, id string, options collectOptions, storage ownerAcceptanceStorage) (deliveryResult, error) {
 	if err := requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)); err != nil {
 		return deliveryResult{}, fmt.Errorf("preservation evidence prevents collection; inspect job status: %w", err)
 	}
@@ -80,12 +85,16 @@ func collectLockedJob(ctx context.Context, dir, id, acceptanceFile string, stora
 	}
 	var acceptance *ownerAcceptance
 	switch {
-	case acceptanceFile != "":
+	case options.forDraft:
+		if record.Outcome != ownerFindingsOutcome {
+			return deliveryResult{}, fmt.Errorf("--for-draft requires %s; recorded outcome is %q", ownerFindingsOutcome, record.Outcome)
+		}
+	case options.acceptanceFile != "":
 		if record.Outcome != ownerFindingsOutcome {
 			return deliveryResult{}, fmt.Errorf("owner acceptance requires %s; recorded outcome is %q", ownerFindingsOutcome, record.Outcome)
 		}
 		var err error
-		acceptance, err = readOwnerAcceptance(acceptanceFile)
+		acceptance, err = readOwnerAcceptance(options.acceptanceFile)
 		if err != nil {
 			return deliveryResult{}, err
 		}
@@ -123,8 +132,15 @@ func collectLockedJob(ctx context.Context, dir, id, acceptanceFile string, stora
 	if err != nil {
 		return deliveryResult{}, err
 	}
-	if acceptance != nil {
-		if err := checkOwnerAcceptanceEligibility(record, approved, inputs.Book.Config); err != nil {
+	if options.forDraft && !approved.PublicationAuthorized {
+		return deliveryResult{}, errors.New("--for-draft requires sealed publication_authorized: true")
+	}
+	if options.forDraft || acceptance != nil {
+		action := "owner acceptance"
+		if options.forDraft {
+			action = "--for-draft"
+		}
+		if err := checkFindingsCollectionEligibility(record, approved, inputs.Book.Config, action); err != nil {
 			return deliveryResult{}, err
 		}
 	}

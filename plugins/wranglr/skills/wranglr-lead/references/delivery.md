@@ -11,6 +11,35 @@ implementation-only cookbook is missing the required review capability. Preserve
 any refusal and evidence for the Lead. If `delivery.git` already exists, inspect
 its identity and state and stop collection.
 
+### Collect for a preauthorized draft
+
+Find the original explicit pre-seal grant in the private brief or conversation.
+Confirm it still binds this job, the pinned base `B`, approved spec commit
+`S`, scope, exact GitHub host and repository, Git push endpoint, and full
+base and topic refs. An exact grant to push the topic and open a draft covers
+safe substantive findings within scope unless expressly restricted. A missing,
+stale, ambiguous or mismatched grant, or a restriction covering this draft or
+its findings, blocks this path before any publication-side Git, GitHub or
+credential probes. Keep non-preauthorized jobs private and use the existing
+local acceptance path where appropriate.
+
+For an eligible initial personal Managed Compose job with verified
+`reviews_complete_with_findings`, run `wranglr job collect JOB_ID --for-draft`
+on the host. The command verifies the original seal's
+`publication_authorized: true` and installs the exact candidate privately.
+Proceed under the prior grant without a separate chat acceptance or rationale.
+Preserve a failed attempt and stop this path without retrying in another mode.
+
+Privately record the explicit invocation, its confirmed success JSON, and
+verified terminal `wranglr job status JOB_ID` for the same job, full candidate
+OID and evidence paths. Record the three verified review digests from status.
+Before composing the body, reverify terminal status against that record,
+including the exact job, candidate, evidence paths and all three digests.
+Stop on drift or unknown success. A leftover store alone cannot establish
+which invocation ran or whether it succeeded.
+
+### Collect with explicit local acceptance
+
 For an initial personal Managed Compose job with complete reviews and
 unresolved findings, use a successful terminal `wranglr job status JOB_ID` from
 a supported verifier. Present the full job and candidate IDs, validation,
@@ -41,6 +70,8 @@ names a private `owner_acceptance_receipt` in the bare store. Keep it with the
 local store and out of bundles, PRs, and remote handoffs. After an uncertain
 installation, inspect the store and receipt together and stop collection.
 
+### Inspect the private delivery
+
 Use full object IDs throughout. Call the pinned PR base `B`, the sealed
 spec-only commit `S`, the imported implementation `C`, the last tip before
 spec deletion `P` and the final deletion commit `F`. Keep `C` as the
@@ -65,9 +96,12 @@ Record the owner's separate, explicit decision in the private run brief or Lead
 conversation. Publication requires both sealed `publication_authorized: true`
 and an owner decision bound to this job, `B`, `S` and the intended scope. The
 decision must name the exact GitHub host/owner/repository, Git push endpoint, base
-branch and topic branch, and authorize opening a draft and its subsequent
-in-scope fast-forward and body update. Match the branch names to the sealed
-plan. Base and head must be in that same repository. Existing remotes,
+branch and topic branch, and authorize the topic push and opening a draft.
+Ordinary delivery also requires authorization for the subsequent in-scope
+fast-forward and body update. For a preauthorized draft with findings, verify
+the grant covers any later fast-forward or body update before that effect.
+Match the branch names to the sealed plan. Base and head must be in that same
+repository. Existing remotes,
 credentials, approvals of other work and discovered drafts confer no authority.
 Leave sealed records intact.
 
@@ -99,22 +133,47 @@ is no existing PR for the topic in any state. Match the full refs and head
 repository when inspecting results. A query failure, existing topic/PR or
 changed base blocks publication.
 
+Write the body from the actual inspected changes before pushing. Include the
+checks completed and their revision, pending checks or limits, and the commit
+permalink to the approved spec at `S`. Construct `/blob/<full-oid>/<path>` on
+the approved repository, percent-encoding each path component. Compare the
+local raw regular blob at `S:<spec_path>` to the exact approved digest.
+Keep private logs and agent branding out of the body.
+
+### Unresolved review findings
+
+For `--for-draft`, include a short “Unresolved review findings” section in the
+initial draft intent and body. Name the reviewed revision. Safely paraphrase
+each substantive open issue, what is missing or wrong, and why it matters.
+Include a safe code location when useful. For a test finding, name the
+missing behavior and the regression it could miss. Consolidate duplicates
+while preserving each substantive point. Keep reviewer text, private logs
+and paths, evidence and authorization data, owner chat and tool branding out
+of the body. Claim only verified validation and leave owner acceptance and
+resolution unclaimed. Stop publication on a scope or exposure blocker or
+when any substantive finding cannot be summarized safely.
+
+For each later authorized body edit, carry forward still-open findings and
+their reviewed revision. Change their disposition only on exact, reviewed
+evidence that addresses them. A new head or green CI alone leaves them open.
+This path conveys only the rights in the existing grant. The Lead still
+performs acceptance, and readiness, review requests and merging remain with
+the owner.
+
+### Push and verify the draft
+
 Push only the approved topic using an explicit source OID and the absence
 lease `--force-with-lease="$topic_ref:"`, with
 `"$endpoint" "$candidate:$topic_ref"` as the endpoint and refspec. Disable
 follow-tags and submodule recursion. Verify the remote topic is exactly `C`
-and confirm the base and PR preconditions still hold. Run
+and confirm the base and PR preconditions still hold. Use authorized read
+access to verify that the immutable remote permalink at `S` resolves to the
+raw bytes with the exact approved digest before creating the draft. Run
 `gh pr create --repo HOST/OWNER/REPO --draft --base BASE --head TOPIC --title TITLE --body-file BODY`
 with explicit values. Use the already pushed branch. Avoid automatic pushing,
 forking, `--fill` and all review requests. Create the draft before full Lead
 acceptance or a separate local review by the owner.
 
-Write the body from the actual inspected changes. Include the checks completed
-and their revision, pending checks or limits, and the commit permalink to the
-approved spec at `S`. Construct `/blob/<full-oid>/<path>` on the approved
-repository, percent-encoding each path component. Compare the raw regular blob
-to the approved digest and use authorized read access to confirm the permalink
-resolves to those bytes. Keep private logs and agent branding out of the body.
 Verify the returned PR by its identity, including draft status, base and head
 repositories and refs, pinned base OID and head OID `C`. Verify the same
 exact title, body, appendix and creation metadata from the intent before
@@ -189,6 +248,7 @@ lease for `C`. Verify the remote ref and recheck that the same draft still
 has the approved repositories, refs and pinned base, with actual PR head at
 `F`. Update that draft's body by recorded identity with the final summary,
 pending checks/limits and the appendix permalink derived from `F`'s parent.
+Follow the [open findings guidance](#unresolved-review-findings) when editing.
 Confirm the body on the same draft and that the permalink still resolves to
 the exact approved raw bytes. Treat push and body update as separate effects.
 
