@@ -77,6 +77,10 @@ func fakeCodex(args []string) int {
 	defer file.Close()
 	log := json.NewEncoder(file)
 	log.Encode(args)
+	checkSetupLoginInvocation(filepath.Dir(path), args)
+	if args[0] == "login" {
+		return fakeSetupLogin(filepath.Dir(path), args)
+	}
 	switch args[0] {
 	case "--version":
 		if os.Getenv("WRANGLR_OLD_CODEX") != "" {
@@ -394,9 +398,9 @@ func newFixture(t *testing.T) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(bin, "codex"), "#!/bin/sh\nexec "+shellArg(tool)+" fixture-codex \"$@\"\n", 0700)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	log := filepath.Join(base, "codex.log")
+	write(t, filepath.Join(bin, "codex"), "#!/bin/sh\nexport WRANGLR_TEST_LOG="+shellArg(log)+"\nexec "+shellArg(tool)+" fixture-codex \"$@\"\n", 0700)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("WRANGLR_TEST_LOG", log)
 	return fixture{base, root, log, tool, p}
 }
@@ -579,7 +583,11 @@ func (f fixture) checkCalls(t *testing.T, args []string, input string, status in
 	calls := fixtureCalls(t, f.codexLog)[codexBefore:]
 	var actualNative []string
 	for _, call := range calls {
-		actualNative = append(actualNative, call[0])
+		if call[0] == "login" && len(call) == 4 && call[3] == "status" {
+			actualNative = append(actualNative, "login status")
+		} else {
+			actualNative = append(actualNative, call[0])
+		}
 	}
 	if !slices.Equal(actualNative, native) {
 		t.Fatalf("%q Codex calls: %#v, want %#v", args, calls, native)

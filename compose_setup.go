@@ -181,7 +181,7 @@ func (c cli) setupCompose(args []string) error {
 	}
 	dir := args[0]
 	id := filepath.Base(dir)
-	if filepath.Dir(dir) != project.state || !strings.HasPrefix(id, "setup-") {
+	if filepath.Dir(dir) != project.state || !strings.HasPrefix(id, "setup-") || strings.ContainsAny(dir, "\r\n") {
 		return errors.New("setup-compose requires the active personal setup attempt")
 	}
 	actual, err := canonicalPath(dir)
@@ -229,6 +229,9 @@ func (c cli) setupCompose(args []string) error {
 	if err := requireAbsent(filepath.Dir(destination), filepath.Base(destination)); err != nil {
 		return fmt.Errorf("personal destination is occupied; keep the existing files or use the existing cookbook selection: %w", err)
 	}
+	if attempt.ManagedAuth == "" {
+		return errors.New("a new managed Compose preview requires a managed login bound to this setup attempt")
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -255,7 +258,9 @@ func (c cli) setupCompose(args []string) error {
 			return errors.New("personal managed destination must be outside Wranglr state")
 		}
 	}
-	scope := append(stateDirs, root, destination)
+	if err := checkComposeAuthScope(attempt.ManagedAuth, root, append(stateDirs, destination)...); err != nil {
+		return err
+	}
 	if action == "stage" {
 		if err := requireAbsent(dir, composeStage); err != nil {
 			return err
@@ -266,7 +271,7 @@ func (c cli) setupCompose(args []string) error {
 			return err
 		}
 		defer preview.Close()
-		files, err := identifyComposePreview(ctx, preview, binary, scope...)
+		files, err := identifyComposePreview(ctx, preview, binary, attempt.ManagedAuth)
 		if err != nil {
 			return err
 		}
@@ -277,18 +282,22 @@ func (c cli) setupCompose(args []string) error {
 			if err := installComposeKit(ctx, preview, files, destination); err != nil {
 				return err
 			}
-			fmt.Fprintf(c.out, "Installed managed Compose at %s. Use the separate setup proof after owner authorization.\n", destination)
+			fmt.Fprintf(c.out, "Installed managed Compose at %q. Use the separate setup proof after owner authorization.\n", destination)
 			return nil
 		}
 	}
-	files, err := stageComposePreview(ctx, dir, args[2], launcher, binary, scope)
+	files, err := stageComposePreview(ctx, dir, args[2], launcher, binary, attempt.ManagedAuth)
 	if err != nil {
 		return err
 	}
 	if err := publishComposePreview(dir, action == "restage"); err != nil {
 		return fmt.Errorf("could not publish the managed preview; close setup and start fresh: %w", err)
 	}
-	fmt.Fprintf(c.out, "Staged managed Compose at %s for review. Personal destination: %s\nPreview ID: %s\n", staged, destination, composePreviewID(files))
+	fmt.Fprintf(c.out, "Staged managed Compose at %s for review. Personal destination: %q\n", staged, destination)
+	for _, file := range files {
+		fmt.Fprintln(c.out, filepath.Join(staged, file.Path))
+	}
+	fmt.Fprintf(c.out, "Preview ID: %s\n", composePreviewID(files))
 	return nil
 }
 
@@ -309,44 +318,61 @@ func managedComposeStateDirs(p project) ([]string, error) {
 	return dirs, nil
 }
 
-func checkComposeAuthScope(path string, directories ...string) error {
+func checkComposeAuthScope(path, projectRoot string, directories ...string) error {
 	actual, err := canonicalPath(path)
 	if err != nil || actual != path {
 		return errors.New("select a canonical isolated credential path")
 	}
-	for _, dir := range directories {
+	for _, dir := range append(directories, projectRoot) {
 		if within(dir, actual) {
 			return errors.New("the isolated credential file must be outside the project, cookbook and Wranglr state")
 		}
 	}
+	return checkHostCodexScope(path, projectRoot)
+}
+
+func (b cookbook) checkManagedAuth(auth, projectRoot string) error {
+	settings, err := b.boundComposeSettings()
+	if err != nil {
+		return err
+	}
+	if err := settings.checkAuthBinding(auth); err != nil {
+		return err
+	}
+	return checkComposeAuth(settings.AuthFile, projectRoot)
+}
+
+func (s composeSettings) checkAuthBinding(auth string) error {
+	if auth != "" && s.AuthFile != auth {
+		return errors.New("auth_file differs from the managed login bound to this setup attempt")
+	}
 	return nil
 }
 
-func (b cookbook) checkManagedAuth() error {
+func (b cookbook) boundComposeSettings() (composeSettings, error) {
 	root, err := os.OpenRoot(b.Dir)
 	if err != nil {
-		return err
+		return composeSettings{}, err
 	}
 	defer root.Close()
 	raw, err := readFile(root, composeSettingsFile)
 	if err != nil {
-		return err
+		return composeSettings{}, err
 	}
 	for _, file := range b.Files {
 		if file.Path == composeSettingsFile && file.SHA256 == digestBytes(raw) {
-			settings, err := parseComposeSettings(raw)
-			if err != nil {
-				return err
-			}
-			return checkComposeAuth(settings.AuthFile)
+			return parseComposeSettings(raw)
 		}
 	}
-	return errors.New("managed settings changed before setup proof")
+	return composeSettings{}, errors.New("managed settings changed after verification")
 }
 
-func composeKitMetadata(raw []byte) (map[string][]byte, error) {
+func composeKitMetadata(raw []byte, auth string) (map[string][]byte, error) {
 	settings, err := parseComposeSettings(raw)
 	if err != nil {
+		return nil, err
+	}
+	if err := settings.checkAuthBinding(auth); err != nil {
 		return nil, err
 	}
 	config, err := toml.Marshal(composeConfig(settings))
@@ -369,7 +395,7 @@ func verifyComposeKitMetadata(root *os.Root, managedConfig []byte) (map[string][
 	if err != nil {
 		return nil, err
 	}
-	expected, err := composeKitMetadata(raw)
+	expected, err := composeKitMetadata(raw, "")
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +457,7 @@ func openComposeLauncher(ctx context.Context, executable string, pin fileIdentit
 	return root, binary, nil
 }
 
-func stageComposePreview(ctx context.Context, dir, settingsPath string, launcher *os.Root, binary fileIdentity, scope []string) (_ []fileIdentity, err error) {
+func stageComposePreview(ctx context.Context, dir, settingsPath string, launcher *os.Root, binary fileIdentity, auth string) (_ []fileIdentity, err error) {
 	scratch := filepath.Join(dir, composeScratch)
 	if err := os.Mkdir(scratch, 0700); err != nil {
 		return nil, err
@@ -441,7 +467,7 @@ func stageComposePreview(ctx context.Context, dir, settingsPath string, launcher
 			err = errors.Join(err, os.RemoveAll(scratch))
 		}
 	}()
-	if err := writeComposePreview(ctx, scratch, settingsPath, launcher, binary); err != nil {
+	if err := writeComposePreview(ctx, scratch, settingsPath, launcher, binary, auth); err != nil {
 		return nil, err
 	}
 	preview, err := openComposePreview(scratch)
@@ -449,10 +475,10 @@ func stageComposePreview(ctx context.Context, dir, settingsPath string, launcher
 		return nil, err
 	}
 	defer preview.Close()
-	return identifyComposePreview(ctx, preview, binary, scope...)
+	return identifyComposePreview(ctx, preview, binary, auth)
 }
 
-func writeComposePreview(ctx context.Context, dir, settingsPath string, launcher *os.Root, binary fileIdentity) error {
+func writeComposePreview(ctx context.Context, dir, settingsPath string, launcher *os.Root, binary fileIdentity, auth string) error {
 	settingsPath, err := filepath.Abs(settingsPath)
 	if err != nil {
 		return err
@@ -470,17 +496,29 @@ func writeComposePreview(ctx context.Context, dir, settingsPath string, launcher
 		return errors.New("invalid managed Compose settings TOML")
 	}
 	// Match the struct decoder's case-insensitive field lookup.
-	reviewsSet := false
+	reviewsSet, authSet := false, false
 	for key := range fields {
-		if strings.ToLower(key) == "implementation_reviews" {
+		switch strings.ToLower(key) {
+		case "implementation_reviews":
 			reviewsSet = true
-			break
+		case "auth_file":
+			if authSet {
+				return errors.New("managed preview settings must declare auth_file only once")
+			}
+			authSet = true
 		}
+	}
+	if !authSet && auth != "" {
+		binding, err := toml.Marshal(map[string]string{"auth_file": auth})
+		if err != nil {
+			return err
+		}
+		data = append(binding, data...)
 	}
 	if !reviewsSet {
 		data = append([]byte("implementation_reviews = true\n"), data...)
 	}
-	expected, err := composeKitMetadata(data)
+	expected, err := composeKitMetadata(data, auth)
 	if err != nil {
 		return err
 	}
@@ -553,7 +591,7 @@ func openComposePreview(path string) (*os.Root, error) {
 	return os.OpenRoot(path)
 }
 
-func identifyComposePreview(ctx context.Context, source *os.Root, binary fileIdentity, scope ...string) ([]fileIdentity, error) {
+func identifyComposePreview(ctx context.Context, source *os.Root, binary fileIdentity, auth string) ([]fileIdentity, error) {
 	dir, err := source.Open(".")
 	if err != nil {
 		return nil, err
@@ -577,15 +615,8 @@ func identifyComposePreview(ctx context.Context, source *os.Root, binary fileIde
 	if err != nil {
 		return nil, err
 	}
-	expected, err := composeKitMetadata(raw)
+	expected, err := composeKitMetadata(raw, auth)
 	if err != nil {
-		return nil, err
-	}
-	settings, err := parseComposeSettings(raw)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkComposeAuthScope(settings.AuthFile, scope...); err != nil {
 		return nil, err
 	}
 	stagedBinary, err := identifyComposeExecutable(ctx, source, composeEntry)
@@ -603,15 +634,13 @@ func identifyComposePreview(ctx context.Context, source *os.Root, binary fileIde
 		}
 		files = append(files, file)
 	}
+	slices.SortFunc(files, func(a, b fileIdentity) int { return strings.Compare(a.Path, b.Path) })
 	return files, nil
 }
 
 func composePreviewID(files []fileIdentity) string {
 	digest := sha256.New()
-	sorted := slices.SortedFunc(slices.Values(files), func(a, b fileIdentity) int {
-		return strings.Compare(a.Path, b.Path)
-	})
-	for _, file := range sorted {
+	for _, file := range files {
 		fmt.Fprintf(digest, "%s\x00%o\x00%s\n", file.Path, file.Mode, file.SHA256)
 	}
 	return fmt.Sprintf("%x", digest.Sum(nil))

@@ -17,6 +17,7 @@ type setupAttempt struct {
 	LauncherSHA256 string      `json:",omitempty"`
 	LauncherMode   os.FileMode `json:",omitempty"`
 	Personal       string      `json:",omitempty"`
+	ManagedAuth    string      `json:",omitempty"`
 }
 
 type setupHandoff struct {
@@ -28,10 +29,11 @@ func (c cli) setup() (setupErr error) {
 	if _, err := checkGit(); err != nil {
 		return err
 	}
+	input := bufio.NewReader(c.in)
 	root, err := gitRoot("")
 	if err != nil {
 		fmt.Fprint(c.err, "Enter the path to the project's Git checkout: ")
-		answer, readErr := bufio.NewReader(c.in).ReadString('\n')
+		answer, readErr := input.ReadString('\n')
 		target := strings.TrimSuffix(strings.TrimSuffix(answer, "\n"), "\r")
 		if target == "" {
 			return fmt.Errorf("setup needs a target Git checkout; run wranglr setup from that checkout: %w", errors.Join(err, readErr))
@@ -70,6 +72,15 @@ func (c cli) setup() (setupErr error) {
 	if err := checkSkills(root, setupSkill); err != nil {
 		return err
 	}
+	var previous verification
+	previousErr := readJSON(p.state, "verified.json", &previous)
+	auth, err := c.setupManagedAuth(p, input, previous, previousErr)
+	if err != nil {
+		return err
+	}
+	if input.Buffered() != 0 {
+		c.in = input
+	}
 	dir, err := os.MkdirTemp(p.state, "setup-")
 	if err != nil {
 		return err
@@ -104,7 +115,7 @@ func (c cli) setup() (setupErr error) {
 	if err != nil {
 		return err
 	}
-	attempt := setupAttempt{ID: filepath.Base(dir), Root: root, LauncherSHA256: launcher.SHA256, LauncherMode: launcher.Mode}
+	attempt := setupAttempt{ID: filepath.Base(dir), Root: root, LauncherSHA256: launcher.SHA256, LauncherMode: launcher.Mode, ManagedAuth: auth}
 	prompt := fmt.Sprintf("$%s\nWranglr setup for Git root %q. Repository cookbook: %q. Private setup attempt: %q. Wranglr executable: %q.",
 		setupSkill, root, filepath.Join(root, ".wranglr"), dir, executable)
 	if personal, err := p.personalDir(); err != nil {
@@ -113,14 +124,18 @@ func (c cli) setup() (setupErr error) {
 		attempt.Personal = personal
 		prompt += fmt.Sprintf("\nPersonal cookbook: %q.", personal)
 	}
+	if auth != "" {
+		prompt += fmt.Sprintf("\nManaged proof credential path: %q. Obtain separate approval to use this source in proof.", auth)
+	} else {
+		prompt += "\nThis attempt has no managed login binding for a new Compose preview."
+	}
 	if err := saveJSON(dir, "attempt.json", attempt); err != nil {
 		return err
 	}
 	if _, err := lock.WriteString(attempt.ID); err != nil {
 		return err
 	}
-	var previous verification
-	if readJSON(p.state, "verified.json", &previous) == nil && previous.Root == root && previous.Proof.complete() {
+	if previousErr == nil && previous.Root == root && previous.Proof.complete() {
 		prompt += fmt.Sprintf("\nPreviously verified selection (may now be stale): %q.", previous.Selection)
 	}
 	sessionErr := c.interactive(root, "--cd", root, "--", prompt)
@@ -243,7 +258,7 @@ func (c cli) prove(dir, selection string) error {
 		if err := book.verifyManagedExecutable(); err != nil {
 			return err
 		}
-		if err := book.checkManagedAuth(); err != nil {
+		if err := book.checkManagedAuth(attempt.ManagedAuth, root); err != nil {
 			return err
 		}
 	}

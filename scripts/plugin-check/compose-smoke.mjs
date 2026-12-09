@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
@@ -19,10 +19,12 @@ export function managedKitSmoke({ binary, codex, project, scratch, env, version 
   const settings = join(root, 'settings.toml');
   const expectedExecutable = join(realpathSync(dirname(binary)), basename(binary));
   const installLog = join(root, 'installed.log');
+  const authHome = join(env.XDG_DATA_HOME, 'wranglr-isolated-codex');
+  const authFile = join(authHome, 'auth.json');
+  const supported = process.platform === 'linux' && process.arch === 'x64';
   writeFileSync(settings, `image = "sha256:${'a'.repeat(64)}"
 engine_version = "29.0.0"
 compose_version = "2.40.1"
-auth_file = "${join(root, 'unprovisioned-native-auth.json')}"
 setup_check = "smoke check"
 [[checks]]
 name = "smoke check"
@@ -33,9 +35,25 @@ failure_exits = []
   writeFileSync(fixture, `
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
+if (args[0] === 'login') {
+  assert.ok(${supported});
+  assert.equal(process.env.CODEX_HOME, ${JSON.stringify(authHome)});
+  assert.equal(process.cwd(), process.env.CODEX_HOME);
+  const prefix = ['login', '-c', 'cli_auth_credentials_store="file"'];
+  if (args.length === 3) {
+    assert.deepEqual(args, prefix);
+    writeFileSync(${JSON.stringify(authFile)}, 'fake release smoke credential', { mode: 0o600 });
+  } else {
+    assert.deepEqual(args, [...prefix, 'status']);
+    assert.equal(readFileSync(${JSON.stringify(authFile)}, 'utf8'), 'fake release smoke credential');
+    console.error('Logged in using ChatGPT');
+  }
+  process.exit(0);
+}
 if (args[0] !== '--cd') {
+  assert.deepEqual(args, args[0] === '--version' ? ['--version'] : ['app-server', '--listen', 'stdio://']);
   const child = spawnSync(${JSON.stringify(codex)}, args, { stdio: 'inherit' });
   if (child.error) throw child.error;
   process.exit(child.status ?? 1);
@@ -52,6 +70,13 @@ const encoded = (label) => {
 const attempt = encoded('Private setup attempt: ');
 const executable = encoded('Wranglr executable: ');
 assert.equal(executable, ${JSON.stringify(expectedExecutable)});
+assert.equal(process.env.CODEX_HOME, ${JSON.stringify(env.CODEX_HOME)});
+if (!${supported}) {
+  assert.match(prompt, /no managed login binding/);
+  writeFileSync(${JSON.stringify(installLog)}, 'Setup TUI launched.');
+  process.exit(0);
+}
+assert.equal(encoded('Managed proof credential path: '), ${JSON.stringify(authFile)});
 const runSetupCompose = (action, ...inputs) => {
   const child = spawnSync(executable, ['setup-compose', attempt, action, ...inputs],
     {encoding:'utf8', timeout:30000, stdio:['ignore','pipe','pipe']});
@@ -80,16 +105,29 @@ assert.match(occupied.stderr,/occupied/);
     encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'],
   };
   assert.equal(execFileSync(binary, ['--version'], options).trim(), `wranglr ${version}`);
+  const choice = join(root, 'setup-choice');
+  writeFileSync(choice, '1\n', { mode: 0o600 });
   const before = performance.now();
-  const setup = spawnSync(binary, ['setup'], options);
+  const stdin = openSync(choice, 'r');
+  let setup;
+  try {
+    setup = spawnSync(binary, ['setup'], { ...options, stdio: [stdin, 'pipe', 'pipe'] });
+  } finally {
+    closeSync(stdin);
+  }
   if (setup.error) throw setup.error;
   const elapsed = Math.round(performance.now() - before);
   assert.equal(setup.status, 1, setup.stdout + setup.stderr);
-  assert.ok(existsSync(installLog), `Managed Compose installation did not write its log.\n${setup.stdout}${setup.stderr}`);
-  assert.match(readFileSync(installLog, 'utf8'), /Installed managed Compose/, setup.stderr);
+  assert.ok(existsSync(installLog), `Setup did not complete its smoke checks.\n${setup.stdout}${setup.stderr}`);
   assert.match(setup.stderr, /no verification saved/);
   assert.equal(existsSync(join(root, 'docker-called')), false);
-  assert.equal(existsSync(join(root, 'unprovisioned-native-auth.json')), false);
+  const bytes = readFileSync(binary);
+  if (!supported) {
+    assert.equal(existsSync(authHome), false);
+    return { version, bytes: bytes.length, milliseconds: elapsed };
+  }
+  assert.match(readFileSync(installLog, 'utf8'), /Installed managed Compose/, setup.stderr);
+  assert.equal(readFileSync(authFile, 'utf8'), 'fake release smoke credential');
   const projects = join(config, 'wranglr', 'projects');
   const [id, ...others] = readdirSync(projects);
   assert.ok(id && others.length === 0);
@@ -97,7 +135,6 @@ assert.match(occupied.stderr,/occupied/);
   const installed = join(projects, id);
   assert.deepEqual(readdirSync(installed).sort(), assets);
   const runner = join(installed, 'wranglr-compose');
-  const bytes = readFileSync(binary);
   assert.ok(bytes.length > 0 && bytes.length <= 512 * 1024 * 1024);
   assert.deepEqual(readFileSync(runner), bytes);
   assert.equal(statSync(runner).mode & 0o777, statSync(binary).mode & 0o777);

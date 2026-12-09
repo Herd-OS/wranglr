@@ -149,7 +149,7 @@ func stageManagedTestKit(ctx context.Context, dir, executable, settings string, 
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
-	return writeComposePreview(ctx, dir, settings, source, binary)
+	return writeComposePreview(ctx, dir, settings, source, binary, "")
 }
 
 func installManagedTestKit(ctx context.Context, stage, executable, destination string, pin fileIdentity) error {
@@ -170,7 +170,7 @@ func installManagedTestKit(ctx context.Context, stage, executable, destination s
 		return err
 	}
 	defer preview.Close()
-	files, err := identifyComposePreview(ctx, preview, binary)
+	files, err := identifyComposePreview(ctx, preview, binary, "")
 	if err != nil {
 		return err
 	}
@@ -276,7 +276,7 @@ func TestManagedComposeStagesAndFreezesExactKit(t *testing.T) {
 		assertReviewsOff(explicit)
 
 		// Recreate a stored kit from the historical raw settings and metadata.
-		legacy, err := composeKitMetadata(data)
+		legacy, err := composeKitMetadata(data, "")
 		fixtureOK(err)
 		for name, raw := range legacy {
 			write(t, filepath.Join(explicit, name), string(raw), 0600)
@@ -319,9 +319,16 @@ func holdManagedSetupAttempt(t *testing.T, f fixture) (string, setupAttempt) {
 
 func TestManagedComposePreviewCLI(t *testing.T) {
 	f := newFixture(t)
+	stateHome := filepath.Join(f.base, "state with spaces")
+	configHome := filepath.Join(f.base, "config with spaces\nPreview ID: false")
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	var err error
+	f.p, err = projectAt(f.root)
+	fixtureOK(err)
 	dir, record := holdManagedSetupAttempt(t, f)
-	preview := filepath.Join(dir, composeStage)
 	auth := filepath.Join(f.base, "unprovisioned", "auth.json")
+	preview := filepath.Join(dir, composeStage)
 	settings := filepath.Join(dir, "settings.toml")
 	raw, err := toml.Marshal(managedTestSettings(auth))
 	fixtureOK(err)
@@ -337,15 +344,30 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 		if code != 1 || !strings.Contains(out, reason) {
 			t.Fatalf("%v: expected %q, got status %d and %s", args, reason, code, out)
 		}
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "Preview ID: ") || strings.HasPrefix(line, "Staged managed Compose at") {
+				t.Fatalf("failed %v reported a published preview: %s", args, out)
+			}
+			if filepath.Dir(line) == preview {
+				t.Fatalf("failed %v listed a published preview path: %s", args, out)
+			}
+		}
 		assertAbsent(t, record.Personal)
 	}
 	stage := func(action string) string {
 		t.Helper()
 		code, out := command(action, settings)
-		_, line, ok := strings.Cut(out, "Preview ID: ")
-		id := strings.TrimSpace(line)
-		if code != 0 || !ok || !proposalDigest.MatchString(id) || !strings.Contains(out, record.Personal) {
+		lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+		id, ok := strings.CutPrefix(lines[len(lines)-1], "Preview ID: ")
+		if code != 0 || !ok || !proposalDigest.MatchString(id) || !strings.Contains(out, fmt.Sprintf("Personal destination: %q", record.Personal)) {
 			t.Fatalf("%s: %d %s", action, code, out)
+		}
+		want := []string{"compose.json", "compose.toml", "cookbook.md", "wranglr-compose", "wranglr.toml"}
+		for i, name := range want {
+			want[i] = filepath.Join(preview, name)
+		}
+		if len(lines) != 7 || !slices.Equal(lines[1:6], want) {
+			t.Fatalf("%s did not list the five exact published paths and standalone ID: %q", action, out)
 		}
 		var encoded strings.Builder
 		for _, name := range []string{"compose.json", "compose.toml", "cookbook.md", "wranglr-compose", "wranglr.toml"} {
@@ -363,13 +385,27 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 		assertAbsent(t, record.Personal)
 		return id
 	}
+	reject("managed login bound to this setup attempt", "stage", settings)
+	record.ManagedAuth = auth
+	fixtureOK(saveJSON(dir, "attempt.json", record))
 	reject("no such file", "restage", settings)
 	reject("no such file", "install", "--owner-confirmed", strings.Repeat("a", 64))
 	settingsAlias := filepath.Join(dir, "settings-alias.toml")
 	fixtureOK(os.Symlink(settings, settingsAlias))
 	reject("settings must use a canonical path", "stage", settingsAlias)
 	fixtureOK(os.Remove(settingsAlias))
+	var omitted map[string]any
+	fixtureOK(toml.Unmarshal(raw, &omitted))
+	delete(omitted, "auth_file")
+	input, err := toml.Marshal(omitted)
+	fixtureOK(err)
+	write(t, settings, string(input), 0600)
 	first := stage("stage")
+	bound, err := parseComposeSettings([]byte(contents(t, filepath.Join(preview, composeSettingsFile))))
+	fixtureOK(err)
+	if bound.AuthFile != auth {
+		t.Fatalf("omitted auth_file resolved to %q, want %q", bound.AuthFile, auth)
+	}
 	reject("already exists", "stage", settings)
 	write(t, settings, "implementation_reviews = false\n"+string(raw), 0600)
 	current := stage("restage")
@@ -382,12 +418,11 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 	}
 	reject("PREVIEW_ID", "install", "--owner-confirmed")
 
-	// Both strict settings errors and a candidate that builds successfully but
-	// fails auth scope must leave the current preview usable.
+	// Invalid settings and mismatched pins must leave the current preview usable.
 	for _, candidate := range []struct{ input, reason string }{
 		{"unknown_settings_key = true\n" + string(raw), "compose.toml requires"},
-		{strings.Replace(string(raw), auth, filepath.Join(f.root, "auth.json"), 1), "outside the project"},
-		{strings.Replace(string(raw), auth, filepath.Join(f.base, "state", "wranglr", "jobs", "auth.json"), 1), "outside the project"},
+		{fmt.Sprintf("AUTH_FILE = %q\n%s", auth, strings.Replace(string(raw), auth, filepath.Join(f.base, "wrong auth.json"), 1)), "declare auth_file only once"},
+		{strings.Replace(string(raw), auth, filepath.Join(f.base, "wrong auth.json"), 1), "auth_file differs from the managed login"},
 	} {
 		write(t, settings, candidate.input, 0600)
 		reject(candidate.reason, "restage", settings)
@@ -398,6 +433,17 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 			t.Fatalf("failed candidate changed the prior settings: %s", got)
 		}
 	}
+	for _, path := range []string{filepath.Join(f.root, "auth.json"), filepath.Join(stateHome, "wranglr", "jobs", "auth.json")} {
+		outOfScope := record
+		outOfScope.ManagedAuth = path
+		fixtureOK(saveJSON(dir, "attempt.json", outOfScope))
+		write(t, settings, strings.Replace(string(raw), auth, path, 1), 0600)
+		reject("outside the project", "restage", settings)
+		if got := contents(t, filepath.Join(preview, composeSettingsFile)); got != "implementation_reviews = false\n"+string(raw) {
+			t.Fatalf("out-of-scope binding changed the prior settings: %s", got)
+		}
+	}
+	fixtureOK(saveJSON(dir, "attempt.json", record))
 
 	for _, name := range []string{"evidence", "handoff.json", composeSwap, composeScratch, composeBackup} {
 		path := filepath.Join(dir, name)
@@ -424,10 +470,10 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(f.base, "other-config"))
 	reject("differs from the active setup prompt", "install", "--owner-confirmed", current)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(f.base, "config"))
+	t.Setenv("XDG_CONFIG_HOME", configHome)
 	// Even an explicitly recorded canonical destination cannot write into
 	// job data through an XDG config alias.
-	jobState := filepath.Join(f.base, "state", "wranglr", "jobs")
+	jobState := filepath.Join(stateHome, "wranglr", "jobs")
 	mkdir(t, jobState)
 	config := filepath.Join(f.base, "alias-config")
 	configWranglr := filepath.Join(config, "wranglr")
@@ -439,7 +485,7 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 	fixtureOK(saveJSON(dir, "attempt.json", aliased))
 	reject("destination must be outside Wranglr state", "install", "--owner-confirmed", current)
 	assertAbsent(t, aliased.Personal)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(f.base, "config"))
+	t.Setenv("XDG_CONFIG_HOME", configHome)
 	fixtureOK(saveJSON(dir, "attempt.json", record))
 
 	bad := record
@@ -451,6 +497,12 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 	fixtureOK(saveJSON(dir, "attempt.json", bad))
 	reject("exact executable", "restage", settings)
 	reject("exact executable", "install", "--owner-confirmed", current)
+	fixtureOK(saveJSON(dir, "attempt.json", record))
+
+	bad = record
+	bad.ManagedAuth = filepath.Join(f.base, "different bound auth.json")
+	fixtureOK(saveJSON(dir, "attempt.json", bad))
+	reject("auth_file differs from the managed login", "install", "--owner-confirmed", current)
 	fixtureOK(saveJSON(dir, "attempt.json", record))
 
 	mkdir(t, filepath.Dir(auth))
@@ -932,7 +984,7 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(f.root)
-	dir, _ := holdManagedSetupAttempt(t, f)
+	dir, attempt := holdManagedSetupAttempt(t, f)
 	auth := filepath.Join(f.base, "isolated-native-login.json")
 	verifiedPath := filepath.Join(p.state, "verified.json")
 	verified := contents(t, verifiedPath)
@@ -941,8 +993,21 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 	bin := filepath.Join(f.base, "bin")
 	write(t, filepath.Join(bin, "docker"), "#!/bin/sh\ntouch "+shellArg(dockerCalled)+"\nexit 1\n", 0700)
 	args := []string{"setup-proof", dir, "personal", "--owner-confirmed"}
+	bound := attempt
+	bound.ManagedAuth = auth
+	fixtureOK(saveJSON(dir, "attempt.json", bound))
+	settings := filepath.Join(f.p.personal, composeSettingsFile)
+	installed := contents(t, settings)
+	other := filepath.Join(f.base, "substituted-auth.json")
+	write(t, other, composeFixtureAuth, 0600)
+	write(t, settings, strings.Replace(installed, auth, other, 1), 0600)
+	expect(t, 1, "auth_file differs from the managed login", args...)
+	write(t, settings, installed, 0600)
+	fixtureOK(saveJSON(dir, "attempt.json", attempt))
+
 	expect(t, 1, "isolated native login file is missing", args...)
-	write(t, auth, composeFixtureAuth, 0644)
+	write(t, auth, composeFixtureAuth, 0600)
+	fixtureOK(os.Chmod(auth, 0644))
 	expect(t, 1, "isolated native login file is unsafe", args...)
 	for _, path := range []string{dockerCalled, filepath.Join(dir, "evidence"), filepath.Join(dir, "handoff.json")} {
 		assertAbsent(t, path)
@@ -1761,7 +1826,7 @@ func TestManagedComposeRefusesCheckThatChangesTrackedInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata, err := composeKitMetadata(raw)
+	metadata, err := composeKitMetadata(raw, "")
 	if err != nil {
 		t.Fatal(err)
 	}

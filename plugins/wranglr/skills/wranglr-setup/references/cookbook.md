@@ -61,9 +61,11 @@ directory or matching absolute path assumption.
 ## Managed Compose selection
 
 Use this personal selection for a local rootful Docker daemon at
-`/var/run/docker.sock` on Linux amd64. The packaged Linux and macOS binaries
-can materialize and inspect the kit. The managed execution boundary is
-supported only on the named Linux host and image shape. For an existing
+`/var/run/docker.sock` on Linux amd64. On fresh supported setups, the launcher
+offers to prepare or reuse a native ChatGPT login in the persistent private
+home `${XDG_DATA_HOME:-$HOME/.local/share}/wranglr-isolated-codex`.
+Choose the custom setup route to skip sign-in. After either choice, the
+setup conversation runs in the ordinary host Codex TUI. For an existing
 Compose topology, shared services, custom networks, or a different auth
 method, review a custom cookbook with the owner.
 
@@ -133,14 +135,15 @@ Once the owner selects Personal Managed Compose and approves the boundary
 and inputs, write the non-secret settings inside the supplied private attempt
 and stage the preview. That approval covers staging and restaging the approved
 inputs. Use normal native approvals where required. The settings pin the
-owner-reviewed Engine and Compose versions, immutable image ID, isolated login
-path and literal checks. The optional `spec_dir` is relative to the Git root.
+owner-reviewed Engine and Compose versions, immutable image ID and literal
+checks. The helper fills an omitted `auth_file` with the managed login path
+bound to the attempt and shown in the setup prompt. An explicit path must
+match that binding. The optional `spec_dir` is relative to the Git root.
 
 ```toml
 image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 engine_version = "29.0.0"
 compose_version = "2.40.1"
-auth_file = "/home/alex/.local/share/wranglr-isolated-codex/auth.json"
 setup_check = "verify project"
 spec_dir = "docs/specs"
 
@@ -170,9 +173,10 @@ the setup prompt.
   - Canonical personal destination and the full helper-reported `Preview ID`.
   - Status as staged only, with installation and execution still unapproved.
 
-  Give exact paths to the current staged `cookbook.md`, `wranglr.toml`,
-  `compose.toml` and `compose.json`, and the SHA-256 and mode of the staged
-  `wranglr-compose` binary. Provide exact contents or diffs on request or when
+  Relay all five exact helper-reported paths to the current staged
+  `cookbook.md`, `wranglr.toml`, `compose.toml`, `compose.json` and
+  `wranglr-compose`, and include the staged binary's SHA-256 and mode.
+  Provide exact contents or diffs on request or when
   paths alone do not let the owner review the files. Confirm the owner has
   had the opportunity to review them before asking for explicit approval to
   install that exact preview.
@@ -189,21 +193,19 @@ the setup prompt.
   preserves the previous verified files. Occupied personal destinations can
   use the existing custom-cookbook path.
 - Check that the isolated login is provisioned before asking for proof approval.
-  A missing file at a valid path permits preview and install and blocks proof.
-  Report that blocker without opening or reading the file. Obtain separate
-  approval for Docker activity, isolated auth use and live proof before running
+  Report a missing credential as a proof blocker without opening or reading
+  the file. Obtain separate approval for Docker activity, use of that exact
+  isolated source and live proof before running
   `setup-proof ATTEMPT personal --owner-confirmed`. Successful proof and
   cleanup leave verification pending. Exit the setup session to save it,
   then run `wranglr doctor` from the project checkout.
 
-For routine use, the owner provisions a persistent private isolated regular
-`0600` `auth.json` from a separate native ChatGPT login using Codex's file
-credential store. Use a canonical path such as the example, outside the
-project, cookbook and Wranglr state, and leave the normal host Codex login
-alone. A path under `/run/user/...` is a disposable proof-only choice that the
-owner provisions and removes. The installed kit pins the external source path.
-Removing that file disables native turns. Changing the path requires normal
-owner-reviewed setup with a new verification.
+Installed managed kits keep their pinned `auth_file`. Setup checks the
+default pin using native local status and offers sign-in there when needed.
+The owner continues to control any previously installed external pin.
+Restart setup to restore a missing default login. Removing the pinned file
+disables native turns. Changing the pin requires owner-reviewed setup and
+new verification. Startup sign-in grants no install or proof approval.
 
 The runner mounts only the isolated source file read-only for native turns.
 After model-free preflight, the supervisor copies it into the private Codex
