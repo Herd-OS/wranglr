@@ -17,9 +17,74 @@ wait, and confirmation alone does not authorize their planning.
 ## Prepare and delegate
 
 Use the Wranglr CLI through ordinary host shell tools. The planning helpers
-require Git with object-format and ref transaction support. Identify the canonical source checkout
-and its verified cookbook selection. Run `wranglr plan prepare` with a JSON run
-brief on stdin, using this structure.
+require Git with object-format and ref transaction support. Before preparing,
+bind the scope, canonical source checkout, pinned base `B`, default, base and
+topic refs, verified cookbook and intended delivery.
+
+When the owner requests implementation, with either local or draft delivery,
+resolve [qualification](../../wranglr-setup/references/cookbook.md#approved-sandbox-implementation)
+for the selected build, runtime and enabled capabilities before running
+`wranglr plan prepare`. Stop before preparation if qualification is unresolved.
+Report missing, mismatched or unqualified release evidence immediately as a
+maintainer blocker.
+
+A separately requested spec-only task may proceed through planning while
+implementation qualification is unresolved. Disclose the qualification gap
+and state that the planning handoff confers no dispatch eligibility.
+
+For a draft, reuse an earlier exact owner grant if it matches the intended
+job, scope, `B`, GitHub host/owner/repository, Git push endpoint and full
+base and topic refs. Otherwise, resolve those details from the owner and
+local records and request one exact authorization before preparation. Cover
+the topic push and draft creation and, for ordinary final delivery, the
+in-scope fast-forward and body update in that decision. A vague or mismatched
+draft request leaves delivery unresolved. Wait for an exact grant or an
+explicit choice of local delivery. Record the original grant privately and
+link it to the one prepared job, exact approval and spec commit `S` as they
+become known. Set `publication_authorized: true` only with the matching grant.
+Use false for agreed local delivery. Leave publication-side Git, GitHub and
+credential probes to [delivery](delivery.md), which first requires the
+sealed flag and revalidates the original grant and destination.
+
+### Validation before approval
+
+For implementation, verify the selected version 2 runner, actual boundary
+and the `implementation`, `implementation_reviews` and
+`implementation_review_resolution` settings. Require implementation to be
+enabled. For collection, require focused reviews as specified in
+[delivery](delivery.md#collect-and-inspect).
+
+Establish the validation plan before preparing. Include in the planner brief
+and exact owner review the verified runner, boundary and settings, each
+ordered `required_checks` name, its literal argv and `failure_exits`, or an
+explicitly empty check list. State what the checks cover and identify gaps
+against the requested change. For example, the managed status-collection
+check does not exercise Doctor. Prefer a supported named focused check. If
+the cookbook needs to change to provide it, follow normal setup and
+reverification before preparing. If a focused test will run separately,
+agree before exact approval on its exact selection, approved environment,
+execution at the collected candidate `C` and required pass evidence. Block
+when a required route is unavailable. Record focused Lead validation at `C`
+separately from runner receipts and follow the [final-head rules](final-head.md)
+for later revisions. Routine tests within agreed effects need no new
+approval. Setup, credential, boundary and other authorization gates still apply.
+
+For personal Managed Compose (`Runner: "compose-v2"`), include the runner
+version and set `limits.corrections_per_category: 0` explicitly in the
+preparation brief. The runner performs one initial writer turn, collects and
+checks the exact candidate, and returns the evidence of a failed
+deterministic check. Initial plans allow up to two dispatched planning
+corrections, separate from the zero runtime allowance. The managed selection
+has no checkpoint, review resolution, linked repair or writer resume.
+Explain that Docker enforces checkout and Git read-only access for native
+setup proof and ordinary readiness. In native model turns, Codex and its
+tools can reach every destination the owner-approved job network allows,
+including from read-only mounts.
+
+### Prepare the job
+
+Run `wranglr plan prepare` with a JSON run brief on stdin. This example shows
+the structure for local delivery with Managed Compose limits.
 
 ```json
 {
@@ -35,12 +100,12 @@ brief on stdin, using this structure.
   "default_ref": "refs/heads/main",
   "topic_branch": "feat/example",
   "spec_filename": "example.md",
-  "required_checks": ["go test ./..."],
+  "required_checks": ["verify project"],
   "git_identity": {
     "author_name": "Example Author", "author_email": "author@example.invalid",
     "committer_name": "Example Committer", "committer_email": "committer@example.invalid"
   },
-  "limits": {"corrections_per_category": 2, "active_seconds": 14400},
+  "limits": {"corrections_per_category": 0, "active_seconds": 14400},
   "publication_authorized": false
 }
 ```
@@ -53,9 +118,9 @@ remote. For a local base, it checks the base branch's configured remote, the
 default branch's configured remote, or `origin`, in that order. Supply a
 complete base commit ID, even when the named local ref
 has advanced. Use empty arrays when there are no prerequisites or required
-checks. Omitted limits default to two corrections per category and four hours
-of active time. Publication defaults to false and requires separate explicit
-authorization. Use nonsecret references and instructions in all records.
+checks. Where a cookbook permits omitted limits, they default to two
+corrections per category and four hours of active time. Use nonsecret
+references and instructions in all records.
 
 Take `job_id`, `checkout`, `topic_branch`, `base_id` and `spec_path` from
 the result. Start a fresh native planner with no inherited Lead turns, ordinary
@@ -64,23 +129,6 @@ host permissions and that checkout as its working context. Give it the
 destination. Use installed native controls that support fresh context, the
 isolated working context, the same handle for revisions and verifiable
 quiescence. Report a blocker if an interface cannot provide these conditions.
-When the verified cookbook records `Runner: "compose-v2"`, show the
-managed runner version, the actual boundary and the exact named check mapping
-including literal argv and `failure_exits` before approval. Explain that
-Docker enforces checkout and Git read-only access for native setup proof
-and ordinary readiness. In native model turns, Codex and its tools share
-the owner-approved job network and tools can reach any destination it
-allows. Read-only access does not prevent data from leaving the checkout.
-Record explicit
-`limits.corrections_per_category: 0` in the preparation brief. This runner
-performs one initial writer turn, collects and checks the exact candidate, and
-makes zero automatic validation corrections. A failed deterministic check
-returns its evidence. Initial plans for verified personal Managed Compose
-allow up to two dispatched planning corrections, separate from the zero runtime
-allowance. The managed selection has no checkpoint, review resolution, linked
-repair or writer resume. Native managed runner acceptance is a separate
-pre-release gate described in the cookbook agreement. Verify this project's
-cookbook and seal its plan through the ordinary project workflow.
 
 Project code or dependency checks for research must run through the approved
 cookbook environment. If it is unavailable, record the gap.
@@ -90,16 +138,16 @@ cookbook environment. If it is unavailable, record the gap.
 Quiesce the planner before taking a review copy. Run `wranglr plan review JOB_ID`.
 Lead-review the returned `copy` for scope, behavior, feasibility and validation.
 Present that exact readable copy, its `binding` (including SHA-256), the
-checkout-relative destination, a short scope and validation summary, and any
-open decisions. For sandbox implementation, show whether the selected verified cookbook
-enables focused reviews and review finding resolution. Include its
-exact literal argv and deterministic failure exits for each ordered
-`required_checks` entry. Ask the owner explicitly to approve that version. The owner
+checkout-relative destination, the scope and validation plan above, and any
+open decisions. Ask the owner explicitly to approve that version. The owner
 can take as long as needed. Planning permission, design approval, Lead review
 and silence grant no spec approval.
 
-Send revisions through the same planner assignment and native handle. Quiesce
-the planner again, run review on the new bytes, and Lead-review them. Present
+Send in-scope revisions through the same preparation, planner assignment and
+native handle. If scope or immutable inputs change, pause for the applicable
+decisions and fresh exact approval. Never carry an approval to a replacement
+job. For each revision, quiesce the planner again, run review on the new
+bytes, and Lead-review them. Present
 the revised copy and its exact new binding for owner approval. Count each
 dispatched correction assignment once, even if unsuccessful; the initial
 planning turn is not a correction. Sum active planning time, including
@@ -113,8 +161,8 @@ On exact approval, close the planner with native lifecycle controls where
 available. Otherwise explicitly end the assignment and verify there is no
 outstanding writer. Verify quiescence before sealing and send no further work
 to that handle. Follow the same closure on cancellation, preserving the draft
-and any review copies. A declined or cancelled proposal creates no commit or
-approved handoff.
+and any review copies. A declined or cancelled proposal ends without sealing
+or dispatch.
 
 After explicit approval, provide the returned binding verbatim to
 `wranglr plan seal JOB_ID` on stdin, along with the approval reference and
@@ -138,6 +186,7 @@ job directory. If the helper reports a changed checkout, proposal or ambiguous
 seal state, preserve evidence and reconcile with the owner before taking further
 action. A repeat with the exact approval only verifies a completed seal. The
 result includes the approved base ID, spec commit ID, path, digest, and setup
-identity for independent validation by the sandbox readiness check. End this
-workflow at the handoff.
+identity for independent validation at job admission. When the owner requested
+implementation, use the sealed handoff for
+[direct implementation dispatch](../SKILL.md#sandbox-implementation).
 Start any later authorized and ready phase with a fresh planner.

@@ -3,7 +3,11 @@
 Supply the phase ID and outcome, approved design or written brief and its
 revision, agreed breakdown, checked prerequisite revisions and confirmation
 references, pinned base, isolated checkout, designated spec path, and required
-validation. Keep the assignment focused on this phase.
+validation. For implementation, include the verified v2 runner and boundary,
+the implementation, focused review and resolution settings, ordered
+`required_checks` with literal argv and `failure_exits` (or an explicitly
+empty list), coverage gaps and any separately agreed focused validation.
+Keep the assignment focused on this phase.
 
 - Inspect the provided checkout and confirm that the assigned outcome,
   repository and prerequisites match the approved inputs. Report gaps to the

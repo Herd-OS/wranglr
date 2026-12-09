@@ -412,8 +412,30 @@ A blocker cannot reconcile a turn's reserved time.
 Enable `implementation = true` in a verified version 2 cookbook only after
 implementing the contract below. Reverify the selected files whenever the
 cookbook changes. The existing version 1 setup proof exercises the four
-entry points with its original request shapes. Verify this implementation
-path separately with the inert acceptance below.
+entry points with its original request shapes. Each project still needs
+verified setup, exact spec approval and the per-job checks in this agreement.
+On a qualified setup the Lead dispatches implementation directly after sealing.
+Implementation has its own admission, preflight and prepare checks.
+
+For the managed runner in an official build, use the maintainer's qualification
+record in the release notes or handoff. Match the exact packaged version, applicable runner and
+runtime, enabled capabilities and nonsecret evidence reference. Lead uses the
+declared record without searching private directories or repeating release
+fixtures for each project. CI package smoke and project setup proof do not
+establish native writer qualification. Missing, mismatched or unqualified
+release evidence blocks real dispatch. Report it to the maintainer for
+resolution.
+
+For a custom cookbook or boundary, including with an official binary,
+establish qualification in that approved boundary with the applicable
+evidence for native writer execution, repair,
+focused reviews and saved-child continuation. Use evidence from separately
+authorized native qualification, including
+[inert writer and repair acceptance](#inert-native-acceptance) for cookbooks
+with repair, [focused review acceptance](#native-acceptance) for reviews and
+[resolution observation](#bounded-native-observation) for resolution.
+Managed release evidence applies only to the qualified build, runtime and
+capabilities it covers.
 
 ```toml
 implementation = true
@@ -725,9 +747,10 @@ cannot become an imported candidate.
 
 ### Inert native acceptance
 
-The Lead uses a disposable local Git fixture and an owner-reviewed Compose
-cookbook with a distinct project name, separate private Codex state and the
-already approved isolated auth method. Seal a small fixture spec that
+For custom writer and repair qualification, use a disposable local Git fixture
+and an owner-reviewed Compose cookbook with a distinct project name, separate
+private Codex state and the already approved isolated auth method. Seal a
+small fixture spec that
 requires an intermediate committed text value and a final value on repair.
 Use a frozen literal check that logs the observed value, exits 1 for the
 intermediate value, exits 0 for the final value, and has a distinct exit for
@@ -741,10 +764,11 @@ Keep Git local and do not provision publication credentials.
 
 ### Inert managed Compose acceptance
 
-Complete the credential-free qualification above before authorizing the
-pre-release native acceptance. Use the reviewed Linux amd64 image with all
-three pinned Codex executables, the matching packaged release and installed
-plugin, a clean personal selection and a disposable local Git fixture. Keep
+Release maintainers complete the credential-free qualification above before
+running the separately authorized pre-release native acceptance. Use the
+reviewed Linux amd64 image with all three pinned Codex executables, the
+matching packaged release and installed plugin, a clean personal selection
+and a disposable local Git fixture. Keep
 the fixture Git local with no remote credentials. Use a distinct Compose
 project and separately approve the exact owner-provisioned isolated native
 login file, Docker effects and native turns.
@@ -763,9 +787,11 @@ of each copied login and its refresh files and of the exact credential-bound
 containers. Have the owner remove the isolated source after use. Show that
 the positive allowance and generic default fail planning and dispatch before
 native work. Record the OIDs, runtime, image, architecture, active budget and
-private nonsecret evidence paths for the pre-release decision. Each project
-still verifies its own cookbook and sealed plan through normal setup and
-approval.
+private nonsecret evidence paths for the pre-release decision. In the release
+notes or handoff, declare the exact qualified packaged version, applicable
+runner and runtime, covered capabilities and a nonsecret evidence reference.
+Include focused review or continuation capabilities only when supported by
+the applicable qualification evidence.
 
 Stop on refusal, timeout, missing evidence or uncertain cleanup. The setup
 proof, credential-free discovery gate, and offline fixture reviews do not
@@ -899,8 +925,10 @@ existing job ownership and removes only that job's resources.
 
 ### Native acceptance
 
-After exact approval, the Lead runs one bounded native fixture in the verified
-disposable setup, using the real runner, approved private auth, no Git remotes,
+For focused review qualification, the release maintainer for an official
+build or the Lead for a custom boundary runs one bounded native fixture after
+exact approval in the verified disposable setup, using the real runner,
+approved private auth, no Git remotes,
 a passing literal check with meaningful output, and zero validation
 corrections. Seed separate reviewable issues across the three assignments,
 including a late area. Observe the actual review mounts, access restrictions,
@@ -1050,7 +1078,9 @@ evidence, retain the checkout and report `sandbox_only_work: true`. A later
 
 ### Bounded native observation
 
-The Lead owns the acceptance run in the approved disposable runtime.
+For resolution qualification, the release maintainer for an official build or
+the Lead for a custom boundary owns the separately authorized acceptance run
+in the approved disposable runtime.
 Use one correction allowance, no validation repairs and a literal check
 that passes before and after correction. Seed a genuine defect and a
 plausible unwarranted suggestion in one review scope. Independently observe
