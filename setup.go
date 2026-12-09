@@ -14,7 +14,9 @@ import (
 
 type setupAttempt struct {
 	ID, Root       string
-	LauncherSHA256 string `json:",omitempty"`
+	LauncherSHA256 string      `json:",omitempty"`
+	LauncherMode   os.FileMode `json:",omitempty"`
+	Personal       string      `json:",omitempty"`
 }
 
 type setupHandoff struct {
@@ -98,23 +100,24 @@ func (c cli) setup() (setupErr error) {
 	if err != nil {
 		return err
 	}
-	launcher, err := composeExecutableDigest(executable)
+	launcher, err := runningComposeLauncher(executable)
 	if err != nil {
 		return err
 	}
-	attempt := setupAttempt{ID: filepath.Base(dir), Root: root, LauncherSHA256: launcher}
-	if err := saveJSON(dir, "attempt.json", attempt); err != nil {
-		return err
-	}
-	if _, err := lock.WriteString(attempt.ID); err != nil {
-		return err
-	}
+	attempt := setupAttempt{ID: filepath.Base(dir), Root: root, LauncherSHA256: launcher.SHA256, LauncherMode: launcher.Mode}
 	prompt := fmt.Sprintf("$%s\nWranglr setup for Git root %q. Repository cookbook: %q. Private setup attempt: %q. Wranglr executable: %q.",
 		setupSkill, root, filepath.Join(root, ".wranglr"), dir, executable)
 	if personal, err := p.personalDir(); err != nil {
 		prompt += fmt.Sprintf("\nPersonal cookbook unavailable: %v. Ask the owner to fix their configuration or explicitly select the repository cookbook.", err)
 	} else {
+		attempt.Personal = personal
 		prompt += fmt.Sprintf("\nPersonal cookbook: %q.", personal)
+	}
+	if err := saveJSON(dir, "attempt.json", attempt); err != nil {
+		return err
+	}
+	if _, err := lock.WriteString(attempt.ID); err != nil {
+		return err
 	}
 	var previous verification
 	if readJSON(p.state, "verified.json", &previous) == nil && previous.Root == root && previous.Proof.complete() {
@@ -149,6 +152,9 @@ func (c cli) setup() (setupErr error) {
 		return err
 	}
 	fmt.Fprintf(c.out, "Verified %s cookbook at %s.\n", handoff.Verified.Selection, handoff.Verified.Cookbook)
+	if handoff.Verified.Runner == composeRunner {
+		fmt.Fprintln(c.out, "Verification saved. Run wranglr doctor from the project checkout.")
+	}
 	return nil
 }
 
@@ -237,6 +243,9 @@ func (c cli) prove(dir, selection string) error {
 		if err := book.verifyManagedExecutable(); err != nil {
 			return err
 		}
+		if err := book.checkManagedAuth(); err != nil {
+			return err
+		}
 	}
 	evidence := filepath.Join(dir, "evidence")
 	if err := os.Mkdir(evidence, 0700); err != nil {
@@ -274,7 +283,11 @@ func (c cli) prove(dir, selection string) error {
 	if err := saveJSON(dir, "handoff.json", setupHandoff{Attempt: attempt, Verified: record}); err != nil {
 		return err
 	}
-	fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Exit the setup session to save verification.")
+	if book.Config.Runner == composeRunner {
+		fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Verification is not saved yet. Exit this setup session to save it, then run wranglr doctor from the project checkout.")
+	} else {
+		fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Exit the setup session to save verification.")
+	}
 	return nil
 }
 
