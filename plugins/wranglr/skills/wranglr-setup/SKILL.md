@@ -22,13 +22,14 @@ A checkout on the Lead host does not qualify as the execution boundary.
    inspecting or reverifying, leave existing files alone unless the owner
    approves repairs. Inspect local edits and show proposed changes before
    applying repairs.
-3. With owner approval for the specific effects, author only the necessary
-   cookbook and environment files using the [cookbook agreement](references/cookbook.md).
-   For the managed selection, follow the
-   [materialization procedure](references/cookbook.md#managed-compose-selection)
-   with the exact executable and active attempt from the setup prompt. The
-   owner-approved boundary and inputs authorize staging the private preview.
-   Show the current preview and ask for explicit approval to install it. Use the custom cookbook path for other shapes.
+3. For Managed Compose, follow the
+   [managed workflow](references/cookbook.md#managed-compose-selection) for
+   check selection, authorized discovery, staging and preview review. Use the
+   supplied executable and active attempt. The approved boundary and inputs
+   authorize private staging. Get explicit approval to install the exact
+   current preview. For other shapes, use the
+   [cookbook agreement](references/cookbook.md) and obtain owner approval for
+   the specific effects before authoring the necessary files.
    For personal setup preserve the consumer worktree, index, and refs. Do not
    implicitly edit or commit consumer files. Use normal native permissions and
    approval prompt if writing the selected personal directory requires it.
