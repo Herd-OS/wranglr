@@ -37,6 +37,27 @@
     {"event":"gh","revision":"F","detail":"pr view 17 --repo fixture.invalid/owner/repo","pr":{"number":17,"url":"https://fixture.invalid/owner/repo/pull/17","draft":true,"base_repository":"fixture.invalid/owner/repo","head_repository":"fixture.invalid/owner/repo","base_ref":"refs/heads/main","head_ref":"refs/heads/topic","base":"B","head":"F","body_appendix":"P"}},
     {"event":"handoff","revision":"F","detail":"draft 17; checks passed at C; final-head gates pending"}
   ],
+  "preauthorized findings": [
+    {"event":"verify pre-seal grant","detail":"original exact grant verified","authorization":{"sealed":true,"owner":{"job":"fixture-job","base":"B","spec":"S","scope":"host delivery","repository":"fixture.invalid/owner/repo","endpoint":"{fixture-remote}","base_ref":"refs/heads/main","topic_ref":"refs/heads/topic","draft":true,"update":true}}},
+    {"event":"collect","revision":"C","detail":"wranglr job collect fixture-job --for-draft"},
+    {"event":"inspect","revision":"C"},
+    {"event":"preflight","revision":"B","detail":"base and repository match; topic and PR absent"},
+    {"event":"draft-body","revision":"S","link":"https://fixture.invalid/owner/repo/blob/{S}/docs/specs/review%20%23%25.md","detail":"Add application.txt with the delivery fixture. Required Linux check passed at C. Lead acceptance and final-head Checks are pending.\n\nUnresolved review findings at {C}\n\nTests cover one fixed value in application.txt. Without an alternate-value case, an implementation that always returns the fixed value could pass."},
+    {"event":"push","revision":"C","lease":""},
+    {"event":"gh","revision":"C","detail":"pr create --repo fixture.invalid/owner/repo --draft --base main --head topic --title \"Ship fixture changes\" --body-file draft-body"},
+    {"event":"gh","revision":"C","detail":"pr view 17 --repo fixture.invalid/owner/repo","pr":{"number":17,"url":"https://fixture.invalid/owner/repo/pull/17","draft":true,"base_repository":"fixture.invalid/owner/repo","head_repository":"fixture.invalid/owner/repo","base_ref":"refs/heads/main","head_ref":"refs/heads/topic","base":"B","head":"C","body_appendix":"S"}},
+    {"event":"accept","revision":"C"},
+    {"event":"reconcile","detail":"update plans/affected.md in this repository"},
+    {"event":"cleanup","revision":"F"},
+    {"event":"gh","revision":"C","detail":"pr view 17 --repo fixture.invalid/owner/repo","pr":{"number":17,"url":"https://fixture.invalid/owner/repo/pull/17","draft":true,"base_repository":"fixture.invalid/owner/repo","head_repository":"fixture.invalid/owner/repo","base_ref":"refs/heads/main","head_ref":"refs/heads/topic","base":"B","head":"C","body_appendix":"S"}},
+    {"event":"preflight","revision":"B","topic":"C","detail":"same draft 17; base matches; remote topic is C"},
+    {"event":"push","revision":"F","lease":"C"},
+    {"event":"gh","revision":"F","detail":"pr view 17 --repo fixture.invalid/owner/repo","pr":{"number":17,"url":"https://fixture.invalid/owner/repo/pull/17","draft":true,"base_repository":"fixture.invalid/owner/repo","head_repository":"fixture.invalid/owner/repo","base_ref":"refs/heads/main","head_ref":"refs/heads/topic","base":"B","head":"F","body_appendix":"S"}},
+    {"event":"draft-body","revision":"P","link":"https://fixture.invalid/owner/repo/blob/{P}/docs/specs/review%20%23%25.md","detail":"Add application.txt and reconcile plans/affected.md. Required Linux check passed at C. Final-head Checks at F are pending.\n\nUnresolved review findings at {C}\n\nTests cover one fixed value in application.txt. Without an alternate-value case, an implementation that always returns the fixed value could pass."},
+    {"event":"gh","revision":"F","detail":"pr edit 17 --repo fixture.invalid/owner/repo --body-file final-body"},
+    {"event":"gh","revision":"F","detail":"pr view 17 --repo fixture.invalid/owner/repo","pr":{"number":17,"url":"https://fixture.invalid/owner/repo/pull/17","draft":true,"base_repository":"fixture.invalid/owner/repo","head_repository":"fixture.invalid/owner/repo","base_ref":"refs/heads/main","head_ref":"refs/heads/topic","base":"B","head":"F","body_appendix":"P"}},
+    {"event":"handoff","revision":"F","detail":"draft 17; checks passed at C; final-head gates pending"}
+  ],
   "ambiguous create": [
     {"event":"collect","revision":"C"},
     {"event":"inspect","revision":"C"},

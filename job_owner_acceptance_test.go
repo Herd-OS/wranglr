@@ -66,7 +66,7 @@ func collectOwnerFixtureWithStorage(t *testing.T, a approvedPlan, path string, s
 	dir, unlock, err := lockJob(a.JobID)
 	fixtureOK(err)
 	defer unlock()
-	return collectLockedJob(t.Context(), dir, a.JobID, path, storage)
+	return collectLockedJob(t.Context(), dir, a.JobID, collectOptions{acceptanceFile: path}, storage)
 }
 
 func assertOwnerFixtureDelivery(t *testing.T, result deliveryResult, a approvedPlan, status jobOutcome, decision ownerAcceptance) ownerAcceptanceReceipt {
@@ -118,7 +118,19 @@ func TestOwnerAcceptanceCollect(t *testing.T) {
 		assertCollectIsolation(t, f, a)
 		assertOwnerFixtureEvidenceUnchanged(t, a)
 		requireCollectRefusal(t, f, a, "without exact owner acceptance")
-		assertAbsent(t, filepath.Join(a.directory(), "delivery.git"))
+		requireDraftCollectRefusal(t, f, a, "requires sealed publication_authorized: true")
+		t.Run("publication authority added after seal", func(t *testing.T) {
+			for _, file := range []string{"prepared.json", handoffFile} {
+				path := filepath.Join(a.directory(), file)
+				original := contents(t, path)
+				t.Cleanup(func() { write(t, path, original, 0600) })
+			}
+			drifted := a
+			drifted.PublicationAuthorized = true
+			writeJobRecord(t, a.directory(), "prepared.json", drifted.preparedPlan)
+			writeJobRecord(t, a.directory(), handoffFile, drifted)
+			requireDraftCollectRefusal(t, f, a, "sealed approval differs from the recorded implementation binding")
+		})
 		again := requireJobState(t, f, a.JobID, "status", 0, ownerFindingsOutcome, "removed")
 		if !reflect.DeepEqual(again, status) {
 			t.Fatal("plain collection changed findings, digests or status")
@@ -462,7 +474,7 @@ func TestOwnerAcceptanceRejectsRepairBindings(t *testing.T) {
 	fixtureOK(readJobJSON(a.directory(), jobRecordFile, &record))
 	sealed, inputs, err := record.recordedImplementationInputs(a.directory(), identifyFile)
 	fixtureOK(err)
-	fixtureOK(checkOwnerAcceptanceEligibility(record, sealed, inputs.Book.Config))
+	fixtureOK(checkFindingsCollectionEligibility(record, sealed, inputs.Book.Config, "owner acceptance"))
 	for _, tc := range []struct {
 		name string
 		edit func(*jobExecution, *approvedPlan)
@@ -482,7 +494,7 @@ func TestOwnerAcceptanceRejectsRepairBindings(t *testing.T) {
 			body.Attempts = append([]implementationAttempt(nil), body.Attempts...)
 			r.Implementation = &body
 			tc.edit(&r, &a)
-			if err := checkOwnerAcceptanceEligibility(r, a, inputs.Book.Config); err == nil || !strings.Contains(err.Error(), "repair") {
+			if err := checkFindingsCollectionEligibility(r, a, inputs.Book.Config, "owner acceptance"); err == nil || !strings.Contains(err.Error(), "repair") {
 				t.Fatalf("repair binding was not refused at the eligibility gate: %v", err)
 			}
 		})

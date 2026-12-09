@@ -73,7 +73,9 @@ known PR number, node ID, URL and observed draft/ready state. For creation
 pin the intended title and body bytes or their digests and private locators,
 draft requirement, and expected creator and bounded initiation metadata
 when available. For edits bind both old and new body bytes or digests and
-locators. Bind the immutable appendix locator, mode and raw digest when
+locators. Apply the [unresolved findings rules](delivery.md#unresolved-review-findings)
+when composing the intended body for creation or an authorized edit.
+Bind the immutable appendix locator, mode and raw digest when
 applicable. Record raw observations or private evidence locators and their
 identities with each disposition. Keep repair intent, claim and spending in
 the original repair record.

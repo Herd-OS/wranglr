@@ -93,7 +93,7 @@ func TestPreserveInterruptedImplementation(t *testing.T) {
 	}
 	requireJobState(t, f, a.JobID, "stop", 0, "ambiguous", "quiescent_retained", "--preserve")
 	requireJobState(t, f, a.JobID, "resume", 1, "ambiguous", "quiescent_retained")
-	if _, err := collectJob(t.Context(), a.JobID, ""); err == nil || !strings.Contains(err.Error(), "preservation evidence") {
+	if _, err := collectJob(t.Context(), a.JobID, collectOptions{}); err == nil || !strings.Contains(err.Error(), "preservation evidence") {
 		t.Fatalf("retained work reached collection: %v", err)
 	}
 	for _, tc := range []struct {
@@ -201,7 +201,7 @@ func TestPreserveWithoutVerifiedCheckout(t *testing.T) {
 	if p == nil || !p.Quiescent || !p.PermanentFence || p.Checkout != "" || p.Inspection != "blocked_unverified_checkout" {
 		t.Fatalf("partial preparation yielded a checkout locator or lost verified fence: %+v", p)
 	}
-	if _, err := collectJob(t.Context(), a.JobID, ""); err == nil {
+	if _, err := collectJob(t.Context(), a.JobID, collectOptions{}); err == nil {
 		t.Fatal("unlocated retained boundary was collectible")
 	}
 }

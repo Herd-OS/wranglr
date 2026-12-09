@@ -190,9 +190,17 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 		`--force-with-lease="$topic_ref:$candidate"`, "same draft", "appendix permalink derived from `F`'s parent",
 		"topic differs from the base and the current default branch", "same draft still has the approved repositories, refs and pinned base",
 		"Report checks at `C` and `F` separately", "readiness, review requests and merging to the owner",
+		"original explicit pre-seal grant", "wranglr job collect JOB_ID --for-draft",
+		"without a separate chat acceptance or rationale", "reverify terminal status against that record",
+		"missing behavior and the regression it could miss", "carry forward still-open findings and their reviewed revision",
 	} {
 		if !strings.Contains(reference, step) {
 			t.Errorf("delivery reference missing transcript checklist item %q", step)
+		}
+	}
+	for _, name := range []string{"final-head.md", "recovery.md"} {
+		if !strings.Contains(contents(t, "plugins/wranglr/skills/wranglr-lead/references/"+name), "(delivery.md#unresolved-review-findings)") {
+			t.Errorf("%s does not link to the open findings guidance", name)
 		}
 	}
 	if t.Failed() {
@@ -206,6 +214,7 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 		{"unpublished", "", "", "handoff"},
 		{"unavailable", "", "", "blocker"},
 		{"published", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit,gh view", "handoff"},
+		{"preauthorized findings", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit,gh view", "handoff"},
 		{"ambiguous create", "C", "discover,push C,gh create", "blocker"},
 		{"ambiguous edit", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit", "blocker"},
 		{"unexpected head", "P", "discover,push C,gh create,gh view,gh view", "blocker"},
@@ -239,6 +248,19 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 			if tc.name == "unavailable" && !strings.Contains(events[len(events)-1].Detail, "identities differ") {
 				t.Fatal("unavailable publication lacks a specific blocker")
 			}
+			if tc.name == "preauthorized findings" {
+				want := "Unresolved review findings at {C}\n\nTests cover one fixed value in application.txt. Without an alternate-value case, an implementation that always returns the fixed value could pass."
+				var bodies []string
+				for _, row := range events {
+					if row.Event == "draft-body" {
+						_, findings, _ := strings.Cut(row.Detail, "\n\n")
+						bodies = append(bodies, findings)
+					}
+				}
+				if !slices.Equal(bodies, []string{want, want}) {
+					t.Fatalf("initial and edited bodies must show the same substantive open finding at C: %q", bodies)
+				}
+			}
 		})
 	}
 }
@@ -255,8 +277,9 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 	t.Helper()
 	var effects []string
 	var lastView *leadTranscriptPR
-	var inspected, decided, authorized, accepted bool
-	var bodyAppendix string
+	var inspected, decided, authorized, accepted, preauthorized bool
+	var draftCollected bool
+	var bodyAppendix, bodyLink string
 	for _, row := range events {
 		revision := f.oid[row.Revision]
 		if slices.Contains([]string{"preflight", "push", "gh", "draft-body"}, row.Event) && !authorized {
@@ -267,9 +290,19 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 			if row.Revision != "C" || bareTopic(t, f.store) != revision {
 				t.Fatal("preflight used the wrong local candidate")
 			}
+			if row.Event == "collect" && row.Detail == "wranglr job collect fixture-job --for-draft" {
+				if !preauthorized || !authorized || draftCollected {
+					t.Fatal("draft collection requires a single explicit invocation after the exact prior grant")
+				}
+				draftCollected = true
+			}
+			if row.Event == "inspect" && preauthorized && !draftCollected {
+				t.Fatal("existing store does not establish successful draft collection")
+			}
 			inspected = row.Event == "inspect"
-		case "decision":
-			if !inspected || decided || row.Authorization == nil {
+		case "decision", "verify pre-seal grant":
+			preauthorized = row.Event == "verify pre-seal grant"
+			if inspected == preauthorized || decided || row.Authorization == nil {
 				t.Fatal("missing or misplaced separate owner decision")
 			}
 			decided = true
@@ -295,6 +328,9 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 			}
 			effects = append(effects, "discover")
 		case "push":
+			if preauthorized && row.Revision == "C" && bodyAppendix != "S" {
+				t.Fatal("draft body must be composed before the first push")
+			}
 			if (row.Revision != "C" || accepted || row.Lease != "") &&
 				(row.Revision != "F" || !accepted || row.Lease != "C") {
 				t.Fatalf("invalid push timing or lease: %+v", row)
@@ -319,6 +355,9 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 					!strings.Contains(row.Detail, "--title \"Ship fixture changes\" --body-file draft-body") {
 					t.Fatalf("invalid initial draft call: %+v", row)
 				}
+				if preauthorized {
+					assertFixturePermalink(t, f, bodyLink, f.oid["S"])
+				}
 				effects = append(effects, "gh create")
 			case row.Detail == "pr view 17 --repo fixture.invalid/owner/repo":
 				pr := row.PR
@@ -339,14 +378,23 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 				t.Fatalf("unexpected GitHub effect: %+v", row)
 			}
 		case "draft-body":
+			if !inspected {
+				t.Fatal("draft body requires an inspected candidate")
+			}
 			link := strings.NewReplacer("{S}", f.oid["S"], "{P}", f.oid["P"]).Replace(row.Link)
-			assertFixturePermalink(t, f, link, revision)
+			if preauthorized && row.Revision == "S" {
+				if got := leadFixtureGit(t, f.store, "cat-file", "blob", revision+":"+deliverySpecPath); got != f.approvedBytes {
+					t.Fatal("local spec bytes differ from the approval")
+				}
+			} else {
+				assertFixturePermalink(t, f, link, revision)
+			}
 			if (!accepted && row.Revision != "S") || (accepted && row.Revision != "P") ||
 				!strings.Contains(row.Detail, "Add application.txt") || !strings.Contains(row.Detail, "passed at C") ||
 				!strings.Contains(row.Detail, "pending") || strings.Contains(row.Detail, "passed at F") {
 				t.Fatalf("body has wrong appendix, summary or check evidence: %+v", row)
 			}
-			bodyAppendix = row.Revision
+			bodyAppendix, bodyLink = row.Revision, link
 		case "accept":
 			accepted = row.Revision == "C" && bareTopic(t, f.store) == revision
 			if !accepted {
