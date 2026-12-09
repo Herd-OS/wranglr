@@ -56,7 +56,10 @@ func (c cli) setupManagedAuth(p project, input *bufio.Reader, previous verificat
 			}
 		}
 		selected, err := c.chooseManagedLogin(input,
-			"Managed Compose setup: [1] Prepare or reuse an isolated Codex login, [2] Continue to custom setup (default): ")
+			"How should Wranglr run your coding jobs?\n"+
+				"1. Set up a Docker sandbox (recommended)\n"+
+				"2. Use my own sandbox\n"+
+				"Choose [1]: ", true)
 		if err != nil || !selected {
 			return "", err
 		}
@@ -95,19 +98,21 @@ func (c cli) setupManagedAuth(p project, input *bufio.Reader, previous verificat
 	return auth, nil
 }
 
-func (c cli) chooseManagedLogin(input *bufio.Reader, question string) (bool, error) {
+func (c cli) chooseManagedLogin(input *bufio.Reader, question string, defaultManaged bool) (bool, error) {
 	fmt.Fprint(c.err, question)
 	answer, err := input.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, fmt.Errorf("read setup choice: %w", err)
 	}
 	switch strings.TrimSpace(answer) {
-	case "", "2":
+	case "":
+		return defaultManaged && err == nil, nil
+	case "2":
 		return false, nil
 	case "1":
 		return true, nil
 	default:
-		return false, errors.New("choose 1 for managed sign-in or 2 to continue setup")
+		return false, errors.New("choose 1 or 2")
 	}
 }
 
@@ -223,7 +228,7 @@ func (c cli) prepareManagedLogin(home string, input *bufio.Reader, confirmed boo
 	}
 	if !confirmed {
 		selected, err := c.chooseManagedLogin(input,
-			"Managed login is missing: [1] Sign in at the pinned path, [2] Continue to setup (default): ")
+			"Managed login is missing: [1] Sign in at the pinned path, [2] Continue to setup (default): ", false)
 		if err != nil || !selected {
 			return err
 		}
@@ -234,7 +239,8 @@ func (c cli) prepareManagedLogin(home string, input *bufio.Reader, confirmed boo
 
 	ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	fmt.Fprintf(c.err, "Sign in through Codex for the managed login at %q.\n", filepath.Join(home, composeNativeAuthName))
+	fmt.Fprintln(c.err, "Sign in with your usual ChatGPT account to let Codex run inside the sandbox. "+
+		"This login is separate from your regular Codex login. When you finish, setup will continue here.")
 	cmd := managedLoginCommand(ctx, home)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.in, c.out, c.err
 	if err := cmd.Run(); err != nil {

@@ -161,9 +161,11 @@ wranglr fork SESSION_ID
 ```
 
 Setup asks for a Git checkout path when started outside one. On a fresh
-Linux amd64 setup, choose whether to prepare or reuse an isolated Codex
-ChatGPT login for Managed Compose, or skip sign-in and continue with a
-custom cookbook. Wranglr keeps the managed login under
+Linux amd64 setup, press Enter to choose **Set up a Docker sandbox (recommended)**.
+Wranglr prepares or reuses an isolated Codex login for Managed Compose.
+Choose **Use my own sandbox** to skip sign-in and continue with a custom
+cookbook. If input ends before a choice, setup continues to the conversation
+without managed sign-in. Wranglr keeps the managed login under
 `${XDG_DATA_HOME:-$HOME/.local/share}/wranglr-isolated-codex`. An existing
 verified managed selection keeps its pinned path. Wranglr handles sign-in
 only for the default managed path. Existing custom setups and other

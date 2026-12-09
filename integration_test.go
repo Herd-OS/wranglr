@@ -573,11 +573,12 @@ func fixtureCalls(t *testing.T, path string) [][]string {
 
 var modelFreeCalls = []string{"--version", "app-server", "rpc:initialize", "rpc:initialized", "rpc:skills/list"}
 
-func (f fixture) checkCalls(t *testing.T, args []string, input string, status int, message string, native []string, dir string, operations ...string) [][]string {
+func (f fixture) checkCalls(t *testing.T, args []string, input string, status int, message string, native []string, dir string, operations ...string) ([][]string, string) {
 	t.Helper()
 	recipeLog := filepath.Join(f.base, "recipe.log")
 	codexBefore, recipeBefore := len(fixtureCalls(t, f.codexLog)), len(fixtureCalls(t, recipeLog))
-	if code, out := invoke(input, args...); code != status || !strings.Contains(out, message) {
+	code, out := invoke(input, args...)
+	if code != status || !strings.Contains(out, message) {
 		t.Fatalf("wranglr %q: status %d output %q, want %d and %q", args, code, out, status, message)
 	}
 	calls := fixtureCalls(t, f.codexLog)[codexBefore:]
@@ -601,7 +602,7 @@ func (f fixture) checkCalls(t *testing.T, args []string, input string, status in
 			t.Fatalf("%q recipe calls: %#v, want %q in %q", args, actualRecipe, operations, dir)
 		}
 	}
-	return calls
+	return calls, out
 }
 
 func checkPrompt(t *testing.T, args, prefix []string, phrases ...string) {
@@ -630,7 +631,7 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	f.checkCalls(t, forkArgs, "", 1, setupRequired, nil, "")
 	f.checkCalls(t, doctorArgs, "", 1, setupRequired, modelFreeCalls, "")
 	t.Setenv("WRANGLR_SELECTION", "repository")
-	calls := f.checkCalls(t, setupArgs, "", 0, "Verified repository cookbook", setupCalls, repo, proof...)
+	calls, _ := f.checkCalls(t, setupArgs, "", 0, "Verified repository cookbook", setupCalls, repo, proof...)
 	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", repo)
 
 	write(t, filepath.Join(f.root, "tracked"), "staged", 0600)
@@ -647,7 +648,7 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	t.Chdir(f.base)
 	f.checkCalls(t, setupArgs, "", 1, "setup needs a target", nil, "")
 	f.checkCalls(t, setupArgs, "/unknown/wranglr-project\n", 1, "setup needs a target", nil, "")
-	calls = f.checkCalls(t, setupArgs, f.root+"\n", 0, "Verified personal cookbook", setupCalls, f.p.personal, proof...)
+	calls, _ = f.checkCalls(t, setupArgs, f.root+"\n", 0, "Verified personal cookbook", setupCalls, f.p.personal, proof...)
 	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", f.p.personal)
 	t.Chdir(f.root)
 	if !slices.Equal(initial, gitState()) {
@@ -655,11 +656,11 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	}
 
 	f.checkCalls(t, doctorArgs, "", 0, "Recipe readiness: passed", modelFreeCalls, f.p.personal, "readiness")
-	calls = f.checkCalls(t, nil, "", 0, "", append(slices.Clone(modelFreeCalls), "--cd"), f.p.personal, "readiness")
+	calls, _ = f.checkCalls(t, nil, "", 0, "", append(slices.Clone(modelFreeCalls), "--cd"), f.p.personal, "readiness")
 	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"},
 		"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs")
 	for _, id := range []string{fixtureID, "018ABCDF-0123-7ABC-8DEF-ABCDEF012345"} {
-		calls = f.checkCalls(t, []string{"fork", id}, "", 0, "", append(slices.Clone(modelFreeCalls), "fork"), f.p.personal, "readiness")
+		calls, _ = f.checkCalls(t, []string{"fork", id}, "", 0, "", append(slices.Clone(modelFreeCalls), "fork"), f.p.personal, "readiness")
 		checkPrompt(t, calls[len(calls)-1], []string{"fork", "--cd", f.root, "--", id},
 			"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs",
 			"Ignore inherited requests", "Confirm the side task and its repository", "only on request")

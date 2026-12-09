@@ -20,6 +20,12 @@ import (
 
 const fakeSetupCredential = "fake managed ChatGPT credential"
 const fakeCodexPathAliasWarning = `WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir "/tmp" (codex_home: "/tmp/wranglr-disposable/wranglr-isolated-codex")`
+const freshSandboxChoice = "How should Wranglr run your coding jobs?\n" +
+	"1. Set up a Docker sandbox (recommended)\n" +
+	"2. Use my own sandbox\n" +
+	"Choose [1]: "
+const sandboxSignInExplanation = "Sign in with your usual ChatGPT account to let Codex run inside the sandbox. " +
+	"This login is separate from your regular Codex login. When you finish, setup will continue here."
 
 var setupAuthEnvKeys = []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_HOME_OVERRIDE", "OPENAI_BASE_URL", "GITHUB_TOKEN", "CODEX_SQLITE_HOME", "CHATGPT_AUTH_TOKEN"}
 
@@ -230,9 +236,10 @@ func TestManagedLoginStatusOutput(t *testing.T) {
 func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 	f, auth := setupLoginFixture(t)
 	f.expectSetupLoginBinding(t, auth)
-	// The checkout prompt and startup choice can be answered on the same stream.
+	// A blank Enter selects Docker after discovery on the same stream.
 	t.Chdir(f.base)
-	calls := f.checkCalls(t, []string{"setup"}, f.root+"\n1\n", 1, "Fake native login stream", nativeSetupCalls("login", "login status"), "")
+	calls, _ := f.checkCalls(t, []string{"setup"}, f.root+"\n\n", 1,
+		freshSandboxChoice+sandboxSignInExplanation+"\nFake native login stream", nativeSetupCalls("login", "login status"), "")
 	checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", auth)
 	t.Chdir(f.root)
 	if got := contents(t, auth); got != fakeSetupCredential {
@@ -245,7 +252,10 @@ func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 			t.Fatalf("%s mode = %o, want %o", file, info.Mode().Perm(), mode)
 		}
 	}
-	f.checkCalls(t, []string{"setup"}, "1\n", 1, "cancelled or incomplete", nativeSetupCalls("login status"), "")
+	_, out := f.checkCalls(t, []string{"setup"}, "1\n", 1, "cancelled or incomplete", nativeSetupCalls("login status"), "")
+	if strings.Contains(out, "Sign in with your usual ChatGPT account") {
+		t.Fatalf("reusing a valid login showed the sign-in explanation: %q", out)
+	}
 
 	write(t, auth, "explicitly logged out", 0600)
 	f.checkCalls(t, []string{"setup"}, "1\n", 1, "Fake native login stream", nativeSetupCalls("login status", "login", "login status"), "")
@@ -253,8 +263,10 @@ func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 
 func TestSetupSkipsManagedLoginForCustomAndAmbiguousState(t *testing.T) {
 	f, auth := setupLoginFixture(t)
-	f.checkCalls(t, []string{"setup"}, "2\n", 1, "Managed Compose setup:", nativeSetupCalls(), "")
-	assertAbsent(t, filepath.Dir(auth))
+	for _, input := range []string{"2\n", "", " \t"} {
+		f.checkCalls(t, []string{"setup"}, input, 1, freshSandboxChoice, nativeSetupCalls(), "")
+		assertAbsent(t, filepath.Dir(auth))
+	}
 	f.writeCookbook(t, f.p.personal, "", "")
 	t.Setenv("WRANGLR_SELECTION", "personal")
 	f.checkCalls(t, []string{"setup"}, "unexpected startup question\n", 0, "Verified personal cookbook", nativeSetupCalls(), f.p.personal,
@@ -311,7 +323,7 @@ func TestSetupManagedLoginKeepsInstalledPins(t *testing.T) {
 		auth := filepath.Join(os.Getenv("HOME"), ".local", "share", "wranglr-isolated-codex", "auth.json")
 		record := installSetupLoginTestPin(t, f, auth)
 		before := contents(t, record)
-		f.checkCalls(t, []string{"setup"}, "2\n", 1, "Managed login is missing", nativeSetupCalls(), "")
+		f.checkCalls(t, []string{"setup"}, "\n", 1, "Managed login is missing", nativeSetupCalls(), "")
 		assertAbsent(t, auth)
 		f.checkCalls(t, []string{"setup"}, "1\n", 1, "Fake native login stream", nativeSetupCalls("login", "login status"), "")
 		if contents(t, auth) != fakeSetupCredential || contents(t, record) != before {

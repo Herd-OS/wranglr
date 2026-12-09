@@ -61,11 +61,12 @@ directory or matching absolute path assumption.
 ## Managed Compose selection
 
 Use this personal selection for a local rootful Docker daemon at
-`/var/run/docker.sock` on Linux amd64. On fresh supported setups, the launcher
-offers to prepare or reuse a native ChatGPT login in the persistent private
-home `${XDG_DATA_HOME:-$HOME/.local/share}/wranglr-isolated-codex`.
-Choose the custom setup route to skip sign-in. After either choice, the
-setup conversation runs in the ordinary host Codex TUI. For an existing
+`/var/run/docker.sock` on Linux amd64. On fresh supported setups, press Enter
+to choose **Set up a Docker sandbox (recommended)**. The launcher prepares or
+reuses a native ChatGPT login in the persistent private home
+`${XDG_DATA_HOME:-$HOME/.local/share}/wranglr-isolated-codex`.
+Choose **Use my own sandbox** to skip sign-in. Setup continues to the ordinary
+host Codex TUI after either choice or if input ends before a choice. For an existing
 Compose topology, shared services, custom networks, or a different auth
 method, review a custom cookbook with the owner.
 
