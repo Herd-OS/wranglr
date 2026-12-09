@@ -19,6 +19,7 @@ import (
 )
 
 const fakeSetupCredential = "fake managed ChatGPT credential"
+const fakeCodexPathAliasWarning = `WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir "/tmp" (codex_home: "/tmp/wranglr-disposable/wranglr-isolated-codex")`
 
 var setupAuthEnvKeys = []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_HOME_OVERRIDE", "OPENAI_BASE_URL", "GITHUB_TOKEN", "CODEX_SQLITE_HOME", "CHATGPT_AUTH_TOKEN"}
 
@@ -98,6 +99,7 @@ func fakeSetupLogin(base string, args []string) int {
 		}
 	}
 	if len(args) == 4 && args[3] == "status" {
+		fmt.Fprintln(os.Stderr, fakeCodexPathAliasWarning)
 		value, err := os.ReadFile(auth)
 		fixtureOK(err)
 		switch string(value) {
@@ -186,6 +188,43 @@ func (f fixture) expectSetupLoginBinding(t *testing.T, auth string) {
 
 func nativeSetupCalls(loginCommands ...string) []string {
 	return append(append(slices.Clone(modelFreeCalls), loginCommands...), "--cd")
+}
+
+func TestManagedLoginStatusOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name, stdout, stderr string
+		exit                 int
+		loggedIn             bool
+	}{
+		{name: "cleanup warning", stderr: "WARNING: failed to clean up stale arg0 temp dirs: Permission denied (os error 13)\nLogged in using ChatGPT\n", loggedIn: true},
+		{name: "warning only", stderr: fakeCodexPathAliasWarning + "\n", exit: 1},
+		{name: "unknown status", stderr: "Login unavailable\n", exit: 1},
+		{name: "status inside a warning", stderr: fakeCodexPathAliasWarning + " Not logged in\n", exit: 1},
+		{name: "unknown warning", stderr: "WARNING: configuration could not be loaded\nNot logged in\n", exit: 1},
+		{name: "configuration error", stderr: "Error loading configuration\nNot logged in\n", exit: 1},
+		{name: "duplicate", stderr: "Not logged in\nNot logged in\n", exit: 1},
+		{name: "conflict across streams", stdout: "Logged in using ChatGPT\n", stderr: "Not logged in\n", exit: 1},
+		{name: "partial lines across streams", stdout: "Not ", stderr: "logged in\n", exit: 1},
+		{name: "other auth method", stderr: "Logged in using workload identity\n"},
+		{name: "other auth method with valid status", stderr: "Logged in using ChatGPT\nLogged in using access token\n"},
+		{name: "wrong exit for signed-in status", stderr: "Logged in using ChatGPT\n", exit: 1},
+		{name: "wrong exit for signed-out status", stderr: "Not logged in\n"},
+		{name: "different failure exit", stderr: "Not logged in\n", exit: 2},
+		{name: "truncated after status", stderr: "Logged in using ChatGPT\n" + fakeCodexPathAliasWarning + strings.Repeat("x", 20<<10)},
+		{name: "combined output over limit", stdout: fakeCodexPathAliasWarning + strings.Repeat("x", 10<<10), stderr: "Logged in using ChatGPT\n" + fakeCodexPathAliasWarning + strings.Repeat("x", 10<<10)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := canonicalTempDir(t)
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			write(t, filepath.Join(dir, "codex"),
+				fmt.Sprintf("#!/bin/sh\nprintf '%%s' %s\nprintf '%%s' %s >&2\nexit %d\n", shellArg(tc.stdout), shellArg(tc.stderr), tc.exit), 0700)
+			loggedIn, err := managedLoginStatus(t.Context(), dir)
+			if loggedIn != tc.loggedIn || tc.loggedIn && err != nil ||
+				!tc.loggedIn && (err == nil || !strings.Contains(err.Error(), "unexpected managed login status")) {
+				t.Fatalf("logged in = %t, err = %v, want logged in = %t", loggedIn, err, tc.loggedIn)
+			}
+		})
+	}
 }
 
 func TestSetupManagedLoginFreshAndReuse(t *testing.T) {

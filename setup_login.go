@@ -353,24 +353,38 @@ func managedLoginStatus(ctx context.Context, home string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, nativeTimeout)
 	defer cancel()
 	cmd := managedLoginCommand(ctx, home, "status")
-	var output limitedOutput
-	cmd.Stdout, cmd.Stderr = &output, &output
+	var stdout, stderr limitedOutput
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	var exit *exec.ExitError
-	if !output.truncated {
-		switch strings.TrimSpace(output.buffer.String()) {
-		case "Logged in using ChatGPT":
-			if err == nil {
-				return true, nil
-			}
-		case "Not logged in":
-			if errors.As(err, &exit) && exit.ExitCode() == 1 {
-				return false, nil
-			}
+	unexpected := errors.New("Codex returned an unexpected managed login status; inspect the isolated login configuration")
+	if stdout.truncated || stderr.truncated || stdout.buffer.Len()+stderr.buffer.Len() > limitedOutputBytes {
+		return false, unexpected
+	}
+	// Codex can continue after these startup warnings. Other diagnostics
+	// may indicate a configuration or authentication error.
+	var status string
+	// Separate the streams so partial lines cannot combine into a status.
+	for line := range strings.SplitSeq(stdout.buffer.String()+"\n"+stderr.buffer.String(), "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "",
+			strings.HasPrefix(line, "WARNING: proceeding, even though we could not create PATH aliases: "),
+			strings.HasPrefix(line, "WARNING: failed to clean up stale arg0 temp dirs: "):
+		case status == "" && (line == "Logged in using ChatGPT" || line == "Not logged in"):
+			status = line
+		default:
+			return false, unexpected
 		}
 	}
-	return false, errors.New("Codex returned an unexpected managed login status; inspect the isolated login configuration")
+	if status == "Logged in using ChatGPT" && err == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if status == "Not logged in" && errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, unexpected
 }

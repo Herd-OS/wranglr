@@ -233,9 +233,10 @@ type limitedOutput struct {
 	truncated bool
 }
 
+const limitedOutputBytes = 16 << 10
+
 func (out *limitedOutput) Write(data []byte) (int, error) {
-	const limit = 16 << 10
-	remaining := limit - out.buffer.Len()
+	remaining := limitedOutputBytes - out.buffer.Len()
 	if len(data) > remaining {
 		out.truncated = true
 	}
