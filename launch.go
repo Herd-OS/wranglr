@@ -75,6 +75,13 @@ func (c cli) doctor() int {
 		fmt.Fprintln(c.err, setupRequired)
 		return 1
 	}
+	if record.Selection == "personal" && book.Config.Runner == composeRunner {
+		if err := book.verifyManagedExecutable(); err != nil {
+			fmt.Fprintln(c.err, "Doctor could not confirm that the frozen wranglr-compose matches the running executable.")
+			fmt.Fprintln(c.err, "Use the release executable that staged the kit, or run wranglr setup to stage and prove a kit with the intended release.")
+			return 1
+		}
+	}
 	prereqErr := book.prerequisites()
 	c.checkLine("Recipe prerequisites", fmt.Sprint(record.Prerequisites), prereqErr)
 	var readyErr error
