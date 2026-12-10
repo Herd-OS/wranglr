@@ -284,7 +284,7 @@ func (p proofSummary) complete() bool {
 		p.OwnerConfirmed && p.ReadinessPassed && p.Prepared && p.Validated && p.Collected && p.Quiescent
 }
 
-func (b cookbook) prove(ctx context.Context, root, id, evidence string) (proofSummary, error) {
+func (b cookbook) prove(ctx context.Context, root, id, evidence, pinnedRevision string) (proofSummary, error) {
 	proof := proofSummary{ID: id, OwnerConfirmed: true}
 	if err := b.prerequisites(); err != nil {
 		return proof, err
@@ -298,13 +298,12 @@ func (b cookbook) prove(ctx context.Context, root, id, evidence string) (proofSu
 		return proof, err
 	}
 	proof.ReadinessPassed = true
-	revision, err := gitOutput(root, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil {
-		return proof, fmt.Errorf("setup proof requires a committed source revision: %w", err)
-	}
-	proof.Revision = strings.TrimSpace(string(revision))
-	if !revisionPattern.MatchString(proof.Revision) {
-		return proof, errors.New("could not determine the source commit")
+	proof.Revision = pinnedRevision
+	if proof.Revision == "" {
+		proof.Revision, err = setupSourceRevision(root)
+		if err != nil {
+			return proof, err
+		}
 	}
 	request := recipeRequest{Version: 1, ProofID: id, Revision: proof.Revision, EvidenceDir: evidence}
 	pending := filepath.Join(evidence, "cleanup-pending")
@@ -321,6 +320,18 @@ func (b cookbook) prove(ctx context.Context, root, id, evidence string) (proofSu
 		stopErr = os.Remove(pending)
 	}
 	return proof, errors.Join(runErr, stopErr)
+}
+
+func setupSourceRevision(root string) (string, error) {
+	raw, err := gitOutput(root, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("setup proof requires a committed source revision: %w", err)
+	}
+	revision := strings.TrimSpace(string(raw))
+	if !revisionPattern.MatchString(revision) {
+		return "", errors.New("could not determine the source commit")
+	}
+	return revision, nil
 }
 
 type preparedResult struct {

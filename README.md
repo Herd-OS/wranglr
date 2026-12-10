@@ -181,11 +181,10 @@ platforms go straight to the setup conversation.
 
 The setup conversation opens in the ordinary host Codex TUI in the same
 invocation. The agent considers the documented development environment first.
-Choose
-an execution boundary, review the files, and explicitly approve the live proof
-and any isolated proof authentication. After successful proof and cleanup,
-exit the session to save verification, then run `wranglr doctor` from the
-project checkout.
+For custom or repository setup, choose an execution boundary, review the
+files, and explicitly approve the live proof and any isolated proof
+authentication. After successful proof and cleanup, exit the session to
+save verification, then run `wranglr doctor` from the project checkout.
 
 Each canonical Git root has its own selection, including same-name clones.
 A personal cookbook is the default and lives under
@@ -201,16 +200,18 @@ The [managed Compose selection](plugins/wranglr/skills/wranglr-setup/references/
 ships a versioned runner for one local Linux amd64 service. It uses a
 reviewed, pinned image with project dependencies, the Codex CLI and its
 `codex-code-mode-host` and `codex-exec-server` companion executables, a
-separately approved isolated native Codex login and literal checks. Setup
-stages the kit before an explicit personal install. Review the five exact
-preview paths and the full current Preview ID before approving installation.
-Review and approve again after each restage, even if the ID repeats. Sign-in
-only prepares the credential. Installation, Docker activity, live proof and
-use of that exact credential for proof each require owner authorization.
-Docker enforces read-only
-checkout and Git access for native setup proof and ordinary readiness. Codex and its tools
-share the separately approved job network during model turns. A successful
-setup proof leaves verification pending until you exit the setup session.
+pinned isolated native Codex login and literal checks. Choosing Docker
+at startup or selecting a personal managed upgrade authorizes inspection
+and private staging. Review the five exact paths, full Preview ID and Git
+revision, checks, isolated login and scoped proof. Choose **Install and verify**
+or **Stop**. One yes covers preserving the reviewed old kit at its sibling
+backup path for an upgrade, installing the exact preview and running proof
+through cleanup. Restage or scope drift requires fresh approval. Native
+permission gates still apply. Docker gives native proof and readiness turns
+read-only checkout and Git access. Codex and its tools share the job network
+during model turns and can read the private isolated login copy during those
+turns. After successful proof and cleanup, type `/exit` to save verification,
+then run `wranglr doctor` to check setup or `wranglr` to start.
 Managed implementation uses the maintainer's native qualification record for
 the exact packaged build, applicable runner and runtime, and enabled capabilities.
 Each project still verifies its cookbook and uses a sealed plan with explicit

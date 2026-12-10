@@ -94,6 +94,12 @@ func (c cli) setup() (setupErr error) {
 	evidence := filepath.Join(dir, "evidence")
 	keepEvidence := false
 	defer func() {
+		if setupErr != nil {
+			if install, err := readComposeSetupInstall(dir); err == nil {
+				setupErr = install.Review.failure(setupErr)
+				keepEvidence = keepEvidence || !install.Installed
+			}
+		}
 		if keepEvidence || syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 			return
 		}
@@ -125,7 +131,7 @@ func (c cli) setup() (setupErr error) {
 		prompt += fmt.Sprintf("\nPersonal cookbook: %q.", personal)
 	}
 	if auth != "" {
-		prompt += fmt.Sprintf("\nManaged proof credential path: %q. Obtain separate approval to use this source in proof.", auth)
+		prompt += fmt.Sprintf("\nManaged proof credential path: %q. Selecting Docker at startup or Personal Managed Compose for an upgrade authorizes inspection and private staging. For a staged kit, ask once whether to Install and verify or Stop.", auth)
 	} else {
 		prompt += "\nThis attempt has no managed login binding for a new Compose preview."
 	}
@@ -202,7 +208,25 @@ func checkRetainedAttempt(dir string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("could not check the previous setup proof: %w. Private evidence: %q", err, evidence)
 	}
-	return checkPendingCleanup(evidence)
+	if err := checkPendingCleanup(evidence); err != nil {
+		return err
+	}
+	install, err := readComposeSetupInstall(dir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("could not check retained managed setup state at %q: %w", dir, err)
+		}
+		return nil
+	}
+	if !install.Installed {
+		return install.Review.failure(fmt.Errorf("previous managed install was interrupted. Inspect and explicitly reconcile the paths and retained attempt at %q before retrying", dir))
+	}
+	// The prepare invocation follows the cleanup intent. Its absence also
+	// covers a launcher interruption between readiness and the proof intent.
+	if err := requireAbsent(evidence, "prepare"); err == nil {
+		return install.Review.failure(fmt.Errorf("previous setup stopped after installing the managed kit and before prepare. Inspect and explicitly reconcile the paths and retained attempt at %q before retrying", dir))
+	}
+	return nil
 }
 
 func checkPendingCleanup(evidence string) error {
@@ -215,7 +239,7 @@ func checkPendingCleanup(evidence string) error {
 	return fmt.Errorf("proof cleanup is unconfirmed. Private evidence: %q\nUse the proof ID in %q to check its resources in the selected execution environment. Confirm that proof execution has stopped and its temporary resources, including any proof credentials, are gone. Only then remove that marker and retry setup. Keep the other evidence files.", evidence, marker)
 }
 
-func (c cli) prove(dir, selection string) error {
+func (c cli) prove(dir, selection string, pins []string) (err error) {
 	root, err := gitRoot("")
 	if err != nil {
 		return err
@@ -226,6 +250,12 @@ func (c cli) prove(dir, selection string) error {
 	}
 	dir = filepath.Clean(dir)
 	id := filepath.Base(dir)
+	if len(pins) != 0 {
+		actual, err := canonicalPath(dir)
+		if err != nil || actual != dir {
+			return errors.New("staged proof requires the canonical setup attempt path")
+		}
+	}
 	if filepath.Dir(dir) != p.state || !strings.HasPrefix(id, "setup-") {
 		return errors.New("setup-proof requires the active Wranglr setup attempt for this project")
 	}
@@ -250,6 +280,18 @@ func (c cli) prove(dir, selection string) error {
 	if attempt.ID != id || attempt.Root != root {
 		return errors.New("setup attempt does not belong to this project")
 	}
+	review, err := stagedComposeProof(dir, selection, pins)
+	if err != nil {
+		return err
+	}
+	revision := ""
+	if review != nil {
+		defer func() {
+			if err != nil {
+				err = review.failure(err)
+			}
+		}()
+	}
 	book, err := p.loadCookbook(selection)
 	if err != nil {
 		return err
@@ -261,6 +303,21 @@ func (c cli) prove(dir, selection string) error {
 		if err := book.checkManagedAuth(attempt.ManagedAuth, root); err != nil {
 			return err
 		}
+		if review == nil {
+			if requireAbsent(dir, composeStage) != nil || requireAbsent(dir, composeReviewRecord) != nil {
+				return errors.New("staged managed proof requires a completed exact preview install")
+			}
+		} else {
+			if err := review.checkInstalled(book, attempt); err != nil {
+				return err
+			}
+			if err := review.checkRevision(root); err != nil {
+				return err
+			}
+			revision = review.Revision
+		}
+	} else if review != nil {
+		return errors.New("installed managed proof scope differs from the approved review")
 	}
 	evidence := filepath.Join(dir, "evidence")
 	if err := os.Mkdir(evidence, 0700); err != nil {
@@ -283,7 +340,7 @@ func (c cli) prove(dir, selection string) error {
 			}
 		}
 	}()
-	proof, err := book.prove(ctx, root, id, evidence)
+	proof, err := book.prove(ctx, root, id, evidence, revision)
 	if err != nil {
 		return fmt.Errorf("setup proof failed; inspect private evidence at %q: %w", evidence, err)
 	}
@@ -299,7 +356,7 @@ func (c cli) prove(dir, selection string) error {
 		return err
 	}
 	if book.Config.Runner == composeRunner {
-		fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Verification is not saved yet. Exit this setup session to save it, then run wranglr doctor from the project checkout.")
+		fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Type /exit now to save verification, then run wranglr doctor to check setup or wranglr to start.")
 	} else {
 		fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Exit the setup session to save verification.")
 	}

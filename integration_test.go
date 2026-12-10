@@ -149,6 +149,11 @@ func fakeCodex(args []string) int {
 		}
 	case "--cd":
 		checkFixtureLaunchDir(args[1])
+		if len(args) == 4 && strings.HasPrefix(args[3], "$wranglr:wranglr-setup\n") {
+			if scenario := os.Getenv("WRANGLR_MANAGED_SETUP_TRANSCRIPT"); scenario != "" {
+				return fakeManagedSetupConversation(args[3], scenario)
+			}
+		}
 		if len(args) == 4 && strings.HasPrefix(args[3], "$wranglr:wranglr-setup\n") && os.Getenv("WRANGLR_SELECTION") != "" {
 			_, context, _ := strings.Cut(args[3], "Private setup attempt: ")
 			var attempt string
@@ -799,7 +804,7 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 		t.Setenv("WRANGLR_SELECTION", "personal")
 		t.Setenv("WRANGLR_EXPECT_PENDING_VERIFICATION", "yes")
 		status, output := invoke("", "setup")
-		pending := strings.Index(output, "Verification is not saved yet.")
+		pending := strings.Index(output, managedSetupDone)
 		saved := strings.Index(output, "Verification saved. Run wranglr doctor from the project checkout.")
 		if status != 0 || pending < 0 || saved <= pending || strings.Contains(output, "Recipe readiness:") {
 			t.Fatalf("managed launcher did not report pending proof then saved verification: %d %s", status, output)
@@ -1038,7 +1043,7 @@ func TestProofEvidenceAndFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
-			proof, err := book.prove(context.Background(), f.root, "setup-test", dir)
+			proof, err := book.prove(context.Background(), f.root, "setup-test", dir, "")
 			if test.failure == "" {
 				if err != nil || !proof.complete() {
 					t.Fatalf("%+v %v", proof, err)
@@ -1084,7 +1089,7 @@ func TestChangedStopInputPreventsReplacementCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	evidence := t.TempDir()
-	proof, err := book.prove(context.Background(), f.root, "setup-stop-change", evidence)
+	proof, err := book.prove(context.Background(), f.root, "setup-stop-change", evidence, "")
 	if err == nil || !strings.Contains(err.Error(), "changed before stop") || proof.Quiescent {
 		t.Fatalf("changed cleanup inputs were accepted: %+v %v", proof, err)
 	}
@@ -1120,7 +1125,7 @@ func TestInterruptedTurnStillStops(t *testing.T) {
 			}
 		}
 	}()
-	proof, err := book.prove(ctx, f.root, "setup-interrupted", evidence)
+	proof, err := book.prove(ctx, f.root, "setup-interrupted", evidence, "")
 	if !errors.Is(err, context.Canceled) || !proof.Quiescent || proof.complete() {
 		t.Fatalf("interrupted proof %+v: %v", proof, err)
 	}

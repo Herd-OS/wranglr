@@ -91,29 +91,28 @@ image nor pulls dependencies during dispatch.
 
 ### Select pins and checks
 
-Reuse matching evidence for the same supported local daemon and context and
-the exact selected image ID. Tags can help locate candidates. Pin the full
-immutable ID and discard stale or mismatched observations. If pins are missing,
-obtain authorization for the specific read-only Docker discovery before running
-it. Group only the needed reads in one tool call when supported. Use
-`docker version` for the Engine server version and `docker compose version --short`
-for the Compose version. Use `docker image ls --no-trunc` if you still need to
-identify candidates. After selection, use `docker image inspect --format`
-only on the selected full image ID and only for facts still needed, including
-the exact ID and Linux amd64. Include this inspection in the same call if the
-image is already selected and grouping is feasible. Use the fewest calls the
-tools and native approval mechanisms support. A discovery authorization covers
-only the approved reads. Do not inspect all images, build or pull, start
-containers, switch contexts, or make other Docker changes during discovery.
+Selecting Docker at startup or Personal Managed Compose for an upgrade
+authorizes reading project and CI inputs, private settings and stage or
+restage, and the needed read-only queries against the supported local daemon.
+Reuse matching observations for that daemon endpoint and selected image.
+Use a private empty Docker client config inside the attempt and a clean
+environment without inherited Docker settings. Run each command with
+`docker --config PRIVATE_CLIENT_DIR --host unix:///var/run/docker.sock`.
+Use `version` for the Engine server version and
+`compose version --short` for Compose. If needed, list candidates with
+`image ls --no-trunc`. Inspect only the selected full immutable image
+ID with `image inspect --format` for its ID, Linux amd64 platform and
+absence of implicit volumes. Group needed reads when supported. Keep preview
+work to these reads and private staging. Leave checks, pulls, builds,
+containers, context changes and credential reads out of preview.
 
-Before staging, read the project's CI configuration, the scripts it invokes,
-and project validation docs. Use that evidence to propose a fast representative
-proof check and at least one real named implementation test supported by the
-approved offline image when available. Ask the owner for guidance or a choice
-when the evidence is missing or ambiguous. Get approval for each check's exact
-name, literal argv and failure exits. Keep proposed checks distinct from
-observed runs. Choosing checks requires no full CI run, downloads, container
-starts, preflight test execution, or wider access.
+Read the project's CI configuration, its invoked scripts and validation
+docs. Propose a fast representative proof check and a real named
+implementation test when the reviewed offline image supports one. Base
+the plan on evidence without running the checks. Treat ambiguous checks,
+unsupported images or boundaries, unsafe paths and missing or unusable
+login as blockers. Explain what needs fixing or clarifying before offering
+the install decision.
 
 Set `setup_check` to the name of an entry in `[[checks]]`. Prefer a focused
 test for both roles when it fits the three-minute total prepare deadline. If
@@ -132,14 +131,10 @@ selected proof check fits prepare using available evidence.
 
 ### Stage, review and install
 
-Once the owner selects Personal Managed Compose and approves the boundary
-and inputs, write the non-secret settings inside the supplied private attempt
-and stage the preview. That approval covers staging and restaging the approved
-inputs. Use normal native approvals where required. The settings pin the
-owner-reviewed Engine and Compose versions, immutable image ID and literal
-checks. The helper fills an omitted `auth_file` with the managed login path
-bound to the attempt and shown in the setup prompt. An explicit path must
-match that binding. The optional `spec_dir` is relative to the Git root.
+Write the non-secret settings to a private regular file directly inside the attempt. The helper fills an
+omitted `auth_file` with the attempt's pinned isolated login path. An explicit
+path must match. Check the path's availability from metadata only. The
+optional `spec_dir` is relative to the Git root.
 
 ```toml
 image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -154,66 +149,61 @@ argv = ["./scripts/check-project", "--strict"]
 failure_exits = [1]
 ```
 
-Pass these distinct arguments to the exact Wranglr executable supplied in
-the setup prompt.
+Use literal arguments to the supplied executable in the project root.
 
-- Run `setup-compose ATTEMPT stage SETTINGS` for an empty preview. An omitted
-  `implementation_reviews` becomes `true` for new kits. Explicit `false` keeps
-  reviews off. Resolution and checkpoints stay off, and sealed plans require
-  explicit zero corrections.
-- After every successful stage or restage, start the owner-facing review with
-  a summary of the actual current preview. Include the following.
-
-  - Managed runner (`compose-v2`) and approved boundary.
-  - Pinned Engine and Compose versions and full immutable image ID.
-  - Proof check and all named implementation checks with exact argv and
-    failure exits, plus any test gap and its reason.
-  - Effective implementation reviews on or off and isolated login availability
-    (present, missing or unverified). Use only file metadata to report
-    availability. Presence alone does not establish usability.
-  - Canonical personal destination and the full helper-reported `Preview ID`.
-  - Status as staged only, with installation and execution still unapproved.
-
-  Relay all five exact helper-reported paths to the current staged
-  `cookbook.md`, `wranglr.toml`, `compose.toml`, `compose.json` and
-  `wranglr-compose`, and include the staged binary's SHA-256 and mode.
-  Provide exact contents or diffs on request or when
-  paths alone do not let the owner review the files. Confirm the owner has
-  had the opportunity to review them before asking for explicit approval to
-  install that exact preview.
-- To revise a valid uninstalled preview, update the private settings and run
-  `setup-compose ATTEMPT restage SETTINGS` in the same attempt. Repeat the
-  review above and get fresh explicit install approval even if the ID matches
-  the earlier preview. The helper binds the five staged file identities,
-  including their bytes and modes. After an interrupted swap, close the setup
-  session and start fresh.
-- After explicit approval, run
-  `setup-compose ATTEMPT install --owner-confirmed PREVIEW_ID` with the ID from
-  the approved current preview. The helper refuses a mismatched ID or an
-  occupied destination. A repair or upgrade uses side-by-side review and
-  preserves the previous verified files. Occupied personal destinations can
-  use the existing custom-cookbook path.
-- Check that the isolated login is provisioned before asking for proof approval.
-  Report a missing credential as a proof blocker without opening or reading
-  the file. Obtain separate approval for Docker activity, use of that exact
-  isolated source and live proof before running
-  `setup-proof ATTEMPT personal --owner-confirmed`. Successful proof and
-  cleanup leave verification pending. Exit the setup session to save it,
-  then run `wranglr doctor` from the project checkout.
+1. Run `setup-compose ATTEMPT stage SETTINGS` or, to revise the preview,
+   `setup-compose ATTEMPT restage SETTINGS`. New kits default to implementation
+   reviews on. Explicit `false` turns them off. Resolution and checkpoints
+   stay off, and sealed plans require explicit zero corrections. An occupied
+   destination must be an intact verified personal managed kit with the same
+   login pin. Inspect mismatches through explicit repair or review.
+2. Show one concise preview with the canonical destination, fresh install
+   or upgrade, backup path and exact old-to-new changes for upgrades. Use the
+   helper's file identities and give the concrete content or setting changes
+   for modified files. Include all five exact staged paths, full Preview ID,
+   launcher SHA-256 and mode, daemon endpoint, pinned Engine and Compose
+   versions and full image ID, full Git revision, named proof and
+   implementation checks with literal argv and failure exits, any coverage
+   gaps, review setting, and exact login path and metadata availability.
+   Provide exact contents or diffs where needed for review.
+3. State that approval preserves the old kit at the listed sibling path
+   for an upgrade, installs the exact preview, and runs scoped Docker proof
+   on a disposable checkout at that revision. State that native turns see a
+   read-only checkout, model turns have network access, and native tools can
+   read the private isolated login copy during those turns. The guest receives
+   neither host auth nor the Docker socket. The proof includes scoped cleanup.
+   Ask **Install and verify** or **Stop**. One unambiguous yes covers all these
+   effects. A restage or scope drift requires fresh review and approval even
+   if the Preview ID repeats. On Stop leave the installed kit untouched.
+4. After yes, use the current full ID, revision and review token from staging.
+   Run `setup-compose ATTEMPT install --owner-confirmed PREVIEW_ID REVISION REVIEW_TOKEN`
+   for a fresh destination, or the same arguments with `upgrade` for a
+   verified occupied destination. The upgrade exclusively renames the intact
+   old directory to its reviewed sibling before the exact install. Use
+   normal native permissions and stop on denial.
+5. After successful install, run
+   `setup-proof ATTEMPT personal --owner-confirmed PREVIEW_ID REVISION`.
+   The same yes covers this proof and cleanup. Let the command finish cleanup.
+   On any failed or interrupted swap, install or proof, report the destination
+   and backup state, retain the backup and stop. Unconfirmed cleanup retains
+   private evidence and blocks retry until reconciliation.
+6. After successful proof and cleanup, say **Type `/exit` now to save verification, then run `wranglr doctor` to check setup or `wranglr` to start.**
+   Let the owner exit.
 
 Installed managed kits keep their pinned `auth_file`. Setup checks the
 default pin using native local status and offers sign-in there when needed.
-The owner continues to control any previously installed external pin.
-Restart setup to restore a missing default login. Removing the pinned file
-disables native turns. Changing the pin requires owner-reviewed setup and
-new verification. Startup sign-in grants no install or proof approval.
+The owner controls any previously installed external pin. Restart setup to
+restore a missing default login. Removing the pinned file disables native
+turns. Changing the pin requires explicit repair and new verification.
+Startup sign-in prepares the isolated source. The preview decision covers
+installation and use of that source in proof.
 
 The runner mounts only the isolated source file read-only for native turns.
 After model-free preflight, the supervisor copies it into the private Codex
 home on the existing container tmpfs. Native Codex can update its private copy,
 including by atomic refresh. The native process and tools it runs as the
-native UID can read the copy during the turn. Authorize use of the isolated
-login with that exposure in mind. The supervisor reaps native processes,
+native UID can read the copy during the turn. The staged preview decision includes this exposure. The existing
+extent of owner-approved use applies to other proof and job paths. The supervisor reaps native processes,
 removes the private home including refresh files, and verifies absence. If
 evidence indicates any copy outside that home, stop and reconcile before
 handoff. The host verifies exact container removal before accepting evidence.
@@ -223,7 +213,7 @@ controls the lifetime of the external source.
 Only native model turns join the explicitly owner-approved job network.
 Codex and its tools share that network. Tools can reach any destination
 allowed by the network, and a read-only checkout does not prevent its
-contents from leaving it. Confirm the scope with the owner before approval.
+contents from leaving it. Include this scope in the preview decision.
 Preparation, collection, project validation and credential-free
 qualification run offline.
 

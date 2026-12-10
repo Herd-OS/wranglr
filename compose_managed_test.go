@@ -149,7 +149,11 @@ func stageManagedTestKit(ctx context.Context, dir, executable, settings string, 
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
-	return writeComposePreview(ctx, dir, settings, source, binary, "")
+	raw, err := os.ReadFile(settings)
+	if err != nil {
+		return err
+	}
+	return writeComposePreview(ctx, dir, raw, source, binary, "")
 }
 
 func installManagedTestKit(ctx context.Context, stage, executable, destination string, pin fileIdentity) error {
@@ -318,6 +322,9 @@ func holdManagedSetupAttempt(t *testing.T, f fixture) (string, setupAttempt) {
 }
 
 func TestManagedComposePreviewCLI(t *testing.T) {
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		t.Run("occupied", testManagedComposeOccupiedPreview)
+	}
 	f := newFixture(t)
 	stateHome := filepath.Join(f.base, "state with spaces")
 	configHome := filepath.Join(f.base, "config with spaces\nPreview ID: false")
@@ -335,7 +342,12 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 	write(t, settings, string(raw), 0600)
 	dockerCalled := filepath.Join(f.base, "docker-called")
 	write(t, filepath.Join(f.base, "bin", "docker"), "#!/bin/sh\ntouch "+shellArg(dockerCalled)+"\nexit 1\n", 0700)
+	revision := strings.TrimSpace(git(t, f.root, "rev-parse", "HEAD"))
+	token := "before-stage"
 	command := func(args ...string) (int, string) {
+		if len(args) == 3 && args[0] == "install" {
+			args = append(args, revision, token)
+		}
 		return invoke("", append([]string{"setup-compose", dir}, args...)...)
 	}
 	reject := func(reason string, args ...string) {
@@ -366,9 +378,16 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 		for i, name := range want {
 			want[i] = filepath.Join(preview, name)
 		}
-		if len(lines) != 7 || !slices.Equal(lines[1:6], want) {
+		if len(lines) != 12 || !slices.Equal(lines[1:6], want) ||
+			lines[6] != "Fresh install." || lines[7] != "Launcher SHA-256: "+record.LauncherSHA256 ||
+			lines[8] != fmt.Sprintf("Launcher mode: %04o", record.LauncherMode) || lines[9] != "Git revision: "+revision {
 			t.Fatalf("%s did not list the five exact published paths and standalone ID: %q", action, out)
 		}
+		nextToken, ok := strings.CutPrefix(lines[10], "Review token: ")
+		if !ok || nextToken == "" || nextToken == token {
+			t.Fatalf("stage did not produce a fresh review token: %q", out)
+		}
+		token = nextToken
 		var encoded strings.Builder
 		for _, name := range []string{"compose.json", "compose.toml", "cookbook.md", "wranglr-compose", "wranglr.toml"} {
 			path := filepath.Join(preview, name)
@@ -390,6 +409,14 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 	fixtureOK(saveJSON(dir, "attempt.json", record))
 	reject("no such file", "restage", settings)
 	reject("no such file", "install", "--owner-confirmed", strings.Repeat("a", 64))
+	reject("isolated native login file is missing", "stage", settings)
+	mkdir(t, filepath.Dir(auth))
+	write(t, auth, composeFixtureAuth, 0600)
+	reject("private direct file", "stage", auth)
+	authLink := filepath.Join(dir, "auth-hardlink.toml")
+	fixtureOK(os.Link(auth, authLink))
+	reject("without aliases", "stage", authLink)
+	fixtureOK(os.Remove(authLink))
 	settingsAlias := filepath.Join(dir, "settings-alias.toml")
 	fixtureOK(os.Symlink(settings, settingsAlias))
 	reject("settings must use a canonical path", "stage", settingsAlias)
@@ -413,9 +440,11 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 		t.Fatal("changed settings reused the old preview ID")
 	}
 	reject("preview ID differs", "install", "--owner-confirmed", first)
+	oldToken := token
 	if stage("restage") != current {
 		t.Fatal("identical replacement changed the preview ID")
 	}
+	reject("managed preview review changed", "install", "--owner-confirmed", current, revision, oldToken)
 	reject("PREVIEW_ID", "install", "--owner-confirmed")
 
 	// Invalid settings and mismatched pins must leave the current preview usable.
@@ -505,10 +534,11 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 	reject("auth_file differs from the managed login", "install", "--owner-confirmed", current)
 	fixtureOK(saveJSON(dir, "attempt.json", record))
 
-	mkdir(t, filepath.Dir(auth))
+	fixtureOK(os.Remove(auth))
 	fixtureOK(os.Symlink(filepath.Join(f.root, "not-an-auth-file"), auth))
 	reject("canonical isolated credential path", "install", "--owner-confirmed", current)
 	fixtureOK(os.Remove(auth))
+	write(t, auth, composeFixtureAuth, 0600)
 
 	moved := filepath.Join(dir, "moved-preview")
 	fixtureOK(os.Rename(preview, moved))
@@ -549,6 +579,11 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 	}
 	fixtureOK(os.Remove(keep))
 	fixtureOK(os.Remove(record.Personal))
+	assertAbsent(t, dockerCalled)
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		return
+	}
+	installManagedDockerStub(t, filepath.Join(f.base, "bin"))
 	if code, out := command("install", "--owner-confirmed", current); code != 0 || !strings.Contains(out, "Installed managed Compose") {
 		t.Fatalf("current preview install: %d %s", code, out)
 	}
@@ -567,7 +602,7 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 			t.Fatalf("installation changed %s", entry.Name())
 		}
 	}
-	for _, path := range []string{auth, dockerCalled, filepath.Join(dir, "evidence"),
+	for _, path := range []string{dockerCalled, filepath.Join(dir, "evidence"),
 		filepath.Join(dir, "handoff.json"), filepath.Join(f.p.state, "verified.json")} {
 		assertAbsent(t, path)
 	}
@@ -1014,7 +1049,7 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 	}
 	fixtureOK(os.Chmod(auth, 0600))
 	installManagedDockerStub(t, bin)
-	expect(t, 0, "Setup proof and cleanup confirmed. Verification is not saved yet. Exit this setup session to save it, then run wranglr doctor from the project checkout.", args...)
+	expect(t, 0, "Setup proof and cleanup confirmed. Type /exit now to save verification, then run wranglr doctor to check setup or wranglr to start.", args...)
 	var handoff setupHandoff
 	fixtureOK(readJSON(dir, "handoff.json", &handoff))
 	if !handoff.Verified.Proof.complete() || contents(t, verifiedPath) != verified {
@@ -1926,7 +1961,7 @@ func TestManagedComposeSetupLoginChangeBlocksExactResume(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(t, filepath.Join(dir, fault), "synthetic login change", 0600)
-			proof, err := book.prove(t.Context(), f.root, "setup-refresh", evidence)
+			proof, err := book.prove(t.Context(), f.root, "setup-refresh", evidence, "")
 			if err == nil || !proof.Quiescent || proof.ResumedID != "" {
 				t.Fatalf("ambiguous login enabled continuation or was not cleaned up: %+v %v", proof, err)
 			}
@@ -2294,7 +2329,7 @@ func TestManagedComposeReadOnlyTurnRequiresPreAndPostflight(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(t, filepath.Join(dir, tc.fault), "", 0600)
-			proof, err := book.prove(t.Context(), f.root, "setup-readonly", evidence)
+			proof, err := book.prove(t.Context(), f.root, "setup-readonly", evidence, "")
 			if err == nil || !proof.Prepared || !proof.Quiescent || proof.SessionID != "" {
 				t.Fatalf("unexpected disposition of rejected setup proof: %+v %v", proof, err)
 			}
