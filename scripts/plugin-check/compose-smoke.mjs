@@ -52,13 +52,14 @@ if (args[0] === 'login') {
   }
   process.exit(0);
 }
-if (args[0] !== '--cd') {
+if (args[0] === '--version' || args[0] === 'app-server') {
   assert.deepEqual(args, args[0] === '--version' ? ['--version'] : ['app-server', '--listen', 'stdio://']);
   const child = spawnSync(${JSON.stringify(codex)}, args, { stdio: 'inherit' });
   if (child.error) throw child.error;
   process.exit(child.status ?? 1);
 }
 const prompt = args.at(-1);
+assert.deepEqual(args, ['-c', 'approvals_reviewer="auto_review"', '--cd', ${JSON.stringify(realpathSync(project))}, '--', prompt]);
 assert.match(prompt, /^\\$wranglr:wranglr-setup\\n/);
 const encoded = (label) => {
   const start = prompt.indexOf(label) + label.length;
