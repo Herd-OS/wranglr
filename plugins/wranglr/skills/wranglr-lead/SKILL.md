@@ -38,9 +38,10 @@ missing prerequisites.
   Get a fresh second opinion when useful, not as a required handoff. Each
   implementation phase is one small, independently reviewable PR in one repo.
 - Treat the design, phase breakdown, and spec approval as separate decisions.
-  Only the human can approve the exact revised implementation spec and
-  authorize publication. Design approval, Lead approval, silence, and an
-  initial implementation request do not approve the spec.
+  For a requested draft, ask the owner for one decision on the exact spec and
+  shown draft effects, with local-only and decline choices. The initial
+  request permits local planning. Wait for a matching seal before publication
+  probes. Design approval, Lead approval and silence grant no spec approval.
 - If the implementer needs to depart from the spec, pause the affected work,
   revise the spec, and obtain human approval of the exact amended contents.
   Commit the amendment on the same topic branch before resuming.
@@ -56,9 +57,9 @@ missing prerequisites.
 
 ## Sandbox implementation
 
-After sealing on a verified version 2 setup that meets the
-[implementation qualification requirements](../wranglr-setup/references/cookbook.md#approved-sandbox-implementation),
-dispatch directly with `wranglr job run JOB_ID --implement`. It performs its
+When the owner requested implementation, dispatch the sealed job directly
+with `wranglr job run JOB_ID --implement` on the verified version 2 setup
+that meets the [implementation qualification requirements](../wranglr-setup/references/cookbook.md#approved-sandbox-implementation). It performs its
 own admission, preflight and prepare checks and skips the standalone native
 readiness turn. Reserve `wranglr job run JOB_ID` for requested diagnosis on
 its own approved handoff and job ID. That read-only native turn ends with

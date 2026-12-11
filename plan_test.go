@@ -137,7 +137,11 @@ func reviewDraft(t *testing.T, job preparedPlan) planningApproval {
 	var proposal reviewProposal
 	planSuccess(t, nil, &proposal, "review", job.JobID)
 	corrections, seconds := int64(1), int64(120)
-	return planningApproval{proposal.Binding, "owner approved revised fixture spec", planningConsumption{&corrections, &seconds}}
+	return planningApproval{
+		Binding: proposal.Binding, Decision: "owner approved revised fixture spec",
+		Consumption:       planningConsumption{&corrections, &seconds},
+		DraftReviewSHA256: draftReviewHash(proposal.DraftReviewSHA256),
+	}
 }
 
 func assertAbsent(t *testing.T, path string) {
@@ -429,7 +433,6 @@ func TestPlanReviewAndSealExactBytes(t *testing.T) {
 	f, brief := planningFixture(t, "")
 	corrections, active := int64(1), int64(150)
 	brief.Limits = planningLimits{&corrections, &active}
-	brief.PublicationAuthorized = true
 	var job preparedPlan
 	planSuccess(t, brief, &job, "prepare")
 	var proposal, again reviewProposal
@@ -476,7 +479,7 @@ func TestPlanReviewAndSealExactBytes(t *testing.T) {
 	if stored.Setup.Root != f.root || stored.Setup.Cookbook != location || stored.Setup.Boundary != "fixture remote" ||
 		!slices.ContainsFunc(stored.Setup.Files, func(file fileIdentity) bool {
 			return file.Path == "wranglr.toml" && file.Target == config && file.SHA256 == configDigest
-		}) || !stored.PublicationAuthorized || !slices.Equal(stored.RequiredChecks, []string{"go test ./..."}) ||
+		}) || stored.PublicationAuthorized || !slices.Equal(stored.RequiredChecks, []string{"go test ./..."}) ||
 		stored.Limits.CorrectionsPerCategory == nil || *stored.Limits.CorrectionsPerCategory != 1 ||
 		stored.Limits.ActiveSeconds == nil || *stored.Limits.ActiveSeconds != 150 {
 		t.Fatalf("handoff lost verified setup or agreed allowances: %+v", stored)
@@ -524,7 +527,7 @@ func TestPlanSealRejectsUnapprovedOrTamperedProposal(t *testing.T) {
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("# Draft\n")))
 	zero, seconds := int64(0), int64(3)
 	binding := proposalBinding{job.JobID, job.SpecPath, job.BaseID, digest}
-	approval := planningApproval{binding, "owner ok", planningConsumption{&zero, &seconds}}
+	approval := planningApproval{Binding: binding, Decision: "owner ok", Consumption: planningConsumption{&zero, &seconds}}
 	planFails(t, approval, "read approved review copy", "seal", job.JobID)
 	var proposal reviewProposal
 	planSuccess(t, nil, &proposal, "review", job.JobID)
@@ -742,7 +745,10 @@ func TestPlanSealPreventsConcurrentStaging(t *testing.T) {
 }
 
 func TestPlanSealStopsAfterAnAmbiguousRefUpdate(t *testing.T) {
-	job, _ := preparedFixture(t, "")
+	_, brief := planningFixture(t, "")
+	brief.DraftIntent = fixtureDraftIntent(brief)
+	var job preparedPlan
+	planSuccess(t, brief, &job, "prepare")
 	writeDraft(t, job, "# Approved draft\n")
 	approval := reviewDraft(t, job)
 	interceptPlanCAS(t, `
@@ -755,6 +761,12 @@ func TestPlanSealStopsAfterAnAmbiguousRefUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAbsent(t, filepath.Join(job.directory(), handoffFile))
+	if !reflect.DeepEqual(pending.Approval, approval) || !reflect.DeepEqual(pending.preparedPlan, job) {
+		t.Fatalf("interrupted seal lost the exact approval: %+v", pending)
+	}
+	if _, err := readSealedJob(job.directory()); err == nil || !strings.Contains(err.Error(), "seal is incomplete") {
+		t.Fatalf("interrupted combined approval was readable as sealed: %v", err)
+	}
 	planFails(t, approval, pendingSeal, "seal", job.JobID)
 	if tip := git(t, job.Checkout, "rev-parse", "HEAD"); tip != pending.CommitID+"\n" || pending.CommitID == job.BaseID {
 		t.Fatalf("expected to preserve the actual advanced ref: %q vs %+v", tip, pending)

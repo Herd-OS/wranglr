@@ -13,7 +13,7 @@ import (
 func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	f, brief := sandboxFixture(t, "2", "success", reviewFixtureConfig)
 	brief.RequiredChecks = []string{"literal arguments"}
-	brief.PublicationAuthorized = true
+	brief.DraftIntent = fixtureDraftIntent(brief)
 	original := approveImplementation(t, brief, 90, 3)
 	originalStatus := requireJobState(t, f, original.JobID, "run", 0, "reviews_complete_no_findings", "removed", "--implement")
 	old := fixtureValue(collectJob(t.Context(), original.JobID, collectOptions{}))
@@ -50,7 +50,7 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	record := repairRecord{
 		Version: 1, HandoffSHA256: handoffDigest(original), Repository: fixtureGitHubRepo,
 		RepositoryID: 99, PRNumber: 17, PRID: "fixture-node", PRURL: "https://" + fixtureGitHubRepo + "/pull/17",
-		Publication: "fixture owner authorization",
+		Publication: original.Approval.Decision,
 		Attempts: []repairAttempt{{repairIntent: repairIntent{
 			ID: digest, repairTrigger: repairTrigger{q, original.BaseID, "follow_up"},
 			Decision: grant, Evidence: "fixture exact open ready PR and owner task", Carried: *originalStatus.Consumption,
@@ -69,6 +69,16 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 			t.Fatalf("prepare error %v, want %q", err, want)
 		}
 	}
+
+	refusePrepare("incompatible with legacy publication authority or linked repair")
+	brief.DraftIntent = nil
+	record.Repository = "fixture.invalid/owner/elsewhere"
+	saveRecord()
+	refusePrepare("must match the original draft seal")
+	record.Repository, record.Publication = fixtureGitHubRepo, "other owner decision"
+	saveRecord()
+	refusePrepare("must match the original draft seal")
+	record.Publication = original.Approval.Decision
 
 	record.Attempts[0].Category = "revalidate"
 	saveRecord()
@@ -162,6 +172,9 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	fixtureOK(os.Chmod(path, 0600))
 	approval := reviewDraft(t, prepared)
 	approval.Decision, approval.Consumption = grant, *originalStatus.Consumption
+	independent := approval
+	independent.DraftReviewSHA256 = draftReviewHash(prepared.draftReviewDigest(approval.Binding))
+	planFails(t, independent, "eligible prepared draft intent", "seal", prepared.JobID)
 	understated := approval
 	understated.Consumption.ActiveSeconds = new(*approval.Consumption.ActiveSeconds - 1)
 	if _, err := prepared.seal(understated); err == nil || !strings.Contains(err.Error(), "carried consumption") {
@@ -175,7 +188,7 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	var fresh approvedPlan
 	planSuccess(t, approval, &fresh, "seal", prepared.JobID)
 	if fresh.BaseID != q || fresh.PRBaseRef != original.PRBaseRef || fresh.Approval.Binding.SHA256 != original.Approval.Binding.SHA256 ||
-		fresh.PublicationAuthorized || fresh.RepairProof == nil {
+		fresh.PublicationAuthorized || fresh.DraftIntent != nil || fresh.Approval.DraftReviewSHA256 != "" || fresh.RepairProof == nil {
 		t.Fatalf("unexpected linked approval: %+v", fresh)
 	}
 

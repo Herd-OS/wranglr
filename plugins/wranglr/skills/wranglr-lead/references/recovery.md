@@ -43,11 +43,12 @@ can enter the ordinary candidate gates.
 
 ## Publication record
 
-Before remote contact recheck the original sealed publication flag and the
-owner decision for the precise endpoint, repository, refs, proposed reads
-and effect or reconciliation. Obtain an explicit narrow grant for any
-uncovered step. With no matching grant make zero remote, GitHub or credential
-probes. Apply the approved host transport rules from [delivery](delivery.md),
+Before remote contact recheck the [sealed authority and owner decision](delivery.md#verify-publication-authority)
+against the proposed scope, precise transport, endpoint, repository, refs,
+reads and effect or reconciliation. Obtain an explicit narrow grant for
+uncovered effects within the sealed destination. On destination drift or
+missing authority, make zero remote, GitHub or credential probes for the
+affected step and preserve the seal. Apply the approved host transport rules from [delivery](delivery.md),
 including no authenticated redirects and no unrelated repository queries.
 
 Keep `publication.json` beside the original handoff, following the
@@ -64,9 +65,10 @@ that writes the record. Release it before every Wranglr CLI call and human
 wait. Missing or incomplete disposition after a verified intent leaves the
 effect unresolved.
 
-For each intent record the original job and handoff digest, exact decision
-references, delivery Git identity, full `B/S/C/P/F` (or linked equivalents
-including `H/T/Q/Sr/Cr/Pr/Fr` as available for the stage), approved endpoint,
+For each intent record the original job, sealed handoff digest and `S`, exact
+decision references, combined draft review digest when present, delivery Git
+identity, full `B/S/C/P/F` (or linked equivalents
+including `H/T/Q/Sr/Cr/Pr/Fr` as available for the stage), approved transport and endpoint,
 GitHub hostname/repository ID/full name, full base/topic refs and accepted
 base OID. Bind the operation, exact expected old and desired state, and any
 known PR number, node ID, URL and observed draft/ready state. For creation
@@ -82,6 +84,8 @@ the original repair record.
 
 ## Reconcile one outstanding effect
 
+Match the recorded intent, including the handoff digest and `S`, to the
+current sealed authority and proposed reconciliation before any probe.
 Use bounded reads of only the approved endpoint's exact full base/topic refs
 and explicit repository API paths. For unknown PR identity enumerate all
 relevant bounded pages of same-repository head/base ref matches with

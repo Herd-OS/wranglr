@@ -143,6 +143,15 @@ func (g planningGit) checkBase(brief planningBrief) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if brief.DraftIntent != nil {
+		destinationBase, err := g.draftBaseRef(brief.PRBaseRef, remote, base)
+		if err != nil {
+			return "", err
+		}
+		if brief.DraftIntent.BaseRef != destinationBase {
+			return "", errors.New("draft_intent base ref differs from the resolved planning branch")
+		}
+	}
 	if err := g.checkRemoteDefault(remote, base, def); err != nil {
 		return "", err
 	}

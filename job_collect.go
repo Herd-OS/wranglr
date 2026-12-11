@@ -132,8 +132,8 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if err != nil {
 		return deliveryResult{}, err
 	}
-	if options.forDraft && !approved.PublicationAuthorized {
-		return deliveryResult{}, errors.New("--for-draft requires sealed publication_authorized: true")
+	if _, authorized := approved.draftAuthority(); options.forDraft && !authorized {
+		return deliveryResult{}, errors.New("--for-draft requires sealed draft authority")
 	}
 	if options.forDraft || acceptance != nil {
 		action := "owner acceptance"

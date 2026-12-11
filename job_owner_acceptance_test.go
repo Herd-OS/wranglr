@@ -118,7 +118,7 @@ func TestOwnerAcceptanceCollect(t *testing.T) {
 		assertCollectIsolation(t, f, a)
 		assertOwnerFixtureEvidenceUnchanged(t, a)
 		requireCollectRefusal(t, f, a, "without exact owner acceptance")
-		requireDraftCollectRefusal(t, f, a, "requires sealed publication_authorized: true")
+		requireDraftCollectRefusal(t, f, a, "requires sealed draft authority")
 		t.Run("publication authority added after seal", func(t *testing.T) {
 			for _, file := range []string{"prepared.json", handoffFile} {
 				path := filepath.Join(a.directory(), file)

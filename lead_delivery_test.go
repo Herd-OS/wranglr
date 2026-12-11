@@ -182,7 +182,7 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	for _, step := range []string{
 		"wranglr job collect JOB_ID", "git diff --no-ext-diff --no-textconv B C",
 		"every introduced commit's patch and message",
-		"sealed `publication_authorized: true`", "skip all publication-side Git operations",
+		"sealed authority and owner decision", "skip all publication-side Git operations",
 		"approved endpoint", "URL rewrites", "topic ref is absent", "no existing PR",
 		`--force-with-lease="$topic_ref:"`, "gh pr create --repo HOST/OWNER/REPO --draft --base BASE --head TOPIC",
 		"before full Lead", "preserve the open intent", "P:<spec_path>", "git update-index -z --index-info",

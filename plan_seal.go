@@ -213,7 +213,11 @@ func (p preparedPlan) review() (reviewProposal, error) {
 	if err := saveProposal(copyPath, data); err != nil {
 		return reviewProposal{}, err
 	}
-	return reviewProposal{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, digest}, Copy: copyPath}, nil
+	proposal := reviewProposal{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, digest}, Copy: copyPath}
+	if p.DraftIntent != nil {
+		proposal.DraftReviewSHA256 = p.draftReviewDigest(proposal.Binding)
+	}
+	return proposal, nil
 }
 
 func saveProposal(path string, data []byte) error {
@@ -255,6 +259,11 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	}
 	if strings.TrimSpace(approval.Decision) == "" {
 		return errors.New("explicit owner approval requires a decision reference")
+	}
+	if digest := approval.DraftReviewSHA256; digest != "" {
+		if p.DraftIntent == nil || string(digest) != p.draftReviewDigest(binding) {
+			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
+		}
 	}
 	corrections, seconds := approval.Consumption.Corrections, approval.Consumption.ActiveSeconds
 	if corrections == nil || seconds == nil || *corrections < 0 || *seconds < 0 {

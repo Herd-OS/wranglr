@@ -455,7 +455,7 @@ func TestJobCollectUsage(t *testing.T) {
 func TestJobCollectForDraft(t *testing.T) {
 	requireOwnerFixtureHost(t)
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
-	brief.PublicationAuthorized = true
+	brief.DraftIntent = fixtureDraftIntent(brief)
 	a := approveImplementation(t, brief, 60, 0)
 	dir := a.directory()
 	store := filepath.Join(dir, "delivery.git")
@@ -506,6 +506,24 @@ func TestJobCollectForDraft(t *testing.T) {
 	}
 	assertDeliveryGit(t, result, a)
 	assertAbsent(t, filepath.Join(store, ownerAcceptanceReceiptFile))
+}
+
+func TestJobCollectForDraftRejectsLocalSealWithIntent(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+	brief.DraftIntent = fixtureDraftIntent(brief)
+	brief.Limits.CorrectionsPerCategory = new(int64(0))
+	var job preparedPlan
+	planSuccess(t, brief, &job, "prepare")
+	writeDraft(t, job, fixtureSpec)
+	approval := reviewDraft(t, job)
+	approval.DraftReviewSHA256 = ""
+	var a approvedPlan
+	planSuccess(t, approval, &a, "seal", job.JobID)
+	write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
+	write(t, filepath.Join(a.directory(), "fixture-review-fault"), "draft-findings", 0600)
+	requireJobState(t, f, a.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
+	requireDraftCollectRefusal(t, f, a, "requires sealed draft authority")
 }
 
 func requireDraftCollectRefusal(t *testing.T, f fixture, a approvedPlan, diagnostic string) {
