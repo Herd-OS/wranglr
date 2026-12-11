@@ -1,0 +1,27 @@
+# Local launch checks and managed kit upgrades
+
+Base: v0.2.14 / `48c846515f5c078bd324470e5f5c50e819198b25`. One PR.
+
+## Launch preflight
+
+For bare `wranglr` and valid `fork`, resolve Git/project, run `p.verified`, and compare the verified personal Managed Compose entry's SHA-256 and mode to the running launcher using a shared managed identity check (also used by Doctor). Use bounded reads; do not run the installed helper. Missing verification says run `wranglr setup`; verification mismatch means drift, not an upgrade, and directs to explicit inspection/repair. Only proven old bytes plus a different launcher get the stale-kit message: run `wranglr setup` for the managed upgrade or use the matching old release. Identity-read failure is not stale. These rejects run neither Codex nor readiness.
+
+Then check local prerequisites and the minimum Codex version and reuse `checkSkills`/`requireSkill` before recipe readiness or interactive launch. The existing bounded, model-free app-server `skills/list` is the fallback when effective plugin identity is not independently trustworthy; use it in this PR rather than guessing from cache contents or adding a parser/API. Report the exact required plugin release and README install/enable steps for missing, disabled or mismatched skills. Discovery failure blocks launch with its own diagnostic, not a version guess. On pass run existing readiness and post-readiness `p.match`, then launch/fork unchanged. Doctor discovery EOF investigation is out of scope.
+
+## Deterministic upgrade
+
+Under the existing setup lease and retained-attempt checks, route only Linux amd64 with an intact, verified personal managed kit at the canonical destination and a definite launcher mismatch. Reuse `inspectComposeDestination` checks: exact five-file inventory, verified identities, directory binding and isolated auth scope. Do not classify edited, unsupported or unrecognized old metadata as intact. Fresh, custom, already matching and ambiguous cases retain ordinary setup. Provide `wranglr setup --interactive` as the explicit existing-flow escape for repair, pin changes or owner-managed login recovery; never fall into it after consent, denial or a fast-path failure.
+
+Supported macOS and custom-cookbook behavior must remain unchanged. Do not add Docker platform, daemon or runtime compatibility.
+
+Use the verified raw `compose.toml` bytes (digest checked under the held kit root), not a TOML reserialization or the fresh defaults. Preserve even omitted reviews as omitted, explicit false, spec path, exact auth pin, image/Engine/Compose and literal checks. Scope exact-byte staging to this path; validate under the current build and stop with a recovery/custom route if incompatible. No sign-in, secret reads, image build/pull or pin substitution. Check login availability by existing metadata checks. Before confirmation no Docker calls are needed: reuse the saved pins and report the boundary as pinned, not observed healthy.
+
+Run the existing stage, upgrade and pinned proof through shared Go entry points under their existing attempt and proof locks; do not scrape CLI output. Present the exact preview paths and changes, destination/backup, launcher digest/mode, full Preview ID and Git revision, pins, checks and review setting, exact isolated source and scoped Docker/proof effects. Bind the review token internally. Ask once: **Install and verify** or **Stop**, no default; EOF/cancellation leaves the old kit untouched. After yes, use existing pin/readiness checks before swap, then exclusive backup/install and installed digest/revision-bound proof, including existing scoped model turns and cleanup. Drift or unavailable pins block; report the exact blocker and recovery route.
+
+Share setup's handoff/evidence and final-file verification before saving. The Go path saves on successful completion, no `/exit`: “Verification saved. Run `wranglr doctor` to check setup or `wranglr` to start.” Leave conversational save timing unchanged. Retain old verification and backup on failure when created; report actual paths and cleanup state, not automatic restoration or continued usability. Preserve current reconciliation fences.
+
+## Verification and docs
+
+Fixture bare/fork call order: missing/drift/stale run no Codex or readiness; wrong/unknown plugin runs no recipe or turn; healthy checks then readiness and re-match. Fixture an actual old launcher identity with unchanged kit; test one yes, Stop/EOF, exact settings (omitted and false reviews), no setup TUI, no effects before consent, pin/destination/revision drift, backup collision, interrupted install, failed proof/cleanup and final recheck failure. Assert prior record preservation; success saves without `/exit`. Test fresh/custom/ambiguous and explicit interactive routing. Run Go checks, plugin validation and release smoke; use fake Docker/auth for Go coverage. Document release pairing, commands and recovery in README/setup reference. No release polling, downloads, plugin rewrites or verification by re-blessing hashes.
+
+Separately from deterministic fake-Docker Go tests, release acceptance uses two distinct packaged launcher builds in a disposable project with a verified sandbox, never the personal production kit. Start with a verified kit staged by the older build. Confirm the newer build rejects it as stale before readiness or interactive launch, then exercise one **Install and verify** approval, confirm verification saves, and demonstrate that the newer build starts the Lead with its matching plugin.
