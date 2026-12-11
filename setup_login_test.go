@@ -110,7 +110,7 @@ func fakeSetupLogin(base string, args []string) int {
 		value, err := os.ReadFile(auth)
 		fixtureOK(err)
 		switch string(value) {
-		case fakeSetupCredential:
+		case fakeSetupCredential, composeFixtureAuth:
 			fmt.Fprintln(os.Stderr, "Logged in using ChatGPT")
 			return 0
 		case "explicitly logged out":

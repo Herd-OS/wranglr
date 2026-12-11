@@ -19,10 +19,13 @@ export function managedKitSmoke({ binary, codex, project, scratch, env, version 
   const settings = join(root, 'settings.toml');
   const expectedExecutable = join(realpathSync(dirname(binary)), basename(binary));
   const installLog = join(root, 'installed.log');
+  const dockerLog = join(root, 'docker-reads');
+  const dockerUnexpected = join(root, 'docker-unexpected');
+  const image = 'sha256:' + 'a'.repeat(64);
   const authHome = join(env.XDG_DATA_HOME, 'wranglr-isolated-codex');
   const authFile = join(authHome, 'auth.json');
   const supported = process.platform === 'linux' && process.arch === 'x64';
-  writeFileSync(settings, `image = "sha256:${'a'.repeat(64)}"
+  writeFileSync(settings, `image = "${image}"
 engine_version = "29.0.0"
 compose_version = "2.40.1"
 setup_check = "smoke check"
@@ -30,12 +33,13 @@ setup_check = "smoke check"
 name = "smoke check"
 argv = ["/bin/true", "literal ; $arg"]
 failure_exits = []
-`);
+`, { mode: 0o600 });
   const fixture = join(root, 'codex.mjs');
   writeFileSync(fixture, `
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 const args = process.argv.slice(2);
 if (args[0] === 'login') {
   assert.ok(${supported});
@@ -78,6 +82,7 @@ if (!${supported}) {
   process.exit(0);
 }
 assert.equal(encoded('Managed proof credential path: '), ${JSON.stringify(authFile)});
+assert.match(prompt, /ask once whether to Install and verify or Stop[.]/);
 const runSetupCompose = (action, ...inputs) => {
   const child = spawnSync(executable, ['setup-compose', attempt, action, ...inputs],
     {encoding:'utf8', timeout:30000, stdio:['ignore','pipe','pipe']});
@@ -85,22 +90,54 @@ const runSetupCompose = (action, ...inputs) => {
   assert.equal(child.status, 0, action + ' failed:\\n' + child.stdout + child.stderr);
   return child.stdout;
 };
-const staged = runSetupCompose('stage', ${JSON.stringify(settings)});
+const privateSettings = join(attempt, 'settings.toml');
+copyFileSync(${JSON.stringify(settings)}, privateSettings);
+const staged = runSetupCompose('stage', privateSettings);
 const preview = staged.match(/^Preview ID: ([a-f0-9]{64})$/m);
 assert.ok(preview, staged);
+const revision = staged.match(/^Git revision: ([a-f0-9]{40,64})$/m);
+const token = staged.match(/^Review token: ([A-Z2-7]+)$/m);
+assert.ok(revision && token, staged);
+const pins = [preview[1], revision[1], token[1]];
+assert.throws(() => readFileSync(${JSON.stringify(dockerLog)}), { code: 'ENOENT' });
 const rejected = spawnSync(executable, ['setup-compose', attempt, 'install', '--owner-confirmed'], {encoding:'utf8', stdio:['ignore','pipe','pipe']});
 assert.notEqual(rejected.status,0);
 assert.match(rejected.stderr,/PREVIEW_ID/);
-const installed = runSetupCompose('install', '--owner-confirmed', preview[1]);
+const installed = runSetupCompose('install', '--owner-confirmed', ...pins);
+for (const proofPins of [[], [preview[1], '0'.repeat(revision[1].length)]]) {
+  const refused = spawnSync(executable, ['setup-proof', attempt, 'personal', '--owner-confirmed', ...proofPins],
+    {encoding:'utf8', timeout:30000, stdio:['ignore','pipe','pipe']});
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Preview ID or revision differs from the approved install/);
+}
+assert.throws(() => readFileSync(join(attempt, 'evidence', 'readiness.json')), { code: 'ENOENT' });
 writeFileSync(${JSON.stringify(installLog)}, staged + installed);
-const occupied = spawnSync(executable, ['setup-compose', attempt, 'install', '--owner-confirmed', preview[1]], {encoding:'utf8', stdio:['ignore','pipe','pipe']});
+const occupied = spawnSync(executable, ['setup-compose', attempt, 'install', '--owner-confirmed', ...pins], {encoding:'utf8', stdio:['ignore','pipe','pipe']});
 assert.notEqual(occupied.status,0);
 assert.match(occupied.stderr,/occupied/);
 `);
   writeFileSync(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, { mode: 0o755 });
-  // PATH contains a credential-free Codex shim and system Git. Any Docker
-  // invocation fails the smoke even on a runner with Docker installed.
-  writeFileSync(join(bin, 'docker'), `#!/bin/sh\n: > ${quote(join(root, 'docker-called'))}\nexit 98\n`, { mode: 0o755 });
+  // Only the exact post-approval read-only pins may reach the Docker shim.
+  // The installed plugin smoke has no access to a real daemon.
+  writeFileSync(join(bin, 'docker.mjs'), `
+import { appendFileSync, writeFileSync } from 'node:fs';
+const [configFlag, config, hostFlag, host, ...args] = process.argv.slice(2);
+const rows = [
+  [['version', '--format', '{{.Server.Version}}'], '29.0.0'],
+  [['compose', 'version', '--short'], '2.40.1'],
+  [['image', 'inspect', '--format', '{{.Id}} {{.Os}}/{{.Architecture}} {{json (index .Config "Volumes")}}', ${JSON.stringify(image)}],
+    ${JSON.stringify(image + ' linux/amd64 null')}],
+];
+const row = rows.find(([argv]) => JSON.stringify(args) === JSON.stringify(argv));
+if (configFlag !== '--config' || config !== process.env.HOME + '/docker-client' ||
+    hostFlag !== '--host' || host !== 'unix:///var/run/docker.sock' || !row) {
+  writeFileSync(${JSON.stringify(dockerUnexpected)}, JSON.stringify(process.argv.slice(2)));
+  process.exit(98);
+}
+appendFileSync(${JSON.stringify(dockerLog)}, args[0] + '\\n');
+console.log(row[1]);
+`);
+  writeFileSync(join(bin, 'docker'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(bin, 'docker.mjs'))} "$@"\n`, { mode: 0o755 });
   const options = {
     cwd: project, env: { ...env, PATH: [bin, env.PATH].join(delimiter), XDG_CONFIG_HOME: config, XDG_STATE_HOME: state },
     encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'],
@@ -121,12 +158,14 @@ assert.match(occupied.stderr,/occupied/);
   assert.equal(setup.status, 1, setup.stdout + setup.stderr);
   assert.ok(existsSync(installLog), `Setup did not complete its smoke checks.\n${setup.stdout}${setup.stderr}`);
   assert.match(setup.stderr, /no verification saved/);
-  assert.equal(existsSync(join(root, 'docker-called')), false);
+  assert.equal(existsSync(dockerUnexpected), false);
   const bytes = readFileSync(binary);
   if (!supported) {
     assert.equal(existsSync(authHome), false);
+    assert.equal(existsSync(dockerLog), false);
     return { version, bytes: bytes.length, milliseconds: elapsed };
   }
+  assert.equal(readFileSync(dockerLog, 'utf8'), 'version\ncompose\nimage\n');
   assert.match(readFileSync(installLog, 'utf8'), /Installed managed Compose/, setup.stderr);
   assert.equal(readFileSync(authFile, 'utf8'), 'fake release smoke credential');
   const projects = join(config, 'wranglr', 'projects');

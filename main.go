@@ -54,8 +54,8 @@ func (c cli) run(args []string) int {
 			return 2
 		}
 		return c.report(c.lead(args[1]))
-	case len(args) == 4 && args[0] == "setup-proof" && args[3] == "--owner-confirmed":
-		return c.report(c.prove(args[1], args[2]))
+	case (len(args) == 4 || len(args) == 6) && args[0] == "setup-proof" && args[3] == "--owner-confirmed":
+		return c.report(c.prove(args[1], args[2], args[4:]))
 	case args[0] == "setup-compose":
 		return c.report(c.setupCompose(args[1:]))
 	case len(args) == 3 && args[0] == composeRunner && args[1] == "guest":

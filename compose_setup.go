@@ -56,7 +56,7 @@ func parseComposeSettings(data []byte) (composeSettings, error) {
 		return s, errors.New("select a reviewed local Linux amd64 image by its immutable Docker image ID")
 	}
 	if !filepath.IsAbs(s.AuthFile) || filepath.Clean(s.AuthFile) != s.AuthFile || strings.ContainsAny(s.AuthFile, "\n\r\x00") {
-		return s, errors.New("auth_file must be the absolute path of the separately approved isolated native Codex login file")
+		return s, errors.New("auth_file must be the absolute path of the isolated native Codex login file")
 	}
 	if s.SpecDir != nil {
 		if err := validateRelativePath("Git checkout", *s.SpecDir); err != nil {
@@ -154,7 +154,7 @@ func (v verification) hasBoundManagedRunner() bool {
 }
 
 func (c cli) setupCompose(args []string) error {
-	const usage = "usage: setup-compose ATTEMPT stage SETTINGS | restage SETTINGS | install --owner-confirmed PREVIEW_ID"
+	const usage = "usage: setup-compose ATTEMPT stage SETTINGS | restage SETTINGS | install|upgrade --owner-confirmed PREVIEW_ID REVISION REVIEW_TOKEN"
 	if len(args) < 2 {
 		return errors.New(usage)
 	}
@@ -164,8 +164,8 @@ func (c cli) setupCompose(args []string) error {
 		if len(args) != 3 {
 			return errors.New(usage)
 		}
-	case "install":
-		if len(args) != 4 || args[2] != "--owner-confirmed" || !proposalDigest.MatchString(args[3]) {
+	case "install", "upgrade":
+		if len(args) != 6 || args[2] != "--owner-confirmed" || !proposalDigest.MatchString(args[3]) || !revisionPattern.MatchString(args[4]) {
 			return errors.New(usage)
 		}
 	default:
@@ -204,7 +204,7 @@ func (c cli) setupCompose(args []string) error {
 	if err := project.checkActiveAttempt(id); err != nil {
 		return err
 	}
-	for _, name := range []string{"evidence", "handoff.json"} {
+	for _, name := range []string{"evidence", "handoff.json", publicationMarker(composeInstallPrefix)} {
 		if err := requireAbsent(dir, name); err != nil {
 			return fmt.Errorf("managed materialization requires an attempt without proof or handoff: %w", err)
 		}
@@ -226,8 +226,16 @@ func (c cli) setupCompose(args []string) error {
 	if destination != attempt.Personal {
 		return errors.New("personal destination differs from the active setup prompt")
 	}
-	if err := requireAbsent(filepath.Dir(destination), filepath.Base(destination)); err != nil {
-		return fmt.Errorf("personal destination is occupied; keep the existing files or use the existing cookbook selection: %w", err)
+	if action == "install" {
+		if err := requireAbsent(filepath.Dir(destination), filepath.Base(destination)); err != nil {
+			return fmt.Errorf("personal destination is occupied: %w", err)
+		}
+	}
+	if err := requireAbsent(dir, composeInstallIntent); err != nil {
+		if intent, err := readComposeSetupInstall(dir); err == nil {
+			return intent.Review.failure(errors.New("this attempt already started a managed install"))
+		}
+		return err
 	}
 	if attempt.ManagedAuth == "" {
 		return errors.New("a new managed Compose preview requires a managed login bound to this setup attempt")
@@ -261,11 +269,7 @@ func (c cli) setupCompose(args []string) error {
 	if err := checkComposeAuthScope(attempt.ManagedAuth, root, append(stateDirs, destination)...); err != nil {
 		return err
 	}
-	if action == "stage" {
-		if err := requireAbsent(dir, composeStage); err != nil {
-			return err
-		}
-	} else {
+	if action != "stage" {
 		preview, err := openComposePreview(staged)
 		if err != nil {
 			return err
@@ -275,30 +279,17 @@ func (c cli) setupCompose(args []string) error {
 		if err != nil {
 			return err
 		}
-		if action == "install" {
-			if composePreviewID(files) != args[3] {
-				return errors.New("preview ID differs from the current managed preview; inspect it before approving installation")
-			}
-			if err := installComposeKit(ctx, preview, files, destination); err != nil {
-				return err
-			}
-			fmt.Fprintf(c.out, "Installed managed Compose at %q. Use the separate setup proof after owner authorization.\n", destination)
-			return nil
+		if action != "restage" {
+			return c.installReviewedCompose(ctx, project, dir, attempt, preview, files, action, args[3:])
 		}
+	} else if err := requireAbsent(dir, composeStage); err != nil {
+		return err
 	}
-	files, err := stageComposePreview(ctx, dir, args[2], launcher, binary, attempt.ManagedAuth)
+	settings, err := readComposeSetupSettings(attemptRoot, args[2])
 	if err != nil {
 		return err
 	}
-	if err := publishComposePreview(dir, action == "restage"); err != nil {
-		return fmt.Errorf("could not publish the managed preview; close setup and start fresh: %w", err)
-	}
-	fmt.Fprintf(c.out, "Staged managed Compose at %s for review. Personal destination: %q\n", staged, destination)
-	for _, file := range files {
-		fmt.Fprintln(c.out, filepath.Join(staged, file.Path))
-	}
-	fmt.Fprintf(c.out, "Preview ID: %s\n", composePreviewID(files))
-	return nil
+	return c.stageReviewedCompose(ctx, project, dir, attempt, settings, launcher, binary, action == "restage")
 }
 
 func managedComposeStateDirs(p project) ([]string, error) {
@@ -457,40 +448,64 @@ func openComposeLauncher(ctx context.Context, executable string, pin fileIdentit
 	return root, binary, nil
 }
 
-func stageComposePreview(ctx context.Context, dir, settingsPath string, launcher *os.Root, binary fileIdentity, auth string) (_ []fileIdentity, err error) {
+func stageComposePreview(ctx context.Context, dir string, settings []byte, launcher *os.Root, binary fileIdentity, auth string) (_ []fileIdentity, _ composeDirectoryID, err error) {
 	scratch := filepath.Join(dir, composeScratch)
+	var identity composeDirectoryID
 	if err := os.Mkdir(scratch, 0700); err != nil {
-		return nil, err
+		return nil, identity, err
 	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, os.RemoveAll(scratch))
 		}
 	}()
-	if err := writeComposePreview(ctx, scratch, settingsPath, launcher, binary, auth); err != nil {
-		return nil, err
+	if err := writeComposePreview(ctx, scratch, settings, launcher, binary, auth); err != nil {
+		return nil, identity, err
 	}
 	preview, err := openComposePreview(scratch)
 	if err != nil {
-		return nil, err
+		return nil, identity, err
 	}
 	defer preview.Close()
-	return identifyComposePreview(ctx, preview, binary, auth)
+	info, err := preview.Stat(".")
+	if err != nil {
+		return nil, identity, err
+	}
+	identity = composeDirID(info)
+	files, err := identifyComposePreview(ctx, preview, binary, auth)
+	return files, identity, err
 }
 
-func writeComposePreview(ctx context.Context, dir, settingsPath string, launcher *os.Root, binary fileIdentity, auth string) error {
-	settingsPath, err := filepath.Abs(settingsPath)
+func readComposeSetupSettings(attempt *os.Root, path string) ([]byte, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil || filepath.Dir(absolute) != attempt.Name() {
+		return nil, errors.New("settings must be a private direct file in the active setup attempt")
+	}
+	name := filepath.Base(absolute)
+	info, err := attempt.Lstat(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	actual, err := canonicalPath(settingsPath)
-	if err != nil || actual != settingsPath {
-		return errors.New("managed preview settings must use a canonical path without symlinks")
+	if !directComposeFile(info) || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("settings must use a canonical path to a private regular file without aliases")
 	}
-	data, err := readBoundedJobFile(filepath.Dir(settingsPath), filepath.Base(settingsPath), false)
+	file, err := openCheckedEvidenceFile(attempt, name, info)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !directComposeFile(opened) || opened.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("private preview settings changed before reading")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, smallFileLimit+1))
+	if len(data) > smallFileLimit {
+		return nil, errors.New("managed settings exceed 1 MiB")
+	}
+	return data, err
+}
+
+func writeComposePreview(ctx context.Context, dir string, data []byte, launcher *os.Root, binary fileIdentity, auth string) error {
 	var fields map[string]any
 	if err := toml.Unmarshal(data, &fields); err != nil {
 		return errors.New("invalid managed Compose settings TOML")
@@ -591,25 +606,36 @@ func openComposePreview(path string) (*os.Root, error) {
 	return os.OpenRoot(path)
 }
 
-func identifyComposePreview(ctx context.Context, source *os.Root, binary fileIdentity, auth string) ([]fileIdentity, error) {
+func directComposeFile(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && info.Mode().IsRegular() && stat.Nlink == 1
+}
+
+func checkComposeInventory(source *os.Root) error {
 	dir, err := source.Open(".")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer dir.Close()
 	entries, err := dir.ReadDir(6)
 	if err != nil || len(entries) != 5 {
-		return nil, errors.New("staged managed kit must contain the five expected files")
+		return errors.New("staged managed kit must contain the five expected files")
 	}
 	for _, entry := range entries {
 		info, err := source.Lstat(entry.Name())
 		if err != nil {
-			return nil, err
+			return err
 		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.Mode().IsRegular() || stat.Nlink != 1 {
-			return nil, fmt.Errorf("staged file %q must be regular and unaliased", entry.Name())
+		if !directComposeFile(info) {
+			return fmt.Errorf("staged file %q must be regular and unaliased", entry.Name())
 		}
+	}
+	return nil
+}
+
+func identifyComposePreview(ctx context.Context, source *os.Root, binary fileIdentity, auth string) ([]fileIdentity, error) {
+	if err := checkComposeInventory(source); err != nil {
+		return nil, err
 	}
 	raw, err := readFile(source, composeSettingsFile)
 	if err != nil {
@@ -647,7 +673,7 @@ func composePreviewID(files []fileIdentity) string {
 }
 
 func installComposeKit(ctx context.Context, source *os.Root, files []fileIdentity, destination string) error {
-	parentPath, name := filepath.Dir(destination), filepath.Base(destination)
+	parentPath := filepath.Dir(destination)
 	actual, err := canonicalPath(parentPath)
 	if err != nil || actual != parentPath {
 		return errors.New("personal destination parent changed before installation")
@@ -660,6 +686,11 @@ func installComposeKit(ctx context.Context, source *os.Root, files []fileIdentit
 		return err
 	}
 	defer parent.Close()
+	return installComposeKitAt(ctx, source, files, destination, parent)
+}
+
+func installComposeKitAt(ctx context.Context, source *os.Root, files []fileIdentity, destination string, parent *os.Root) error {
+	parentPath, name := filepath.Dir(destination), filepath.Base(destination)
 	held, err := parent.Stat(".")
 	if err != nil {
 		return err
