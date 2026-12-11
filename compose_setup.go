@@ -224,6 +224,12 @@ func (c cli) setupCompose(args []string) error {
 			return fmt.Errorf("personal destination is occupied: %w", err)
 		}
 	}
+	if err := checkComposeInstallIntent(dir); err != nil {
+		if intent, readErr := readComposeSetupInstall(dir); readErr == nil {
+			return intent.Review.failure(err)
+		}
+		return err
+	}
 	if attempt.ManagedAuth == "" {
 		return errors.New("a new managed Compose preview requires a managed login bound to this setup attempt")
 	}
@@ -296,11 +302,12 @@ func checkComposeMaterialization(dir string) error {
 			return fmt.Errorf("interrupted managed preview; close setup and start fresh: %w", err)
 		}
 	}
+	return nil
+}
+
+func checkComposeInstallIntent(dir string) error {
 	if err := requireAbsent(dir, composeInstallIntent); err != nil {
-		if intent, err := readComposeSetupInstall(dir); err == nil {
-			return intent.Review.failure(errors.New("this attempt already started a managed install"))
-		}
-		return err
+		return fmt.Errorf("this attempt already started a managed install: %w", err)
 	}
 	return nil
 }

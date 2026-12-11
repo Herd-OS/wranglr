@@ -157,6 +157,9 @@ func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, 
 	if err := checkComposeMaterialization(dir); err != nil {
 		return err
 	}
+	if err := checkComposeInstallIntent(dir); err != nil {
+		return err
+	}
 	stage, err := preview.Stat(".")
 	if err != nil {
 		return err
@@ -227,6 +230,9 @@ func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, 
 		return err
 	}
 	if err := checkComposeMaterialization(dir); err != nil {
+		return err
+	}
+	if err := checkComposeInstallIntent(dir); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

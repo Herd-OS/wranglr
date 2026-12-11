@@ -27,6 +27,13 @@ func (p project) detectManagedUpgrade(launcher fileIdentity, record verification
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return nil
 	}
+	// A matching record can only exclude the fast path. A mismatch still
+	// requires proving all saved identities against the installed kit.
+	for _, file := range record.Files {
+		if file.Path == composeEntry && compareManagedLaunchers(file, launcher) == nil {
+			return nil
+		}
+	}
 	book, err := p.match(record)
 	if err != nil {
 		return nil
@@ -44,16 +51,6 @@ func (p project) detectManagedUpgrade(launcher fileIdentity, record verification
 	defer cancel()
 	directory, files, err := inspectVerifiedCompose(ctx, root, book, "")
 	if err != nil {
-		return nil
-	}
-	stale := false
-	for _, file := range files {
-		if file.Path == composeEntry {
-			stale = errors.Is(compareManagedLaunchers(file, launcher), errStaleManagedLauncher)
-			break
-		}
-	}
-	if !stale {
 		return nil
 	}
 	raw, err := readBoundComposeSettings(root, book.Files)
@@ -84,6 +81,9 @@ func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, 
 		return err
 	}
 	if err := checkComposeMaterialization(dir); err != nil {
+		return err
+	}
+	if err := checkComposeInstallIntent(dir); err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

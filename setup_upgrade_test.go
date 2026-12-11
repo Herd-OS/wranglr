@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -76,7 +77,10 @@ type upgradeTranscript struct {
 }
 
 func (w *upgradeTranscript) Write(data []byte) (int, error) {
-	if strings.Contains(string(data), "Choose 1 or 2:") {
+	const prompt = "Choose 1 or 2:"
+	part := string(data)
+	prior := w.buffer.String()
+	if strings.Contains(part, prompt) || !strings.Contains(prior, prompt) && strings.Contains(prior+part, prompt) {
 		if err := w.onPrompt(); err != nil {
 			return 0, err
 		}
@@ -108,6 +112,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 		{"destination drift", "yes\n", "directory, inventory, bytes or modes changed", 1, false},
 		{"backup collision", "yes\n", "reviewed backup is occupied", 1, false},
 		{"interrupted intent", "yes\n", "this attempt already started a managed install", 1, false},
+		{"interrupted intent during readiness", "yes\n", "this attempt already started a managed install", 1, false},
 		{"spec directory drift", "yes\n", "resolved spec directory changed after", 1, true},
 		{"proof readiness failure", "yes\n", "setup proof failed", 1, true},
 		{"cleanup failure", "yes\n", "proof cleanup is unconfirmed", 1, true},
@@ -129,6 +134,8 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				fixtureOK(os.Remove(auth))
 			case "pin drift":
 				dockerHook = `if [ "$5" = version ]; then echo 28.0.0; exit 0; fi` + "\n"
+			case "interrupted intent during readiness":
+				dockerHook = `if [ "$5" = image ]; then mv "$HOME/../fixture-install-intent" "$HOME/../compose-install.json" || exit 98; fi` + "\n"
 			case "proof readiness failure":
 				dockerHook = `case "$HOME:$5" in */wranglr-compose-client-*:version) exit 2;; esac` + "\n"
 			case "cleanup failure":
@@ -180,6 +187,8 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 					write(t, review.Backup, "occupant", 0600)
 				case "interrupted intent":
 					fixtureOK(publishJobJSON(attempt, composeInstallIntent, composeInstallPrefix, composeSetupInstall{Review: review}))
+				case "interrupted intent during readiness":
+					fixtureOK(saveJSON(attempt, "fixture-install-intent", composeSetupInstall{Review: review}))
 				case "preview output failure":
 					return syscall.ENOSPC
 				}
@@ -255,8 +264,12 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 			switch test.name {
 			case "stop", "EOF", "no default", "preview output failure", "revision drift":
 				assertAbsent(t, trace)
-			case "interrupted intent":
-				assertAbsent(t, trace)
+			case "interrupted intent", "interrupted intent during readiness":
+				if test.name == "interrupted intent" {
+					assertAbsent(t, trace)
+				} else if got := strings.Fields(contents(t, trace)); !slices.Equal(got, []string{"version", "--format", "compose", "version", "image", "inspect"}) {
+					t.Fatalf("interrupted intent ran Docker beyond read-only pin checks: %v", got)
+				}
 				if !strings.Contains(transcript, attempt) {
 					t.Fatal("interrupted intent did not report the retained attempt path")
 				}
