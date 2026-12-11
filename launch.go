@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 )
 
@@ -15,9 +17,16 @@ type verification struct {
 	Proof                                        proofSummary
 }
 
+var errVerificationMissing = errors.New("project has no saved verification")
+
 func (p project) verified() (verification, cookbook, error) {
 	var record verification
 	if err := readJSON(p.state, "verified.json", &record); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if _, statErr := os.Lstat(filepath.Join(p.state, "verified.json")); errors.Is(statErr, os.ErrNotExist) {
+				return record, cookbook{}, errVerificationMissing
+			}
+		}
 		return record, cookbook{}, fmt.Errorf("read verified selection: %w", err)
 	}
 	book, err := p.match(record)
@@ -72,13 +81,13 @@ func (c cli) doctor() int {
 	}
 	c.checkLine("Verified cookbook", fmt.Sprintf("%s at %s (%s)", record.Selection, book.Dir, record.Boundary), err)
 	if err != nil {
-		fmt.Fprintln(c.err, setupRequired)
+		fmt.Fprintln(c.err, launchVerificationError(err))
 		return 1
 	}
 	if record.Selection == "personal" && book.Config.Runner == composeRunner {
 		if err := book.verifyManagedExecutable(); err != nil {
 			fmt.Fprintln(c.err, "Doctor could not confirm that the frozen wranglr-compose matches the running executable.")
-			fmt.Fprintln(c.err, "Use the release executable that staged the kit, or run wranglr setup to stage and prove a kit with the intended release.")
+			fmt.Fprintln(c.err, err)
 			return 1
 		}
 	}
@@ -112,12 +121,6 @@ func (c cli) checkLine(label, value string, err error) {
 func (c cli) lead(sessionID string) error {
 	root, record, err := leadProject()
 	if err != nil {
-		return fmt.Errorf("%s\n%w", setupRequired, err)
-	}
-	if _, err := checkCodex(); err != nil {
-		return err
-	}
-	if err := checkSkills(root, leadSkill); err != nil {
 		return err
 	}
 	prompt := fmt.Sprintf("$%s\nWranglr project root: %q\nVerified %s cookbook: %q\nSpec directory: %q\nUse this selection as project context. Setup verification grants no feature-work or publication approval.",
@@ -143,14 +146,34 @@ func leadProject() (string, verification, error) {
 	}
 	record, book, err := p.verified()
 	if err != nil {
-		return "", verification{}, err
+		return "", verification{}, launchVerificationError(err)
+	}
+	if record.Selection == "personal" && book.Config.Runner == composeRunner {
+		if err := book.verifyManagedExecutable(); err != nil {
+			return "", verification{}, err
+		}
 	}
 	if err := book.prerequisites(); err != nil {
+		return "", verification{}, err
+	}
+	if _, err := checkCodex(); err != nil {
+		return "", verification{}, err
+	}
+	if err := checkSkills(root, leadSkill); err != nil {
 		return "", verification{}, err
 	}
 	if err := book.ready(root); err != nil {
 		return "", verification{}, err
 	}
-	_, err = p.match(record)
-	return root, record, err
+	if _, err := p.match(record); err != nil {
+		return "", verification{}, launchVerificationError(err)
+	}
+	return root, record, nil
+}
+
+func launchVerificationError(err error) error {
+	if errors.Is(err, errVerificationMissing) {
+		return fmt.Errorf("%s %w", setupRequired, err)
+	}
+	return fmt.Errorf("Saved project verification could not be confirmed. Inspect the verified selection and use `wranglr setup --interactive` for explicit repair: %w", err)
 }

@@ -89,6 +89,27 @@ owner. Provision the image separately; keep credentials out of the build
 and image. The runner uses the local image by ID and neither builds an
 image nor pulls dependencies during dispatch.
 
+### Upgrade from another launcher release
+
+On Linux amd64, `wranglr setup` can upgrade an intact, verified personal
+Managed Compose kit when its launcher differs from the running release.
+It stages the five files privately and preserves the exact saved
+`compose.toml`, including the isolated login source, pinned Docker boundary,
+checks, spec path and review setting. The CLI checks login file metadata
+and shows the saved Docker pins before approval. A single **Install and
+verify** choice authorizes checking those pins against local Docker,
+renaming the old kit to the listed backup, installing the preview,
+and proving the installed kit at the reviewed Git revision through cleanup.
+**Stop** or end input to leave the kit in place. The CLI saves verification
+automatically after successful proof and final rechecks.
+
+Use `wranglr setup --interactive` to open the conversational flow for
+explicit repair, pin changes, or recovery of the owner-managed login.
+Those workflows use the staging and save procedure below. On failure,
+inspect the reported destination, backup, and evidence. The saved
+verification still describes the last successful proof. Reconcile interrupted
+installation or unconfirmed cleanup before retrying.
+
 ### Select pins and checks
 
 Selecting Docker at startup or Personal Managed Compose for an upgrade

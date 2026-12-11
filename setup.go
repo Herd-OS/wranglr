@@ -25,7 +25,7 @@ type setupHandoff struct {
 	Verified verification
 }
 
-func (c cli) setup() (setupErr error) {
+func (c cli) setup(interactive bool) (setupErr error) {
 	if _, err := checkGit(); err != nil {
 		return err
 	}
@@ -66,20 +66,42 @@ func (c cli) setup() (setupErr error) {
 	if err := p.checkPreviousSetup(); err != nil {
 		return err
 	}
-	if _, err := checkCodex(); err != nil {
-		return err
-	}
-	if err := checkSkills(root, setupSkill); err != nil {
-		return err
-	}
-	var previous verification
-	previousErr := readJSON(p.state, "verified.json", &previous)
-	auth, err := c.setupManagedAuth(p, input, previous, previousErr)
+	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if input.Buffered() != 0 {
-		c.in = input
+	executable, err = canonicalComposeExecutable(executable)
+	if err != nil {
+		return err
+	}
+	launcher, err := runningComposeLauncher(executable)
+	if err != nil {
+		return err
+	}
+	var upgrade *managedUpgrade
+	if !interactive {
+		upgrade = p.detectManagedUpgrade(launcher)
+	}
+	var previous verification
+	var previousErr error
+	var auth string
+	if upgrade != nil {
+		auth = upgrade.settings.AuthFile
+	} else {
+		if _, err := checkCodex(); err != nil {
+			return err
+		}
+		if err := checkSkills(root, setupSkill); err != nil {
+			return err
+		}
+		previousErr = readJSON(p.state, "verified.json", &previous)
+		auth, err = c.setupManagedAuth(p, input, previous, previousErr)
+		if err != nil {
+			return err
+		}
+		if input.Buffered() != 0 {
+			c.in = input
+		}
 	}
 	dir, err := os.MkdirTemp(p.state, "setup-")
 	if err != nil {
@@ -97,7 +119,21 @@ func (c cli) setup() (setupErr error) {
 		if setupErr != nil {
 			if install, err := readComposeSetupInstall(dir); err == nil {
 				setupErr = install.Review.failure(setupErr)
-				keepEvidence = keepEvidence || !install.Installed
+				if upgrade != nil {
+					prepareMissing := requireAbsent(evidence, "prepare") == nil
+					if !install.Installed || prepareMissing {
+						keepEvidence = true
+						setupErr = fmt.Errorf("%w\nPrivate setup attempt: %q", setupErr, dir)
+					}
+					if cleanupErr := checkPendingCleanup(evidence); cleanupErr != nil {
+						keepEvidence = true
+						setupErr = errors.Join(setupErr, cleanupErr)
+					} else {
+						setupErr = fmt.Errorf("%w\nNo pending proof cleanup is recorded.", setupErr)
+					}
+				} else {
+					keepEvidence = keepEvidence || !install.Installed
+				}
 			}
 		}
 		if keepEvidence || syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
@@ -109,37 +145,37 @@ func (c cli) setup() (setupErr error) {
 		}
 		os.RemoveAll(dir)
 	}()
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	executable, err = canonicalComposeExecutable(executable)
-	if err != nil {
-		return err
-	}
-	launcher, err := runningComposeLauncher(executable)
-	if err != nil {
-		return err
-	}
 	attempt := setupAttempt{ID: filepath.Base(dir), Root: root, LauncherSHA256: launcher.SHA256, LauncherMode: launcher.Mode, ManagedAuth: auth}
-	prompt := fmt.Sprintf("$%s\nWranglr setup for Git root %q. Repository cookbook: %q. Private setup attempt: %q. Wranglr executable: %q.",
-		setupSkill, root, filepath.Join(root, ".wranglr"), dir, executable)
-	if personal, err := p.personalDir(); err != nil {
-		prompt += fmt.Sprintf("\nPersonal cookbook unavailable: %v. Ask the owner to fix their configuration or explicitly select the repository cookbook.", err)
-	} else {
+	personal, personalErr := p.personalDir()
+	if personalErr == nil {
 		attempt.Personal = personal
-		prompt += fmt.Sprintf("\nPersonal cookbook: %q.", personal)
 	}
-	if auth != "" {
-		prompt += fmt.Sprintf("\nManaged proof credential path: %q. Selecting Docker at startup or Personal Managed Compose for an upgrade authorizes inspection and private staging. For a staged kit, ask once whether to Install and verify or Stop.", auth)
-	} else {
-		prompt += "\nThis attempt has no managed login binding for a new Compose preview."
+	if upgrade != nil && attempt.Personal != upgrade.destination {
+		return errors.New("personal destination changed before the managed upgrade; inspect it and use `wranglr setup --interactive` for repair")
 	}
 	if err := saveJSON(dir, "attempt.json", attempt); err != nil {
 		return err
 	}
 	if _, err := lock.WriteString(attempt.ID); err != nil {
 		return err
+	}
+	if upgrade != nil {
+		if err := syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return fmt.Errorf("could not lock the managed upgrade attempt: %w", err)
+		}
+		return c.upgradeManagedCompose(p, dir, attempt, input, executable, launcher, *upgrade)
+	}
+	prompt := fmt.Sprintf("$%s\nWranglr setup for Git root %q. Repository cookbook: %q. Private setup attempt: %q. Wranglr executable: %q.",
+		setupSkill, root, filepath.Join(root, ".wranglr"), dir, executable)
+	if personalErr != nil {
+		prompt += fmt.Sprintf("\nPersonal cookbook unavailable: %v. Ask the owner to fix their configuration or explicitly select the repository cookbook.", personalErr)
+	} else {
+		prompt += fmt.Sprintf("\nPersonal cookbook: %q.", attempt.Personal)
+	}
+	if auth != "" {
+		prompt += fmt.Sprintf("\nManaged proof credential path: %q. Selecting Docker at startup or Personal Managed Compose for an upgrade authorizes inspection and private staging. For a staged kit, ask once whether to Install and verify or Stop.", auth)
+	} else {
+		prompt += "\nThis attempt has no managed login binding for a new Compose preview."
 	}
 	if previousErr == nil && previous.Root == root && previous.Proof.complete() {
 		prompt += fmt.Sprintf("\nPreviously verified selection (may now be stale): %q.", previous.Selection)
@@ -156,27 +192,48 @@ func (c cli) setup() (setupErr error) {
 	if sessionErr != nil {
 		return fmt.Errorf("setup ended without saving verification: %w", sessionErr)
 	}
-	var handoff setupHandoff
-	if err := readJSON(dir, "handoff.json", &handoff); err != nil {
-		return fmt.Errorf("setup cancelled or incomplete; no verification saved: %w", err)
-	}
-	if handoff.Attempt != attempt || attempt.ID != handoff.Verified.Proof.ID {
-		return errors.New("setup handoff does not match this project and attempt")
-	}
-	if err := verifyEvidence(dir, root, handoff.Verified.Proof); err != nil {
-		return fmt.Errorf("setup handoff proof evidence: %w", err)
-	}
-	if _, err := p.match(handoff.Verified); err != nil {
-		return fmt.Errorf("setup handoff could not be verified against final files: %w", err)
-	}
-	if err := saveJSON(p.state, "verified.json", handoff.Verified); err != nil {
+	handoff, err := p.saveSetupVerification(dir, attempt, nil)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "Verified %s cookbook at %s.\n", handoff.Verified.Selection, handoff.Verified.Cookbook)
-	if handoff.Verified.Runner == composeRunner {
+	fmt.Fprintf(c.out, "Verified %s cookbook at %s.\n", handoff.Selection, handoff.Cookbook)
+	if handoff.Runner == composeRunner {
 		fmt.Fprintln(c.out, "Verification saved. Run wranglr doctor from the project checkout.")
 	}
 	return nil
+}
+
+func (p project) saveSetupVerification(dir string, attempt setupAttempt, review *composeSetupReview) (verification, error) {
+	var handoff setupHandoff
+	if err := readJSON(dir, "handoff.json", &handoff); err != nil {
+		return verification{}, fmt.Errorf("setup cancelled or incomplete; no verification saved: %w", err)
+	}
+	record := handoff.Verified
+	if handoff.Attempt != attempt || attempt.ID != record.Proof.ID {
+		return verification{}, errors.New("setup handoff does not match this project and attempt")
+	}
+	if err := verifyEvidence(dir, p.root, record.Proof); err != nil {
+		return verification{}, fmt.Errorf("setup handoff proof evidence: %w", err)
+	}
+	book, err := p.match(record)
+	if err != nil {
+		return verification{}, fmt.Errorf("setup handoff could not be verified against final files: %w", err)
+	}
+	if review != nil {
+		if record.Selection != "personal" || record.Proof.Revision != review.Revision {
+			return verification{}, errors.New("setup handoff differs from the approved managed upgrade")
+		}
+		if err := review.checkInstalled(book, attempt); err != nil {
+			return verification{}, err
+		}
+		if err := review.checkRevision(p.root); err != nil {
+			return verification{}, err
+		}
+	}
+	if err := saveJSON(p.state, "verified.json", record); err != nil {
+		return verification{}, err
+	}
+	return record, nil
 }
 
 func (p project) checkPreviousSetup() error {
@@ -280,9 +337,23 @@ func (c cli) prove(dir, selection string, pins []string) (err error) {
 	if attempt.ID != id || attempt.Root != root {
 		return errors.New("setup attempt does not belong to this project")
 	}
-	review, err := stagedComposeProof(dir, selection, pins)
+	record, err := p.runSetupProof(context.Background(), dir, attempt, selection, pins)
 	if err != nil {
 		return err
+	}
+	if record.Runner == composeRunner {
+		fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Type /exit now to save verification, then run wranglr doctor to check setup or wranglr to start.")
+	} else {
+		fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Exit the setup session to save verification.")
+	}
+	return nil
+}
+
+func (p project) runSetupProof(ctx context.Context, dir string, attempt setupAttempt, selection string, pins []string) (_ verification, err error) {
+	id, root := attempt.ID, attempt.Root
+	review, err := stagedComposeProof(dir, selection, pins)
+	if err != nil {
+		return verification{}, err
 	}
 	revision := ""
 	if review != nil {
@@ -294,36 +365,36 @@ func (c cli) prove(dir, selection string, pins []string) (err error) {
 	}
 	book, err := p.loadCookbook(selection)
 	if err != nil {
-		return err
+		return verification{}, err
 	}
 	if book.Config.Runner == composeRunner {
 		if err := book.verifyManagedExecutable(); err != nil {
-			return err
+			return verification{}, err
 		}
 		if err := book.checkManagedAuth(attempt.ManagedAuth, root); err != nil {
-			return err
+			return verification{}, err
 		}
 		if review == nil {
 			if requireAbsent(dir, composeStage) != nil || requireAbsent(dir, composeReviewRecord) != nil {
-				return errors.New("staged managed proof requires a completed exact preview install")
+				return verification{}, errors.New("staged managed proof requires a completed exact preview install")
 			}
 		} else {
 			if err := review.checkInstalled(book, attempt); err != nil {
-				return err
+				return verification{}, err
 			}
 			if err := review.checkRevision(root); err != nil {
-				return err
+				return verification{}, err
 			}
 			revision = review.Revision
 		}
 	} else if review != nil {
-		return errors.New("installed managed proof scope differs from the approved review")
+		return verification{}, errors.New("installed managed proof scope differs from the approved review")
 	}
 	evidence := filepath.Join(dir, "evidence")
 	if err := os.Mkdir(evidence, 0700); err != nil {
-		return fmt.Errorf("create proof evidence directory (start a new setup session to retry a proof): %w", err)
+		return verification{}, fmt.Errorf("create proof evidence directory (start a new setup session to retry a proof): %w", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
 		ticker := time.NewTicker(250 * time.Millisecond)
@@ -342,7 +413,7 @@ func (c cli) prove(dir, selection string, pins []string) (err error) {
 	}()
 	proof, err := book.prove(ctx, root, id, evidence, revision)
 	if err != nil {
-		return fmt.Errorf("setup proof failed; inspect private evidence at %q: %w", evidence, err)
+		return verification{}, fmt.Errorf("setup proof failed; inspect private evidence at %q: %w", evidence, err)
 	}
 	record := verification{
 		Version: 1, Root: root, Selection: selection, Cookbook: book.Dir, SpecDir: book.SpecDir,
@@ -350,17 +421,13 @@ func (c cli) prove(dir, selection string, pins []string) (err error) {
 		Files: book.Files, Prerequisites: book.Config.Prerequisites, Proof: proof,
 	}
 	if _, err := p.match(record); err != nil {
-		return fmt.Errorf("cookbook changed during proof: %w", err)
+		return verification{}, fmt.Errorf("cookbook changed during proof: %w", err)
 	}
 	if err := saveJSON(dir, "handoff.json", setupHandoff{Attempt: attempt, Verified: record}); err != nil {
-		return err
+		return verification{}, err
 	}
-	if book.Config.Runner == composeRunner {
-		fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Type /exit now to save verification, then run wranglr doctor to check setup or wranglr to start.")
-	} else {
-		fmt.Fprintln(c.out, "Setup proof and cleanup confirmed. Exit the setup session to save verification.")
-	}
-	return nil
+
+	return record, nil
 }
 
 func (p project) checkActiveAttempt(id string) error {

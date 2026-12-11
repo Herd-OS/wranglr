@@ -82,14 +82,17 @@ func (p project) inspectComposeDestination(ctx context.Context, attempt setupAtt
 	return directory, files, nil
 }
 
-func (c cli) stageReviewedCompose(ctx context.Context, project project, dir string, attempt setupAttempt, settings []byte, launcher *os.Root, binary fileIdentity, restage bool) error {
+func stageReviewedCompose(ctx context.Context, project project, dir string, attempt setupAttempt, settings []byte, launcher *os.Root, binary fileIdentity, restage bool, upgrade *managedUpgrade) (composeSetupReview, []fileIdentity, error) {
 	revision, err := setupSourceRevision(project.root)
 	if err != nil {
-		return err
+		return composeSetupReview{}, nil, err
 	}
 	oldDirectory, oldFiles, err := project.inspectComposeDestination(ctx, attempt)
 	if err != nil {
-		return err
+		return composeSetupReview{}, nil, err
+	}
+	if upgrade != nil && (oldDirectory != upgrade.directory || !slices.Equal(oldFiles, upgrade.files)) {
+		return composeSetupReview{}, nil, errors.New("verified destination changed before staging")
 	}
 	review := composeSetupReview{
 		Revision: revision, Token: rand.Text(), Destination: attempt.Personal,
@@ -98,26 +101,30 @@ func (c cli) stageReviewedCompose(ctx context.Context, project project, dir stri
 	if len(oldFiles) != 0 {
 		review.Backup = attempt.Personal + ".backup-" + attempt.ID
 		if err := requireAbsent(filepath.Dir(review.Backup), filepath.Base(review.Backup)); err != nil {
-			return fmt.Errorf("managed backup path %q must be vacant: %w", review.Backup, err)
+			return composeSetupReview{}, nil, fmt.Errorf("managed backup path %q must be vacant: %w", review.Backup, err)
 		}
 	}
 	if err := checkComposeAuth(attempt.ManagedAuth, project.root); err != nil {
-		return err
+		return composeSetupReview{}, nil, err
 	}
 	files, stage, err := stageComposePreview(ctx, dir, settings, launcher, binary, attempt.ManagedAuth)
 	if err != nil {
-		return err
+		return composeSetupReview{}, nil, err
 	}
 	review.ID = composePreviewID(files)
 	review.Stage = stage
 	if err := publishComposePreview(dir, restage); err != nil {
-		return fmt.Errorf("could not publish the managed preview; close setup and start fresh: %w", err)
+		return composeSetupReview{}, nil, fmt.Errorf("could not publish the managed preview; close setup and start fresh: %w", err)
 	}
 	if err := replaceJSON(dir, composeReviewRecord, ".compose-preview-", review, true); err != nil {
-		return fmt.Errorf("could not bind the managed preview; close setup and start fresh: %w", err)
+		return composeSetupReview{}, nil, fmt.Errorf("could not bind the managed preview; close setup and start fresh: %w", err)
 	}
+	return review, files, nil
+}
+
+func (c cli) showComposePreview(dir string, review composeSetupReview, files []fileIdentity, binary fileIdentity, showToken bool) {
 	staged := filepath.Join(dir, composeStage)
-	fmt.Fprintf(c.out, "Staged managed Compose at %s for review. Personal destination: %q\n", staged, attempt.Personal)
+	fmt.Fprintf(c.out, "Staged managed Compose at %s for review. Personal destination: %q\n", staged, review.Destination)
 	for _, file := range files {
 		fmt.Fprintln(c.out, filepath.Join(staged, file.Path))
 	}
@@ -125,33 +132,34 @@ func (c cli) stageReviewedCompose(ctx context.Context, project project, dir stri
 		fmt.Fprintln(c.out, "Fresh install.")
 	} else {
 		fmt.Fprintf(c.out, "Upgrade. Preserve the old kit at %q. File changes (mode and SHA-256):\n", review.Backup)
-		for i, old := range oldFiles {
+		for i, old := range review.OldFiles {
 			new := files[i]
 			fmt.Fprintf(c.out, "%s: %04o %s -> %04o %s\n", old.Path, old.Mode, old.SHA256, new.Mode, new.SHA256)
 		}
 	}
-	fmt.Fprintf(c.out, "Launcher SHA-256: %s\nLauncher mode: %04o\nGit revision: %s\nReview token: %s\nPreview ID: %s\n",
-		binary.SHA256, binary.Mode, review.Revision, review.Token, review.ID)
-	return nil
+	fmt.Fprintf(c.out, "Launcher SHA-256: %s\nLauncher mode: %04o\nGit revision: %s\n", binary.SHA256, binary.Mode, review.Revision)
+	if showToken {
+		fmt.Fprintf(c.out, "Review token: %s\n", review.Token)
+	}
+	fmt.Fprintf(c.out, "Preview ID: %s\n", review.ID)
 }
 
-func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, attempt setupAttempt, preview *os.Root, files []fileIdentity, action string, pins []string) (err error) {
-	if composePreviewID(files) != pins[0] {
-		return errors.New("preview ID differs from the current managed preview; inspect it before approving installation")
-	}
-	var review composeSetupReview
-	if err := readJSON(dir, composeReviewRecord, &review); err != nil {
+func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, attempt setupAttempt, preview *os.Root, review composeSetupReview, upgrade bool) (err error) {
+	var staged composeSetupReview
+	if err := readJSON(dir, composeReviewRecord, &staged); err != nil {
 		return fmt.Errorf("read managed preview review: %w", err)
+	}
+	if staged.Token != review.Token || staged.ID != review.ID || staged.Revision != review.Revision {
+		return errors.New("managed preview review changed; inspect the current preview and obtain fresh approval")
 	}
 	stage, err := preview.Stat(".")
 	if err != nil {
 		return err
 	}
-	if review.ID != pins[0] || review.Revision != pins[1] || review.Token != pins[2] || review.Stage != composeDirID(stage) ||
+	if review.Stage != composeDirID(stage) || !composeDirectoryMatches(filepath.Join(dir, composeStage), stage) ||
 		review.Destination != attempt.Personal {
 		return errors.New("managed preview review changed; inspect the current preview and obtain fresh approval")
 	}
-	upgrade := action == "upgrade"
 	if upgrade != (review.Backup != "") || upgrade && review.Backup != review.Destination+".backup-"+attempt.ID {
 		return errors.New("install or upgrade must match the reviewed personal destination and backup")
 	}
@@ -160,20 +168,23 @@ func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, 
 			err = review.failure(err)
 		}
 	}()
+	binary := fileIdentity{SHA256: attempt.LauncherSHA256, Mode: attempt.LauncherMode}
+	files, err := identifyComposePreview(ctx, preview, binary, attempt.ManagedAuth)
+	if err != nil {
+		return err
+	}
+	if composePreviewID(files) != review.ID {
+		return errors.New("preview ID differs from the current managed preview; inspect it before approving installation")
+	}
 	if err := review.checkRevision(p.root); err != nil {
 		return err
 	}
 	if err := checkComposeAuth(attempt.ManagedAuth, p.root); err != nil {
 		return err
 	}
-	settings, err := readFile(preview, composeSettingsFile)
+	settings, err := readBoundComposeSettings(preview, files)
 	if err != nil {
 		return err
-	}
-	if !slices.ContainsFunc(files, func(file fileIdentity) bool {
-		return file.Path == composeSettingsFile && file.SHA256 == digestBytes(settings)
-	}) {
-		return errors.New("managed boundary settings changed after review")
 	}
 	if err := checkReviewedComposeBoundary(ctx, dir, settings, attempt.ManagedAuth); err != nil {
 		return err
@@ -183,7 +194,6 @@ func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, 
 	if err != nil || destination != review.Destination {
 		return errors.New("personal destination changed after review")
 	}
-	binary := fileIdentity{SHA256: attempt.LauncherSHA256, Mode: attempt.LauncherMode}
 	files, err = identifyComposePreview(ctx, preview, binary, attempt.ManagedAuth)
 	if err != nil || composePreviewID(files) != review.ID {
 		return errors.New("managed preview changed after review")
@@ -205,12 +215,18 @@ func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, 
 	if err := checkComposeAuth(attempt.ManagedAuth, p.root); err != nil {
 		return err
 	}
+	if err := p.checkComposeSetupScope(attempt); err != nil {
+		return err
+	}
 	if upgrade {
 		if err := requireAbsent(filepath.Dir(review.Backup), filepath.Base(review.Backup)); err != nil {
 			return fmt.Errorf("reviewed backup is occupied: %w", err)
 		}
 	}
 	if err := p.checkActiveAttempt(attempt.ID); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := review.install(ctx, dir, preview, files); err != nil {

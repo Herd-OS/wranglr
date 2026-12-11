@@ -100,8 +100,11 @@ For releases without a plugin archive, use the installation instructions in
 that release's tagged README. Preserve other Codex config, caches and
 credentials, project settings, and job evidence.
 
+If Codex reports the plugin disabled, set `enabled = true` in the
+`[plugins."wranglr@wranglr-local"]` table in the effective Codex config.
 Run `wranglr doctor` to check the pair and project readiness. Use
-`wranglr setup` for setup or repair. See the cookbook agreement for project
+`wranglr setup` to set up or upgrade a project and
+`wranglr setup --interactive` for explicit repair. See the cookbook agreement for project
 selection, authentication and repair guidance.
 [Cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md)
 
@@ -179,8 +182,7 @@ verified managed selection keeps its pinned path. Wranglr handles sign-in
 only for the default managed path. Existing custom setups and other
 platforms go straight to the setup conversation.
 
-The setup conversation opens in the ordinary host Codex TUI in the same
-invocation. The agent considers the documented development environment first.
+The ordinary setup flow opens the host Codex TUI in the same invocation. The agent considers the documented development environment first.
 For custom or repository setup, choose an execution boundary, review the
 files, and explicitly approve the live proof and any isolated proof
 authentication. After successful proof and cleanup, exit the session to
@@ -212,6 +214,32 @@ read-only checkout and Git access. Codex and its tools share the job network
 during model turns and can read the private isolated login copy during those
 turns. After successful proof and cleanup, type `/exit` to save verification,
 then run `wranglr doctor` to check setup or `wranglr` to start.
+
+### Upgrade an intact Managed Compose kit
+
+On Linux amd64, a newer launcher stops before recipe readiness when the
+verified personal kit contains a different launcher. Run `wranglr setup`
+with the intended release, or use the release that staged the existing kit
+with its matching plugin. Bare launch and fork check the verified kit and
+discover the matching enabled Lead skill before running readiness.
+
+An intact kit with a different launcher takes the managed upgrade path.
+The preview preserves the saved settings byte for byte, including pins,
+checks, the isolated login path, and omitted or explicit review settings.
+Docker and proof work begin after one **Install and verify** choice.
+Choose **Stop**, press Ctrl-C, or end input to leave the installed kit in
+place. After a successful install, proof, cleanup, and final verification,
+setup saves automatically and prints the next commands.
+
+Use `wranglr setup --interactive` to inspect or repair drift, change pins,
+or recover the isolated login at its approved path. Failed upgrades report
+the blocker and retain the previous verification and any backup created.
+Inspect the reported destination, backup, and private evidence before
+retrying. If cleanup is unconfirmed, follow the evidence and reconciliation
+instructions in the [cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md).
+
+### Managed implementation
+
 Managed implementation uses the maintainer's native qualification record for
 the exact packaged build, applicable runner and runtime, and enabled capabilities.
 Each project still verifies its cookbook and uses a sealed plan with explicit

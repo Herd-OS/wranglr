@@ -123,8 +123,11 @@ func fakeCodex(args []string) int {
 				if !slices.Equal(request.Params.Cwds, []string{root}) || !request.Params.ForceReload {
 					panic("skills/list must reload for the canonical root")
 				}
-				var skills []map[string]any
+				skills := []map[string]any{}
 				status := os.Getenv("WRANGLR_SKILL")
+				if status == "unknown" {
+					return 1
+				}
 				version := pluginVersion
 				if status == "old" {
 					version = "0.0.0-m1.2"
@@ -976,12 +979,12 @@ func TestMissingToolsDisabledSkillsAndReadiness(t *testing.T) {
 		{"disabled", "enable Codex skill"}, {"old", "install version"},
 	} {
 		t.Setenv("WRANGLR_SKILL", state.value)
-		f.checkCalls(t, nil, "", 1, state.message, modelFreeCalls, f.p.personal, "readiness")
+		f.checkCalls(t, nil, "", 1, state.message, modelFreeCalls, "")
 		f.checkCalls(t, []string{"setup"}, "", 1, state.message, modelFreeCalls, "")
 		f.checkCalls(t, []string{"doctor"}, "", 1, state.message, modelFreeCalls, f.p.personal, "readiness")
 	}
 	t.Setenv("WRANGLR_SKILL", "missing-wranglr-lead")
-	f.checkCalls(t, nil, "", 1, "$wranglr:wranglr-lead", modelFreeCalls, f.p.personal, "readiness")
+	f.checkCalls(t, nil, "", 1, "$wranglr:wranglr-lead", modelFreeCalls, "")
 	f.checkCalls(t, []string{"doctor"}, "", 1, "$wranglr:wranglr-lead", modelFreeCalls, f.p.personal, "readiness")
 	t.Setenv("WRANGLR_SKILL", "missing-wranglr-setup")
 	f.checkCalls(t, []string{"setup"}, "", 1, "$wranglr:wranglr-setup", modelFreeCalls, "")
