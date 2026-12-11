@@ -105,10 +105,14 @@ type repairClosure struct {
 }
 
 func (r repairRecord) check(original approvedPlan) error {
-	if r.Version != 1 || !original.PublicationAuthorized || original.Repair != nil ||
+	intent, authorized := original.draftAuthority()
+	if r.Version != 1 || !authorized || original.Repair != nil ||
 		r.HandoffSHA256 != handoffDigest(original) || r.Repository == "" || r.RepositoryID <= 0 ||
 		r.PRNumber <= 0 || r.PRID == "" || r.PRURL == "" || strings.TrimSpace(r.Publication) == "" || len(r.Attempts) == 0 {
 		return errors.New("repair record does not bind an original published delivery and pull request")
+	}
+	if intent != nil && (r.Repository != intent.Repository || r.Publication != original.Approval.Decision) {
+		return errors.New("repair repository and publication decision must match the original draft seal")
 	}
 	ids := make(map[string]bool)
 	triggers := make(map[repairTrigger]bool)
@@ -220,6 +224,7 @@ func prepareRepair(dir string, original approvedPlan, record repairRecord, brief
 	}
 	want := original.planningBrief
 	want.BaseID, want.PublicationAuthorized, want.Repair = brief.BaseID, false, brief.Repair
+	want.DraftIntent = nil
 	want.Limits.CorrectionsPerCategory = new(min(*a.ValidationRemaining, *a.ReviewRemaining))
 	if !reflect.DeepEqual(want, brief) || !reflect.DeepEqual(original.Setup, setup) ||
 		book.Config.Version != jobAgreement || !book.Config.implementationEnabled() || !book.Config.ImplementationReviews {

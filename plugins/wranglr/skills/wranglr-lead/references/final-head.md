@@ -1,9 +1,12 @@
 # Final-head CI and bounded repair
 
 Use this procedure from [host delivery](delivery.md) with the original sealed
-job, separate publication decision, accepted candidate `C`, pinned base `B`,
+job, bound owner decision, accepted candidate `C`, pinned base `B`,
 spec commit `S`, appendix parent `P`, deletion commit `F` and raw spec digest.
-Keep these records immutable. The accepted current PR base `T` starts at `B`.
+Keep these records immutable. Before publication-side reads, reconciliation or
+writes, match [sealed authority and the owner decision](delivery.md#verify-publication-authority)
+to the scope, exact transport, destination and refs. The accepted current PR
+base `T` starts at `B`.
 For a local-only handoff, report PR CI as not observed. With authorized access
 unavailable, preserve the accepted delivery and report the publication or CI
 blocker.
@@ -155,8 +158,9 @@ exactly that entry. An owner's standing grant may cover exact restoration,
 but it must bind the original job, path/digest/mode, allowed triggers and seed
 rule, destination, setup, checks and limits. Record the actual job/seed/digest
 binding and covering decision before sealing. Anything beyond the grant needs
-explicit approval of the exact inputs. The linked seal carries no independent
-publication grant.
+explicit approval of the exact inputs. Omit draft intent and the draft review
+digest on a linked seal. The original authority remains bound to its existing
+destination and effects. The combined decision grants no expansion of repair.
 
 For a project failure, before accepting a correction, reproduce the defect in
 the approved environment using the exact failed revision (`F` or the bound

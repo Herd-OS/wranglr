@@ -282,7 +282,16 @@ identifies the exact local revision and evidence for the Lead. Collection
 requires complete reviews with no findings or verified resolution, and an
 existing delivery repository is preserved. See the
 [Lead delivery procedure](plugins/wranglr/skills/wranglr-lead/references/delivery.md)
-for acceptance and the separate publication decision.
+for acceptance and publication.
+
+For a requested draft PR, the Lead prepares locally and shows the exact spec,
+review digest, scope, checks, destination, transport and refs in one owner
+review. **Approve draft** seals the exact spec and the shown draft effects.
+**Approve local only** seals the same job for local delivery. **Decline** leaves
+it unsealed and undispatched. Publication probes and effects require a matching
+sealed handoff and owner decision. See the
+[planning workflow](plugins/wranglr/skills/wranglr-lead/references/planning.md)
+for the exact approval and legacy handoffs.
 
 ## Run the checks locally
 

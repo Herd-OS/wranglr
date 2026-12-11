@@ -25,6 +25,10 @@ decoded handoff marshaled in the CLI's compact JSON form), `repository`
 JSON with a trailing newline, which is excluded from this hash. Use the
 verified seal output for the original job, including when confirming the
 existing seal with the same decision and consumption.
+For a combined draft seal, use the exact repository in its `draft_intent`
+and the original seal's `approval.decision` as the publication decision.
+Recheck the [original authority](delivery.md#verify-publication-authority),
+pinned PR and applicable repair scope before publication-side probes or effects.
 
 Before seed mutation, append a reservation with these fields:
 
@@ -95,14 +99,14 @@ change those fields after binding the job.
 Use that object as `repair` in the normal `plan prepare` brief. Set
 `base_id` to `Q`, keep the original source for cookbook identity and retain
 the original topic, spec filename, PR base and default refs, Git identity,
-checks and other planning inputs. Set `publication_authorized` to false and
-use the limits above. The direct seed ref must equal `Q`. The CLI imports
+checks and other planning inputs. Set `publication_authorized` to false, omit
+`draft_intent` and use the limits above. The direct seed ref must equal `Q`. The CLI imports
 only its object closure into a new planning checkout, binds the job ID and
 prepared digest in the original record, and includes the repair inputs in
 the sealed handoff. A second prepare for the same reservation cannot bind a
 different job. Verify the fresh job ID, exact seed, spec and decision against
 the owner grant before approving. Use the reservation's `decision` reference
-in the seal and carry forward at least the reserved planning/time consumption,
+in the seal, omit `draft_review_sha256` and carry forward at least the reserved planning/time consumption,
 including elapsed active planning for this seal. Proposal review and seal
 verify exact restored bytes and mode.
 

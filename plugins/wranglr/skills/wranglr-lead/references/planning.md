@@ -32,19 +32,13 @@ A separately requested spec-only task may proceed through planning while
 implementation qualification is unresolved. Disclose the qualification gap
 and state that the planning handoff confers no dispatch eligibility.
 
-For a draft, reuse an earlier exact owner grant if it matches the intended
-job, scope, `B`, GitHub host/owner/repository, Git push endpoint and full
-base and topic refs. Otherwise, resolve those details from the owner and
-local records and request one exact authorization before preparation. Cover
-the topic push and draft creation and, for ordinary final delivery, the
-in-scope fast-forward and body update in that decision. A vague or mismatched
-draft request leaves delivery unresolved. Wait for an exact grant or an
-explicit choice of local delivery. Record the original grant privately and
-link it to the one prepared job, exact approval and spec commit `S` as they
-become known. Set `publication_authorized: true` only with the matching grant.
-Use false for agreed local delivery. Leave publication-side Git, GitHub and
-credential probes to [delivery](delivery.md), which first requires the
-sealed flag and revalidates the original grant and destination.
+A draft request permits local planning. Resolve the proposed GitHub
+host/owner/repository, exact nonsecret push endpoint, transport and full
+destination base and topic refs from owner input and local records. Resolve
+missing destination details before preparing. Run zero publication-side
+network, Git, GitHub or credential probes through seal. Leave them to
+[delivery](delivery.md#verify-publication-authority), after its local
+authority check. Every new brief sets `publication_authorized` to false.
 
 ### Validation before approval
 
@@ -122,6 +116,24 @@ checks. Where a cookbook permits omitted limits, they default to two
 corrections per category and four hours of active time. Use nonsecret
 references and instructions in all records.
 
+For requested draft delivery, add `draft_intent` to the brief, for example:
+
+```json
+{
+  "repository": "github.example.invalid/team/project",
+  "push_endpoint": "https://github.example.invalid/team/project.git",
+  "transport": "https",
+  "base_ref": "refs/heads/release",
+  "topic_ref": "refs/heads/feat/example"
+}
+```
+
+Use the direct repository HTTPS URL, or `transport: "ssh"` with a direct
+`git@HOST:OWNER/REPO.git` or `ssh://git@HOST/OWNER/REPO.git` endpoint.
+Supply the exact spelling you will use. The destination base is the resolved
+branch's full `refs/heads/` ref, including when the local input is a tracking
+ref. Omit the intent for spec-only, local-only and linked repair briefs.
+
 Take `job_id`, `checkout`, `topic_branch`, `base_id` and `spec_path` from
 the result. Start a fresh native planner with no inherited Lead turns, ordinary
 host permissions and that checkout as its working context. Give it the
@@ -138,15 +150,28 @@ cookbook environment. If it is unavailable, record the gap.
 Quiesce the planner before taking a review copy. Run `wranglr plan review JOB_ID`.
 Lead-review the returned `copy` for scope, behavior, feasibility and validation.
 Present that exact readable copy, its `binding` (including SHA-256), the
-checkout-relative destination, the scope and validation plan above, and any
-open decisions. Ask the owner explicitly to approve that version. The owner
-can take as long as needed. Planning permission, design approval, Lead review
-and silence grant no spec approval.
+checkout-relative spec path, job ID, pinned base OID, scope, ordered validation
+plan above, and any open decisions. For a draft also present
+`draft_review_sha256`, GitHub host/owner/repository, exact push endpoint,
+transport and full destination base and topic refs. Show the authorized
+effects in the same review: a scoped topic push and draft creation, and
+ordinary in-scope fast-forward and body updates. Exclude merging, readiness,
+review requests, expanded repair and additional permissions.
+
+For a requested draft, ask **“Approve this exact spec and deliver it as a draft PR?”** Offer
+**Approve draft**, **Approve local only**, or **Decline** together. A
+direct, unambiguous yes to that review approves the exact spec and the
+shown draft effects. Approve local only seals the same job for local delivery.
+Decline, silence or ambiguity leaves the job unsealed and undispatched.
+For already agreed local delivery and spec-only work, ask for explicit
+approval of the exact spec. Spec-only work finishes at the local seal.
+The owner can take as long as needed.
 
 Send in-scope revisions through the same preparation, planner assignment and
-native handle. If scope or immutable inputs change, pause for the applicable
-decisions and fresh exact approval. Never carry an approval to a replacement
-job. For each revision, quiesce the planner again, run review on the new
+native handle. Changes to the destination or other immutable inputs require a
+fresh preparation and review. Keep the original brief intact and obtain
+fresh approval on the replacement job. For each revision, quiesce the planner
+again, run review on the new
 bytes, and Lead-review them. Present
 the revised copy and its exact new binding for owner approval. Count each
 dispatched correction assignment once, even if unsuccessful; the initial
@@ -181,12 +206,21 @@ known consumption in this form.
 }
 ```
 
+For **Approve draft**, also pass the exact returned `draft_review_sha256`
+as a top-level string. Keep the exact owner response and decision reference
+with the shown review privately. For **Approve local only** and spec-only
+approval, omit that field. A prepared intent by itself grants no authority.
+
 Seal returns the versioned handoff also saved as `approved.json` in the private
 job directory. If the helper reports a changed checkout, proposal or ambiguous
 seal state, preserve evidence and reconcile with the owner before taking further
 action. A repeat with the exact approval only verifies a completed seal. The
-result includes the approved base ID, spec commit ID, path, digest, and setup
-identity for independent validation at job admission. When the owner requested
+result includes the approved base ID, spec commit ID `S`, path, digest, and setup
+identity for independent validation at job admission. Link the draft decision
+to the original handoff digest and `S` before publication. For jobs already
+prepared with legacy `publication_authorized: true`, keep the original exact
+grant and seal workflow. Preserve existing seals without retrofitting authority.
+When the owner requested
 implementation, use the sealed handoff for
 [direct implementation dispatch](../SKILL.md#sandbox-implementation).
 Start any later authorized and ready phase with a fresh planner.

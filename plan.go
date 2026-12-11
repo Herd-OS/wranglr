@@ -71,6 +71,7 @@ type planningBrief struct {
 	GitIdentity           planningIdentity    `json:"git_identity"`
 	Limits                planningLimits      `json:"limits"`
 	PublicationAuthorized bool                `json:"publication_authorized"`
+	DraftIntent           *draftIntent        `json:"draft_intent,omitempty"`
 	Repair                *repairInput        `json:"repair,omitempty"`
 }
 
@@ -93,14 +94,16 @@ type proposalBinding struct {
 }
 
 type reviewProposal struct {
-	Binding proposalBinding `json:"binding"`
-	Copy    string          `json:"copy"`
+	Binding           proposalBinding `json:"binding"`
+	Copy              string          `json:"copy"`
+	DraftReviewSHA256 string          `json:"draft_review_sha256,omitempty"`
 }
 
 type planningApproval struct {
-	Binding     proposalBinding     `json:"binding"`
-	Decision    string              `json:"decision"`
-	Consumption planningConsumption `json:"consumption"`
+	Binding           proposalBinding     `json:"binding"`
+	Decision          string              `json:"decision"`
+	Consumption       planningConsumption `json:"consumption"`
+	DraftReviewSHA256 draftReviewHash     `json:"draft_review_sha256,omitempty"`
 }
 
 type approvedPlan struct {
@@ -199,6 +202,14 @@ func (b *planningBrief) validate() error {
 	if *b.Limits.CorrectionsPerCategory < 0 || *b.Limits.ActiveSeconds <= 0 {
 		return errors.New("limits require nonnegative corrections and positive active seconds")
 	}
+	if b.DraftIntent != nil {
+		if b.PublicationAuthorized || b.Repair != nil {
+			return errors.New("draft_intent is incompatible with legacy publication authority or linked repair")
+		}
+		if err := b.DraftIntent.validate(*b); err != nil {
+			return err
+		}
+	}
 	if b.Repair != nil {
 		return b.Repair.validate(b.PublicationAuthorized)
 	}
@@ -214,6 +225,9 @@ func jobsDirectory() (string, error) {
 }
 
 func preparePlan(brief planningBrief) (preparedPlan, error) {
+	if brief.PublicationAuthorized {
+		return preparedPlan{}, errors.New("new preparations require publication_authorized: false; use draft_intent for draft review")
+	}
 	if err := brief.validate(); err != nil {
 		return preparedPlan{}, err
 	}
@@ -320,6 +334,11 @@ func initializePlan(dir string, brief planningBrief, setup verification, book co
 	if err := job.checkCheckout(job.BaseID, ""); err != nil {
 		return preparedPlan{}, err
 	}
+	if job.DraftIntent != nil {
+		if err := saveJSON(dir, draftPreparationFile, preparedDigest(job)); err != nil {
+			return preparedPlan{}, err
+		}
+	}
 	if err := saveJSON(dir, "prepared.json", job); err != nil {
 		return preparedPlan{}, err
 	}
@@ -386,7 +405,10 @@ func (p *preparedPlan) validatePreparedPlan(dir string) error {
 	if p.RepairProof != nil && !p.RepairProof.valid(p.SpecPath) {
 		return errors.New("invalid prepared repair proof")
 	}
-	return p.planningBrief.validate()
+	if err := p.planningBrief.validate(); err != nil {
+		return err
+	}
+	return p.checkDraftPreparation(dir)
 }
 
 func (p preparedPlan) directory() string { return filepath.Dir(p.Checkout) }
