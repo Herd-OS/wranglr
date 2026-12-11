@@ -227,9 +227,10 @@ An intact kit with a different launcher takes the managed upgrade path.
 The preview preserves the saved settings byte for byte, including pins,
 checks, the isolated login path, and omitted or explicit review settings.
 Docker and proof work begin after one **Install and verify** choice.
-Choose **Stop**, press Ctrl-C, or end input to leave the installed kit in
-place. After a successful install, proof, cleanup, and final verification,
-setup saves automatically and prints the next commands.
+While the decision is pending, choose **Stop**, press Ctrl-C, or end input
+to leave the installed kit in place. After a successful install, proof,
+cleanup, and final verification, setup saves automatically and prints the
+next commands.
 
 Use `wranglr setup --interactive` to inspect or repair drift, change pins,
 or recover the isolated login at its approved path. Failed upgrades report

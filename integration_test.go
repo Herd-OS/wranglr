@@ -125,8 +125,14 @@ func fakeCodex(args []string) int {
 				}
 				skills := []map[string]any{}
 				status := os.Getenv("WRANGLR_SKILL")
-				if status == "unknown" {
+				switch status {
+				case "unknown":
 					return 1
+				case "wrong-project":
+					root = filepath.Dir(root)
+				case "malformed":
+					fmt.Println(`{"id":2,"result":{}}`)
+					continue
 				}
 				version := pluginVersion
 				if status == "old" {

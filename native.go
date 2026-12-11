@@ -233,12 +233,12 @@ func checkSkills(root string, required ...string) error {
 	cmd := boundedCommand(ctx, root, "codex", "app-server", "--listen", "stdio://")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return fmt.Errorf("open Codex skill discovery output: %w", err)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		stdout.Close()
-		return err
+		return fmt.Errorf("open Codex skill discovery input: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start Codex skill discovery: %w", err)
@@ -252,7 +252,7 @@ func checkSkills(root string, required ...string) error {
 	if err := encoder.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{
 		"clientInfo": map[string]string{"name": "wranglr", "version": pluginVersion},
 	}}); err != nil {
-		return err
+		return fmt.Errorf("initialize Codex skill discovery: %w", err)
 	}
 	var skills []nativeSkill
 	reader := bufio.NewScanner(stdout)
@@ -276,12 +276,12 @@ func checkSkills(root string, required ...string) error {
 		}
 		if response.ID == 1 {
 			if err := encoder.Encode(map[string]string{"method": "initialized"}); err != nil {
-				return err
+				return fmt.Errorf("acknowledge Codex skill discovery initialization: %w", err)
 			}
 			if err := encoder.Encode(map[string]any{"id": 2, "method": "skills/list", "params": map[string]any{
 				"cwds": []string{root}, "forceReload": true,
 			}}); err != nil {
-				return err
+				return fmt.Errorf("request Codex skills list: %w", err)
 			}
 		}
 		if response.ID == 2 {

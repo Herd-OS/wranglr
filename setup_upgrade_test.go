@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -37,6 +40,9 @@ func verifiedOldManagedKit(t *testing.T, explicitFalse bool) (fixture, string, s
 	settings := managedTestSettings(auth)
 	specDir := "project specs"
 	settings.SpecDir = &specDir
+	mkdir(t, filepath.Join(f.root, "approved specs"))
+	mkdir(t, filepath.Join(f.root, "alternate specs"))
+	fixtureOK(os.Symlink("approved specs", filepath.Join(f.root, specDir)))
 	data, err := toml.Marshal(settings)
 	fixtureOK(err)
 	raw := "# preserve comments and spacing\n" + string(data)
@@ -64,16 +70,25 @@ func verifiedOldManagedKit(t *testing.T, explicitFalse bool) (fixture, string, s
 
 // Observe the synchronous prompt, before the launcher reads any answer.
 type upgradeTranscript struct {
-	bytes.Buffer
-	onPrompt func()
+	buffer      bytes.Buffer
+	onPrompt    func() error
+	onInstalled func()
 }
 
 func (w *upgradeTranscript) Write(data []byte) (int, error) {
-	n, err := w.Buffer.Write(data)
 	if strings.Contains(string(data), "Choose 1 or 2:") {
-		w.onPrompt()
+		if err := w.onPrompt(); err != nil {
+			return 0, err
+		}
 	}
-	return n, err
+	if w.onInstalled != nil && strings.Contains(string(data), "Installed managed Compose") {
+		w.onInstalled()
+	}
+	return w.buffer.Write(data)
+}
+
+func (w *upgradeTranscript) String() string {
+	return w.buffer.String()
 }
 
 func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
@@ -87,10 +102,13 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 		{"stop", "Stop\n", "Managed upgrade stopped", 0, false},
 		{"EOF", "1", "Managed upgrade stopped", 0, false},
 		{"no default", "\n", "requires an explicit", 1, false},
+		{"preview output failure", "1\n", "display managed upgrade for approval", 1, false},
 		{"pin drift", "yes\n", "version differs from compose.toml", 1, false},
 		{"revision drift", "yes\n", "Git revision changed", 1, false},
 		{"destination drift", "yes\n", "directory, inventory, bytes or modes changed", 1, false},
 		{"backup collision", "yes\n", "reviewed backup is occupied", 1, false},
+		{"interrupted intent", "yes\n", "this attempt already started a managed install", 1, false},
+		{"spec directory drift", "yes\n", "resolved spec directory changed after", 1, true},
 		{"proof readiness failure", "yes\n", "setup proof failed", 1, true},
 		{"cleanup failure", "yes\n", "proof cleanup is unconfirmed", 1, true},
 		{"final revision recheck failure", "yes\n", "Git revision changed", 1, true},
@@ -128,7 +146,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 			var review composeSetupReview
 			var attempt string
 			prompts := 0
-			out := &upgradeTranscript{onPrompt: func() {
+			out := &upgradeTranscript{onPrompt: func() error {
 				prompts++
 				assertAbsent(t, trace)
 				assertAbsent(t, f.codexLog)
@@ -160,8 +178,20 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 					}
 				case "backup collision":
 					write(t, review.Backup, "occupant", 0600)
+				case "interrupted intent":
+					fixtureOK(publishJobJSON(attempt, composeInstallIntent, composeInstallPrefix, composeSetupInstall{Review: review}))
+				case "preview output failure":
+					return syscall.ENOSPC
 				}
+				return nil
 			}}
+			if test.name == "spec directory drift" {
+				out.onInstalled = func() {
+					link := filepath.Join(f.root, "project specs")
+					fixtureOK(os.Remove(link))
+					fixtureOK(os.Symlink("alternate specs", link))
+				}
+			}
 			code := (cli{strings.NewReader(test.answer), out, out}).run([]string{"setup"})
 			transcript := out.String()
 			if code != test.code || !strings.Contains(transcript, test.result) || strings.Contains(transcript, "/exit") || strings.Contains(transcript, composeFixtureAuth) {
@@ -178,13 +208,16 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 			if prompts != 1 || strings.Contains(transcript, review.Token) {
 				t.Fatalf("expected one prompt and a private token, got %d\n%s", prompts, transcript)
 			}
-			assertTranscriptOrder(t, transcript, review.Destination, review.Backup, review.Revision, review.ID,
-				"Docker boundary (pinned)", "Implementation reviews enabled: false", "\"verify\"", "\"literal\"", auth, "Choose 1 or 2:")
-			for _, file := range old.Files {
-				if !strings.Contains(transcript, filepath.Join(attempt, composeStage, file.Path)) {
-					t.Fatalf("missing staged path for %q\n%s", file.Path, transcript)
+			if test.name != "preview output failure" {
+				assertTranscriptOrder(t, transcript, review.Destination, review.Backup, review.Revision, review.ID,
+					old.SpecDir, "Docker boundary (pinned)", "Implementation reviews enabled: false", "\"verify\"", "\"literal\"", auth, "Choose 1 or 2:")
+				for _, file := range old.Files {
+					if !strings.Contains(transcript, filepath.Join(attempt, composeStage, file.Path)) {
+						t.Fatalf("missing staged path for %q\n%s", file.Path, transcript)
+					}
 				}
 			}
+
 			if !test.installed {
 				if test.name == "backup collision" {
 					if contents(t, review.Backup) != "occupant" {
@@ -220,8 +253,19 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				}
 			}
 			switch test.name {
-			case "stop", "EOF", "no default", "revision drift":
+			case "stop", "EOF", "no default", "preview output failure", "revision drift":
 				assertAbsent(t, trace)
+			case "interrupted intent":
+				assertAbsent(t, trace)
+				if !strings.Contains(transcript, attempt) {
+					t.Fatal("interrupted intent did not report the retained attempt path")
+				}
+				intent, err := readComposeSetupInstall(attempt)
+				fixtureOK(err)
+				if intent.Installed {
+					t.Fatal("an interrupted intent was overwritten")
+				}
+				expect(t, 1, "previous managed install was interrupted", "setup")
 			case "proof readiness failure":
 				expect(t, 1, "before prepare", "setup")
 			case "cleanup failure":
@@ -243,6 +287,8 @@ func TestManagedLaunchPreflightOrder(t *testing.T) {
 		strings.TrimPrefix(contents(t, codex), "#!/bin/sh\n"), 0700)
 	write(t, docker, "#!/bin/sh\nprintf 'docker %s\\n' \"$5\" >>"+shellArg(trace)+"\n"+
 		strings.TrimPrefix(dockerShim, "#!/bin/sh\n"), 0700)
+	helperSentinel := filepath.Join(f.p.personal, doctorComposeHelperSentinel)
+	write(t, helperSentinel, "", 0600)
 	for _, args := range [][]string{nil, {"fork", fixtureID}} {
 		fixtureOK(os.Remove(recordPath))
 		expect(t, 1, setupRequired, args...)
@@ -254,7 +300,11 @@ func TestManagedLaunchPreflightOrder(t *testing.T) {
 		expect(t, 1, "setup --interactive", args...)
 		write(t, extra, original, 0600)
 		assertAbsent(t, trace)
+		if contents(t, helperSentinel) != "" {
+			t.Fatal("launch invoked the rejected managed helper")
+		}
 	}
+	fixtureOK(os.Remove(helperSentinel))
 	if contents(t, recordPath) != saved {
 		t.Fatal("launch changed the verification record")
 	}
@@ -267,9 +317,18 @@ func TestManagedLaunchPreflightOrder(t *testing.T) {
 		t.Fatalf("upgrade kept the old record %s", old.Proof.ID)
 	}
 	for _, args := range [][]string{nil, {"fork", fixtureID}} {
+		t.Setenv("WRANGLR_OLD_CODEX", "yes")
+		write(t, trace, "", 0600)
+		expect(t, 1, "upgrade codex", args...)
+		if got := contents(t, trace); got != "codex --version\n" {
+			t.Fatalf("version gate called extra processes: %s", got)
+		}
+		t.Setenv("WRANGLR_OLD_CODEX", "")
 		for _, problem := range []struct{ skill, diagnostic string }{
 			{"old", "install version " + pluginVersion},
 			{"unknown", "did not return its local skills list"},
+			{"malformed", "skill discovery returned no skills/list data"},
+			{"wrong-project", "skill discovery did not return a skills list for the requested project"},
 		} {
 			t.Setenv("WRANGLR_SKILL", problem.skill)
 			write(t, trace, "", 0600)
@@ -326,11 +385,35 @@ func TestManagedUpgradeRoutingKeepsInteractiveEscape(t *testing.T) {
 	}
 }
 
-func TestManagedUpgradeCancelledChoice(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	code, err := (cli{out: os.Stdout}).confirmManagedUpgrade(ctx, nil)
-	if code || err != context.Canceled {
-		t.Fatalf("cancelled decision = %t, %v", code, err)
+func TestManagedUpgradeCancelsWhileWaiting(t *testing.T) {
+	f, _, _, old := verifiedOldManagedKit(t, false)
+	recordPath := filepath.Join(f.p.state, "verified.json")
+	before := contents(t, recordPath)
+	trace := filepath.Join(f.base, "docker-before-consent")
+	write(t, filepath.Join(f.base, "bin", "docker"), "#!/bin/sh\ntouch "+shellArg(trace)+"\nexit 98\n", 0700)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, f.tool, "fixture-cli", "setup")
+	var signalErr error
+	signaled := false
+	out := &upgradeTranscript{onPrompt: func() error {
+		signaled = true
+		signalErr = cmd.Process.Signal(os.Interrupt)
+		return nil
+	}}
+	cmd.Stdout, cmd.Stderr = out, out
+	stdin, err := cmd.StdinPipe()
+	fixtureOK(err)
+	defer stdin.Close()
+	err = cmd.Run()
+	var exit *exec.ExitError
+	if !signaled || signalErr != nil || ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(out.String(), "context canceled") {
+		t.Fatalf("interrupt while waiting: %v, signal %v, context %v\n%s", err, signalErr, ctx.Err(), out)
+	}
+	assertAbsent(t, trace)
+	assertAbsent(t, f.codexLog)
+	assertManagedBackup(t, f.p.personal, old.Files)
+	if contents(t, recordPath) != before {
+		t.Fatal("cancellation replaced verification")
 	}
 }

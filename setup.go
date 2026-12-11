@@ -78,12 +78,12 @@ func (c cli) setup(interactive bool) (setupErr error) {
 	if err != nil {
 		return err
 	}
-	var upgrade *managedUpgrade
-	if !interactive {
-		upgrade = p.detectManagedUpgrade(launcher)
-	}
 	var previous verification
-	var previousErr error
+	previousErr := readJSON(p.state, "verified.json", &previous)
+	var upgrade *managedUpgrade
+	if !interactive && previousErr == nil && previous.hasBoundManagedRunner() {
+		upgrade = p.detectManagedUpgrade(launcher, previous)
+	}
 	var auth string
 	if upgrade != nil {
 		auth = upgrade.settings.AuthFile
@@ -94,7 +94,6 @@ func (c cli) setup(interactive bool) (setupErr error) {
 		if err := checkSkills(root, setupSkill); err != nil {
 			return err
 		}
-		previousErr = readJSON(p.state, "verified.json", &previous)
 		auth, err = c.setupManagedAuth(p, input, previous, previousErr)
 		if err != nil {
 			return err
@@ -119,20 +118,17 @@ func (c cli) setup(interactive bool) (setupErr error) {
 		if setupErr != nil {
 			if install, err := readComposeSetupInstall(dir); err == nil {
 				setupErr = install.Review.failure(setupErr)
+				if install.reconciliationReason(evidence) != "" {
+					keepEvidence = true
+					setupErr = fmt.Errorf("%w\nRetained setup attempt: %q", setupErr, dir)
+				}
 				if upgrade != nil {
-					prepareMissing := requireAbsent(evidence, "prepare") == nil
-					if !install.Installed || prepareMissing {
-						keepEvidence = true
-						setupErr = fmt.Errorf("%w\nPrivate setup attempt: %q", setupErr, dir)
-					}
 					if cleanupErr := checkPendingCleanup(evidence); cleanupErr != nil {
 						keepEvidence = true
 						setupErr = errors.Join(setupErr, cleanupErr)
 					} else {
 						setupErr = fmt.Errorf("%w\nNo pending proof cleanup is recorded.", setupErr)
 					}
-				} else {
-					keepEvidence = keepEvidence || !install.Installed
 				}
 			}
 		}
@@ -275,15 +271,22 @@ func checkRetainedAttempt(dir string) error {
 		}
 		return nil
 	}
+	if reason := install.reconciliationReason(evidence); reason != "" {
+		return install.Review.failure(fmt.Errorf("%s. Inspect and explicitly reconcile the paths and retained attempt at %q before retrying", reason, dir))
+	}
+	return nil
+}
+
+func (install composeSetupInstall) reconciliationReason(evidence string) string {
 	if !install.Installed {
-		return install.Review.failure(fmt.Errorf("previous managed install was interrupted. Inspect and explicitly reconcile the paths and retained attempt at %q before retrying", dir))
+		return "previous managed install was interrupted"
 	}
 	// The prepare invocation follows the cleanup intent. Its absence also
 	// covers a launcher interruption between readiness and the proof intent.
-	if err := requireAbsent(evidence, "prepare"); err == nil {
-		return install.Review.failure(fmt.Errorf("previous setup stopped after installing the managed kit and before prepare. Inspect and explicitly reconcile the paths and retained attempt at %q before retrying", dir))
+	if requireAbsent(evidence, "prepare") == nil {
+		return "previous setup stopped after installing the managed kit and before prepare"
 	}
-	return nil
+	return ""
 }
 
 func checkPendingCleanup(evidence string) error {
@@ -339,6 +342,9 @@ func (c cli) prove(dir, selection string, pins []string) (err error) {
 	}
 	record, err := p.runSetupProof(context.Background(), dir, attempt, selection, pins)
 	if err != nil {
+		if install, readErr := readComposeSetupInstall(dir); readErr == nil {
+			return install.Review.failure(err)
+		}
 		return err
 	}
 	if record.Runner == composeRunner {
@@ -349,20 +355,13 @@ func (c cli) prove(dir, selection string, pins []string) (err error) {
 	return nil
 }
 
-func (p project) runSetupProof(ctx context.Context, dir string, attempt setupAttempt, selection string, pins []string) (_ verification, err error) {
+func (p project) runSetupProof(ctx context.Context, dir string, attempt setupAttempt, selection string, pins []string) (verification, error) {
 	id, root := attempt.ID, attempt.Root
 	review, err := stagedComposeProof(dir, selection, pins)
 	if err != nil {
 		return verification{}, err
 	}
 	revision := ""
-	if review != nil {
-		defer func() {
-			if err != nil {
-				err = review.failure(err)
-			}
-		}()
-	}
 	book, err := p.loadCookbook(selection)
 	if err != nil {
 		return verification{}, err

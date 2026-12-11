@@ -204,15 +204,8 @@ func (c cli) setupCompose(args []string) error {
 	if err := project.checkActiveAttempt(id); err != nil {
 		return err
 	}
-	for _, name := range []string{"evidence", "handoff.json", publicationMarker(composeInstallPrefix)} {
-		if err := requireAbsent(dir, name); err != nil {
-			return fmt.Errorf("managed materialization requires an attempt without proof or handoff: %w", err)
-		}
-	}
-	for _, name := range []string{composeSwap, composeScratch, composeBackup} {
-		if err := requireAbsent(dir, name); err != nil {
-			return fmt.Errorf("interrupted managed preview; close setup and start fresh: %w", err)
-		}
+	if err := checkComposeMaterialization(dir); err != nil {
+		return err
 	}
 	raw, err := readBoundedJobFile(dir, "attempt.json", true)
 	var attempt setupAttempt
@@ -230,12 +223,6 @@ func (c cli) setupCompose(args []string) error {
 		if err := requireAbsent(filepath.Dir(destination), filepath.Base(destination)); err != nil {
 			return fmt.Errorf("personal destination is occupied: %w", err)
 		}
-	}
-	if err := requireAbsent(dir, composeInstallIntent); err != nil {
-		if intent, err := readComposeSetupInstall(dir); err == nil {
-			return intent.Review.failure(errors.New("this attempt already started a managed install"))
-		}
-		return err
 	}
 	if attempt.ManagedAuth == "" {
 		return errors.New("a new managed Compose preview requires a managed login bound to this setup attempt")
@@ -267,14 +254,14 @@ func (c cli) setupCompose(args []string) error {
 		}
 		defer preview.Close()
 		if action != "restage" {
-			var review composeSetupReview
-			if err := readJSON(dir, composeReviewRecord, &review); err != nil {
-				return fmt.Errorf("read managed preview review: %w", err)
+			review, err := readReviewedCompose(dir, args[3], args[4], args[5])
+			if err != nil {
+				return err
 			}
-			if review.ID != args[3] || review.Revision != args[4] || review.Token != args[5] {
-				return errors.New("managed preview review changed; inspect the current preview and obtain fresh approval")
+			if err := c.installReviewedCompose(ctx, project, dir, attempt, preview, review, action == "upgrade"); err != nil {
+				return review.failure(err)
 			}
-			return c.installReviewedCompose(ctx, project, dir, attempt, preview, review, action == "upgrade")
+			return nil
 		}
 		if _, err := identifyComposePreview(ctx, preview, binary, attempt.ManagedAuth); err != nil {
 			return err
@@ -294,8 +281,42 @@ func (c cli) setupCompose(args []string) error {
 	if err != nil {
 		return err
 	}
-	c.showComposePreview(dir, review, files, binary, true)
+	_, err = fmt.Fprint(c.out, composePreviewText(dir, review, files, binary, true))
+	return err
+}
+
+func checkComposeMaterialization(dir string) error {
+	for _, name := range []string{"evidence", "handoff.json", publicationMarker(composeInstallPrefix)} {
+		if err := requireAbsent(dir, name); err != nil {
+			return fmt.Errorf("managed materialization requires an attempt without proof or handoff: %w", err)
+		}
+	}
+	for _, name := range []string{composeSwap, composeScratch, composeBackup} {
+		if err := requireAbsent(dir, name); err != nil {
+			return fmt.Errorf("interrupted managed preview; close setup and start fresh: %w", err)
+		}
+	}
+	if err := requireAbsent(dir, composeInstallIntent); err != nil {
+		if intent, err := readComposeSetupInstall(dir); err == nil {
+			return intent.Review.failure(errors.New("this attempt already started a managed install"))
+		}
+		return err
+	}
 	return nil
+}
+
+func readReviewedCompose(dir, id, revision, token string) (composeSetupReview, error) {
+	var review composeSetupReview
+	if err := readJSON(dir, composeReviewRecord, &review); err != nil {
+		return review, fmt.Errorf("read managed preview review: %w", err)
+	}
+	if review.ID != id {
+		return review, errors.New("preview ID differs from the current managed preview; inspect it before approving installation")
+	}
+	if review.Revision != revision || review.Token != token {
+		return review, errors.New("managed preview review changed; inspect the current preview and obtain fresh approval")
+	}
+	return review, nil
 }
 
 func (p project) checkComposeSetupScope(attempt setupAttempt) error {
@@ -848,7 +869,11 @@ func (b cookbook) matchManagedLauncher(running fileIdentity) error {
 	if err != nil || !composeDirectoryMatches(b.Dir, info) || !slices.Contains(b.Files, entry) {
 		return errors.New("verified managed launcher changed during inspection; inspect the kit and run `wranglr setup --interactive` for repair")
 	}
-	if entry.SHA256 != running.SHA256 || entry.Mode != running.Mode {
+	return compareManagedLaunchers(entry, running)
+}
+
+func compareManagedLaunchers(installed, running fileIdentity) error {
+	if installed.SHA256 != running.SHA256 || installed.Mode != running.Mode {
 		return errStaleManagedLauncher
 	}
 	return nil

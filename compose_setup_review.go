@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -31,6 +32,7 @@ type composeSetupReview struct {
 	ID, Revision, Token, Destination, Backup string
 	Stage, OldDirectory                      composeDirectoryID
 	OldFiles                                 []fileIdentity
+	SpecDir                                  string `json:",omitempty"`
 }
 
 type composeSetupInstall struct {
@@ -52,14 +54,6 @@ func (p project) inspectComposeDestination(ctx context.Context, attempt setupAtt
 		return directory, nil, err
 	}
 	defer root.Close()
-	info, err := root.Stat(".")
-	if err != nil {
-		return directory, nil, err
-	}
-	directory = composeDirID(info)
-	if err := checkComposeInventory(root); err != nil {
-		return directory, nil, err
-	}
 	record, book, err := p.verified()
 	if err != nil {
 		return directory, nil, err
@@ -67,9 +61,19 @@ func (p project) inspectComposeDestination(ctx context.Context, attempt setupAtt
 	if !record.hasBoundManagedRunner() || book.Dir != attempt.Personal {
 		return directory, nil, errors.New("no matching personal managed verification")
 	}
+	return inspectVerifiedCompose(ctx, root, book, attempt.ManagedAuth)
+}
+
+func inspectVerifiedCompose(ctx context.Context, root *os.Root, book cookbook, auth string) (composeDirectoryID, []fileIdentity, error) {
+	info, err := root.Stat(".")
+	if err != nil {
+		return composeDirectoryID{}, nil, err
+	}
+	directory := composeDirID(info)
+	var files []fileIdentity
 	for _, file := range book.Files {
 		if file.Path == composeEntry {
-			files, err = identifyComposePreview(ctx, root, file, attempt.ManagedAuth)
+			files, err = identifyComposePreview(ctx, root, file, auth)
 			break
 		}
 	}
@@ -91,12 +95,15 @@ func stageReviewedCompose(ctx context.Context, project project, dir string, atte
 	if err != nil {
 		return composeSetupReview{}, nil, err
 	}
-	if upgrade != nil && (oldDirectory != upgrade.directory || !slices.Equal(oldFiles, upgrade.files)) {
-		return composeSetupReview{}, nil, errors.New("verified destination changed before staging")
-	}
 	review := composeSetupReview{
 		Revision: revision, Token: rand.Text(), Destination: attempt.Personal,
 		OldDirectory: oldDirectory, OldFiles: oldFiles,
+	}
+	if upgrade != nil {
+		if oldDirectory != upgrade.directory || !slices.Equal(oldFiles, upgrade.files) {
+			return composeSetupReview{}, nil, errors.New("verified destination changed before staging")
+		}
+		review.SpecDir = upgrade.specDir
 	}
 	if len(oldFiles) != 0 {
 		review.Backup = attempt.Personal + ".backup-" + attempt.ID
@@ -122,35 +129,33 @@ func stageReviewedCompose(ctx context.Context, project project, dir string, atte
 	return review, files, nil
 }
 
-func (c cli) showComposePreview(dir string, review composeSetupReview, files []fileIdentity, binary fileIdentity, showToken bool) {
+func composePreviewText(dir string, review composeSetupReview, files []fileIdentity, binary fileIdentity, showToken bool) string {
+	var out strings.Builder
 	staged := filepath.Join(dir, composeStage)
-	fmt.Fprintf(c.out, "Staged managed Compose at %s for review. Personal destination: %q\n", staged, review.Destination)
+	fmt.Fprintf(&out, "Staged managed Compose at %s for review. Personal destination: %q\n", staged, review.Destination)
 	for _, file := range files {
-		fmt.Fprintln(c.out, filepath.Join(staged, file.Path))
+		fmt.Fprintln(&out, filepath.Join(staged, file.Path))
 	}
 	if review.Backup == "" {
-		fmt.Fprintln(c.out, "Fresh install.")
+		fmt.Fprintln(&out, "Fresh install.")
 	} else {
-		fmt.Fprintf(c.out, "Upgrade. Preserve the old kit at %q. File changes (mode and SHA-256):\n", review.Backup)
+		fmt.Fprintf(&out, "Upgrade. Preserve the old kit at %q. File changes (mode and SHA-256):\n", review.Backup)
 		for i, old := range review.OldFiles {
 			new := files[i]
-			fmt.Fprintf(c.out, "%s: %04o %s -> %04o %s\n", old.Path, old.Mode, old.SHA256, new.Mode, new.SHA256)
+			fmt.Fprintf(&out, "%s: %04o %s -> %04o %s\n", old.Path, old.Mode, old.SHA256, new.Mode, new.SHA256)
 		}
 	}
-	fmt.Fprintf(c.out, "Launcher SHA-256: %s\nLauncher mode: %04o\nGit revision: %s\n", binary.SHA256, binary.Mode, review.Revision)
+	fmt.Fprintf(&out, "Launcher SHA-256: %s\nLauncher mode: %04o\nGit revision: %s\n", binary.SHA256, binary.Mode, review.Revision)
 	if showToken {
-		fmt.Fprintf(c.out, "Review token: %s\n", review.Token)
+		fmt.Fprintf(&out, "Review token: %s\n", review.Token)
 	}
-	fmt.Fprintf(c.out, "Preview ID: %s\n", review.ID)
+	fmt.Fprintf(&out, "Preview ID: %s\n", review.ID)
+	return out.String()
 }
 
-func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, attempt setupAttempt, preview *os.Root, review composeSetupReview, upgrade bool) (err error) {
-	var staged composeSetupReview
-	if err := readJSON(dir, composeReviewRecord, &staged); err != nil {
-		return fmt.Errorf("read managed preview review: %w", err)
-	}
-	if staged.Token != review.Token || staged.ID != review.ID || staged.Revision != review.Revision {
-		return errors.New("managed preview review changed; inspect the current preview and obtain fresh approval")
+func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, attempt setupAttempt, preview *os.Root, review composeSetupReview, upgrade bool) error {
+	if err := checkComposeMaterialization(dir); err != nil {
+		return err
 	}
 	stage, err := preview.Stat(".")
 	if err != nil {
@@ -163,11 +168,6 @@ func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, 
 	if upgrade != (review.Backup != "") || upgrade && review.Backup != review.Destination+".backup-"+attempt.ID {
 		return errors.New("install or upgrade must match the reviewed personal destination and backup")
 	}
-	defer func() {
-		if err != nil {
-			err = review.failure(err)
-		}
-	}()
 	binary := fileIdentity{SHA256: attempt.LauncherSHA256, Mode: attempt.LauncherMode}
 	files, err := identifyComposePreview(ctx, preview, binary, attempt.ManagedAuth)
 	if err != nil {
@@ -224,6 +224,9 @@ func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, 
 		}
 	}
 	if err := p.checkActiveAttempt(attempt.ID); err != nil {
+		return err
+	}
+	if err := checkComposeMaterialization(dir); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -401,10 +404,10 @@ func stagedComposeProof(dir, selection string, pins []string) (*composeSetupRevi
 	}
 	review := &intent.Review
 	if !intent.Installed {
-		return nil, review.failure(errors.New("the managed install was interrupted"))
+		return nil, errors.New("the managed install was interrupted")
 	}
 	if selection != "personal" || len(pins) != 2 || pins[0] != review.ID || pins[1] != review.Revision {
-		return nil, review.failure(errors.New("managed proof Preview ID or revision differs from the approved install"))
+		return nil, errors.New("managed proof Preview ID or revision differs from the approved install")
 	}
 	return review, nil
 }
@@ -413,6 +416,9 @@ func (review composeSetupReview) checkInstalled(book cookbook, attempt setupAtte
 	if book.Config.Runner != composeRunner || book.Dir != review.Destination || book.Dir != attempt.Personal ||
 		attempt.ManagedAuth == "" {
 		return errors.New("installed managed proof scope differs from the approved review")
+	}
+	if review.SpecDir != "" && book.SpecDir != review.SpecDir {
+		return errors.New("resolved spec directory changed after the managed preview review")
 	}
 	root, err := openComposePreview(book.Dir)
 	if err != nil {

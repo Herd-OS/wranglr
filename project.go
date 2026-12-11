@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -357,7 +358,18 @@ func regularFile(root *os.Root, path string) (*os.File, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%q must be a regular file", path)
 	}
-	return root.Open(path)
+	// A FIFO substituted between stat and open must not block the read.
+	// Keep following in-root aliases for existing custom cookbook inputs.
+	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		file.Close()
+		return nil, fmt.Errorf("regular file %q changed during opening", path)
+	}
+	return file, nil
 }
 
 type inputIdentifier func(*os.Root, string, []byte) (fileIdentity, error)
