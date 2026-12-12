@@ -104,11 +104,11 @@ func validComposeReviewRequest(req jobRequest) bool {
 	return err == nil
 }
 
-func (c cli) managedComposeReview(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
+func (c composeRecipe) managedComposeReview(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
 	if !settings.Reviews || op != "turn" || !validComposeReviewRequest(req) {
 		return errors.New("managed Compose reviews require an opted-in initial direct assignment")
 	}
-	e, close, err := lockComposeOwner(req.EvidenceDir, req.JobID, settings)
+	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings)
 	if err != nil {
 		return err
 	}

@@ -32,15 +32,29 @@ func removeComposeNative(path string) error {
 	return nil
 }
 
+// A nil observer uses the UID from the real file metadata.
+type composeAuthOwner func(path string, stat syscall.Stat_t) uint32
+
 func validComposeAuthFile(info os.FileInfo) bool {
+	return validComposeAuthFileWithOwner("", info, nil)
+}
+
+func validComposeAuthFileWithOwner(path string, info os.FileInfo, authOwner composeAuthOwner) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && stat.Nlink == 1 && stat.Uid != composeNativeUID && stat.Uid != composeCheckUID &&
-		info.Mode().IsRegular() && info.Mode().Perm() == 0600 && info.Size() > 0 && info.Size() <= smallFileLimit
+	if !ok || stat.Nlink != 1 || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 ||
+		info.Size() <= 0 || info.Size() > smallFileLimit {
+		return false
+	}
+	uid := stat.Uid
+	if authOwner != nil {
+		uid = authOwner(path, *stat)
+	}
+	return uid != composeNativeUID && uid != composeCheckUID
 }
 
 // Only this read-only bind is a source. The native process gets a separate
 // writable file in its private tmpfs, where atomic refresh also takes place.
-func copyComposeAuth(source, home string, chown func(string, int) error) ([sha256.Size]byte, error) {
+func copyComposeAuth(source, home string, chown func(string, int) error, authOwner composeAuthOwner) ([sha256.Size]byte, error) {
 	var empty [sha256.Size]byte
 	unavailable := errors.New("approved isolated native login file is unavailable or unsafe")
 	root, err := os.OpenRoot(filepath.Dir(source))
@@ -50,7 +64,7 @@ func copyComposeAuth(source, home string, chown func(string, int) error) ([sha25
 	defer root.Close()
 	name := filepath.Base(source)
 	info, err := root.Lstat(name)
-	if err != nil || !validComposeAuthFile(info) {
+	if err != nil || !validComposeAuthFileWithOwner(source, info, authOwner) {
 		return empty, unavailable
 	}
 	f, err := openCheckedEvidenceFile(root, name, info)
@@ -59,7 +73,7 @@ func copyComposeAuth(source, home string, chown func(string, int) error) ([sha25
 	}
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil || !validComposeAuthFile(opened) {
+	if err != nil || !validComposeAuthFileWithOwner(source, opened, authOwner) {
 		return empty, unavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(f, info.Size()+1))

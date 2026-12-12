@@ -194,7 +194,7 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 			return errors.New("exact setup session state could not be restored")
 		}
 	}
-	authDigest, err := copyComposeAuth(g.authSource, p.home, g.chown)
+	authDigest, err := copyComposeAuth(g.authSource, p.home, g.chown, g.authOwner)
 	if err != nil {
 		return g.refuseTurn("authentication", "approved isolated native login file is unavailable or unsafe")
 	}

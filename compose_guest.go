@@ -53,6 +53,7 @@ type composeGuestRun struct {
 	reap          func() error
 	nativeDir     string
 	authSource    string
+	authOwner     composeAuthOwner
 	reviewViewDir string
 	reviewMount   func(context.Context, composeDiscovery, jobRequest) error
 }

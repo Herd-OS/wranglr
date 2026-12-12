@@ -42,7 +42,18 @@ func (s composeNativeStatus) code() error {
 	return composeRecipeExit(1)
 }
 
-func (c cli) managedCompose(operation string) error {
+type composeRecipe struct {
+	cli
+	authOwner composeAuthOwner
+}
+
+func (c composeRecipe) lockOwner(evidence, id string, settings composeSettings) (composeEngine, func(), error) {
+	e, close, err := lockComposeOwner(evidence, id, settings)
+	e.authOwner = c.authOwner
+	return e, close, err
+}
+
+func (c composeRecipe) managedCompose(operation string) error {
 	if operation == "inventory" {
 		return c.composeInventory()
 	}
@@ -157,7 +168,7 @@ func checkComposeArtifactDir(evidence, artifact string) error {
 	return nil
 }
 
-func (c cli) managedProof(ctx context.Context, op string, settings composeSettings, req recipeRequest) error {
+func (c composeRecipe) managedProof(ctx context.Context, op string, settings composeSettings, req recipeRequest) error {
 	if op == "readiness" {
 		return c.managedReadiness(ctx, settings, req)
 	}
@@ -167,7 +178,7 @@ func (c cli) managedProof(ctx context.Context, op string, settings composeSettin
 	if err := checkComposeArtifactDir(req.EvidenceDir, req.ArtifactDir); err != nil {
 		return err
 	}
-	e, close, err := lockComposeOwner(req.EvidenceDir, req.ProofID, settings)
+	e, close, err := c.lockOwner(req.EvidenceDir, req.ProofID, settings)
 	if err != nil {
 		return err
 	}
@@ -250,7 +261,7 @@ func (c cli) managedProof(ctx context.Context, op string, settings composeSettin
 	return errors.New("invalid v1 managed operation")
 }
 
-func (c cli) managedJob(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
+func (c composeRecipe) managedJob(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
 	if req.Resolution != nil || req.Context != nil || req.Integrity != "" ||
 		req.ReviewFence && (!settings.Reviews || op != "stop" || req.Mode != "implementation_destroy") {
 		return errors.New("managed Compose does not enable checkpoints, review or resumed implementation")
@@ -277,7 +288,7 @@ func (c cli) managedJob(ctx context.Context, op string, settings composeSettings
 	if !valid {
 		return errors.New("managed Compose only admits ordinary readiness and the initial implementation turn")
 	}
-	e, close, err := lockComposeOwner(req.EvidenceDir, req.JobID, settings)
+	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings)
 	if err != nil {
 		return err
 	}

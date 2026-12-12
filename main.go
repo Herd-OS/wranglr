@@ -72,7 +72,7 @@ func (c cli) run(args []string) int {
 	case len(args) == 5 && args[0] == composeRunner && args[1] == "review-view-check":
 		return c.report(composeReviewViewCheck(args[2], args[3], args[4]))
 	case len(args) == 2 && args[0] == composeRunner:
-		return c.composeRecipeStatus(c.managedCompose(args[1]))
+		return c.composeRecipeStatus((composeRecipe{cli: c}).managedCompose(args[1]))
 	case args[0] == "plan":
 		return c.plan(args[1:])
 	case args[0] == "job":

@@ -37,7 +37,18 @@ func TestMain(m *testing.M) {
 					os.Exit(1)
 				}
 			}
-			os.Exit((cli{os.Stdin, os.Stdout, os.Stderr}).run(os.Args[1:]))
+			c := cli{os.Stdin, os.Stdout, os.Stderr}
+			args := os.Args[1:]
+			if len(args) == 2 && args[1] == "turn" {
+				authOwner, err := stagedComposeFixtureAuthOwner()
+				if err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+				recipe := composeRecipe{cli: c, authOwner: authOwner}
+				os.Exit(c.composeRecipeStatus(recipe.managedCompose(args[1])))
+			}
+			os.Exit(c.run(args))
 		case "fixture-compose-docker":
 			if err := runManagedDockerFixture(os.Args[2:]); err != nil {
 				var failure composeOfflineFailure
