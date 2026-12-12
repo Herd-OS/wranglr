@@ -209,7 +209,7 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	req := g.req.Job
 	schema := filepath.Join(p.checkout, "schema.json")
 	result := filepath.Join(p.dir, "tmp", "native-result.json")
-	if _, err := copyComposeAuth(g.authSource, p.home, g.chown); err != nil {
+	if _, err := copyComposeAuth(g.authSource, p.home, g.chown, g.authOwner); err != nil {
 		return g.refuseGuestComposeReview("authentication", "approved isolated login is unavailable or unsafe")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(g.req.BudgetMS)*time.Millisecond)

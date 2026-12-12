@@ -72,6 +72,7 @@ type composeEngine struct {
 	dir, binary, docker string
 	settings            composeSettings
 	owner               composeOwner
+	authOwner           composeAuthOwner
 }
 
 func newComposeEngine(dir string, s composeSettings) (composeEngine, error) {
@@ -575,7 +576,7 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 		return err
 	}
 	if composeModelTurn(action) {
-		if err := checkComposeAuth(e.settings.AuthFile, ""); err != nil {
+		if err := checkComposeAuthWithOwner(e.settings.AuthFile, "", e.authOwner); err != nil {
 			return err
 		}
 		if err := e.allocate(ctx, "network", &e.owner.Network); err != nil {
@@ -676,6 +677,10 @@ func replaceComposeModel(dir string, data []byte) error {
 }
 
 func checkComposeAuth(path, projectRoot string) error {
+	return checkComposeAuthWithOwner(path, projectRoot, nil)
+}
+
+func checkComposeAuthWithOwner(path, projectRoot string, authOwner composeAuthOwner) error {
 	target, err := canonicalPath(path)
 	if err != nil || target != path {
 		return errors.New("approved isolated native login path is unsafe; use a canonical private path provisioned by the owner")
@@ -687,7 +692,7 @@ func checkComposeAuth(path, projectRoot string) error {
 	if errors.Is(statErr, os.ErrNotExist) {
 		return errors.New("approved isolated native login file is missing; have the owner provision the separate login at the pinned auth_file path before setup proof or a native turn")
 	}
-	if statErr != nil || !validComposeAuthFile(info) {
+	if statErr != nil || !validComposeAuthFileWithOwner(path, info, authOwner) {
 		return errors.New("approved isolated native login file is unsafe; have the owner provide a private regular 0600 file at the pinned auth_file path")
 	}
 	return nil
