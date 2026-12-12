@@ -5,8 +5,7 @@ approved breakdown grants no planning authorization. Start only when the owner
 requests a spec for a ready phase. Bind the actual prerequisite revisions and
 decisions in the run brief. An open predecessor PR is enough only when this
 phase does not require its changes to have landed. Independent phases need
-separate authorization. Stop for a missing PR base, unidentified default branch,
-or a material scope or readiness gap. Bring that decision back to the owner.
+separate authorization.
 
 For a ready manual phase, ask the owner directly for the action or confirmation
 in the plan. Wait without a timeout and record the confirmation in the phase
@@ -20,6 +19,23 @@ Use the Wranglr CLI through ordinary host shell tools. The planning helpers
 require Git with object-format and ref transaction support. Before preparing,
 bind the scope, canonical source checkout, pinned base `B`, default, base and
 topic refs, verified cookbook and intended delivery.
+
+Resolve routine defaults from the request, approved sources and ordinary
+local inspection. When local records establish the default base and a
+supported focused check covers the change, proceed without a preliminary
+question.
+Ask only when a missing fact or decision materially blocks correct planning,
+required validation or authorized delivery. For example, ask which repository
+or base to use if the approved sources conflict, or which behavior is intended
+if interpretations would change the acceptance criteria. If a required check
+has no approved execution route, name the gap and ask for the missing decision
+or authorization. Group independent blockers in one targeted message when
+possible, such as asking which of two destinations to use and how to run the
+required check. Pause affected work until resolved. Do not assume material
+scope, behavior, validation, delivery routes or permission to use another
+environment or publish elsewhere. Resolve missing details before asking for
+or acting on approval. An unresolved blocker prevents sealing, dispatch and
+publication probes.
 
 For the official Managed Compose runner, use the locally verified setup and
 the CLI's job checks. Do not search for maintainer qualification records,
@@ -43,19 +59,21 @@ enabled. For collection, require focused reviews as specified in
 [delivery](delivery.md#collect-and-inspect).
 
 Establish the validation plan before preparing. Include in the planner brief
-and exact owner review the verified runner, boundary and settings, each
-ordered `required_checks` name, its literal argv and `failure_exits`, or an
-explicitly empty check list. State what the checks cover and identify gaps
-against the requested change. For example, the managed status-collection
-check does not exercise Doctor. Prefer a supported named focused check. If
-the cookbook needs to change to provide it, follow normal setup and
-reverification before preparing. If a focused test will run separately,
-include its selection, environment, execution at the collected candidate
-`C` and required pass evidence in the same spec review. Block
-when a required route is unavailable. Record focused Lead validation at `C`
-separately from runner receipts and follow the [final-head rules](final-head.md)
-for later revisions. Routine tests within agreed effects need no new
-approval. Setup, credential, boundary and other authorization gates still apply.
+and private record of the exact review the verified runner and version,
+boundary and settings, and each ordered `required_checks` name, its literal
+argv and `failure_exits`, or an explicitly empty check list. State what the
+checks cover and identify gaps against the requested change. For example, the
+managed status-collection check does not exercise Doctor. Prefer a supported
+named focused check. If the cookbook needs to change to provide it, follow
+normal setup and reverification before preparing. If a focused test will run
+separately, record its selection, environment, execution at the collected
+candidate `C` and required pass evidence in the same private review record.
+Explain in plain language to the owner what the validation is meant to prove
+and any meaningful gaps. Block when a required route is unavailable. Record
+focused Lead validation at `C` separately from runner receipts and follow the
+[final-head rules](final-head.md) for later revisions. Routine tests within
+agreed effects need no new approval. Setup, credential, boundary and other
+authorization gates still apply.
 
 For personal Managed Compose (`Runner: "compose-v2"`), include the runner
 version and set `limits.corrections_per_category: 0` explicitly in the
@@ -143,32 +161,77 @@ cookbook environment. If it is unavailable, record the gap.
 
 Quiesce the planner before taking a review copy. Run `wranglr plan review JOB_ID`.
 Lead-review the returned `copy` for scope, behavior, feasibility and validation.
-Present that exact readable copy, its `binding` (including SHA-256), the
-checkout-relative spec path, job ID, pinned base OID, scope, ordered validation
-plan above, and any open decisions. For a draft also present
-`draft_review_sha256`, GitHub host/owner/repository, exact push endpoint,
-transport and full destination base and topic refs. Show the authorized
-effects in the same review: a scoped topic push and draft creation, and
-ordinary in-scope fast-forward and body updates. Exclude merging, readiness,
-review requests, expanded repair and additional permissions.
+In one approval turn, give the owner a short, change-specific title, a
+plain-language summary of planned behavior and what validation will prove,
+and a clickable, owner-accessible link to the exact returned review copy.
+Use the snapshot itself, never the live draft or a mutable branch. Surface
+concrete exceptions, meaningful validation gaps and open decisions. Block
+approval when a required route is unavailable, including access to the exact
+copy. Keep routine runner version, readiness and settings, scripts and
+arguments, digests, job ID and Git endpoint, transport and ref metadata out
+of the prompt. Explain any material consequence the owner needs to decide.
 
-For a requested draft, ask **“Approve this exact spec and deliver it as a draft PR?”** Offer
-**Approve draft**, **Approve local only**, or **Decline** together. A
-direct, unambiguous yes to that review approves the exact spec and the
-shown draft effects. Approve local only seals the same job for local delivery.
-Decline, silence or ambiguity leaves the job unsealed and undispatched.
-For already agreed local delivery and spec-only work, ask for explicit
-approval of the exact spec. Spec-only work finishes at the local seal.
-The owner can take as long as needed.
+With reviewed draft intent, name the destination by GitHub host, owner and
+repository. Name an unusual base in plain language when it matters to
+understanding the target. Explain that the draft choice covers pushing scoped
+changes, opening a draft PR and ordinary in-scope updates to the branch and PR
+description. Marking it ready, requesting reviews, merging, expanded repair and
+extra permissions remain outside that choice. Ask what to do and offer the
+three actions in this order. Adapt the example to the actual change and
+destination. In the owner-facing prompt, render the Markdown with a clickable
+link to the exact returned review copy.
+
+```markdown
+**Keep search filters when reopening results**
+
+Reopening results will restore the filters you last used. The focused check
+will verify that your filters survive reopening and that clearing them
+resets the results.
+
+[Read the exact spec under review](/absolute/path/to/returned-review-copy.md)
+
+The draft would go to `github.example.invalid/team/project`, targeting the
+release branch. This covers pushing the scoped changes, opening the draft PR
+and ordinary in-scope updates to its branch and description.
+
+What would you like to do?
+
+1. Run the job and open a draft PR (in github.example.invalid/team/project)
+2. Run the job locally without pushing
+3. Cancel
+```
+
+Without reviewed draft intent, offer no draft action. With the same title,
+summary and exact-copy link, ask explicitly for the applicable approval:
+
+- Agreed local implementation: “Do you approve this exact spec for local
+  implementation?”
+- Spec-only work: “Do you approve sealing this exact spec locally?” This
+  finishes at the local seal without running a job.
+
+A number or clear plain-language answer that selects one action on the
+current review is sufficient. Do not reconfirm a clear choice. A bare `yes`
+does not select an action on the three-choice prompt. An underspecified
+request or review, or a silent, ambiguous, conflicting or unbound reply,
+authorizes no seal, dispatch or publication. A draft choice on a review that
+omits the destination grants no publication authority. Clarify only the
+unresolved decision. The owner can take as long as needed.
+
+Privately retain the exact copy, the returned binding (job ID, spec path,
+pinned base and spec SHA-256), the draft review digest, the full destination
+and covered effects, the exact validation plan above, and applicable limits
+and consumption. Keep the prompt, exact owner response and decision reference
+together with the specific review they concern.
 
 Send in-scope revisions through the same preparation, planner assignment and
 native handle. Changes to the destination or other immutable inputs require a
 fresh preparation and review. Keep the original brief intact and obtain
 fresh approval on the replacement job. For each revision, quiesce the planner
-again, run review on the new
-bytes, and Lead-review them. Present
-the revised copy and its exact new binding for owner approval. Count each
-dispatched correction assignment once, even if unsuccessful; the initial
+again, run review on the new bytes, and Lead-review them. Changed spec bytes
+require a fresh exact review and approval. Link the new returned copy in a
+new approval turn using the same plain-language format and bind that turn
+and decision to the new review privately. Count each dispatched correction
+assignment once, even if unsuccessful; the initial
 planning turn is not a correction. Sum active planning time, including
 corrections, excluding Lead review and human wait. Escalate to the owner
 before exceeding the allowance or when consumption is uncertain. Record
@@ -200,10 +263,11 @@ known consumption in this form.
 }
 ```
 
-For **Approve draft**, also pass the exact returned `draft_review_sha256`
-as a top-level string. Keep the exact owner response and decision reference
-with the shown review privately. For **Approve local only** and spec-only
-approval, omit that field. A prepared intent by itself grants no authority.
+For **Run the job and open a draft PR**, also pass the exact returned
+`draft_review_sha256` as a top-level string. For **Run the job locally
+without pushing**, seal the same job without that field. For agreed local
+implementation and spec-only approval, also omit that field. A prepared intent
+by itself grants no authority.
 
 Seal returns the versioned handoff also saved as `approved.json` in the private
 job directory. If the helper reports a changed checkout, proposal or ambiguous
@@ -211,10 +275,17 @@ seal state, preserve evidence and reconcile with the owner before taking further
 action. A repeat with the exact approval only verifies a completed seal. The
 result includes the approved base ID, spec commit ID `S`, path, digest, and setup
 identity for independent validation at job admission. Link the draft decision
-to the original handoff digest and `S` before publication. For jobs already
+to the original handoff digest and `S`. Before any publication-side probe or
+effect, follow the [existing authority checks](delivery.md#verify-publication-authority)
+against the original sealed handoff, recorded decision, digest, pinned base,
+spec commit, scope and full destination, including endpoint, transport and
+base and topic refs. Stop affected publication on missing authority or drift
+and preserve the local candidate as appropriate. For jobs already
 prepared with legacy `publication_authorized: true`, keep the original exact
-grant and seal workflow. Preserve existing seals without retrofitting authority.
-When the owner requested
-implementation, use the sealed handoff for
+grant and seal workflow. Preserve valid recorded approvals and existing seals
+under their original bindings without reapproval for new wording. An unbound
+response gains no authority retroactively.
+
+When the owner requested implementation, use the sealed handoff for
 [direct implementation dispatch](../SKILL.md#sandbox-implementation).
 Start any later authorized and ready phase with a fresh planner.

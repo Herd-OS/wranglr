@@ -313,12 +313,13 @@ existing delivery repository is preserved. See the
 [Lead delivery procedure](plugins/wranglr/skills/wranglr-lead/references/delivery.md)
 for acceptance and publication.
 
-For a requested draft PR, the Lead prepares locally and shows the exact spec,
-review digest, scope, checks, destination, transport and refs in one owner
-review. **Approve draft** seals the exact spec and the shown draft effects.
-**Approve local only** seals the same job for local delivery. **Decline** leaves
-it unsealed and undispatched. Publication probes and effects require a matching
-sealed handoff and owner decision. See the
+For a requested draft PR, the Lead prepares locally and presents one
+plain-language decision with a link to the exact review copy. The Lead
+summarizes the change and what the checks will prove, names the destination
+repository and explains what the draft choice covers. The owner can run the
+job and open a draft PR, run the job locally without pushing, or cancel.
+Publication probes and effects require a matching sealed handoff and owner
+decision, verified against the private record of the exact review. See the
 [planning workflow](plugins/wranglr/skills/wranglr-lead/references/planning.md)
 for the exact approval and legacy handoffs.
 
