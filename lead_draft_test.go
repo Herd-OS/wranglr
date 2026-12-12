@@ -21,16 +21,16 @@ func leadDraftReferences() string {
 
 func TestLeadApprovalPrompt(t *testing.T) {
 	planning := contents(t, filepath.Join(leadDraftReferences(), "planning.md"))
-	_, example, found := strings.Cut(planning, "\n> **")
-	if !found {
-		t.Fatal("missing draft approval example")
+	_, example, opened := strings.Cut(planning, "\n```markdown\n")
+	example, _, closed := strings.Cut(example, "\n```\n")
+	if !opened || !closed {
+		t.Fatal("missing fenced Markdown example for draft approval")
 	}
-	example, _, _ = strings.Cut(example, "\n\n")
-	title, _, _ := strings.Cut(example, "**\n")
-	if title != "Keep search filters when reopening results" {
+	title, _, _ := strings.Cut(example, "\n")
+	if title != "**Keep search filters when reopening results**" {
 		t.Fatalf("expected a short change-specific title, got %q", title)
 	}
-	prompt := strings.Join(strings.Fields(strings.ReplaceAll(example, "\n>", "\n")), " ")
+	prompt := strings.Join(strings.Fields(example), " ")
 	const destination = "github.example.invalid/team/project"
 	for _, phrase := range []string{
 		"Reopening results will restore the filters you last used.",
@@ -42,17 +42,12 @@ func TestLeadApprovalPrompt(t *testing.T) {
 			t.Errorf("draft example is missing %q", phrase)
 		}
 	}
-	_, link, found := strings.Cut(prompt, "[Read the exact spec under review](")
-	if !found {
-		t.Fatal("draft example has no exact-copy link")
-	}
-	target, _, closed := strings.Cut(link, ")")
-	if !closed || target != "/absolute/path/to/returned-review-copy.md" {
-		t.Fatalf("draft example does not link to the returned review copy: %q", target)
+	if !strings.Contains(example, "[Read the exact spec under review](/absolute/path/to/returned-review-copy.md)") {
+		t.Fatal("draft example is missing the exact-copy placeholder link")
 	}
 	const actions = "1. Run the job and open a draft PR (in " + destination + ")\n" +
-		"> 2. Run the job locally without pushing\n> 3. Cancel"
-	_, choices, found := strings.Cut(example, "\n> What would you like to do?\n>\n> ")
+		"2. Run the job locally without pushing\n3. Cancel"
+	_, choices, found := strings.Cut(example, "\nWhat would you like to do?\n\n")
 	if !found || choices != actions {
 		t.Fatalf("unexpected draft choices or order: %q", choices)
 	}
@@ -76,6 +71,7 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		"finishes at the local seal without running a job",
 	})
 	assertLeadPlanningContract(t, planning, []string{
+		"in the owner-facing prompt, render the markdown with a clickable link to the exact returned review copy",
 		"use the snapshot itself, never the live draft or a mutable branch",
 		"a number or clear plain-language answer that selects one action on the current review is sufficient",
 		"do not reconfirm a clear choice",

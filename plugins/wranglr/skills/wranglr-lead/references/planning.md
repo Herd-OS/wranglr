@@ -177,26 +177,29 @@ understanding the target. Explain that the draft choice covers pushing scoped
 changes, opening a draft PR and ordinary in-scope updates to the branch and PR
 description. Marking it ready, requesting reviews, merging, expanded repair and
 extra permissions remain outside that choice. Ask what to do and offer the
-three actions in this order. Replace the sample link with the exact returned
-review copy and use the actual change and destination.
+three actions in this order. Adapt the example to the actual change and
+destination. In the owner-facing prompt, render the Markdown with a clickable
+link to the exact returned review copy.
 
-> **Keep search filters when reopening results**
->
-> Reopening results will restore the filters you last used. The focused check
-> will verify that your filters survive reopening and that clearing them
-> resets the results.
->
-> [Read the exact spec under review](/absolute/path/to/returned-review-copy.md)
->
-> The draft would go to `github.example.invalid/team/project`, targeting the
-> release branch. This covers pushing the scoped changes, opening the draft PR
-> and ordinary in-scope updates to its branch and description.
->
-> What would you like to do?
->
-> 1. Run the job and open a draft PR (in github.example.invalid/team/project)
-> 2. Run the job locally without pushing
-> 3. Cancel
+```markdown
+**Keep search filters when reopening results**
+
+Reopening results will restore the filters you last used. The focused check
+will verify that your filters survive reopening and that clearing them
+resets the results.
+
+[Read the exact spec under review](/absolute/path/to/returned-review-copy.md)
+
+The draft would go to `github.example.invalid/team/project`, targeting the
+release branch. This covers pushing the scoped changes, opening the draft PR
+and ordinary in-scope updates to its branch and description.
+
+What would you like to do?
+
+1. Run the job and open a draft PR (in github.example.invalid/team/project)
+2. Run the job locally without pushing
+3. Cancel
+```
 
 Without reviewed draft intent, offer no draft action. With the same title,
 summary and exact-copy link, ask explicitly for the applicable approval:
