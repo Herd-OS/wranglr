@@ -12,7 +12,7 @@ const usage = `Usage: wranglr [command]
 
 Commands:
   (none)             Start a fresh Lead for the verified project.
-  setup              Open an interactive setup or repair session.
+  setup [--interactive]  Set up, upgrade, or repair the project.
   fork SESSION_ID    Fork a Lead by source Codex conversation UUID.
   doctor             Check local prerequisites and verified project readiness.
   plan               Prepare, review, or seal a host planning checkout.
@@ -45,7 +45,9 @@ func (c cli) run(args []string) int {
 	case len(args) == 1 && args[0] == "doctor":
 		return c.doctor()
 	case len(args) == 1 && args[0] == "setup":
-		return c.report(c.setup())
+		return c.report(c.setup(false))
+	case len(args) == 2 && args[0] == "setup" && args[1] == "--interactive":
+		return c.report(c.setup(true))
 	case len(args) == 0:
 		return c.report(c.lead(""))
 	case args[0] == "fork":

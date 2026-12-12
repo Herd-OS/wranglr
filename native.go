@@ -233,12 +233,12 @@ func checkSkills(root string, required ...string) error {
 	cmd := boundedCommand(ctx, root, "codex", "app-server", "--listen", "stdio://")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return fmt.Errorf("open Codex skill discovery output: %w", err)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		stdout.Close()
-		return err
+		return fmt.Errorf("open Codex skill discovery input: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start Codex skill discovery: %w", err)
@@ -252,7 +252,7 @@ func checkSkills(root string, required ...string) error {
 	if err := encoder.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{
 		"clientInfo": map[string]string{"name": "wranglr", "version": pluginVersion},
 	}}); err != nil {
-		return err
+		return fmt.Errorf("initialize Codex skill discovery: %w", err)
 	}
 	var skills []nativeSkill
 	reader := bufio.NewScanner(stdout)
@@ -276,19 +276,27 @@ func checkSkills(root string, required ...string) error {
 		}
 		if response.ID == 1 {
 			if err := encoder.Encode(map[string]string{"method": "initialized"}); err != nil {
-				return err
+				return fmt.Errorf("acknowledge Codex skill discovery initialization: %w", err)
 			}
 			if err := encoder.Encode(map[string]any{"id": 2, "method": "skills/list", "params": map[string]any{
 				"cwds": []string{root}, "forceReload": true,
 			}}); err != nil {
-				return err
+				return fmt.Errorf("request Codex skills list: %w", err)
 			}
 		}
 		if response.ID == 2 {
+			if response.Result.Data == nil {
+				return errors.New("Codex skill discovery returned no skills/list data")
+			}
+			foundProject := false
 			for _, entry := range response.Result.Data {
-				if entry.Cwd == root {
+				if entry.Cwd == root && entry.Skills != nil {
+					foundProject = true
 					skills = append(skills, entry.Skills...)
 				}
+			}
+			if !foundProject {
+				return errors.New("Codex skill discovery did not return a skills list for the requested project")
 			}
 			for _, name := range required {
 				if err := requireSkill(skills, name); err != nil {
@@ -307,7 +315,7 @@ func requireSkill(skills []nativeSkill, name string) error {
 			continue
 		}
 		if !skill.Enabled {
-			return fmt.Errorf("enable Codex skill $%s from %s", name, pluginID)
+			return fmt.Errorf("enable Codex skill $%s from %s version %s (see the Wranglr README for install and enable steps)", name, pluginID, pluginVersion)
 		}
 		// Codex 0.172 publishes the installed skill path under
 		// cache/<marketplace>/<plugin>/<version>/skills/<skill>/SKILL.md.
@@ -317,7 +325,7 @@ func requireSkill(skills []nativeSkill, name string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("install or enable %s to make $%s available (see the Wranglr README)", pluginID, name)
+	return fmt.Errorf("install or enable %s version %s to make $%s available (see the Wranglr README)", pluginID, pluginVersion, name)
 }
 
 func (c cli) interactive(root string, args ...string) error {
