@@ -241,11 +241,11 @@ instructions in the [cookbook agreement](plugins/wranglr/skills/wranglr-setup/re
 
 ### Managed implementation
 
-Managed implementation uses the maintainer's native qualification record for
-the exact packaged build, applicable runner and runtime, and enabled capabilities.
-Each project still verifies its cookbook and uses a sealed plan with explicit
-zero corrections. New managed kits default to direct complexity, correctness
-and test-effectiveness reviews after validation. Set
+Managed implementation uses the project's verified cookbook and a sealed plan
+with explicit zero corrections. Maintainers test releases separately; users
+do not need release qualification records to run jobs. New managed kits
+default to direct complexity, correctness and test-effectiveness reviews
+after validation. Set
 `implementation_reviews = false` in the settings to turn them off. Stage, review, install and reverify that kit through
 setup before sealing a new plan. Existing personal and repository custom
 cookbooks remain available for other environments.
@@ -272,7 +272,7 @@ reports `paused`, `wranglr job resume JOB_ID` continues the exact saved root
 once and attempts removal.
 
 After the Lead seals the approved implementation plan, run
-`wranglr job run JOB_ID --implement` directly with a qualified, verified
+`wranglr job run JOB_ID --implement` directly with a verified
 version 2 cookbook that opts into sandbox implementation. It runs its own
 admission, preflight and prepare checks and skips the standalone native
 readiness turn. It runs one native writer, verifies its

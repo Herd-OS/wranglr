@@ -59,7 +59,9 @@ missing prerequisites.
 
 When the owner requested implementation, dispatch the sealed job directly
 with `wranglr job run JOB_ID --implement` on the verified version 2 setup
-that meets the [implementation qualification requirements](../wranglr-setup/references/cookbook.md#approved-sandbox-implementation). It performs its
+that meets the [implementation requirements](../wranglr-setup/references/cookbook.md#approved-sandbox-implementation).
+Do not ask for release qualification evidence or another dispatch approval
+for a sealed job on the official Managed Compose runner. The CLI performs its
 own admission, preflight and prepare checks and skips the standalone native
 readiness turn. Reserve `wranglr job run JOB_ID` for requested diagnosis on
 its own approved handoff and job ID. That read-only native turn ends with
