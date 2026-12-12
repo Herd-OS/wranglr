@@ -425,17 +425,14 @@ implementing the contract below. Reverify the selected files whenever the
 cookbook changes. The existing version 1 setup proof exercises the four
 entry points with its original request shapes. Each project still needs
 verified setup, exact spec approval and the per-job checks in this agreement.
-On a qualified setup the Lead dispatches implementation directly after sealing.
+On a supported, verified setup the Lead dispatches implementation directly after sealing.
 Implementation has its own admission, preflight and prepare checks.
 
-For the managed runner in an official build, use the maintainer's qualification
-record in the release notes or handoff. Match the exact packaged version, applicable runner and
-runtime, enabled capabilities and nonsecret evidence reference. Lead uses the
-declared record without searching private directories or repeating release
-fixtures for each project. CI package smoke and project setup proof do not
-establish native writer qualification. Missing, mismatched or unqualified
-release evidence blocks real dispatch. Report it to the maintainer for
-resolution.
+For the Managed Compose runner in an official build, the verified cookbook
+and CLI checks govern job admission. Maintainers qualify releases separately;
+release notes, handoff records and release fixtures are not prerequisites for
+planning or dispatch. Stop on a concrete setup, capability, or runtime check
+failure, and report that failure.
 
 For a custom cookbook or boundary, including with an official binary,
 establish qualification in that approved boundary with the applicable
@@ -445,8 +442,6 @@ authorized native qualification, including
 [inert writer and repair acceptance](#inert-native-acceptance) for cookbooks
 with repair, [focused review acceptance](#native-acceptance) for reviews and
 [resolution observation](#bounded-native-observation) for resolution.
-Managed release evidence applies only to the qualified build, runtime and
-capabilities it covers.
 
 ```toml
 implementation = true

@@ -21,16 +21,10 @@ require Git with object-format and ref transaction support. Before preparing,
 bind the scope, canonical source checkout, pinned base `B`, default, base and
 topic refs, verified cookbook and intended delivery.
 
-When the owner requests implementation, with either local or draft delivery,
-resolve [qualification](../../wranglr-setup/references/cookbook.md#approved-sandbox-implementation)
-for the selected build, runtime and enabled capabilities before running
-`wranglr plan prepare`. Stop before preparation if qualification is unresolved.
-Report missing, mismatched or unqualified release evidence immediately as a
-maintainer blocker.
-
-A separately requested spec-only task may proceed through planning while
-implementation qualification is unresolved. Disclose the qualification gap
-and state that the planning handoff confers no dispatch eligibility.
+For the official Managed Compose runner, use the locally verified setup and
+the CLI's job checks. Do not search for maintainer qualification records,
+repeat release fixtures, or ask the owner to provide release evidence. For
+custom boundaries, see the [cookbook agreement](../../wranglr-setup/references/cookbook.md#approved-sandbox-implementation).
 
 A draft request permits local planning. Resolve the proposed GitHub
 host/owner/repository, exact nonsecret push endpoint, transport and full
@@ -56,8 +50,8 @@ against the requested change. For example, the managed status-collection
 check does not exercise Doctor. Prefer a supported named focused check. If
 the cookbook needs to change to provide it, follow normal setup and
 reverification before preparing. If a focused test will run separately,
-agree before exact approval on its exact selection, approved environment,
-execution at the collected candidate `C` and required pass evidence. Block
+include its selection, environment, execution at the collected candidate
+`C` and required pass evidence in the same spec review. Block
 when a required route is unavailable. Record focused Lead validation at `C`
 separately from runner receipts and follow the [final-head rules](final-head.md)
 for later revisions. Routine tests within agreed effects need no new
