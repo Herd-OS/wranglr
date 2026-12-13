@@ -367,7 +367,7 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 				}
 			}
 		}
-		if comment, ok := strings.CutPrefix(trimmed, "<!--"); ok && !codeIndent && (blockStart || indent == "") {
+		if comment, ok := strings.CutPrefix(trimmed, "<!--"); ok && !codeIndent && (blockStart || indent == "" || (plain && !list)) {
 			if _, tail, closed := strings.Cut(comment, "-->"); closed && strings.TrimSpace(tail) == "" {
 				if indent == "" {
 					list = false
@@ -396,10 +396,11 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 			paragraph = nil
 		}
 		quotedParagraph = quoted
+		thematic := !codeIndent && draftThematicBreak.MatchString(trimmed)
 		if underline != "" && (strings.Trim(underline, "-") == "" || strings.Trim(underline, "=") == "") {
 			// Quoted paragraphs may have lazy continuations. Here an
 			// indented underline is also outside proven literal code.
-			if (quoted && hadParagraph) || (list && indent != "") {
+			if (quoted && hadParagraph) || (list && indent != "" && (!thematic || len(indent) >= 2)) {
 				return ambiguous
 			}
 			if !codeIndent && len(paragraph) != 0 {
@@ -410,8 +411,8 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 				continue
 			}
 		}
-		if !codeIndent && draftThematicBreak.MatchString(trimmed) {
-			if indent == "" {
+		if thematic {
+			if len(indent) < 2 {
 				list = false
 			}
 			blockStart, plain, paragraph = true, false, nil
@@ -497,7 +498,12 @@ func ownedDraftRange(body, heading, alternate, owned, link string) (int, error) 
 			if strings.Trim(line, " \t") == "" {
 				continue
 			}
-			if line != strings.TrimLeft(line, " \t") || (draftListMarker.MatchString(line) && !draftThematicBreak.MatchString(line)) {
+			// A thematic break with at most one leading space is
+			// outside the generated bullets' two-space content margin.
+			if draftThematicBreak.MatchString(strings.TrimPrefix(line, " ")) {
+				break
+			}
+			if line != strings.TrimLeft(line, " \t") || draftListMarker.MatchString(line) {
 				return 0, errors.New("following content may continue the managed findings list")
 			}
 			break

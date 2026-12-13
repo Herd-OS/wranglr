@@ -151,12 +151,15 @@ func checkStopSummaryMarkdown(t *testing.T) {
 				"```text\nExample\n```\n" + body,
 				"<!-- Maintainer note -->\r\n" + body,
 				"Maintainer prose.\n<!-- Maintainer note -->\n" + body,
+				"Maintainer prose.\n  <!-- Maintainer note -->\n" + body,
 				strings.Replace(body, link+"\n\n", link+"\n", 1),
 				strings.Replace(body, link+"\n\n", link+"\nMaintainer prose.\n\n", 1),
 				strings.Replace(body, link+"\n\n", link+"\n## Maintainer notes\n\n", 1),
 				"Maintainer prose.\n" + body,
 				"- - -\n" + body,
 				strings.Replace(body, "Human suffix.", "- - -\n\nHuman suffix.", 1),
+				strings.Replace(body, "Human suffix.", " ***\n\nHuman suffix.", 1),
+				strings.Replace(body, "Human suffix.", " ---\n\nHuman suffix.", 1),
 			} {
 				if _, err := ownedDraftRange(candidate, section.heading, section.alternate, section.owned, link); err != nil {
 					t.Errorf("rejected active targets in %q: %v", candidate, err)
@@ -165,6 +168,7 @@ func checkStopSummaryMarkdown(t *testing.T) {
 			for _, tail := range []string{
 				"\n\n  Human detail in the last item.",
 				"\n\n- Human finding.",
+				"\n\n  ***\n\nHuman suffix.",
 				"\n\n### " + strings.TrimPrefix(section.heading, "## ") + " ##",
 				"\n\n" + strings.TrimPrefix(section.alternate, "## ") + "\n---",
 				"\n\n<h2>" + strings.TrimPrefix(section.alternate, "## ") + "</h2>",
@@ -348,9 +352,9 @@ func TestManagedDraftStopSummary(t *testing.T) {
 
 	const prefix = "***\n    <div>\n    ## Managed Draft Stop Summary\n\n" +
 		"123. Maintainer note\n\n    <details>\n\nHuman examples: `<details>` and `<!--`, with an explicit �.\r\n\r\n"
-	const beforeLink = "```text\n## Unresolved review findings\n```\n- - -\n<!-- Maintainer note -->\n"
+	const beforeLink = "```text\n## Unresolved review findings\n```\n- - -\nMaintainer prose.\n  <!-- Maintainer note -->\n"
 	const afterLink = "\n## Maintainer notes\n\n"
-	const suffix = "\n\nHuman edit following it. \t\n"
+	const suffix = "\n\n ***\n\nHuman edit following it. \t\n"
 	const title = "Human-edited title"
 	const appendixDrift = "Unexpected appendix bytes.\n"
 	const competingProse = "Concurrent human edit.\r\n\r\n"
@@ -395,6 +399,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		lostReply         bool
 		keepOldBody       bool
 		postPRFailure     bool
+		postPRBadNumber   bool
 		duplicatePR       string
 		malformedFirstPR  string
 		malformedPostPR   string
@@ -472,6 +477,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		{name: "success-then-wrong-appendix", wantReads: 3, patch: true, postAppendixDrift: true, wantReason: "immutable appendix"},
 		{name: "success-stale-body", wantReads: 3, patch: true, keepOldBody: true, wantReason: "exact expected draft body"},
 		{name: "success-unreadable-pr", wantReads: 3, patch: true, postPRFailure: true, wantReason: "HTTP 503"},
+		{name: "success-wrong-typed-pr", wantReads: 3, patch: true, postPRBadNumber: true, wantReason: "cannot unmarshal string"},
 		{name: "success-duplicate-pr-identity", wantReads: 3, patch: true, duplicatePR: `"node_id":"foreign"`, wantReason: "duplicate JSON key"},
 		{name: "success-duplicate-pr-body", wantReads: 3, patch: true, duplicatePR: `"BODY":"contradictory body"`, wantReason: "duplicate JSON key"},
 		{name: "success-conflicting-unicode-state", wantReads: 3, patch: true, duplicatePR: `"ſtate":"closed"`, wantReason: "duplicate JSON key"},
@@ -584,6 +590,9 @@ func TestManagedDraftStopSummary(t *testing.T) {
 							fmt.Fprint(w, "{"+tc.duplicatePR+","+string(data[1:]))
 							return
 						}
+						if tc.postPRBadNumber {
+							pr["number"], pr["node_id"] = "bad", "rejected-pr"
+						}
 						if tc.postPR != nil {
 							tc.postPR(pr)
 						}
@@ -675,18 +684,17 @@ func TestManagedDraftStopSummary(t *testing.T) {
 					!reflect.DeepEqual(d.After, wantAfter) {
 					t.Fatalf("uncertain effect did not preserve its reason and last verified state: %+v", d)
 				}
+				repositoryOnly := tc.postPRFailure || tc.postPRBadNumber || tc.duplicatePR != "" || tc.malformedPostPR != ""
 				if stage != "body PATCH failed" {
 					wantDigest := digestBytes([]byte(wantBody))
-					switch tc.name {
-					case "success-unreadable-pr", "success-missing-body", "success-null-body",
-						"success-duplicate-pr-identity", "success-duplicate-pr-body", "success-conflicting-unicode-state", "success-unpaired-surrogate":
+					if repositoryOnly || tc.name == "success-missing-body" || tc.name == "success-null-body" {
 						wantDigest = ""
 					}
 					if recorded.FailedObservation == nil || recorded.FailedObservation.BodySHA256 != wantDigest {
 						t.Fatalf("incorrect evidence for the failed observation: %+v", recorded.FailedObservation)
 					}
 				}
-				if tc.postPRFailure || tc.duplicatePR != "" || tc.malformedPostPR != "" {
+				if repositoryOnly {
 					wantRefs := continuationObservation{Draft: continuationDraft{RepositoryID: refsAtCreation.Draft.RepositoryID},
 						Repository: host + "/" + repo, DefaultRef: refsAtCreation.DefaultRef}
 					if tc.postPRFailure {

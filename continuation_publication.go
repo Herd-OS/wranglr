@@ -110,6 +110,7 @@ func readPublicationDraft(ctx context.Context, dest draftIntent, draft continuat
 			if repository.DefaultBranch != "" {
 				o.DefaultRef = "refs/heads/" + repository.DefaultBranch
 			}
+			return o, publicationPull{}, err
 		}
 		return o, pr, err
 	}
