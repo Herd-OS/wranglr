@@ -79,6 +79,11 @@ func (c cli) doctor() int {
 	if err == nil {
 		record, book, err = p.verified()
 	}
+	if errors.Is(err, errVerificationMissing) {
+		fmt.Fprintln(c.out, "Cookbook: not set up")
+		fmt.Fprintln(c.err, setupRequired)
+		return 1
+	}
 	c.checkLine("Verified cookbook", fmt.Sprintf("%s at %s (%s)", record.Selection, book.Dir, record.Boundary), err)
 	if err != nil {
 		fmt.Fprintln(c.err, launchVerificationError(err))
