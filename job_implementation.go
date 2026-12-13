@@ -29,6 +29,7 @@ type implementationExecution struct {
 
 type implementationAttempt struct {
 	Resolution           *reviewResolution `json:"review_resolution,omitempty"`
+	ReviewVersion        int               `json:"review_history_version,omitempty"`
 	ReviewManifestSHA256 string            `json:"review_manifest_sha256,omitempty"`
 	Reviews              []reviewSlot      `json:"reviews,omitempty"`
 	TurnRefusalSHA256    string            `json:"turn_refusal_sha256,omitempty"`
@@ -539,7 +540,8 @@ func (r jobExecution) implementationAccount() (remaining, reserved int64) {
 		if a.CheckElapsed != nil {
 			remaining -= *a.CheckElapsed
 		}
-		for _, slot := range a.Reviews {
+		for _, attempt := range reviewRecords(a.Reviews) {
+			slot := attempt.record
 			if slot.Elapsed != nil {
 				remaining -= *slot.Elapsed
 			} else if slot.RefusalSHA256 == "" {

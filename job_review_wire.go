@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 var reviewPasses = [...]string{"complexity", "correctness", "tests"}
@@ -39,8 +40,13 @@ const reviewResultSchema = `{
 }`
 
 type reviewSlot struct {
-	Seconds        int64          `json:"reservation_seconds"`
-	Identity       reviewIdentity `json:"identity"`
+	reviewRecord
+	Attempts []managedReviewAttempt `json:"attempts,omitempty"`
+}
+
+type reviewRecord struct {
+	Seconds        int64          `json:"reservation_seconds,omitempty"`
+	Identity       reviewIdentity `json:"identity,omitzero"`
 	Elapsed        *int64         `json:"elapsed_seconds,omitempty"`
 	EvidenceSHA256 string         `json:"evidence_sha256,omitempty"`
 	RefusalSHA256  string         `json:"refusal_sha256,omitempty"`
@@ -58,8 +64,35 @@ type reviewIdentity struct {
 	SchemaSHA256     string     `json:"schema_sha256"`
 }
 
+const managedReviewVersion = 1
+
+type reviewProtocol struct {
+	Version           int             `json:"version"`
+	Ordinal           int             `json:"ordinal"`
+	PredecessorSHA256 string          `json:"predecessor_evidence_sha256,omitempty"`
+	Feedback          reviewRejection `json:"feedback,omitzero"`
+}
+
+type managedReviewAttempt struct {
+	reviewRecord
+	Protocol reviewProtocol `json:"protocol"`
+	Verdict  reviewVerdict  `json:"verdict,omitzero"`
+}
+
+type reviewVerdict struct {
+	RawSHA256 string          `json:"raw_sha256,omitempty"`
+	Rejection reviewRejection `json:"rejection,omitzero"`
+	Outcome   string          `json:"failure_outcome,omitempty"`
+}
+
+func (v reviewVerdict) accepted() bool {
+	return v.RawSHA256 != "" && v.Rejection == (reviewRejection{})
+}
+
 type reviewDispatch struct {
-	SaveContext bool `json:"save_context,omitempty"`
+	Protocol    reviewProtocol `json:"managed_review,omitzero"`
+	CheckNames  []string       `json:"approved_check_names,omitempty"`
+	SaveContext bool           `json:"save_context,omitempty"`
 	reviewIdentity
 	RoleFile        string     `json:"role_file"`
 	SkillFile       string     `json:"skill_file"`
@@ -76,6 +109,7 @@ type reviewManifest struct {
 }
 
 type reviewReceipt struct {
+	Protocol    reviewProtocol               `json:"managed_review,omitzero"`
 	Direct      *composeDirectReviewEvidence `json:"direct_launch,omitempty"`
 	AuthRemoved bool                         `json:"copied_auth_removed,omitempty"`
 	Saved       *savedReviewer               `json:"saved_context,omitempty"`
@@ -162,69 +196,211 @@ type reviewLocation struct {
 
 func nonblank(s string) bool { return strings.TrimSpace(s) != "" }
 
-func readReviewResult(ctx context.Context, dir, store string, req jobRequest, checks []implementationCheck) (reviewResult, string, error) {
+// The version 1 classes and their validation order form the retry protocol.
+type reviewClass string
+
+const (
+	reviewSyntax           reviewClass = "invalid_json_syntax"
+	reviewShape            reviewClass = "invalid_report_shape"
+	reviewPassField        reviewClass = "invalid_pass"
+	reviewCandidateField   reviewClass = "invalid_candidate"
+	reviewScope            reviewClass = "invalid_scope"
+	reviewCoverage         reviewClass = "invalid_coverage"
+	reviewGapScope         reviewClass = "invalid_gap_scope"
+	reviewGapReason        reviewClass = "invalid_gap_reason"
+	reviewObservationField reviewClass = "invalid_observation"
+	reviewImpact           reviewClass = "invalid_impact"
+	reviewSuggestion       reviewClass = "invalid_suggestion"
+	reviewKind             reviewClass = "invalid_location_kind"
+	reviewRevision         reviewClass = "invalid_location_revision"
+	reviewPosition         reviewClass = "invalid_location_position"
+	reviewRequirement      reviewClass = "invalid_requirement_reference"
+	reviewCheck            reviewClass = "invalid_check_reference"
+	reviewSource           reviewClass = "invalid_source_reference"
+)
+
+type reviewRejection struct {
+	Class reviewClass `json:"class"`
+	Index int         `json:"index"`
+	Field string      `json:"field"`
+}
+
+func (class reviewClass) diagnostic(index int) reviewRejection {
+	var field string
+	switch class {
+	case reviewSyntax, reviewShape:
+		field = "$"
+	case reviewPassField:
+		field = "pass"
+	case reviewCandidateField:
+		field = "candidate"
+	case reviewScope:
+		field = "scope_covered"
+	case reviewCoverage:
+		field = "coverage"
+	case reviewGapScope:
+		field = "gaps[%d].scope"
+	case reviewGapReason:
+		field = "gaps[%d].reason"
+	case reviewObservationField:
+		field = "findings[%d].observation"
+	case reviewImpact:
+		field = "findings[%d].impact"
+	case reviewSuggestion:
+		field = "findings[%d].suggestion"
+	case reviewKind:
+		field = "findings[%d].location.kind"
+	case reviewRevision:
+		field = "findings[%d].location.revision"
+	case reviewPosition:
+		field = "findings[%d].location.position"
+	case reviewRequirement, reviewCheck, reviewSource:
+		field = "findings[%d].location.reference"
+	}
+	if strings.Contains(field, "%d") {
+		if index < 0 || index >= smallFileLimit {
+			return reviewRejection{}
+		}
+		field = fmt.Sprintf(field, index)
+	} else if index != -1 || field == "" {
+		return reviewRejection{}
+	}
+	return reviewRejection{class, index, field}
+}
+
+func (r reviewRejection) valid() bool {
+	return r != (reviewRejection{}) && r == r.Class.diagnostic(r.Index)
+}
+
+func (r reviewRejection) Error() string {
+	return fmt.Sprintf("%s at %s", r.Class, r.Field)
+}
+
+func validateReviewResult(ctx context.Context, data []byte, store string, req jobRequest, checks []implementationCheck) (reviewResult, error) {
 	var report reviewResult
-	data, err := readJobBytes(dir, "result.json")
-	if err != nil {
-		return report, "", err
+	managed := req.Review.Protocol.Version != 0
+	if managed && (!utf8.Valid(data) || !json.Valid(data)) {
+		return report, reviewSyntax.diagnostic(-1)
 	}
 	if err := decodeJobJSONWithKeys(data, &report, true); err != nil {
-		return report, "", err
+		if managed {
+			return report, reviewShape.diagnostic(-1)
+		}
+		return report, err
 	}
-	if report.Pass != req.Review.Pass || report.Candidate != req.Review.Candidate || !nonblank(report.Scope) ||
-		report.Findings == nil || report.Gaps == nil ||
-		!slices.Contains([]string{"complete", "incomplete"}, report.Coverage) || (report.Coverage == "complete") != (len(report.Gaps) == 0) {
-		return report, "", errors.New("invalid review scope, coverage or candidate")
+	if report.Gaps == nil || report.Findings == nil {
+		if managed {
+			return report, reviewShape.diagnostic(-1)
+		}
+		return report, errors.New("invalid review scope, coverage or candidate")
 	}
-	for _, gap := range report.Gaps {
-		if !nonblank(gap.Scope) || !nonblank(gap.Reason) {
-			return report, "", errors.New("empty review gap")
+	switch {
+	case report.Pass != req.Review.Pass:
+		return report, reviewPassField.diagnostic(-1)
+	case report.Candidate != req.Review.Candidate:
+		return report, reviewCandidateField.diagnostic(-1)
+	case !nonblank(report.Scope):
+		return report, reviewScope.diagnostic(-1)
+	case !slices.Contains([]string{"complete", "incomplete"}, report.Coverage) ||
+		(report.Coverage == "complete") != (len(report.Gaps) == 0):
+		return report, reviewCoverage.diagnostic(-1)
+	}
+	for i, gap := range report.Gaps {
+		switch {
+		case !nonblank(gap.Scope):
+			return report, reviewGapScope.diagnostic(i)
+		case !nonblank(gap.Reason):
+			return report, reviewGapReason.diagnostic(i)
 		}
 	}
 	knownPaths := make(map[[2]string]bool)
-	for _, finding := range report.Findings {
-		if !nonblank(finding.Observation) || !nonblank(finding.Impact) || !nonblank(finding.Suggestion) {
-			return report, "", errors.New("empty review finding")
+	for i, finding := range report.Findings {
+		switch {
+		case !nonblank(finding.Observation):
+			return report, reviewObservationField.diagnostic(i)
+		case !nonblank(finding.Impact):
+			return report, reviewImpact.diagnostic(i)
+		case !nonblank(finding.Suggestion):
+			return report, reviewSuggestion.diagnostic(i)
 		}
-		if err := finding.Location.check(ctx, store, req, checks, knownPaths); err != nil {
-			return report, "", err
+		if err := finding.Location.check(ctx, store, req, checks, knownPaths, i); err != nil {
+			return report, err
 		}
 	}
-	return report, digestBytes(data), nil
+	return report, nil
 }
 
-func (location reviewLocation) check(ctx context.Context, store string, req jobRequest, checks []implementationCheck, knownPaths map[[2]string]bool) error {
-	if location.Revision == nil || location.Position == nil || !nonblank(location.Reference) {
-		return errors.New("missing review location fields")
-	}
-	revision, position := *location.Revision, *location.Position
+func (location reviewLocation) check(ctx context.Context, store string, req jobRequest, checks []implementationCheck, knownPaths map[[2]string]bool, index int) error {
+	var revisions []string
 	switch location.Kind {
 	case "requirement":
-		if revision == req.Commit && location.Reference == req.SpecPath && nonblank(position) {
-			return nil
+		revisions = []string{req.Commit}
+	case "check":
+		revisions = []string{req.Review.Candidate}
+	case "source":
+		revisions = []string{req.Review.Candidate, req.Parent}
+	default:
+		return reviewKind.diagnostic(index)
+	}
+	if location.Revision == nil || !slices.Contains(revisions, *location.Revision) {
+		return reviewRevision.diagnostic(index)
+	}
+	if location.Position == nil || location.Kind == "check" && *location.Position != "" ||
+		location.Kind != "check" && !nonblank(*location.Position) {
+		return reviewPosition.diagnostic(index)
+	}
+	name := location.Reference
+	switch location.Kind {
+	case "requirement":
+		if name != req.SpecPath {
+			return reviewRequirement.diagnostic(index)
 		}
 	case "check":
-		if revision == req.Review.Candidate && position == "" && slices.ContainsFunc(checks, func(c implementationCheck) bool {
-			return c.Name == location.Reference
-		}) {
-			return nil
+		if !slices.ContainsFunc(checks, func(c implementationCheck) bool { return c.Name == name }) {
+			return reviewCheck.diagnostic(index)
 		}
 	case "source":
-		name := location.Reference
-		if (revision == req.Review.Candidate || revision == req.Parent) && nonblank(position) &&
-			name != "." && !path.IsAbs(name) && !strings.HasPrefix(name, "../") && name != ".." &&
-			path.Clean(name) == name && !strings.ContainsRune(name, 0) {
-			key := [2]string{revision, name}
-			if !knownPaths[key] {
-				kind, err := implementationGitOutput(ctx, store, "cat-file", "-t", revision+":"+name)
-				knownPaths[key] = err == nil && kind == "blob\n"
+		if !nonblank(name) || name == "." || path.IsAbs(name) || strings.HasPrefix(name, "../") ||
+			name == ".." || path.Clean(name) != name || strings.ContainsRune(name, 0) {
+			return reviewSource.diagnostic(index)
+		}
+		key := [2]string{*location.Revision, name}
+		if !knownPaths[key] {
+			exists, err := reviewSourceBlob(ctx, store, key[0], key[1], req.Review.Protocol.Version)
+			if err != nil {
+				return err
 			}
-			if knownPaths[key] {
-				return nil
+			if !exists {
+				return reviewSource.diagnostic(index)
 			}
+			knownPaths[key] = true
 		}
 	}
-	return fmt.Errorf("invalid review location %q for %q", location.Kind, location.Reference)
+	return nil
+}
+
+func reviewSourceBlob(ctx context.Context, store, revision, name string, version int) (bool, error) {
+	if version == 0 {
+		kind, err := implementationGitOutput(ctx, store, "cat-file", "-t", revision+":"+name)
+		return err == nil && kind == "blob\n", nil
+	}
+	entry, err := implementationGitOutput(ctx, store, "ls-tree", "-z", "--full-tree", revision, "--", name)
+	if err != nil || entry == "" {
+		return false, err
+	}
+	metadata, entryPath, ok := strings.Cut(entry, "\t")
+	fields := strings.Fields(metadata)
+	if !ok || entryPath != name+"\x00" || len(fields) != 3 {
+		return false, errors.New("unexpected Git source inspection output")
+	}
+	if fields[1] != "blob" {
+		return false, nil
+	}
+	kind, err := implementationGitOutput(ctx, store, "cat-file", "-t", fields[2])
+	if err == nil && kind != "blob\n" {
+		err = errors.New("Git source blob differs from its tree entry")
+	}
+	return err == nil, err
 }
 
 func reviewAsset(pass string) string { return "wranglr-review-" + pass + ".toml" }

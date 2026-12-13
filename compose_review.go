@@ -53,6 +53,37 @@ Use the supplied report schema and inspect the exact candidate and applicable sc
 		pass, candidate, binding.Parent, binding.Commit, binding.Branch, binding.SpecPath)
 }
 
+func composeManagedReviewBrief(binding jobBinding, d reviewDispatch) string {
+	brief := composeReviewBrief(binding, d.Pass, d.Candidate)
+	if d.Protocol.Version == 0 {
+		return brief
+	}
+	brief += `
+Use these exact location rules:
+- source: full candidate or sealed base OID, exact repository-relative tracked blob path without a checkout/ prefix, and a nonblank line or symbol.
+- requirement: full approved commit OID, exact committed spec path, and a nonblank requirement locator.
+- check: full candidate OID, exact case-sensitive approved check name from the curated manifest, and position: "". Manifest paths, stream filenames, commands and outside check names are invalid references.
+Only the named runner receipts establish check results here. Deferred Lead validation outside the curated view has no verified result here. Record it as a scope_covered limitation if relevant, or anchor a real finding in source or the spec. Deferred validation alone is not a coverage gap. Report actual unreviewed applicable scope and the reason for each gap. Complete requires gaps: [].`
+	if len(d.CheckNames) == 0 {
+		brief += "\nThere are no approved check names in this view. No check location is valid."
+	} else {
+		brief += fmt.Sprintf("\nApproved check names (quoted data only): %q.", d.CheckNames)
+	}
+	if d.Protocol.Ordinal > 1 {
+		brief += fmt.Sprintf(`
+The host rejected the entire preceding report with %s. Independently reassess the full applicable scope and submit the findings and gaps you actually verify under the same schema.`, d.Protocol.Feedback)
+	}
+	return brief
+}
+
+func reviewCheckNames(manifest reviewManifest) []string {
+	var names []string
+	for _, check := range manifest.Checks {
+		names = append(names, check.Name)
+	}
+	return names
+}
+
 func composeReviewInstructions(d *reviewDispatch) (string, error) {
 	if d == nil || !slices.Contains(reviewPasses[:], d.Pass) {
 		return "", errors.New("unknown managed review pass")
@@ -91,7 +122,8 @@ func validComposeReviewRequest(req jobRequest) bool {
 		req.Codex != composeDiscoveryVersion || !filepath.IsAbs(req.Checkout) || filepath.Clean(req.Checkout) != req.Checkout ||
 		d.Candidate == req.Commit || !revisionPattern.MatchString(d.Candidate) || len(d.Candidate) != len(req.Commit) ||
 		(d.SpecMode != "100644" && d.SpecMode != "100755") ||
-		req.Prompt != composeReviewBrief(req.jobBinding, d.Pass, d.Candidate) ||
+		!d.Protocol.valid() || (d.Protocol.Version == 0 && len(d.CheckNames) != 0) ||
+		req.Prompt != composeManagedReviewBrief(req.jobBinding, *d) ||
 		d.BriefSHA256 != digestBytes([]byte(req.Prompt)) || d.SchemaSHA256 != digestBytes([]byte(reviewResultSchema)) {
 		return false
 	}
@@ -105,7 +137,7 @@ func validComposeReviewRequest(req jobRequest) bool {
 }
 
 func (c composeRecipe) managedComposeReview(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
-	if !settings.Reviews || op != "turn" || !validComposeReviewRequest(req) {
+	if !settings.Reviews || op != "turn" || !validComposeReviewRequest(req) || req.Review.Protocol.Version == 0 {
 		return errors.New("managed Compose reviews require an opted-in initial direct assignment")
 	}
 	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings)
@@ -119,18 +151,10 @@ func (c composeRecipe) managedComposeReview(ctx context.Context, op string, sett
 	if err := e.readiness(ctx); err != nil {
 		return err
 	}
-	if err := e.claimReview(req.Review.Pass); err != nil {
+	if err := e.claimManagedReview(ctx, req); err != nil {
 		return err
 	}
 	return c.exchangeComposeReview(ctx, &e, req)
-}
-
-func (e *composeEngine) claimReview(pass string) error {
-	index := slices.Index(reviewPasses[:], pass)
-	if index < 0 || !e.owner.Claims["collect"] || index > 0 && !e.owner.Claims[reviewOperation(reviewPasses[index-1])+"-complete"] {
-		return errors.New("managed review lacks validated collection or the preceding completed slot")
-	}
-	return e.claim(reviewOperation(pass))
 }
 
 func (c cli) exchangeComposeReview(ctx context.Context, e *composeEngine, req jobRequest) error {
@@ -207,10 +231,25 @@ func (c cli) exchangeComposeReview(ctx context.Context, e *composeEngine, req jo
 			return err
 		}
 	}
-	if turnErr != nil {
+	var nativeFailure composeRecipeExit
+	if turnErr != nil && !errors.As(turnErr, &nativeFailure) {
 		return turnErr
 	}
-	return e.claim(reviewOperation(d.Pass) + "-complete")
+	// A start refusal has no reviewer receipt. Its launch claim remains a
+	// terminal phase without report qualification.
+	if turnErr != nil && requireAbsent(req.ArtifactDir, "review.json") == nil {
+		return turnErr
+	}
+	if turnErr == nil {
+		if _, err := readJobBytes(req.ArtifactDir, "result.json"); err != nil {
+			return err
+		}
+	}
+	name := reviewAttemptOperation(d.Pass, d.Protocol.Ordinal)
+	if err := writeManagedReviewCleanup(req, e.owner, name); err != nil {
+		return err
+	}
+	return errors.Join(turnErr, e.claim(name+"-complete"))
 }
 
 func (e composeEngine) verifyReviewProbe(stage string, env composeGuestRequest) error {
@@ -268,7 +307,8 @@ func readComposeReviewManifest(ctx context.Context, dir string, d reviewDispatch
 		return m, errors.New("managed review manifest digest changed")
 	}
 	if err := decodeJobJSONWithKeys(raw, &m, true); err != nil || m.Candidate != d.Candidate ||
-		m.CollectionSHA256 != d.CollectionSHA256 || m.Checks == nil || m.Unrun == nil || len(m.Unrun) != 0 {
+		m.CollectionSHA256 != d.CollectionSHA256 || m.Checks == nil || m.Unrun == nil || len(m.Unrun) != 0 ||
+		d.Protocol.Version != 0 && !slices.Equal(d.CheckNames, reviewCheckNames(m)) {
 		return m, errors.New("managed review manifest is missing or bound to a different collection")
 	}
 	return m, verifyReviewManifestDirectory(ctx, dir, m)

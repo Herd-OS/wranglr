@@ -1243,6 +1243,9 @@ func runManagedDockerFixture(args []string) error {
 		if len(args) != 5 || args[1] != "inspect" || args[2] != "--format" {
 			return fmt.Errorf("unexpected fixture image inspection %v", args)
 		}
+		if err := f.reviewIntentFault(); err != nil {
+			return err
+		}
 		config := map[string]any{}
 		if err := readJSON(home, "image-config.json", &config); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -1337,6 +1340,11 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 				_ = trace.Close()
 			}
 			return err
+		}
+		if obj.Action == composeReviewClear {
+			if err := f.reviewCaptureFault(); err != nil {
+				return err
+			}
 		}
 		if obj.Action == composeReviewTurn && f.reviewFault() == "transport-loss" {
 			return errors.New("fixture lost review acknowledgement after native execution")
@@ -1597,7 +1605,18 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			output = io.Discard
 		}
 	}
+	var truncated bytes.Buffer
+	truncate := action == composeReviewTurn && f.reviewFault() == "truncated-transfer"
+	if truncate {
+		output = &truncated
+	}
 	err = (cli{os.Stdin, output, os.Stderr}).runComposeGuest(g)
+	if truncate && err == nil {
+		if truncated.Len() < 1024 {
+			return errors.New("fixture did not capture a complete review transfer")
+		}
+		_, err = os.Stdout.Write(truncated.Bytes()[:truncated.Len()-1024])
+	}
 	if err == nil && composeOfflineOperation(action) {
 		// A complete tar frame must leave the client's input pipe open and
 		// idle so Docker does not close attached output before guest exit.
@@ -1789,6 +1808,10 @@ func runManagedNativeFixture() int {
 			return fixtureValue(composeGitOutput(context.Background(), dir, args...))
 		}
 		git("add", "--", "application.txt")
+		if f := (composeDockerFixture{home: home}); f.reviewFault() == "recover-report" {
+			fixtureOK(os.WriteFile(filepath.Join(dir, "stream-test.txt"), []byte("capture each stream independently\ncopy(stdout)\ncopy(stdout)\n"), 0600))
+			git("add", "--", "stream-test.txt")
+		}
 		git("commit", "-qm", "fixture candidate")
 		head := strings.TrimSpace(git("rev-parse", "--verify", "HEAD"))
 		fault, _ := os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-fault"))

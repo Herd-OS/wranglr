@@ -211,7 +211,7 @@ func (r jobExecution) correctionCollectionRequest(assessment jobRequest, result 
 
 func (r jobExecution) verifierRequest(ctx context.Context, ordinal, index int, seconds int64, mode, parent, result, digest string,
 	base, current implementationCollection, slot resolutionSlot, repair *repairInput) (jobRequest, error) {
-	req, err := r.reviewRequest(ctx, ordinal, index, seconds, mode, base, repair)
+	req, err := r.reviewRequest(ctx, ordinal, index, seconds, mode, base, repair, reviewProtocol{})
 	if err != nil {
 		return req, err
 	}

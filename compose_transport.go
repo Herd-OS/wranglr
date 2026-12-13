@@ -217,17 +217,21 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 	if err := e.run(ctx, action, input, &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}); err != nil {
 		return err
 	}
-	if composeOfflineOperation(action) {
+	if composeOfflineOperation(action) || action == composeReviewTurn {
+		phase := "offline"
+		if action == composeReviewTurn {
+			phase = "review"
+		}
 		info, err := out.Stat()
 		if err != nil {
 			return err
 		}
 		var footer, empty [1024]byte // Two terminating tar blocks.
 		if info.Size() < int64(len(footer)) {
-			return errors.New("managed guest returned no complete offline evidence archive")
+			return fmt.Errorf("managed guest returned no complete %s evidence archive", phase)
 		}
 		if _, err := out.ReadAt(footer[:], info.Size()-int64(len(footer))); err != nil || !bytes.Equal(footer[:], empty[:]) {
-			return errors.New("managed guest returned no complete offline evidence archive")
+			return fmt.Errorf("managed guest returned no complete %s evidence archive", phase)
 		}
 	}
 	if _, err := out.Seek(0, io.SeekStart); err != nil {
