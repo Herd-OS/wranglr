@@ -14,10 +14,14 @@ func (f publicationTestTransport) RoundTrip(req *http.Request) (*http.Response, 
 }
 
 func TestManagedComposeReviewedContinuationRejectsAuthenticatedRedirects(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPatch} {
 		for _, redirect := range []string{"https://api.github.com/repos/other/repo", "https://example.invalid/other"} {
 			t.Run(method+" "+redirect, func(t *testing.T) {
-				req := fixtureValue(publicationAPIRequest(t.Context(), method, "https://api.github.com/repos/team/repo/pulls", nil))
+				var body any
+				if method == http.MethodPatch {
+					body = managedDraftStopPatch{Body: "fixture summary"}
+				}
+				req := fixtureValue(publicationAPIRequest(t.Context(), method, "https://api.github.com/repos/team/repo/pulls", body))
 				req.Header.Set("Authorization", "Bearer fixture")
 				count := 0
 				transport := publicationTestTransport(func(got *http.Request) (*http.Response, error) {

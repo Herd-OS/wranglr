@@ -192,7 +192,10 @@ resets the results.
 
 The draft would go to `github.example.invalid/team/project`, targeting the
 release branch. This covers pushing the scoped changes, opening the draft PR
-and ordinary in-scope updates to its branch and description.
+and ordinary in-scope updates to its branch and description. If the single
+automatic repair stops with a new review finding after passing its checks,
+this choice also authorizes one update to the draft description that explains
+the stop and summarizes verification of the published revision.
 
 What would you like to do?
 
@@ -272,7 +275,10 @@ For the ordinary Managed Compose draft path, also pass the exact unrestricted
 standard draft response as `draft_owner_response`. The seal accepts the exact
 choice `1` or its standard draft wording, including the named destination.
 Use the actual owner response and its native message reference. Preserve the
-private decision evidence emitted by the seal. An ambiguous, restricted or
+private decision evidence emitted by the seal. The current review digest
+binds the Managed Draft Stop Summary body-only effect. Disclose this effect
+in the draft choice before taking the owner response. Existing records with
+three effects carry only their original grants. An ambiguous, restricted or
 custom response cannot use this path. Keep the existing ordinary handling
 for an existing combined seal without the decision evidence. A prepared intent
 by itself grants no authority.

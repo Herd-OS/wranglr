@@ -285,15 +285,10 @@ func (i draftPublicationInput) inspectedBody(ctx context.Context, p approvedPlan
 	if err != nil || patch != inspection.DiffSHA256 {
 		return "", errors.Join(err, errors.New("draft publication requires the exact inspected outgoing history"))
 	}
-	if strings.Contains(i.Body, "## Unresolved review findings") || strings.Contains(i.Body, "[Approved spec](") {
+	if strings.Contains(i.Body, draftFindingsHeading) || strings.Contains(i.Body, "[Approved spec](") {
 		return "", errors.New("send draft summary separately from the verified appendix and findings")
 	}
-	parts := strings.Split(p.SpecPath, "/")
-	for n, part := range parts {
-		parts[n] = url.PathEscape(part)
-	}
-	body := strings.TrimSpace(i.Body) + "\n\n[Approved spec](https://" + p.DraftIntent.Repository +
-		"/blob/" + p.CommitID + "/" + strings.Join(parts, "/") + ")"
+	body := strings.TrimSpace(i.Body) + "\n\n" + approvedDraftLink(*p.DraftIntent, p.CommitID, p.SpecPath)
 	var findings []string
 	for _, report := range out.Reviews {
 		for index := range report.Report.Findings {
@@ -313,10 +308,21 @@ func (i draftPublicationInput) inspectedBody(ctx context.Context, p approvedPlan
 		return "", errors.New("draft includes findings outside the exact verified reviews")
 	}
 	if len(findings) != 0 {
-		body += "\n\n## Unresolved review findings\n\nReviewed revision " + out.Candidate + ".\n\n" +
+		body += "\n\n" + draftFindingsHeading + "\n\nReviewed revision " + out.Candidate + ".\n\n" +
 			strings.Join(findings, "\n")
 	}
 	return body, nil
+}
+
+const draftFindingsHeading = "## Unresolved review findings"
+
+func approvedDraftLink(destination draftIntent, commit, path string) string {
+	parts := strings.Split(path, "/")
+	for n, part := range parts {
+		parts[n] = url.PathEscape(part)
+	}
+	return "[Approved spec](https://" + destination.Repository + "/blob/" + commit + "/" +
+		strings.Join(parts, "/") + ")"
 }
 
 type initialDraftRemote interface {
@@ -332,7 +338,8 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 		return result, err
 	}
 	defer release()
-	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, publicationFile)); err != nil {
+	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, publicationFile),
+		requireAbsent(dir, managedDraftStopSummaryFile)); err != nil {
 		return result, err
 	}
 	p, err := readSealedJob(dir)

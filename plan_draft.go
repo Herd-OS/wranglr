@@ -119,12 +119,20 @@ func matchRefspec(pattern, ref string) (string, bool) {
 	return strings.CutSuffix(remainder, suffix)
 }
 
-func (p preparedPlan) draftReviewDigest(binding proposalBinding) string {
+func (p preparedPlan) legacyDraftReviewDigest(binding proposalBinding) string {
 	data, _ := json.Marshal(struct {
 		PreparedSHA256 string          `json:"prepared_sha256"`
 		Binding        proposalBinding `json:"binding"`
 	}{preparedDigest(p), binding})
 	return digestBytes(data)
+}
+
+func (p preparedPlan) draftReviewDigest(binding proposalBinding) string {
+	return continuationDigest(struct {
+		PreparedSHA256 string          `json:"prepared_sha256"`
+		Binding        proposalBinding `json:"binding"`
+		Effects        []draftEffect   `json:"effects"`
+	}{preparedDigest(p), binding, []draftEffect{draftInitialPush, draftCreate, draftFastForward, draftStopSummary}})
 }
 
 // draftAuthority is for seals already validated by checkApproval. A nil
@@ -144,6 +152,7 @@ const (
 	draftInitialPush draftEffect = "initial_topic_push"
 	draftCreate      draftEffect = "draft_create"
 	draftFastForward draftEffect = "ordinary_in_scope_topic_fast_forward"
+	draftStopSummary draftEffect = "managed_draft_stop_summary_body_only"
 )
 
 type draftDecisionEvidence struct {
@@ -166,11 +175,15 @@ func exactDraftSelection(response, repository string) bool {
 }
 
 func (p approvedPlan) draftDecisionEvidence() draftDecisionEvidence {
+	effects := []draftEffect{draftInitialPush, draftCreate, draftFastForward}
+	if string(p.Approval.DraftReviewSHA256) == p.draftReviewDigest(p.Approval.Binding) {
+		effects = append(effects, draftStopSummary)
+	}
 	return draftDecisionEvidence{
 		HandoffSHA256: handoffDigest(p), Decision: p.Approval.Decision,
 		ReviewedSHA256: p.Approval.DraftReviewSHA256, Binding: p.Approval.Binding,
 		Destination: *p.DraftIntent, Response: p.Approval.DraftOwnerResponse,
-		Effects: []draftEffect{draftInitialPush, draftCreate, draftFastForward},
+		Effects: effects,
 	}
 }
 
@@ -187,8 +200,9 @@ func (p approvedPlan) verifyDraftDecisionEvidence(dir string, effects ...draftEf
 		return err
 	}
 	want := p.draftDecisionEvidence()
-	if !slices.Equal(want.Effects, evidence.Effects) {
-		return errors.New("sealed draft decision lacks the ordinary publication effects")
+	if !slices.Equal(want.Effects, evidence.Effects) &&
+		!slices.Equal([]draftEffect{draftInitialPush, draftCreate, draftFastForward}, evidence.Effects) {
+		return errors.New("sealed draft decision has unexpected publication effects")
 	}
 	for _, effect := range effects {
 		if !slices.Contains(evidence.Effects, effect) {

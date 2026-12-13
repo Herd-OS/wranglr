@@ -466,7 +466,8 @@ func TestLeadAutomaticReviewRepair(t *testing.T) {
 			// Inspect and execute the exact candidate's regression in a scratch
 			// checkout, without creating an ordinary delivery store.
 			store := t.TempDir()
-			git(t, store, "clone", "--quiet", "--no-hardlinks", originalStore, ".")
+			fixtureValue((planningGit{dir: store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
+				"clone", "--quiet", "--no-hardlinks", originalStore, "."))
 			bundle := filepath.Join(out.EvidenceDir, "implementation-1", "collect", "candidate.bundle")
 			if refs := git(t, store, "bundle", "unbundle", bundle); refs != out.Candidate+" "+p.branchRef()+"\n" {
 				t.Fatalf("unexpected repair bundle: %q", refs)

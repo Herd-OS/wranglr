@@ -23,6 +23,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job open-managed-draft JOB_ID < draft.json
        wranglr job close-reviewed-continuation JOB_ID
        wranglr job update-reviewed-draft < inspection.json
+       wranglr job refresh-managed-draft-stop-summary < stop-summary.json
 
 Run sandbox readiness, a resumable read-only checkpoint, or approved implementation.
 Results are JSON on stdout.
@@ -48,6 +49,17 @@ func (c cli) job(args []string) int {
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 		defer cancel()
 		result, err := closeContinuation(ctx, args[1])
+		return c.planResult(result, err)
+	case len(args) == 1 && args[0] == "refresh-managed-draft-stop-summary":
+		var input managedDraftStopInput
+		if err := decodePlanningInput(c.in, &input); err != nil {
+			return c.report(err)
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		ctx, limit := context.WithTimeout(ctx, operationTimeout)
+		defer limit()
+		result, err := refreshManagedDraftStopSummary(ctx, input, hostContinuationRemote{})
 		return c.planResult(result, err)
 	case len(args) == 1 && args[0] == "update-reviewed-draft":
 		var inspection continuationInspection

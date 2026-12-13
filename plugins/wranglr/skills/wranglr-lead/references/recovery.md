@@ -69,7 +69,13 @@ The [ordinary Managed Compose draft workflow](delivery.md#push-and-verify-the-dr
 and reviewed continuation use these same chronological intent/disposition
 pairs. Preserve the initial effects and their observed states when appending
 a continuation push. Existing drafts without verifiable original records stay
-in the ordinary recovery path.
+in the ordinary recovery path. The Managed Draft Stop Summary keeps its
+body-only intent and disposition in `managed-draft-stop-summary.json` under
+the same lock. Preserve `publication.json` exactly. Check both files before
+further effects. Treat an interrupted companion intent or failed edit response
+as outstanding, even when a read shows the old body. Retain the last
+observation and use the edit reconciliation rules below. A confirmed
+summary can be recognized without repeating the edit.
 
 For each intent record the original job, sealed handoff digest and `S`, exact
 decision references, combined draft review digest when present, delivery Git

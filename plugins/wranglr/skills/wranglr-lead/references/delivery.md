@@ -98,7 +98,9 @@ binding and commit `S`, inspected scope, and proposed effect to the sealed
 `draft_intent`: exact GitHub host/owner/repository, Git push endpoint, transport
 and full base/topic refs. Base and head must be in that same repository.
 The combined grant covers the shown scoped push, draft creation and ordinary
-in-scope fast-forward and body updates. Check coverage before each effect.
+in-scope fast-forward. Check coverage before each effect. The Managed Draft
+Stop Summary needs the separately named body-only effect in the original
+sealed draft decision.
 Merge, readiness, review requests, permission inference and expanded repair
 are outside the grant.
 
@@ -184,7 +186,9 @@ git log --reverse --format=fuller --patch --binary --no-ext-diff --no-textconv -
 In `open_findings` give each verified finding in report order by `pass`,
 zero-based `finding`, `report_sha256` and a safe one-line `summary`. The command
 constructs the exact appendix permalink and findings section before any
-remote probe. Keep those fields out of the summary body.
+remote probe. Keep those fields out of the summary body. Retain the exact
+inspected `draft.json` request privately in a regular file with mode `0600`
+for the Managed Draft Stop Summary.
 
 ```sh
 wranglr job open-managed-draft JOB_ID < draft.json
@@ -248,7 +252,9 @@ index and exact location).
   are known and sufficient, start the
   [reviewed continuation](reviewed-continuation.md#prepare-seal-and-run)
   without another owner prompt. Pass the Lead's recorded decision and
-  rationale, the selected finding identities and measured planning time.
+  rationale, the selected finding identities and measured planning time. Set
+  `automatic_review_repair` to `true` when preparing this automatic repair.
+  The reservation binds it to the claimed repair.
 - For a nonblocking suggestion, keep the original report and disposition
   intact, record the candidate-bound triage rationale privately and leave
   the suggestion open or deferred in the normal draft findings record.
@@ -264,11 +270,43 @@ Use the continuation procedure for preparation, sealing, the single
 dispatch, status, closure, collection and the same-draft update. A blocked
 repair leaves regular publication, finalization and spec cleanup stopped.
 Preserve the original findings and the verified state, including any
-uncertain effects for reconciliation. After a confirmed repair update,
-resume ordinary acceptance and finalization with `C` set to `C1` and its
+uncertain effects for reconciliation. If the automatic repair passes its
+checks and stops on a fresh finding, close the reconciled linked job and
+use the [Managed Draft Stop Summary](#managed-draft-stop-summary). After a
+confirmed repair update, resume ordinary acceptance and finalization with `C` set to `C1` and its
 collected evidence, retaining the original approval and `C0` evidence.
 Report one concise outcome with the draft when known, the verified
 revision and the repair result or concrete blocker.
+
+### Managed Draft Stop Summary
+
+After closing the claimed automatic review repair, invoke this host operation
+once if the linked terminal outcome has passing checks, complete focused
+reviews with a fresh finding, and confirmed cleanup. Hold delivery at the
+published candidate `C0`. For other stop reasons or human-directed repairs,
+preserve the draft body and report the exact blocker privately.
+
+Read the original private `managed-continuation.json` reservation and use
+its `id` for `reservation` and its `claim_sha256` for `claim_sha256`.
+Pass the original and linked job IDs as `original_job` and `repair_job`,
+the verified full linked revision `C1` as `candidate`, and
+`"fresh_review_finding"` as `reason`. Embed the privately retained,
+unchanged `draft.json` object as `original_draft_request`. Keep this input
+private in a regular file with mode `0600`.
+
+```sh
+wranglr job refresh-managed-draft-stop-summary < stop-summary.json
+```
+
+The host checks the recorded body-only grant, closure and original
+publication before reading the draft. It replaces only the generated findings
+range, with verification of the current published head, its open findings
+and a fixed stop reason. Keep the repair revision, checks and findings
+private. Leave any edits outside the generated range in place. On a skip
+or uncertain effect, report the exact diagnostic and preserve the companion
+record for [publication recovery](recovery.md#reconcile-one-outstanding-effect).
+The summary leaves the existing review gate and single automatic repair
+budget in force.
 
 ## Accept the implementation and reconcile plans
 

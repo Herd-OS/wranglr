@@ -24,15 +24,16 @@ type continuationSelection struct {
 }
 
 type continuationDecision struct {
-	OriginalJob      string                  `json:"original_job"`
-	Candidate        string                  `json:"candidate"`
-	Decision         string                  `json:"decision"`
-	Requirement      string                  `json:"requirement"`
-	Assignment       string                  `json:"assignment"`
-	ScopeReason      string                  `json:"scope_reason"`
-	PlanningSeconds  *int64                  `json:"planning_seconds"`
-	Findings         []continuationSelection `json:"findings,omitempty"`
-	AcceptanceSHA256 string                  `json:"acceptance_sha256,omitempty"`
+	AutomaticReviewRepair bool                    `json:"automatic_review_repair,omitempty"`
+	OriginalJob           string                  `json:"original_job"`
+	Candidate             string                  `json:"candidate"`
+	Decision              string                  `json:"decision"`
+	Requirement           string                  `json:"requirement"`
+	Assignment            string                  `json:"assignment"`
+	ScopeReason           string                  `json:"scope_reason"`
+	PlanningSeconds       *int64                  `json:"planning_seconds"`
+	Findings              []continuationSelection `json:"findings,omitempty"`
+	AcceptanceSHA256      string                  `json:"acceptance_sha256,omitempty"`
 }
 
 type continuationAcceptance struct {
@@ -118,7 +119,8 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 		return preparedPlan{}, err
 	}
 	defer unlock()
-	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, continuationFile), requireAbsent(dir, repairRecordFile)); err != nil {
+	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, continuationFile),
+		requireAbsent(dir, repairRecordFile), requireAbsent(dir, managedDraftStopSummaryFile)); err != nil {
 		return preparedPlan{}, fmt.Errorf("one continuation slot requires a fresh reservation: %w", err)
 	}
 	original, err := readSealedJob(dir)
@@ -254,6 +256,9 @@ func (d continuationDecision) verifyFinding(ctx context.Context, dir string, p a
 	}
 	if !nonblank(d.Decision) || !nonblank(d.Requirement) || !nonblank(d.ScopeReason) {
 		return errors.New("record the explicit Lead repair decision, approved requirement and in-scope reason")
+	}
+	if d.AutomaticReviewRepair && out.Outcome != ownerFindingsOutcome {
+		return errors.New("automatic review repair requires verified original review findings")
 	}
 	if out.Outcome == ownerFindingsOutcome {
 		if len(d.Findings) == 0 || len(d.Findings) > 3 || d.AcceptanceSHA256 != "" {
@@ -420,11 +425,18 @@ func (p approvedPlan) verifyRecordedContinuationClaim() error {
 
 func continuationClosedOutcome(ctx context.Context, dir string, p approvedPlan) (continuationClosure, error) {
 	out, err := verifiedRepairUsage(ctx, dir, p.JobID)
-	if err != nil || *out.ValidationCorrections != 0 || out.Resolution != nil ||
+	if err != nil {
+		return continuationClosure{}, err
+	}
+	return continuationClosureForOutcome(p, out)
+}
+
+func continuationClosureForOutcome(p approvedPlan, out jobOutcome) (continuationClosure, error) {
+	if *out.ValidationCorrections != 0 || out.Resolution != nil ||
 		*out.Consumption.Corrections != *p.Approval.Consumption.Corrections ||
 		*out.Consumption.ActiveSeconds < *p.Approval.Consumption.ActiveSeconds ||
 		*out.Consumption.ActiveSeconds > *p.Limits.ActiveSeconds {
-		return continuationClosure{}, errors.Join(err, errors.New("continuation requires a known terminal disposition and reconciled cumulative usage"))
+		return continuationClosure{}, errors.New("continuation requires a known terminal disposition and reconciled cumulative usage")
 	}
 	return continuationClosure{
 		HandoffSHA256: handoffDigest(p), TerminalSHA256: continuationDigest(out), Outcome: out.Outcome,

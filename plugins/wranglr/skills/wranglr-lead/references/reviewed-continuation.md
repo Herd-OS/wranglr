@@ -68,6 +68,8 @@ Specify one to three selected
 `findings` with `pass`, verified `report_sha256`, zero-based `finding`
 index and exact `location` from the report. For independent acceptance
 evidence, provide its raw `acceptance_sha256` instead of review selections.
+Supply `automatic_review_repair: true` only for the packaged Lead's automatic
+review repair. Human-directed continuations omit it.
 Escalate changes to scope, limits, permissions or the spec for explicit
 owner approval through the existing workflow.
 
@@ -103,9 +105,11 @@ replacement writer.
 Require verified `reviews_complete_no_findings` on `C1`, passing original
 checks and confirmed removal before ordinary `wranglr job collect NEW_JOB_ID`.
 Any verified finding at `C1`, including a nonblocking suggestion after a
-material fix, blocks collection and the draft update under this finding-free
+material fix, blocks collection and the topic update under this finding-free
 gate. Preserve the report and leave the draft at `C0`. Report that gate
-explicitly. Failed checks, incomplete reviews or missing removal also block
+explicitly. For a closed automatic review repair with passing checks and
+confirmed cleanup, follow the [Managed Draft Stop Summary](delivery.md#managed-draft-stop-summary)
+handoff. Failed checks, incomplete reviews or missing removal also block
 collection and the update. Use `--for-draft` for initial collection only.
 
 Verify both `C0..C1` and `B..C1` for scope, exposure and check weakening.

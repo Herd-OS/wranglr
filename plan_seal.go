@@ -278,7 +278,8 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 		return errors.New("explicit owner approval requires a decision reference")
 	}
 	if digest := approval.DraftReviewSHA256; digest != "" {
-		if p.DraftIntent == nil || string(digest) != p.draftReviewDigest(binding) {
+		if p.DraftIntent == nil || (string(digest) != p.draftReviewDigest(binding) &&
+			string(digest) != p.legacyDraftReviewDigest(binding)) {
 			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
 		}
 	}

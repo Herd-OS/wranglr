@@ -342,7 +342,7 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 		return result, err
 	}
 	defer unlock()
-	if err := checkContinuationTemps(dir); err != nil {
+	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, managedDraftStopSummaryFile)); err != nil {
 		return result, err
 	}
 	original, err := readSealedJob(dir)
