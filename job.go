@@ -59,7 +59,7 @@ func (c cli) job(args []string) int {
 		defer cancel()
 		ctx, limit := context.WithTimeout(ctx, operationTimeout)
 		defer limit()
-		result, err := refreshManagedDraftStopSummary(ctx, input, hostContinuationRemote{})
+		result, err := refreshManagedDraftStopSummary(ctx, input)
 		return c.planResult(result, err)
 	case len(args) == 1 && args[0] == "update-reviewed-draft":
 		var inspection continuationInspection

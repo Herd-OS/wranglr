@@ -1,80 +1,172 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
 
-type fixtureStopSummaryService struct {
-	*fixtureContinuationRemote
-	body        string
-	readCount   int
-	patchCount  int
-	beforeRead  func(*fixtureStopSummaryService)
-	lostReply   bool
-	keepOldBody bool
+type stopSummaryListener struct {
+	connections chan net.Conn
+	done        chan struct{}
 }
 
-func (f *fixtureStopSummaryService) observeStopSummary(ctx context.Context, intent publicationIntent, draft continuationDraft) (publicationObservation, string, error) {
-	f.readCount++
-	if f.beforeRead != nil {
-		f.beforeRead(f)
+func (l stopSummaryListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.connections:
+		return conn, nil
+	case <-l.done:
+		return nil, net.ErrClosed
 	}
-	refs, err := f.observe(ctx, intent.Destination, draft)
-	return publicationObservation{
-		Refs: refs, BodySHA256: digestBytes([]byte(f.body)), AppendixSHA256: intent.SpecSHA256,
-		Title: intent.Create.Title, Creator: intent.Create.Creator, Created: intent.Create.Started,
-	}, f.body, err
 }
 
-func (f *fixtureStopSummaryService) patchStopSummary(ctx context.Context, dest draftIntent, draft continuationDraft, body string) error {
-	return patchManagedDraftStopSummary(ctx, dest, draft, body, func(ctx context.Context, host, method, path string, payload, result any) error {
-		r, err := publicationAPIRequest(ctx, method, "https://"+host+"/"+path, payload)
-		if err != nil {
-			return err
+func (l stopSummaryListener) Addr() net.Addr { return &net.UnixAddr{Name: "fixture", Net: "pipe"} }
+func (l stopSummaryListener) Close() error   { close(l.done); return nil }
+
+func routeStopSummaryAPI(t *testing.T, host string, handler http.HandlerFunc) {
+	t.Helper()
+	listener := stopSummaryListener{make(chan net.Conn), make(chan struct{})}
+	server := &http.Server{Handler: handler}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("serve publication API: %v", err)
 		}
-		return doPublicationRequest(publicationTestTransport(func(r *http.Request) (*http.Response, error) {
-			f.patchCount++
-			host, repo, _ := strings.Cut(f.observation.Repository, "/")
-			if r.Method != http.MethodPatch || r.URL.Host != host ||
-				r.URL.Path != fmt.Sprintf("/repos/%s/pulls/%d", repo, f.observation.Draft.Number) ||
-				r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/json" {
-				return nil, errors.New("wrong scoped PATCH request")
-			}
-			defer r.Body.Close()
-			var fields map[string]string
-			if err := json.NewDecoder(r.Body).Decode(&fields); err != nil || len(fields) != 1 || fields["body"] != body {
-				return nil, errors.New("expected only the desired body")
-			}
-			if !f.keepOldBody {
-				f.body = fields["body"]
-			}
-			if f.lostReply {
-				return nil, io.ErrUnexpectedEOF
-			}
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
-		}), r, result)
+	}()
+
+	old := http.DefaultTransport
+	transport := old.(*http.Transport).Clone()
+	transport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != host+":443" {
+			t.Errorf("unexpected publication dial %s %s", network, address)
+			return nil, errors.New("unexpected publication dial")
+		}
+		client, peer := net.Pipe()
+		select {
+		case listener.connections <- peer:
+			return client, nil
+		case <-ctx.Done():
+			client.Close()
+			peer.Close()
+			return nil, ctx.Err()
+		}
+	}
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = old
+		server.Close()
+		<-done
 	})
 }
 
+func routeStopSummaryGit(t *testing.T, destination draftIntent, endpoint string) string {
+	t.Helper()
+	bin := t.TempDir()
+	realGit := fixtureValue(exec.LookPath("git"))
+	pushLog := filepath.Join(bin, "unexpected-push")
+	host, _, _ := strings.Cut(destination.Repository, "/")
+	write(t, filepath.Join(bin, "gh"), "#!/bin/sh\n[ \"$*\" = "+shellArg("auth token --hostname "+host)+" ] || exit 1\nprintf '%s\\n' fixture-publication\n", 0700)
+	// Dispatch the exact sealed read to real Git on the disposable bare repo.
+	write(t, filepath.Join(bin, "git"), `#!/bin/sh
+for arg do
+	case "$arg" in
+	push) : > `+shellArg(pushLog)+`; exit 1 ;;
+	ls-remote)
+		while [ "$1" != ls-remote ]; do shift; done
+		[ "$#" -eq 7 ] && [ "$2 $3 $4" = '--refs --exit-code --' ] &&
+		[ "$5" = `+shellArg(destination.PushEndpoint)+` ] &&
+		[ "$6" = `+shellArg(destination.BaseRef)+` ] && [ "$7" = `+shellArg(destination.TopicRef)+` ] || exit 1
+		GIT_ALLOW_PROTOCOL=file exec `+shellArg(realGit)+` "$1" "$2" "$3" "$4" `+shellArg(endpoint)+` "$6" "$7"
+		;;
+	`+shellArg(destination.PushEndpoint)+`) exit 1 ;;
+	esac
+done
+exec `+shellArg(realGit)+` "$@"
+`, 0700)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return pushLog
+}
+
+func checkStopSummaryMarkdown(t *testing.T) {
+	t.Helper()
+	const link = "[Approved spec](https://fixture.invalid/owner/repo/blob/spec)"
+	const original = draftFindingsHeading + "\n\nReviewed revision.\n\n- Open finding."
+	refreshed := managedDraftSummaryRange("published-head", "- Open finding.")
+	for _, section := range []struct{ heading, alternate, owned string }{
+		{draftFindingsHeading, managedDraftStopHeading, original},
+		{managedDraftStopHeading, draftFindingsHeading, refreshed},
+	} {
+		t.Run(section.heading, func(t *testing.T) {
+			body := link + "\n\n" + section.owned + "\n\nHuman suffix."
+			for _, tc := range []struct{ name, open, close string }{
+				{"backtick", "  ````markdown", "```\n\n````"},
+				{"tilde", "~~~text", "~~~"},
+				{"invalid info then real fence", "```bad`info\n```", "```"},
+				{"indented literal then real fence", "    <div>\n\n```\n</div>", "```"},
+				{"list fence then real fence", "- List\n  ```\n\n```", "```"},
+				{"comment", "<!--", "-->"},
+				{"HTML block", "<details open>\n<summary>Folded</summary>", "</details>"},
+				{"raw HTML", "<pre />", "</pre>"},
+				{"math", "$$", "$$"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					for _, target := range []string{link, section.owned} {
+						wrapped := strings.Replace("Human intro.\n\n"+body, target, tc.open+"\n\n"+target+"\n\n"+tc.close, 1)
+						if _, err := ownedDraftRange(wrapped, section.heading, section.alternate, section.owned, link); err == nil {
+							t.Errorf("accepted wrapped target %q", target)
+						}
+					}
+				})
+			}
+			for _, prefix := range []string{
+				"Human prose.\r\n\r\n",
+				"```text\nSample\n  ```\n\n<!-- comment -->\n\n",
+				"    <div>\n\n",
+				"Examples: `<details>` and ``<!--``.\r\n\r\n",
+				"```bad`info\n\n",
+			} {
+				start, err := ownedDraftRange(prefix+body, section.heading, section.alternate, section.owned, link)
+				if err != nil || start != strings.Index(prefix+body, section.owned) {
+					t.Errorf("rejected standalone Markdown after %q: %d, %v", prefix, start, err)
+				}
+			}
+			for _, prefix := range []string{"> quote\n", "- list\n", "Paragraph\n", "`code span\n"} {
+				if _, err := ownedDraftRange(prefix+body, section.heading, section.alternate, section.owned, link); err == nil {
+					t.Errorf("accepted link in a preceding paragraph after %q", prefix)
+				}
+			}
+		})
+	}
+}
+
 func TestManagedDraftStopSummary(t *testing.T) {
+	checkStopSummaryMarkdown(t)
 	checkLeadRepairGuidance(t)
 	refs := leadDraftReferences()
 	delivery := contents(t, filepath.Join(refs, "delivery.md"))
 	planning := contents(t, filepath.Join(refs, "planning.md"))
-	_, handoff, ok := strings.Cut(delivery, "### Managed Draft Stop Summary")
+	_, automatic, _ := strings.Cut(delivery, "## Automatic Lead-directed review repair")
+	triage, handoff, ok := strings.Cut(automatic, "### Managed Draft Stop Summary")
 	handoff, _, ended := strings.Cut(handoff, "## Accept the implementation")
 	if !ok || !ended || !strings.Contains(planning, "automatic repair stops with a new review finding") {
 		t.Fatal("the packaged Lead must disclose and route the Managed Draft Stop Summary")
+	}
+	triage = strings.Join(strings.Fields(triage), " ")
+	if !strings.Contains(triage, "Set `automatic_review_repair` to `true` when preparing this automatic repair.") ||
+		!strings.Contains(triage, "close the reconciled linked job and use the [Managed Draft Stop Summary](#managed-draft-stop-summary)") {
+		t.Fatal("automatic repair must record its marker and route the closed finding outcome to the refresh")
 	}
 	const handoffCommand = "wranglr job refresh-managed-draft-stop-summary < stop-summary.json"
 	for _, marker := range []string{handoffCommand, "original_job", "repair_job", "reservation", "claim_sha256",
@@ -107,41 +199,75 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		OriginalJob: original.JobID, RepairJob: p.JobID, Reservation: reservation.ID,
 		Claim: reservation.Claim, Candidate: out.Candidate, Reason: managedDraftStopReason, Draft: base.originalInput,
 	}
-	// Round trip the private handoff through the command's real input decoder.
-	var input managedDraftStopInput
-	fixtureOK(decodePlanningInput(strings.NewReader(string(fixtureValue(json.Marshal(request)))), &input))
-	if !reflect.DeepEqual(request, input) {
-		t.Fatal("host input lost private repair or original draft bindings")
+	dispatch := func(args []string, input any) (publicationDisposition, string, int) {
+		var stdout, stderr bytes.Buffer
+		c := cli{in: bytes.NewReader(fixtureValue(json.Marshal(input))), out: &stdout, err: &stderr}
+		code := c.run(args)
+		var result publicationDisposition
+		if code == 0 {
+			fixtureOK(json.Unmarshal(stdout.Bytes(), &result))
+		}
+		return result, stderr.String(), code
+	}
+	command := strings.Fields(handoffCommand)[1:3]
+	refresh := func(i managedDraftStopInput) (publicationDisposition, string, int) {
+		return dispatch(command, map[string]any{
+			"original_job": i.OriginalJob, "repair_job": i.RepairJob, "reservation": i.Reservation,
+			"claim_sha256": i.Claim, "candidate": i.Candidate, "reason": i.Reason,
+			"original_draft_request": i.Draft,
+		})
 	}
 	journalPath := filepath.Join(dir, publicationFile)
 	journalBytes := contents(t, journalPath)
-	compan := filepath.Join(dir, managedDraftStopSummaryFile)
+	companion := filepath.Join(dir, managedDraftStopSummaryFile)
 	decisionPath := filepath.Join(dir, draftDecisionFile)
 	decisionBytes := contents(t, decisionPath)
-	originalDraft := base.observation
-	checkUnchanged := func(t *testing.T) {
-		t.Helper()
-		if contents(t, journalPath) != journalBytes || base.pushes != 0 || base.creationCount != 1 ||
-			base.observation != originalDraft ||
-			strings.TrimSpace(git(t, base.endpoint, "rev-parse", original.branchRef())) != prior.Candidate ||
-			strings.TrimSpace(git(t, base.endpoint, "rev-parse", original.DraftIntent.BaseRef)) != original.BaseID {
-			t.Fatal("summary changed the original publication, draft identity, or published refs")
-		}
+	intent := journal.Effects[1].Intent
+	created := journal.Effects[1].Disposition.After.Created
+	refsAtCreation := base.observation
+	host, repo, _ := strings.Cut(intent.Destination.Repository, "/")
+	apiRepo := "/api/v3/repos/" + repo
+	apiPR := fmt.Sprintf("%s/pulls/%d", apiRepo, refsAtCreation.Draft.Number)
+	pushLog := routeStopSummaryGit(t, intent.Destination, base.endpoint)
+
+	const prefix = "    <div>\n\nHuman examples: `<details>` and `<!--`.\r\n\r\n"
+	const suffix = "\n\nHuman edit following it. \t\n"
+	const title = "Human-edited title"
+	const competingProse = "Concurrent human edit.\r\n\r\n"
+	humanBody := prefix + base.body + suffix
+	link := approvedDraftLink(intent.Destination, intent.SpecCommit, intent.SpecPath)
+	var bullets []string
+	for _, finding := range request.Draft.Findings {
+		bullets = append(bullets, "- "+strings.TrimSpace(finding.Summary))
+	}
+	newRange := "## Managed Draft Stop Summary\n\n" +
+		"Automatic repair stopped at the review gate. The published head is unchanged.\n\n" +
+		"Verification of the current published head " + prior.Candidate +
+		": required checks passed. The complexity, correctness, and test reviews completed with open findings.\n\n" +
+		"**Open findings at the current published head**\n\n" + strings.Join(bullets, "\n")
+	desired := prefix + request.Draft.Body + "\n\n" + link + "\n\n" + newRange + suffix
+	omit := func(key string) func(map[string]any) {
+		return func(fields map[string]any) { delete(fields, key) }
 	}
 
-	const prefix = "Human edit about the Managed Draft Stop Summary.\r\n\r\n"
-	const suffix = "\n\nHuman edit following it. \t\n"
-	withHumanProse := prefix + base.body + suffix
 	for _, tc := range []struct {
-		name          string
-		body          string
-		setup         func(*testing.T, *fixtureStopSummaryService, *managedDraftStopInput)
-		wantPatches   int
-		wantReads     int
-		wantConfirmed bool
-		wantFenced    bool
+		name              string
+		setup             func(*testing.T, *managedDraftStopInput)
+		changeBody        func(string) string
+		postPR            func(map[string]any)
+		wantReason        string
+		wantReads         int
+		patch             bool
+		lostReply         bool
+		keepOldBody       bool
+		postPRFailure     bool
+		wrongRepository   bool
+		wrongAppendix     bool
+		preEditDrift      bool
+		postEditDrift     bool
+		postAppendixDrift bool
 	}{
-		{name: "missing-body-grant", setup: func(t *testing.T, _ *fixtureStopSummaryService, _ *managedDraftStopInput) {
+		{name: "missing-body-grant", wantReason: "draft", setup: func(t *testing.T, _ *managedDraftStopInput) {
 			var evidence draftDecisionEvidence
 			fixtureOK(readJobJSON(dir, draftDecisionFile, &evidence))
 			evidence.Effects = evidence.Effects[:3]
@@ -149,128 +275,256 @@ func TestManagedDraftStopSummary(t *testing.T) {
 			t.Cleanup(func() { write(t, decisionPath, decisionBytes, 0600) })
 			fixtureOK(modernDraftGrant(dir, original, draftInitialPush, draftCreate, draftFastForward))
 		}},
-		{name: "legacy-digest-cannot-grant-refresh", setup: func(t *testing.T, _ *fixtureStopSummaryService, _ *managedDraftStopInput) {
-			legacy := original
-			legacy.Approval.DraftReviewSHA256 = draftReviewHash(legacy.legacyDraftReviewDigest(legacy.Approval.Binding))
-			evidence := legacy.draftDecisionEvidence()
-			fixtureOK(replaceJSON(dir, draftDecisionFile, ".draft-decision-", evidence, true))
-			t.Cleanup(func() { write(t, decisionPath, decisionBytes, 0600) })
-			fixtureOK(modernDraftGrant(dir, legacy, draftInitialPush, draftCreate, draftFastForward))
-			evidence.Effects = append(evidence.Effects, draftStopSummary)
-			fixtureOK(replaceJSON(dir, draftDecisionFile, ".draft-decision-", evidence, true))
-			if err := modernDraftGrant(dir, legacy, draftStopSummary); err == nil {
-				t.Fatal("a legacy review digest accepted the extra body effect")
-			}
-		}},
-		{name: "wrong-stop-reason", setup: func(_ *testing.T, _ *fixtureStopSummaryService, input *managedDraftStopInput) {
+		{name: "wrong-stop-reason", wantReason: "exact claimed automatic review repair", setup: func(_ *testing.T, input *managedDraftStopInput) {
 			input.Reason = "failed_checks"
 		}},
-		{name: "wrong-sha", setup: func(_ *testing.T, _ *fixtureStopSummaryService, input *managedDraftStopInput) {
+		{name: "wrong-sha", wantReason: "linked job differs", setup: func(_ *testing.T, input *managedDraftStopInput) {
 			input.Candidate = prior.Candidate
 		}},
-		{name: "wrong-draft", wantReads: 1, setup: func(t *testing.T, remote *fixtureStopSummaryService, _ *managedDraftStopInput) {
-			remote.observation.Draft.NodeID = "foreign"
-			t.Cleanup(func() { remote.observation = originalDraft })
+		{name: "stale-retained-body", wantReason: "does not match the confirmed creation", setup: func(_ *testing.T, input *managedDraftStopInput) {
+			input.Draft.Body += " Stale local reconstruction."
 		}},
-		{name: "remote-head-mismatch", wantReads: 1, setup: func(t *testing.T, remote *fixtureStopSummaryService, _ *managedDraftStopInput) {
-			remote.observation.Topic = original.BaseID
-			t.Cleanup(func() { remote.observation = originalDraft })
-		}},
-		{name: "uncertain-push", setup: func(t *testing.T, _ *fixtureStopSummaryService, _ *managedDraftStopInput) {
+		{name: "uncertain-push", wantReason: "confirmed disposition are missing or contradictory", setup: func(t *testing.T, _ *managedDraftStopInput) {
 			changed := publicationJournal{Effects: append([]publicationEffect(nil), journal.Effects...)}
 			changed.Effects[0].Disposition = nil
 			fixtureOK(replaceJSON(dir, publicationFile, ".publication-", changed, true))
 			t.Cleanup(func() { write(t, journalPath, journalBytes, 0600) })
 		}},
-		{name: "edited-owned-range", body: strings.Replace(withHumanProse, "Reviewed revision", "Human revision", 1), wantReads: 1},
-		{name: "duplicate-heading", body: withHumanProse + "\n" + draftFindingsHeading + "\n", wantReads: 1},
-		{name: "mixed-heading", body: withHumanProse + "\n### Unresolved Review Findings ##\n", wantReads: 1},
-		{name: "duplicate-link", body: withHumanProse + "\n" + approvedDraftLink(*original.DraftIntent, original.CommitID, original.SpecPath), wantReads: 1},
-		{name: "missing-section-boundary", body: base.body + "\nMore text", wantReads: 1},
-		{name: "unexpected-refresh-heading", body: withHumanProse + "\n" + managedDraftStopHeading + "\n", wantReads: 1},
-		{name: "lost-response-new-body", wantPatches: 1, wantReads: 3, wantFenced: true, setup: func(_ *testing.T, remote *fixtureStopSummaryService, _ *managedDraftStopInput) {
-			remote.lostReply = true
+		{name: "wrong-repository", wantReads: 1, wrongRepository: true, wantReason: "pinned open draft"},
+		{name: "wrong-appendix", wantReads: 1, wrongAppendix: true, wantReason: "immutable appendix"},
+		{name: "edited-owned-range", wantReads: 1, wantReason: "edited managed section", changeBody: func(body string) string {
+			return strings.Replace(body, "Reviewed revision", "Human revision", 1)
 		}},
-		{name: "lost-response-old-body", wantPatches: 1, wantReads: 3, wantFenced: true, setup: func(_ *testing.T, remote *fixtureStopSummaryService, _ *managedDraftStopInput) {
-			remote.lostReply, remote.keepOldBody = true, true
+		{name: "fenced-original", wantReads: 1, wantReason: "standalone Markdown", changeBody: func(body string) string {
+			return strings.Replace(body, draftFindingsHeading, "```bad`info\n```\n\n"+draftFindingsHeading, 1) + "\n```"
 		}},
-		{name: "drift-before-edit", wantReads: 2, wantFenced: true, setup: func(_ *testing.T, remote *fixtureStopSummaryService, _ *managedDraftStopInput) {
-			remote.beforeRead = func(r *fixtureStopSummaryService) {
-				if r.readCount == 2 {
-					r.body = "Concurrent human edit.\n\n" + r.body
-				}
-			}
+		{name: "mixed-heading", wantReads: 1, wantReason: "duplicate or edited managed section", changeBody: func(body string) string {
+			return body + "\n### Unresolved Review Findings ##\n"
 		}},
-		{name: "human-prose-preserved", wantPatches: 1, wantReads: 3, wantConfirmed: true},
+		{name: "unexpected-refresh-heading", wantReads: 1, wantReason: "duplicate or edited managed section", changeBody: func(body string) string {
+			return body + "\n" + managedDraftStopHeading + "\n"
+		}},
+		{name: "drift-before-edit", wantReads: 2, preEditDrift: true, wantReason: "pre-edit observation failed: did not observe the exact expected draft body"},
+		{name: "lost-response-new-body", wantReads: 3, patch: true, lostReply: true, wantReason: "body PATCH failed"},
+		{name: "lost-response-old-body", wantReads: 3, patch: true, lostReply: true, keepOldBody: true, wantReason: "body PATCH failed"},
+		{name: "success-then-human-edit", wantReads: 3, patch: true, postEditDrift: true, wantReason: "exact expected draft body"},
+		{name: "success-then-wrong-appendix", wantReads: 3, patch: true, postAppendixDrift: true, wantReason: "immutable appendix"},
+		{name: "success-stale-body", wantReads: 3, patch: true, keepOldBody: true, wantReason: "exact expected draft body"},
+		{name: "success-unreadable-pr", wantReads: 3, patch: true, postPRFailure: true, wantReason: "HTTP 503"},
+		{name: "success-missing-body", wantReads: 3, patch: true, postPR: omit("body"), wantReason: "missing its body"},
+		{name: "success-null-body", wantReads: 3, patch: true, postPR: func(pr map[string]any) { pr["body"] = nil }, wantReason: "missing its body"},
+		{name: "success-missing-title", wantReads: 3, patch: true, postPR: omit("title"), wantReason: "required PR metadata"},
+		{name: "success-missing-creator", wantReads: 3, patch: true, postPR: omit("user"), wantReason: "required PR metadata"},
+		{name: "success-missing-time", wantReads: 3, patch: true, postPR: omit("created_at"), wantReason: "required PR metadata"},
+		{name: "success-changed-title", wantReads: 3, patch: true, postPR: func(pr map[string]any) { pr["title"] = "Concurrent title" }, wantReason: "title changed"},
+		{name: "success-changed-identity", wantReads: 3, patch: true, postPR: func(pr map[string]any) { pr["node_id"] = "foreign" }, wantReason: "pinned open draft"},
+		{name: "success-pr-git-disagreement", wantReads: 3, patch: true, postPR: func(pr map[string]any) {
+			head := pr["head"].(publicationPullSide)
+			head.SHA = original.BaseID
+			pr["head"] = head
+		}, wantReason: "pinned open draft"},
+		{name: "human-prose-preserved", wantReads: 3, patch: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Cleanup(func() { checkUnchanged(t) })
-			if err := os.Remove(compan); err != nil && !errors.Is(err, os.ErrNotExist) {
-				t.Fatal(err)
-			}
-			remote := &fixtureStopSummaryService{fixtureContinuationRemote: base, body: withHumanProse}
-			if tc.body != "" {
-				remote.body = tc.body
-			}
-			input := input
+			t.Cleanup(func() {
+				if contents(t, journalPath) != journalBytes ||
+					strings.TrimSpace(git(t, base.endpoint, "rev-parse", original.branchRef())) != prior.Candidate ||
+					strings.TrimSpace(git(t, base.endpoint, "rev-parse", original.DraftIntent.BaseRef)) != original.BaseID {
+					t.Fatal("summary changed the original journal or published Git refs")
+				}
+				assertAbsent(t, pushLog)
+			})
+			t.Cleanup(func() {
+				if err := os.Remove(companion); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+			})
+			input, body := request, humanBody
 			if tc.setup != nil {
-				tc.setup(t, remote, &input)
+				tc.setup(t, &input)
 			}
-			got, err := refreshManagedDraftStopSummary(t.Context(), input, remote)
-			if remote.patchCount != tc.wantPatches || remote.readCount != tc.wantReads ||
-				(err == nil) != tc.wantConfirmed || (err != nil && !strings.Contains(err.Error(), managedDraftStopSummaryName)) {
-				t.Fatalf("unexpected summary result: %+v, reads %d and patches %d, %v", got, remote.readCount, remote.patchCount, err)
+			if tc.changeBody != nil {
+				body = tc.changeBody(body)
 			}
-			if !tc.wantConfirmed && !tc.wantFenced {
-				assertAbsent(t, compan)
+			startingBody := body
+			reads, patches := 0, 0
+			routeStopSummaryAPI(t, host, func(w http.ResponseWriter, r *http.Request) {
+				if r.Host != host || r.Header.Get("Authorization") != "Bearer fixture-publication" ||
+					r.Header.Get("Accept") != "application/vnd.github+json" {
+					t.Errorf("unexpected publication request headers for %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				encode := func(v any) {
+					if err := json.NewEncoder(w).Encode(v); err != nil {
+						t.Errorf("encode publication response: %v", err)
+					}
+				}
+				o := refsAtCreation
+				switch {
+				case r.Method == http.MethodGet && r.URL.RequestURI() == apiRepo:
+					reads++
+					if tc.preEditDrift && reads == 2 || tc.postEditDrift && reads == 3 {
+						body = competingProse + body
+					}
+					if tc.wrongRepository {
+						o.Draft.RepositoryID++
+					}
+					encode(map[string]any{"id": o.Draft.RepositoryID, "full_name": repo,
+						"default_branch": strings.TrimPrefix(o.DefaultRef, "refs/heads/")})
+				case r.Method == http.MethodGet && r.URL.RequestURI() == apiPR:
+					pr := map[string]any{"number": o.Draft.Number, "node_id": o.Draft.NodeID, "html_url": o.Draft.URL,
+						"state": o.State, "draft": o.IsDraft, "title": title, "created_at": created,
+						"user": map[string]string{"login": intent.Create.Creator}, "body": body}
+					var baseSide, headSide publicationPullSide
+					baseSide.Ref, baseSide.SHA = strings.TrimPrefix(o.BaseRef, "refs/heads/"), o.Base
+					headSide.Ref, headSide.SHA = strings.TrimPrefix(o.TopicRef, "refs/heads/"), o.Topic
+					baseSide.Repo.ID, baseSide.Repo.FullName = o.BaseRepositoryID, repo
+					headSide.Repo.ID, headSide.Repo.FullName = o.TopicRepositoryID, repo
+					pr["base"], pr["head"] = baseSide, headSide
+					if patches != 0 {
+						if tc.postPRFailure {
+							w.WriteHeader(http.StatusServiceUnavailable)
+							return
+						}
+						if tc.postPR != nil {
+							tc.postPR(pr)
+						}
+					}
+					encode(pr)
+				case r.Method == http.MethodGet && r.URL.Path == apiRepo+"/contents/"+intent.SpecPath &&
+					r.URL.RawQuery == "ref="+intent.SpecCommit:
+					content := spec
+					if tc.wrongAppendix || tc.postAppendixDrift && patches != 0 {
+						content += "Unexpected appendix bytes.\n"
+					}
+					encode(map[string]string{"sha": strings.Fields(intent.SpecEntry)[2],
+						"type": "file", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content))})
+				case r.Method == http.MethodPatch && r.URL.RequestURI() == apiPR:
+					patches++
+					var fields map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&fields); err != nil || len(fields) != 1 ||
+						fields["body"] != desired || r.Header.Get("Content-Type") != "application/json" {
+						t.Errorf("expected exact body-only PATCH, got %q (%v)", fields["body"], err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					var pending managedDraftStopRecord
+					if err := readJobJSON(dir, managedDraftStopSummaryFile, &pending); err != nil ||
+						pending.Disposition != nil || pending.Intent.Before.BodySHA256 != digestBytes([]byte(startingBody)) ||
+						pending.Intent.DesiredSHA256 != digestBytes([]byte(desired)) {
+						t.Errorf("PATCH lacked a durable pending intent: %+v, %v", pending, err)
+					}
+					if !tc.keepOldBody {
+						body = fields["body"]
+					}
+					if tc.lostReply {
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Errorf("drop PATCH response: %v", err)
+							return
+						}
+						conn.Close()
+						return
+					}
+					encode(map[string]string{"body": body})
+				default:
+					t.Errorf("unexpected publication request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			})
+
+			got, diag, code := refresh(input)
+			wantPatches := 0
+			if tc.patch {
+				wantPatches = 1
+			}
+			if (code == 0) != (tc.wantReason == "") || reads != tc.wantReads || patches != wantPatches ||
+				tc.wantReason != "" && (!strings.Contains(diag, managedDraftStopSummaryName) || !strings.Contains(diag, tc.wantReason)) {
+				t.Fatalf("unexpected summary result: %+v, reads %d and patches %d, exit %d, %s", got, reads, patches, code, diag)
+			}
+			wantBody := startingBody
+			if tc.patch && !tc.keepOldBody {
+				wantBody = desired
+			}
+			if tc.preEditDrift || tc.postEditDrift {
+				wantBody = competingProse + wantBody
+			}
+			if body != wantBody {
+				t.Fatalf("unexpected body bytes: %q, want %q", body, wantBody)
+			}
+			if !tc.patch && !tc.preEditDrift {
+				assertAbsent(t, companion)
 				return
 			}
 			var recorded managedDraftStopRecord
 			fixtureOK(readJobJSON(dir, managedDraftStopSummaryFile, &recorded))
-			if recorded.Disposition == nil || !reflect.DeepEqual(*recorded.Disposition, got) ||
-				got.After.BodySHA256 != digestBytes([]byte(remote.body)) {
-				t.Fatal("durable disposition did not record the last observation")
+			d := recorded.Disposition
+			if d == nil || d.IntentSHA256 != continuationDigest(recorded.Intent) {
+				t.Fatal("disposition did not bind the durable intent")
 			}
-			if tc.wantFenced {
-				if got.Outcome != "unresolved" {
-					t.Fatalf("uncertain summary was not fenced: %+v", got)
+			if tc.wantReason != "" {
+				stage := "post-edit observation failed"
+				if tc.preEditDrift {
+					stage = "pre-edit observation failed"
 				}
-				reads := remote.readCount
-				if _, err := refreshManagedDraftStopSummary(t.Context(), input, remote); err == nil ||
-					remote.readCount != reads || remote.patchCount != tc.wantPatches {
-					t.Fatal("an uncertain edit was replayed or observed outside reconciliation")
+				wantAfter := recorded.Intent.Before
+				if tc.lostReply && !tc.keepOldBody {
+					stage = "body PATCH failed"
+					wantAfter.BodySHA256 = digestBytes([]byte(desired))
 				}
-				// A missing disposition represents interruption after durable intent.
-				recorded.Disposition = nil
-				fixtureOK(replaceJSON(dir, managedDraftStopSummaryFile, ".publication-", recorded, true))
-				if _, err := refreshManagedDraftStopSummary(t.Context(), input, remote); err == nil || remote.readCount != reads {
-					t.Fatal("interrupted intent was not fenced")
+				if d.Outcome != "unresolved" || !strings.Contains(d.Reason, stage) || !strings.Contains(d.Reason, tc.wantReason) ||
+					!reflect.DeepEqual(d.After, wantAfter) {
+					t.Fatalf("uncertain effect did not preserve its reason and last verified state: %+v", d)
+				}
+				if stage != "body PATCH failed" {
+					wantDigest := digestBytes([]byte(wantBody))
+					switch tc.name {
+					case "success-unreadable-pr", "success-missing-body", "success-null-body":
+						wantDigest = ""
+					}
+					if recorded.FailedObservation == nil || recorded.FailedObservation.BodySHA256 != wantDigest {
+						t.Fatalf("incorrect evidence for the failed observation: %+v", recorded.FailedObservation)
+					}
+				}
+				if _, retry, exit := refresh(input); exit == 0 || !strings.Contains(retry, "reconciliation") ||
+					reads != tc.wantReads || patches != wantPatches || body != wantBody {
+					t.Fatalf("uncertain edit was replayed or read outside reconciliation: %s", retry)
+				}
+				if tc.name == "success-missing-title" {
+					inspection := continuationInspection{OriginalJob: original.JobID, NewJob: p.JobID, Old: prior.Candidate, New: out.Candidate}
+					if _, diag, code := dispatch([]string{"job", "update-reviewed-draft"}, inspection); code == 0 ||
+						!strings.Contains(diag, managedDraftStopSummaryFile) || reads != tc.wantReads {
+						t.Fatalf("unresolved summary failed to fence continuation publication: %s", diag)
+					}
+					recorded.Disposition = nil
+					fixtureOK(replaceJSON(dir, managedDraftStopSummaryFile, ".publication-", recorded, true))
+					if _, diag, code := refresh(input); code == 0 || !strings.Contains(diag, "reconciliation") || reads != tc.wantReads {
+						t.Fatalf("interrupted intent failed to fence replay: %s", diag)
+					}
 				}
 				return
 			}
-			link := approvedDraftLink(*original.DraftIntent, original.CommitID, original.SpecPath)
-			beforeRange, _, _ := strings.Cut(withHumanProse, draftFindingsHeading)
-			if got.Outcome != "confirmed" || !strings.HasPrefix(remote.body, beforeRange) ||
-				!strings.HasSuffix(remote.body, suffix) || strings.Count(remote.body, link) != 1 ||
-				!strings.Contains(remote.body, "Verification of the current published head "+prior.Candidate) ||
-				!strings.Contains(remote.body, managedDraftStopMessage) ||
-				strings.Contains(remote.body, out.Candidate) ||
-				strings.Contains(remote.body, out.Reviews[2].Report.Findings[0].Observation) {
-				t.Fatalf("summary did not preserve the human prose, appendix and C0-only verification: %q", remote.body)
+			if got.Outcome != "confirmed" || !reflect.DeepEqual(*d, got) || d.After.BodySHA256 != digestBytes([]byte(desired)) ||
+				d.After.Title != title || recorded.FailedObservation != nil {
+				t.Fatalf("durable summary disposition differs from the confirmed edit: %+v", d)
 			}
-			for _, finding := range input.Draft.Findings {
-				if !strings.Contains(remote.body, "- "+finding.Summary) {
-					t.Fatal("summary lost a still-open original finding")
+			body += "\nLater human prose.\r\n"
+			updated := body
+			second, diag, code := refresh(input)
+			if code != 0 || second.Outcome != "no_op" || patches != 1 || body != updated ||
+				second.After.BodySHA256 != digestBytes([]byte(updated)) {
+				t.Fatalf("confirmed refresh failed its no-op: %+v, %s", second, diag)
+			}
+			for _, changed := range []string{
+				strings.Replace(updated, newRange, "```\n\n"+newRange+"\n\n```", 1),
+				strings.Replace(updated, link, "    <div>\n\n```\n</div>\n\n"+link+"\n\n```", 1),
+				strings.Replace(updated, managedDraftStopMessage, "Changed managed text.", 1),
+			} {
+				body = changed
+				if _, diag, code := refresh(input); code == 0 || patches != 1 || body != changed {
+					t.Fatalf("changed confirmed body was accepted or overwritten: %s", diag)
 				}
-			}
-			body := remote.body
-			second := fixtureValue(refreshManagedDraftStopSummary(t.Context(), input, remote))
-			if second.Outcome != "no_op" || remote.patchCount != 1 || remote.body != body {
-				t.Fatal("confirmed summary repeated or changed the edit")
-			}
-			remote.body = strings.Replace(body, managedDraftStopMessage, "Changed managed text.", 1)
-			if _, err := refreshManagedDraftStopSummary(t.Context(), input, remote); err == nil || remote.patchCount != 1 {
-				t.Fatal("changed confirmed range was edited again")
 			}
 		})
 	}

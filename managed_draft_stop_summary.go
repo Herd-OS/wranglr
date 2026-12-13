@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strings"
+	"time"
 )
 
 const (
@@ -36,6 +38,8 @@ type managedDraftStopBinding struct {
 	Reason      string                  `json:"reason"`
 	Refs        continuationObservation `json:"refs"`
 	OwnedSHA256 string                  `json:"owned_sha256"`
+
+	created time.Time // Recovered from the journal bound by Publication.
 }
 
 type managedDraftStopIntent struct {
@@ -45,41 +49,40 @@ type managedDraftStopIntent struct {
 }
 
 type managedDraftStopRecord struct {
-	Intent      managedDraftStopIntent  `json:"intent"`
-	Disposition *publicationDisposition `json:"disposition,omitempty"`
+	Intent            managedDraftStopIntent  `json:"intent"`
+	Disposition       *publicationDisposition `json:"disposition,omitempty"`
+	FailedObservation *publicationObservation `json:"failed_observation,omitempty"`
 }
 
-type managedDraftStopRemote interface {
-	observeStopSummary(context.Context, publicationIntent, continuationDraft) (publicationObservation, string, error)
-	patchStopSummary(context.Context, draftIntent, continuationDraft, string) error
-}
-
-func (hostContinuationRemote) observeStopSummary(ctx context.Context, intent publicationIntent, draft continuationDraft) (publicationObservation, string, error) {
+func observeStopSummary(ctx context.Context, intent publicationIntent, draft continuationDraft) (publicationObservation, string, error) {
 	refs, detail, err := observePublicationDraft(ctx, intent.Destination, draft)
-	o := publicationObservation{
-		Refs: refs, BodySHA256: digestBytes([]byte(detail.Body)), Title: detail.Title,
-		Creator: detail.User.Login, Created: detail.Created,
+	o := publicationObservation{Refs: refs, Title: detail.Title, Creator: detail.User.Login, Created: detail.Created}
+	var body string
+	if detail.Body != nil {
+		body = *detail.Body
+		o.BodySHA256 = digestBytes([]byte(body))
 	}
 	if err != nil {
-		return o, detail.Body, err
+		return o, body, fmt.Errorf("observe draft identity and refs: %w", err)
+	}
+	if detail.Body == nil {
+		return o, body, errors.New("draft response is missing its body")
 	}
 	o.AppendixSHA256, err = verifyPublishedAppendix(ctx, intent)
-	return o, detail.Body, err
+	if err != nil {
+		return o, body, fmt.Errorf("observe approved appendix: %w", err)
+	}
+	return o, body, nil
 }
 
 type managedDraftStopPatch struct {
 	Body string `json:"body"`
 }
 
-func (hostContinuationRemote) patchStopSummary(ctx context.Context, destination draftIntent, draft continuationDraft, body string) error {
-	return patchManagedDraftStopSummary(ctx, destination, draft, body, githubPublicationAPI)
-}
-
-func patchManagedDraftStopSummary(ctx context.Context, destination draftIntent, draft continuationDraft, body string,
-	request func(context.Context, string, string, string, any, any) error) error {
+func patchStopSummary(ctx context.Context, destination draftIntent, draft continuationDraft, body string) error {
 	host, repo, _ := strings.Cut(destination.Repository, "/")
 	var result publicationPull
-	return request(ctx, host, http.MethodPatch, fmt.Sprintf("repos/%s/pulls/%d", repo, draft.Number),
+	return githubPublicationAPI(ctx, host, http.MethodPatch, fmt.Sprintf("repos/%s/pulls/%d", repo, draft.Number),
 		managedDraftStopPatch{Body: body}, &result)
 }
 
@@ -144,6 +147,7 @@ func verifyManagedDraftStop(ctx context.Context, dir, repairDir string, input ma
 	binding = managedDraftStopBinding{
 		Original: created, Publication: pubSHA, Authority: continuationDigest(p.draftDecisionEvidence()),
 		Reservation: r.digest(), Closure: *r.Closed, Reason: input.Reason, Refs: r.Observed,
+		created: journal.Effects[1].Disposition.After.Created,
 	}
 	// The exact created body's generated range runs from its heading to EOF.
 	_, findingsSection, ok := strings.Cut(body, "\n\n"+draftFindingsHeading+"\n\n")
@@ -220,6 +224,105 @@ func countDraftHeading(body, heading string) int {
 	return count
 }
 
+var draftListMarker = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)`)
+
+// Only recognize block contexts whose boundaries we can establish without
+// rendering the PR body. In particular, don't infer where raw HTML ends.
+func standaloneDraftBlocks(body string, section, link, end int) bool {
+	blank, list, indented := true, false, false
+	var fence string
+	offset := 0
+	for raw := range strings.SplitSeq(body, "\n") {
+		if offset >= end {
+			break
+		}
+		if (offset == section || offset == link) && (!blank || fence != "") {
+			return false
+		}
+		offset += len(raw) + 1
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.ContainsRune(line, '\r') {
+			return false
+		}
+		trimmed := strings.TrimLeft(line, " \t")
+		indent := line[:len(line)-len(trimmed)]
+		codeIndent := len(indent) >= 4 || strings.ContainsRune(indent, '\t')
+		if fence != "" {
+			if !codeIndent && strings.HasPrefix(trimmed, fence) &&
+				strings.Trim(strings.TrimLeft(trimmed, fence[:1]), " \t") == "" {
+				fence = ""
+			}
+			blank = false
+			continue
+		}
+		if trimmed == "" {
+			blank = true
+			continue
+		}
+		if codeIndent && (indented || (blank && !list)) {
+			blank, indented = false, true
+			continue
+		}
+		indented = false
+		if blank && indent == "" {
+			list = false
+		}
+		if !codeIndent {
+			list = list || draftListMarker.MatchString(trimmed)
+			if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+				marker := trimmed[:1]
+				run := len(trimmed) - len(strings.TrimLeft(trimmed, marker))
+				if marker != "`" || !strings.Contains(trimmed[run:], "`") {
+					if list && indent != "" {
+						return false // Could open inside a list instead of at the top level.
+					}
+					fence, list, blank = trimmed[:run], false, false
+					continue
+				}
+			}
+		}
+		if !safeDraftBlockLine(trimmed, blank && !codeIndent) {
+			return false
+		}
+		blank = false
+	}
+	return fence == ""
+}
+
+func safeDraftBlockLine(line string, paragraphStart bool) bool {
+	if comment, ok := strings.CutPrefix(line, "<!--"); ok {
+		if _, tail, closed := strings.Cut(comment, "-->"); closed && strings.TrimSpace(tail) == "" && paragraphStart {
+			return true
+		}
+	}
+	lastMarker := max(strings.LastIndexByte(line, '<'), strings.LastIndex(line, "$$"))
+	for lastMarker >= 0 {
+		length := len(line)
+		// Support literal inline syntax on a line that starts a paragraph.
+		// Across lines, backticks may belong to an earlier code span.
+		marker := strings.IndexByte(line, '`')
+		if !paragraphStart || marker < 0 || strings.ContainsAny(line[:marker], "<\\") ||
+			strings.Contains(line[:marker], "$$") {
+			return false
+		}
+		tail := strings.TrimLeft(line[marker:], "`")
+		width := len(line) - marker - len(tail)
+		for {
+			next := strings.IndexByte(tail, '`')
+			if next < 0 {
+				return false
+			}
+			line = strings.TrimLeft(tail[next:], "`")
+			if len(tail)-next-len(line) == width {
+				break
+			}
+			tail = line
+		}
+		lastMarker -= length - len(line)
+	}
+	return true
+}
+
 func ownedDraftRange(body, heading, alternate, owned, link string) (int, error) {
 	start, appendix := strings.Index(body, owned), strings.Index(body, link)
 	if countDraftHeading(body, heading) != 1 || countDraftHeading(body, alternate) != 0 ||
@@ -228,42 +331,45 @@ func ownedDraftRange(body, heading, alternate, owned, link string) (int, error) 
 		(appendix >= start && appendix < start+len(owned)) {
 		return 0, errors.New("missing, duplicate or edited managed section or approved spec link")
 	}
-	if suffix := body[appendix+len(link):]; suffix != "" {
-		if _, ok := trimDraftLineEnding(suffix); !ok {
-			return 0, errors.New("approved spec link must be on its own line")
+	for _, end := range []int{appendix + len(link), start + len(owned)} {
+		suffix := body[end:]
+		if suffix == "" {
+			continue
+		}
+		rest, newline := trimDraftLineEnding(suffix)
+		line, _, _ := strings.Cut(rest, "\n")
+		if !newline || strings.Trim(line, " \t\r") != "" {
+			return 0, errors.New("managed section and approved spec link must end at EOF or a blank-line separator")
 		}
 	}
-	if suffix := body[start+len(owned):]; suffix != "" {
-		rest, first := trimDraftLineEnding(suffix)
-		_, second := trimDraftLineEnding(rest)
-		if !first || !second {
-			return 0, errors.New("managed section must end at EOF or a blank-line separator")
-		}
+	if !standaloneDraftBlocks(body, start, appendix, max(start+len(owned), appendix+len(link))) {
+		return 0, errors.New("managed section and approved spec link must be standalone Markdown blocks")
 	}
 	return start, nil
 }
 
-func (b managedDraftStopBinding) checkObservation(o publicationObservation, body string) error {
-	d := b.Original.Destination
-	if err := o.Refs.check(b.Refs.Draft, d, b.Original.Base, b.Original.New); err != nil {
+func (b managedDraftStopBinding) checkObservation(o publicationObservation) error {
+	if err := o.Refs.check(b.Refs.Draft, b.Original.Destination, b.Original.Base, b.Original.New); err != nil {
 		return err
 	}
-	if o.Refs != b.Refs || o.AppendixSHA256 != b.Original.SpecSHA256 ||
-		o.BodySHA256 != digestBytes([]byte(body)) {
+	if o.Refs != b.Refs || o.AppendixSHA256 != b.Original.SpecSHA256 || !proposalDigest.MatchString(o.BodySHA256) {
 		return errors.New("draft refs, body or approved appendix differ from the verified delivery")
+	}
+	if !nonblank(o.Title) || o.Creator != b.Original.Create.Creator || o.Created.IsZero() || !o.Created.Equal(b.created) {
+		return errors.New("draft response is missing or contradicts required PR metadata")
 	}
 	return nil
 }
 
-func refreshManagedDraftStopSummary(ctx context.Context, input managedDraftStopInput, remote managedDraftStopRemote) (publicationDisposition, error) {
-	result, err := performManagedDraftStopSummary(ctx, input, remote)
+func refreshManagedDraftStopSummary(ctx context.Context, input managedDraftStopInput) (publicationDisposition, error) {
+	result, err := performManagedDraftStopSummary(ctx, input)
 	if err != nil {
 		err = fmt.Errorf("%s: %w", managedDraftStopSummaryName, err)
 	}
 	return result, err
 }
 
-func performManagedDraftStopSummary(ctx context.Context, input managedDraftStopInput, remote managedDraftStopRemote) (publicationDisposition, error) {
+func performManagedDraftStopSummary(ctx context.Context, input managedDraftStopInput) (publicationDisposition, error) {
 	var result publicationDisposition
 	dir, unlock, err := lockJob(input.OriginalJob)
 	if err != nil {
@@ -296,16 +402,19 @@ func performManagedDraftStopSummary(ctx context.Context, input managedDraftStopI
 			return result, err
 		}
 		d := recorded.Disposition
-		if !reflect.DeepEqual(recorded.Intent.Binding, binding) || d == nil || d.Outcome != "confirmed" ||
-			d.Reason != "" || d.IntentSHA256 != continuationDigest(recorded.Intent) ||
-			d.After.BodySHA256 != recorded.Intent.DesiredSHA256 || d.After.Refs != binding.Refs ||
-			d.After.AppendixSHA256 != binding.Original.SpecSHA256 {
+		if continuationDigest(recorded.Intent.Binding) != continuationDigest(binding) || d == nil || d.Outcome != "confirmed" ||
+			d.Reason != "" || recorded.FailedObservation != nil || d.IntentSHA256 != continuationDigest(recorded.Intent) ||
+			binding.checkObservation(recorded.Intent.Before) != nil || binding.checkObservation(d.After) != nil ||
+			d.After.Title != recorded.Intent.Before.Title || d.After.BodySHA256 != recorded.Intent.DesiredSHA256 {
 			return result, errors.New("an outstanding or conflicting summary intent requires publication reconciliation")
 		}
 	}
 	observe := func() (publicationObservation, string, error) {
-		o, body, err := remote.observeStopSummary(ctx, binding.Original, binding.Refs.Draft)
-		return o, body, errors.Join(err, binding.checkObservation(o, body))
+		o, body, err := observeStopSummary(ctx, binding.Original, binding.Refs.Draft)
+		if err == nil {
+			err = binding.checkObservation(o)
+		}
+		return o, body, err
 	}
 	before, body, err := observe()
 	if err != nil {
@@ -331,17 +440,29 @@ func performManagedDraftStopSummary(ctx context.Context, input managedDraftStopI
 	if err := save(); err != nil {
 		return result, fmt.Errorf("summary intent is uncertain: %w", err)
 	}
-	after, latest, effectErr := observe()
-	if effectErr == nil && (!reflect.DeepEqual(before, after) || latest != body) {
-		effectErr = errors.New("draft changed before the edit")
-	}
-	if effectErr == nil {
-		editErr := remote.patchStopSummary(ctx, binding.Original.Destination, binding.Refs.Draft, desired)
-		after, latest, effectErr = observe()
-		effectErr = errors.Join(editErr, effectErr)
-		if latest != desired {
-			effectErr = errors.Join(effectErr, errors.New("did not observe the exact desired draft body"))
+	after := before
+	recheck := func(stage, expectedBody string) error {
+		observation, latest, err := observe()
+		if err == nil && observation.Title != before.Title {
+			err = errors.New("draft title changed")
 		}
+		if err == nil && latest != expectedBody {
+			err = errors.New("did not observe the exact expected draft body")
+		}
+		if err != nil {
+			recorded.FailedObservation = &observation
+			return fmt.Errorf("%s observation failed: %w", stage, err)
+		}
+		after = observation
+		return nil
+	}
+	effectErr := recheck("pre-edit", body)
+	if effectErr == nil {
+		editErr := patchStopSummary(ctx, binding.Original.Destination, binding.Refs.Draft, desired)
+		if editErr != nil {
+			editErr = fmt.Errorf("body PATCH failed: %w", editErr)
+		}
+		effectErr = errors.Join(editErr, recheck("post-edit", desired))
 	}
 	result = publicationDisposition{IntentSHA256: continuationDigest(recorded.Intent), After: after, Outcome: "confirmed"}
 	if effectErr != nil {

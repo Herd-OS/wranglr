@@ -412,7 +412,7 @@ type publicationPull struct {
 	NodeID  string              `json:"node_id"`
 	URL     string              `json:"html_url"`
 	Title   string              `json:"title"`
-	Body    string              `json:"body"`
+	Body    *string             `json:"body"`
 	Created time.Time           `json:"created_at"`
 	State   string              `json:"state"`
 	Draft   bool                `json:"draft"`
@@ -521,7 +521,11 @@ func (hostContinuationRemote) create(ctx context.Context, i publicationIntent, b
 	if detail.identity(repoID) != identity || out.Refs.Draft != identity {
 		return out, errors.Join(createErr, err, errors.New("final draft details differ from the created and listed draft identity"))
 	}
-	out.MatchingPRs, out.Title, out.BodySHA256 = new(len(matches)), detail.Title, digestBytes([]byte(detail.Body))
+	var bodyBytes []byte
+	if detail.Body != nil {
+		bodyBytes = []byte(*detail.Body)
+	}
+	out.MatchingPRs, out.Title, out.BodySHA256 = new(len(matches)), detail.Title, digestBytes(bodyBytes)
 	out.Creator, out.Created = detail.User.Login, detail.Created
 	appendix, appendixErr := verifyPublishedAppendix(ctx, i)
 	out.AppendixSHA256 = appendix
