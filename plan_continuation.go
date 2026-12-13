@@ -45,6 +45,7 @@ type continuationReservation struct {
 	ID                string                  `json:"id"`
 	OriginalHandoff   string                  `json:"original_handoff_sha256"`
 	PublicationSHA256 string                  `json:"publication_sha256"`
+	CollectionSHA256  string                  `json:"collection_sha256"`
 	Base              string                  `json:"base"`
 	SpecCommit        string                  `json:"spec_commit"`
 	SpecEntry         string                  `json:"spec_entry"`
@@ -124,7 +125,7 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 	if err != nil {
 		return preparedPlan{}, err
 	}
-	journal, journalSHA, err := readContinuationPublication(dir, original, decision.Candidate)
+	journal, draft, journalSHA, err := readOriginalDraft(dir, original, decision.Candidate)
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -156,14 +157,19 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 	if err != nil {
 		return preparedPlan{}, err
 	}
-	if err := verifyContinuationCollection(dir, original, journal.Collection, out); err != nil {
-		return preparedPlan{}, err
-	}
-	observed, err := remote.observe(ctx, journal.Destination, journal.Draft)
+	collection, collectionSHA, err := verifyContinuationCollection(dir, original, out)
 	if err != nil {
 		return preparedPlan{}, err
 	}
-	if err := observed.check(journal.Draft, journal.Destination, original.BaseID, decision.Candidate); err != nil {
+	if err := journal.checkDelivery(ctx, collection, entry); err != nil {
+		return preparedPlan{}, err
+	}
+	destination := *original.DraftIntent
+	observed, err := remote.observe(ctx, destination, draft)
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	if err := observed.check(draft, destination, original.BaseID, decision.Candidate); err != nil {
 		return preparedPlan{}, err
 	}
 	var entropy [32]byte
@@ -172,7 +178,7 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 	}
 	reservation := continuationReservation{
 		Version: 1, ID: hex.EncodeToString(entropy[:]), OriginalHandoff: handoffDigest(original),
-		PublicationSHA256: journalSHA, Base: original.BaseID, SpecCommit: original.CommitID,
+		PublicationSHA256: journalSHA, CollectionSHA256: collectionSHA, Base: original.BaseID, SpecCommit: original.CommitID,
 		SpecEntry: entry, SpecPath: original.SpecPath, SpecSHA256: original.Approval.Binding.SHA256,
 		Decision: decision, Observed: observed, TerminalSHA256: continuationDigest(out),
 		Carried: planningConsumption{Corrections: out.Consumption.Corrections,
@@ -343,13 +349,10 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 		r.Decision.Assignment != p.Repair.Diagnostic || r.Seed != p.Repair.GitDir {
 		return errors.New("continuation differs from the durable original reservation")
 	}
-	if !dispatch && r.Claim == handoffDigest(p) {
-		return nil
-	}
 	if r.Claim != "" || r.Closed != nil {
 		return errors.New("the reviewed continuation slot is already spent")
 	}
-	_, sha, err := readContinuationPublication(dir, original, r.Decision.Candidate)
+	journal, _, sha, err := readOriginalDraft(dir, original, r.Decision.Candidate)
 	if err != nil || sha != r.PublicationSHA256 {
 		return errors.Join(err, errors.New("original publication record changed"))
 	}
@@ -359,6 +362,10 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 	if err != nil || continuationDigest(out) != r.TerminalSHA256 {
 		return errors.Join(err, errors.New("original terminal evidence changed"))
 	}
+	collection, collectionSHA, err := verifyContinuationCollection(dir, original, out)
+	if err != nil || collectionSHA != r.CollectionSHA256 {
+		return errors.Join(err, errors.New("original collection evidence changed"))
+	}
 	if err := r.Decision.verifyFinding(ctx, dir, original, out); err != nil {
 		return err
 	}
@@ -366,6 +373,9 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 	entry, err := verifyContinuationDelivery(ctx, store, original, r.Decision.Candidate)
 	if err != nil || entry != r.SpecEntry {
 		return errors.Join(err, errors.New("original delivery changed"))
+	}
+	if err := journal.checkDelivery(ctx, collection, entry); err != nil {
+		return err
 	}
 	seedBrief := p.planningBrief
 	seedBrief.BaseID = r.Decision.Candidate

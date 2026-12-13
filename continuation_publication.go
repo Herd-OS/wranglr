@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,12 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"syscall"
 )
 
-const continuationPublicationFile = "publication.json"
 const continuationCollectionFile = "managed-collection.json"
 
 type continuationDraft struct {
@@ -56,157 +53,20 @@ func (o continuationObservation) check(draft continuationDraft, dest draftIntent
 }
 
 type continuationCollection struct {
-	Mode           string         `json:"mode"`
-	Result         deliveryResult `json:"result"`
-	StoreIdentity  string         `json:"store_identity"`
-	EvidenceSHA256 string         `json:"evidence_sha256,omitempty"`
-}
-
-type continuationAuthority struct {
-	HandoffSHA256          string          `json:"handoff_sha256"`
-	Decision               string          `json:"decision"`
-	DraftReviewSHA256      string          `json:"draft_review_sha256"`
-	Binding                proposalBinding `json:"binding"`
-	OwnerResponse          string          `json:"owner_response"`
-	OwnerEvidence          string          `json:"owner_evidence"`
-	Destination            draftIntent     `json:"destination"`
-	AllowsTopicFastForward bool            `json:"allows_topic_fast_forward"`
-	Restricted             bool            `json:"restricted"`
-}
-
-type continuationPublication struct {
-	Version     int                          `json:"version"`
-	Authority   continuationAuthority        `json:"authority"`
-	Destination draftIntent                  `json:"destination"`
-	Draft       continuationDraft            `json:"draft"`
-	Confirmed   continuationObservation      `json:"confirmed_draft"`
-	Collection  continuationCollection       `json:"collection"`
-	Effects     []continuationOriginalEffect `json:"effects"`
-	Outstanding bool                         `json:"outstanding"`
-	Attempt     *continuationPushIntent      `json:"reviewed_continuation_intent,omitempty"`
-	Disposition *continuationPushDisposition `json:"reviewed_continuation_disposition,omitempty"`
-}
-
-type continuationOriginalEffect struct {
-	Kind            string                   `json:"kind"`
-	Outcome         string                   `json:"outcome"`
-	AuthoritySHA256 string                   `json:"authority_sha256"`
-	Destination     draftIntent              `json:"destination"`
-	Base            string                   `json:"base"`
-	SpecCommit      string                   `json:"spec_commit"`
-	Old             string                   `json:"old_topic,omitempty"`
-	New             string                   `json:"new_topic"`
-	Draft           *continuationObservation `json:"draft_observation,omitempty"`
-	EvidenceSHA256  string                   `json:"evidence_sha256"`
-	Evidence        string                   `json:"evidence"`
-}
-
-func (j continuationPublication) verifyOriginalEffects(dir string, p approvedPlan, candidate string) error {
-	if len(j.Effects) < 2 {
-		return errors.New("original delivery must have a confirmed topic push and draft creation")
-	}
-	for i, e := range j.Effects {
-		kind := "edit"
-		if i == 0 {
-			kind = "push"
-		}
-		if i == 1 {
-			kind = "create"
-		}
-		if e.Kind != kind || e.Outcome != "confirmed" || e.AuthoritySHA256 != continuationDigest(j.Authority) ||
-			e.Destination != j.Destination || e.Base != p.BaseID || e.SpecCommit != p.CommitID ||
-			!proposalDigest.MatchString(e.EvidenceSHA256) || e.New != candidate {
-			return errors.New("original publication effect is ambiguous or differs from the original approval and destination")
-		}
-		if !filepath.IsLocal(e.Evidence) {
-			return errors.New("original publication effect requires a private evidence locator")
-		}
-		data, err := readBoundedJobFile(dir, e.Evidence, true)
-		if err != nil || digestBytes(data) != e.EvidenceSHA256 {
-			return errors.Join(err, errors.New("original publication effect evidence changed"))
-		}
-		if e.Kind == "push" {
-			if e.Old != "" || e.Draft != nil {
-				return errors.New("original topic push must be the verified initial creation")
-			}
-			continue
-		}
-		if e.Old != candidate || e.Draft == nil {
-			return errors.New("original draft effect must preserve the confirmed exact candidate")
-		}
-		if err := e.Draft.check(j.Draft, j.Destination, p.BaseID, candidate); err != nil {
-			return err
-		}
-	}
-	return nil
+	Mode          string         `json:"mode"`
+	Result        deliveryResult `json:"result"`
+	StoreIdentity string         `json:"store_identity"`
 }
 
 type continuationPushIntent struct {
-	ReservationSHA256      string                  `json:"reservation_sha256"`
-	Authority              continuationAuthority   `json:"authority"`
-	Destination            draftIntent             `json:"destination"`
-	OriginalJob            string                  `json:"original_job"`
-	NewJob                 string                  `json:"new_job"`
-	NewHandoffSHA256       string                  `json:"new_handoff_sha256"`
-	OriginalTerminalSHA256 string                  `json:"original_terminal_sha256"`
-	NewTerminalSHA256      string                  `json:"new_terminal_sha256"`
-	OriginalCollection     continuationCollection  `json:"original_collection"`
-	NewCollection          continuationCollection  `json:"new_collection"`
-	Before                 continuationObservation `json:"before"`
-	Base                   string                  `json:"base"`
-	SpecCommit             string                  `json:"spec_commit"`
-	SpecPath               string                  `json:"spec_path"`
-	SpecEntry              string                  `json:"spec_entry"`
-	SpecSHA256             string                  `json:"spec_sha256"`
-	Old                    string                  `json:"old"`
-	New                    string                  `json:"new"`
-	Lease                  string                  `json:"lease"`
-	Inspection             continuationInspection  `json:"lead_inspection"`
-}
-
-type continuationPushDisposition struct {
-	IntentSHA256 string                  `json:"intent_sha256"`
-	After        continuationObservation `json:"after"`
-	Outcome      string                  `json:"outcome"`
-	Reason       string                  `json:"reason,omitempty"`
-}
-
-func readContinuationPublication(dir string, p approvedPlan, candidate string) (continuationPublication, string, error) {
-	var journal continuationPublication
-	data, err := readBoundedJobFile(dir, continuationPublicationFile, true)
-	if err != nil {
-		return journal, "", err
-	}
-	if err := decodePlanningInput(bytes.NewReader(data), &journal); err != nil {
-		return journal, "", err
-	}
-	destination, authorized := p.draftAuthority()
-	a := journal.Authority
-	if journal.Version != 1 || !authorized || p.Repair != nil || a.HandoffSHA256 != handoffDigest(p) ||
-		a.Decision != p.Approval.Decision || a.Binding != p.Approval.Binding || !nonblank(a.OwnerResponse) ||
-		a.Destination != journal.Destination || !filepath.IsLocal(a.OwnerEvidence) ||
-		a.DraftReviewSHA256 != string(p.Approval.DraftReviewSHA256) ||
-		!a.AllowsTopicFastForward || a.Restricted || journal.Outstanding || journal.Attempt != nil || journal.Disposition != nil ||
-		len(journal.Effects) == 0 {
-		return journal, "", errors.New("original exact draft authority or confirmed quiescent publication is missing")
-	}
-	response, err := readBoundedJobFile(dir, a.OwnerEvidence, true)
-	if err != nil || string(response) != a.OwnerResponse {
-		return journal, "", errors.Join(err, errors.New("original exact owner response is missing or changed"))
-	}
-	if destination != nil && *destination != journal.Destination {
-		return journal, "", errors.New("recorded destination differs from the sealed draft intent")
-	}
-	if err := journal.Destination.validate(p.planningBrief); err != nil {
-		return journal, "", err
-	}
-	if err := journal.Confirmed.check(journal.Draft, journal.Destination, p.BaseID, candidate); err != nil {
-		return journal, "", err
-	}
-	if err := journal.verifyOriginalEffects(dir, p, candidate); err != nil {
-		return journal, "", err
-	}
-	return journal, digestBytes(data), nil
+	ReservationSHA256      string                 `json:"reservation_sha256"`
+	NewJob                 string                 `json:"new_job"`
+	NewHandoffSHA256       string                 `json:"new_handoff_sha256"`
+	OriginalTerminalSHA256 string                 `json:"original_terminal_sha256"`
+	NewTerminalSHA256      string                 `json:"new_terminal_sha256"`
+	OriginalCollection     continuationCollection `json:"original_collection"`
+	NewCollection          continuationCollection `json:"new_collection"`
+	Inspection             continuationInspection `json:"lead_inspection"`
 }
 
 // Production calls use the exact approved endpoint. Fixtures can provide a local
@@ -219,7 +79,13 @@ type continuationRemote interface {
 type hostContinuationRemote struct{}
 
 func (hostContinuationRemote) observe(ctx context.Context, dest draftIntent, draft continuationDraft) (continuationObservation, error) {
+	observed, _, err := observePublicationDraft(ctx, dest, draft)
+	return observed, err
+}
+
+func observePublicationDraft(ctx context.Context, dest draftIntent, draft continuationDraft) (continuationObservation, publicationPull, error) {
 	var o continuationObservation
+	var pr publicationPull
 	host, repo, _ := strings.Cut(dest.Repository, "/")
 	var repository struct {
 		ID            int64  `json:"id"`
@@ -227,27 +93,10 @@ func (hostContinuationRemote) observe(ctx context.Context, dest draftIntent, dra
 		DefaultBranch string `json:"default_branch"`
 	}
 	if err := continuationAPI(ctx, host, "repos/"+repo, &repository); err != nil {
-		return o, err
-	}
-	type side struct {
-		Ref  string `json:"ref"`
-		SHA  string `json:"sha"`
-		Repo struct {
-			ID       int64  `json:"id"`
-			FullName string `json:"full_name"`
-		} `json:"repo"`
-	}
-	var pr struct {
-		Number int64  `json:"number"`
-		NodeID string `json:"node_id"`
-		URL    string `json:"html_url"`
-		State  string `json:"state"`
-		Draft  bool   `json:"draft"`
-		Base   side   `json:"base"`
-		Head   side   `json:"head"`
+		return o, pr, err
 	}
 	if err := continuationAPI(ctx, host, fmt.Sprintf("repos/%s/pulls/%d", repo, draft.Number), &pr); err != nil {
-		return o, err
+		return o, pr, err
 	}
 	o = continuationObservation{
 		Draft:      continuationDraft{repository.ID, pr.Number, pr.NodeID, pr.URL},
@@ -257,14 +106,19 @@ func (hostContinuationRemote) observe(ctx context.Context, dest draftIntent, dra
 		DefaultRef: "refs/heads/" + repository.DefaultBranch, Base: pr.Base.SHA, Topic: pr.Head.SHA,
 	}
 	if pr.Base.Repo.FullName != repo || pr.Head.Repo.FullName != repo || repository.FullName != repo {
-		return o, errors.New("GitHub base and head must belong to the pinned repository")
+		return o, pr, errors.New("GitHub base and head must belong to the pinned repository")
 	}
 	err := observeContinuationGit(ctx, dest, &o)
-	return o, err
+	return o, pr, err
 }
 
 func observeContinuationGit(ctx context.Context, dest draftIntent, o *continuationObservation) error {
-	data, err := continuationGit(ctx, planningGit{}, dest, "ls-remote", "--refs", "--exit-code", "--",
+	dir, err := os.MkdirTemp("", "wranglr-remote-refs-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	data, err := continuationGit(ctx, planningGit{dir: dir}, dest, "ls-remote", "--refs", "--exit-code", "--",
 		dest.PushEndpoint, dest.BaseRef, dest.TopicRef)
 	if err != nil {
 		return err
@@ -286,16 +140,6 @@ func observeContinuationGit(ctx context.Context, dest draftIntent, o *continuati
 	return nil
 }
 
-func continuationAPI(ctx context.Context, host, path string, result any) error {
-	cmd := boundedCommand(ctx, "", "gh", "api", "--hostname", host, "--method", "GET", path)
-	cmd.Env = continuationHostEnv()
-	data, err := continuationCommand(cmd)
-	if err != nil {
-		return fmt.Errorf("observe pinned GitHub identity: %w", err)
-	}
-	return json.Unmarshal(data, result)
-}
-
 func continuationHostEnv() []string {
 	var env []string
 	for _, v := range os.Environ() {
@@ -315,6 +159,21 @@ func (hostContinuationRemote) push(ctx context.Context, dest draftIntent, store 
 func continuationGit(ctx context.Context, store planningGit, dest draftIntent, args ...string) ([]byte, error) {
 	args = append([]string{"-c", "http.followRedirects=false", "-c", "push.followTags=false", "-c", "push.default=nothing"}, args...)
 	env := []string{"GIT_ALLOW_PROTOCOL=" + dest.Transport}
+	if !store.bare {
+		env = append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(store.dir))
+	}
+	if dest.Transport == "https" {
+		host, err := publicationGitHTTPSHost(dest)
+		if err != nil {
+			return nil, err
+		}
+		token, err := publicationHostToken(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, publicationGitHTTPSEnv(dest.PushEndpoint, token)...)
+		args = append([]string{"-c", "http.proxy=", "-c", "http.sslVerify=true"}, args...)
+	}
 	if dest.Transport == "ssh" {
 		env = append(env, "GIT_SSH_COMMAND=ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes")
 	}
@@ -392,61 +251,35 @@ func continuationStoreIdentity(path, destination string) (string, error) {
 	return continuationDigest([]string{destination, fmt.Sprint(stat.Dev), fmt.Sprint(stat.Ino), digestBytes(data)}), nil
 }
 
-func verifyContinuationCollection(dir string, p approvedPlan, proof continuationCollection, out jobOutcome) error {
+func verifyContinuationCollection(dir string, p approvedPlan, out jobOutcome) (continuationCollection, string, error) {
 	mode := "ordinary"
 	if out.Outcome == ownerFindingsOutcome {
 		mode = "for-draft"
 	}
-	var saved continuationCollection
+	var receipt continuationCollection
 	store := filepath.Join(dir, "delivery.git")
 	if err := checkContinuationTemps(store); err != nil {
-		return err
+		return receipt, "", err
 	}
-	if err := readJobJSON(store, continuationCollectionFile, &saved); err != nil {
-		if p.isContinuation() || !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := verifyOriginalCollectionCapture(dir, p, proof, out, mode); err != nil {
-			return err
-		}
-		saved = proof
+	data, err := readBoundedJobFile(store, continuationCollectionFile, true)
+	if err != nil {
+		return receipt, "", fmt.Errorf("read exact collection receipt: %w", err)
 	}
-	r := proof.Result
+	if err := decodeJobJSONWithKeys(data, &receipt, true); err != nil {
+		return receipt, "", fmt.Errorf("decode exact collection receipt: %w", err)
+	}
+	r := receipt.Result
 	identity, err := continuationStoreIdentity(store, store)
-	if err != nil || saved != proof || proof.Mode != mode || identity != proof.StoreIdentity ||
-		r.JobID != p.JobID || r.DeliveryGitDir != filepath.Join(dir, "delivery.git") ||
+	if err != nil || receipt.Mode != mode || identity != receipt.StoreIdentity ||
+		r.JobID != p.JobID || r.DeliveryGitDir != store ||
 		r.TopicRef != p.branchRef() || r.Candidate != out.Candidate || r.Outcome != out.Outcome ||
 		r.BaseID != p.BaseID || r.SpecCommit != p.CommitID || r.SpecPath != p.SpecPath ||
 		r.SpecSHA256 != p.Approval.Binding.SHA256 || r.Validation != out.Validation ||
 		r.EvidenceDir != out.EvidenceDir || r.CollectionDir != filepath.Join(out.EvidenceDir, "implementation-1", "collect") ||
 		r.OwnerAcceptanceReceipt != "" {
-		return errors.Join(err, errors.New("collection receipt does not bind the original evidence and delivery store"))
+		return receipt, "", errors.Join(err, errors.New("collection receipt does not bind the original evidence and delivery store"))
 	}
-	return nil
-}
-
-// Older originals have no automatic collection record. Require the
-// contemporaneous private Lead capture and independently verified job evidence.
-func verifyOriginalCollectionCapture(dir string, p approvedPlan, proof continuationCollection, out jobOutcome, mode string) error {
-	var capture struct {
-		Argv           []string       `json:"argv"`
-		Exit           *int           `json:"exit"`
-		Result         deliveryResult `json:"result"`
-		StoreIdentity  string         `json:"store_identity"`
-		TerminalSHA256 string         `json:"terminal_sha256"`
-	}
-	data, err := readBoundedJobFile(dir, "original-collection-evidence.json", true)
-	want := []string{"wranglr", "job", "collect", p.JobID}
-	if mode == "for-draft" {
-		want = append(want, "--for-draft")
-	}
-	if err != nil || digestBytes(data) != proof.EvidenceSHA256 ||
-		decodePlanningInput(bytes.NewReader(data), &capture) != nil || !slices.Equal(capture.Argv, want) ||
-		capture.Exit == nil || *capture.Exit != 0 || capture.Result != proof.Result ||
-		capture.StoreIdentity != proof.StoreIdentity || capture.TerminalSHA256 != continuationDigest(out) {
-		return errors.Join(err, errors.New("older original requires the exact private successful collection capture and verified terminal evidence"))
-	}
-	return nil
+	return receipt, digestBytes(data), nil
 }
 
 type continuationInspection struct {
@@ -502,8 +335,8 @@ func continuationPatchDigest(ctx context.Context, store, base, candidate string)
 	return digestBytes([]byte(data.String())), err
 }
 
-func publishContinuation(ctx context.Context, i continuationInspection, remote continuationRemote) (continuationPushDisposition, error) {
-	var result continuationPushDisposition
+func publishContinuation(ctx context.Context, i continuationInspection, remote continuationRemote) (publicationDisposition, error) {
+	var result publicationDisposition
 	dir, unlock, err := lockJob(i.OriginalJob)
 	if err != nil {
 		return result, err
@@ -516,7 +349,7 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 	if err != nil {
 		return result, err
 	}
-	publication, pubSHA, err := readContinuationPublication(dir, original, i.Old)
+	publication, draft, pubSHA, err := readOriginalDraft(dir, original, i.Old)
 	if err != nil {
 		return result, err
 	}
@@ -533,14 +366,20 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 	if err != nil || continuationDigest(out) != r.TerminalSHA256 {
 		return result, errors.Join(err, errors.New("original terminal evidence changed"))
 	}
-	if err := errors.Join(r.Decision.verifyFinding(ctx, dir, original, out),
-		verifyContinuationCollection(dir, original, publication.Collection, out)); err != nil {
+	originalCollection, collectionSHA, err := verifyContinuationCollection(dir, original, out)
+	if err != nil || collectionSHA != r.CollectionSHA256 {
+		return result, errors.Join(err, errors.New("original collection evidence changed"))
+	}
+	if err := r.Decision.verifyFinding(ctx, dir, original, out); err != nil {
 		return result, err
 	}
 	originalStore := planningGit{dir: filepath.Join(dir, "delivery.git"), bare: true}
 	entry, err := verifyContinuationDelivery(ctx, originalStore, original, i.Old)
 	if err != nil || entry != r.SpecEntry {
 		return result, errors.Join(err, errors.New("original approved delivery entry changed"))
+	}
+	if err := publication.checkDelivery(ctx, originalCollection, entry); err != nil {
+		return result, err
 	}
 	newDir, release, err := lockJob(i.NewJob)
 	if err != nil {
@@ -565,11 +404,8 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 		r.Closed.Outcome != next.Outcome || r.Closed.Boundary != next.BoundaryState {
 		return result, errors.Join(err, errors.New("continued candidate requires passing checks and complete finding-free reviews"))
 	}
-	var collected continuationCollection
-	if err := readJobJSON(filepath.Join(newDir, "delivery.git"), continuationCollectionFile, &collected); err != nil {
-		return result, err
-	}
-	if err := verifyContinuationCollection(newDir, p, collected, next); err != nil {
+	collected, _, err := verifyContinuationCollection(newDir, p, next)
+	if err != nil {
 		return result, err
 	}
 	newStore := planningGit{dir: filepath.Join(newDir, "delivery.git"), bare: true}
@@ -584,46 +420,25 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 	if err := i.check(ctx, newStore.dir, r); err != nil {
 		return result, err
 	}
-	before, err := remote.observe(ctx, publication.Destination, publication.Draft)
-	if err != nil {
-		return result, err
+	destination := *original.DraftIntent
+	before, observeErr := remote.observe(ctx, destination, draft)
+	if err := errors.Join(observeErr, before.check(draft, destination, original.BaseID, i.Old)); err != nil {
+		return result, errors.Join(err, savePublicationBlocker(dir, before, err))
 	}
-	if err := before.check(publication.Draft, publication.Destination, original.BaseID, i.Old); err != nil {
-		return result, err
-	}
-	intent := continuationPushIntent{
-		ReservationSHA256: r.digest(), Authority: publication.Authority, Destination: publication.Destination,
-		OriginalJob: original.JobID, NewJob: p.JobID, NewHandoffSHA256: handoffDigest(p),
+	intent := originalPublicationIntent(original, originalCollection, entry)
+	intent.Kind, intent.Before, intent.Old, intent.New = "push", publicationObservation{Refs: before}, i.Old, i.New
+	intent.Continuation = &continuationPushIntent{
+		ReservationSHA256: r.digest(), NewJob: p.JobID, NewHandoffSHA256: handoffDigest(p),
 		OriginalTerminalSHA256: r.TerminalSHA256, NewTerminalSHA256: continuationDigest(next),
-		OriginalCollection: publication.Collection, NewCollection: collected, Before: before,
-		Base: r.Base, SpecCommit: r.SpecCommit, SpecPath: r.SpecPath, SpecEntry: entry, SpecSHA256: r.SpecSHA256,
-		Old: i.Old, New: i.New, Lease: "--force-with-lease=" + publication.Destination.TopicRef + ":" + i.Old,
-		Inspection: i,
+		OriginalCollection: originalCollection, NewCollection: collected, Inspection: i,
 	}
-	publication.Attempt, publication.Outstanding = &intent, true
-	if err := replaceJSON(dir, continuationPublicationFile, ".publication-", publication, true); err != nil {
-		return result, fmt.Errorf("continuation push intent is uncertain: %w", err)
-	}
-	pushErr := remote.push(ctx, publication.Destination, newStore, i.Old, i.New)
-	after, observeErr := remote.observe(ctx, publication.Destination, publication.Draft)
-	stateErr := after.check(publication.Draft, publication.Destination, original.BaseID, i.New)
-	afterEntry, specErr := verifyContinuationDelivery(ctx, newStore, p, i.New)
-	if specErr == nil && afterEntry != entry {
-		specErr = errors.New("continued spec entry changed after the topic effect")
-	}
-	result = continuationPushDisposition{IntentSHA256: continuationDigest(intent), After: after, Outcome: "confirmed"}
-	if effectErr := errors.Join(pushErr, observeErr, stateErr, specErr); effectErr != nil {
-		result.Outcome, result.Reason = "unresolved", effectErr.Error()
-	} else {
-		publication.Outstanding = false
-	}
-	publication.Disposition = &result
-	saveErr := replaceJSON(dir, continuationPublicationFile, ".publication-", publication, true)
-	if saveErr != nil {
-		return result, fmt.Errorf("continuation push disposition is uncertain: %w", saveErr)
-	}
-	if result.Outcome == "unresolved" {
-		return result, fmt.Errorf("continuation push is fenced: %s", result.Reason)
-	}
-	return result, nil
+	return publication.perform(dir, intent, func() (publicationObservation, error) {
+		pushErr := remote.push(ctx, destination, newStore, i.Old, i.New)
+		after, observeErr := remote.observe(ctx, destination, draft)
+		afterEntry, specErr := verifyContinuationDelivery(ctx, newStore, p, i.New)
+		if specErr == nil && afterEntry != entry {
+			specErr = errors.New("continued spec entry changed after the topic effect")
+		}
+		return publicationObservation{Refs: after}, errors.Join(pushErr, observeErr, specErr)
+	})
 }

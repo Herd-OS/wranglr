@@ -87,6 +87,11 @@ func readSealedJob(dir string) (approvedPlan, error) {
 	if !reflect.DeepEqual(approved.preparedPlan, prepared) {
 		return approved, errors.New("approved handoff does not match preparation")
 	}
+	if approved.isContinuation() {
+		if err := checkContinuationSealTemps(dir); err != nil {
+			return approved, err
+		}
+	}
 	if err := approved.checkApproval(approved.Approval); err != nil {
 		return approved, err
 	}

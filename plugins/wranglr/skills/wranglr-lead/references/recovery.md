@@ -65,6 +65,12 @@ that writes the record. Release it before every Wranglr CLI call and human
 wait. Missing or incomplete disposition after a verified intent leaves the
 effect unresolved.
 
+The [ordinary Managed Compose draft workflow](delivery.md#push-and-verify-the-draft)
+and reviewed continuation use these same chronological intent/disposition
+pairs. Preserve the initial effects and their observed states when appending
+a continuation push. Existing drafts without verifiable original records stay
+in the ordinary recovery path.
+
 For each intent record the original job, sealed handoff digest and `S`, exact
 decision references, combined draft review digest when present, delivery Git
 identity, full `B/S/C/P/F` (or linked equivalents

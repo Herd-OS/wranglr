@@ -27,41 +27,21 @@ candidate and requirement locations identify the original spec at `S`.
 Record the raw SHA-256 of that file. Review reports are evidence. The Lead
 makes an explicit repair decision before any preparation.
 
-For the eligible original delivery use its private publication journal
-`publication.json` under the original job-directory lock and existing
-[publication record procedure](recovery.md#publication-record). For this
-path the journal uses a version 1 record with these fields.
+Use the original `publication.json` produced by
+[ordinary Managed Compose draft delivery](delivery.md#push-and-verify-the-draft).
+It records the initial push and draft creation as chronological intent and
+disposition pairs, with their observed Git and PR states. The confirmed
+creation pins the PR identity. The journal supplies evidence of those
+effects. Authority comes from the modern sealed draft decision, its exact
+review binding, and the approved destination. The private decision evidence is emitted by the\noriginal modern seal and binds the exact unrestricted standard draft choice.
 
-- `authority` binds `handoff_sha256`, `decision`, `draft_review_sha256`,
-  the exact approval `binding`, the approved `destination`, and the exact
-  private `owner_response` and its private file locator `owner_evidence`.
-  Record `allows_topic_fast_forward` and `restricted` from the verified
-  original grant. For a legacy grant, the recorded response and original
-  authority must cover the exact destination and effect. Its review digest
-  field is empty.
-- `destination` uses the draft intent fields. `draft` pins
-  `repository_id`, `number`, `node_id` and `url`. `confirmed_draft` records
-  the pinned `draft`, `repository`, `base_repository_id`, `topic_repository_id`,
-  full `base_ref`, `topic_ref` and `default_ref`, GitHub `base` and `topic`
-  OIDs, `git_base` and `git_topic` OIDs, `state` and `is_draft`.
-- `collection` preserves the exact private `managed-collection.json` from
-  the private delivery store after successful collection. Keep the original execution, cleanup, store and
-  complete review identities available for re-verification. An older original
-  may supply its contemporaneous private capture as
-  `original-collection-evidence.json` with literal `argv`, successful `exit`,
-  exact `result`, `store_identity` and verified `terminal_sha256`. Add the
-  capture's raw `evidence_sha256` to the collection binding in the journal.
-- `effects` preserves the chronological original confirmed `push` and
-  `create`, followed by any confirmed body `edit` at the same candidate.
-  Each records `kind`, `outcome`, `authority_sha256` (the JSON authority
-  binding), `destination`, `base`, `spec_commit`, `new_topic` and the private
-  `evidence` path and raw `evidence_sha256`. The initial push has no old topic or draft observation.
-  A confirmed creation or edit binds `old_topic` and `draft_observation`.
-  The journal's `outstanding` flag reflects any unresolved effect.
-
-Preserve original records and private evidence. If you cannot reconstruct the
-verified bindings from original evidence, stop and preserve the observed
-state. An outstanding effect or contradictory evidence blocks preparation.
+Use the collection receipt written by successful initial collection into
+`delivery.git`, and preserve the original terminal check, review and removal
+evidence. Preparation binds the exact receipt and journal to the reservation.
+Seal and dispatch recheck their bytes and the verified terminal evidence
+before any writer or cookbook effect. Preserve drafts lacking the ordinary
+journal or the collection receipt, and stop the continuation. Legacy grants,
+outstanding effects and contradictory evidence also block continuation.
 
 ## Prepare, seal and run
 

@@ -102,10 +102,11 @@ type reviewProposal struct {
 }
 
 type planningApproval struct {
-	Binding           proposalBinding     `json:"binding"`
-	Decision          string              `json:"decision"`
-	Consumption       planningConsumption `json:"consumption"`
-	DraftReviewSHA256 draftReviewHash     `json:"draft_review_sha256,omitempty"`
+	Binding            proposalBinding     `json:"binding"`
+	Decision           string              `json:"decision"`
+	Consumption        planningConsumption `json:"consumption"`
+	DraftReviewSHA256  draftReviewHash     `json:"draft_review_sha256,omitempty"`
+	DraftOwnerResponse string              `json:"draft_owner_response,omitempty"`
 }
 
 type approvedPlan struct {

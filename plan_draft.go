@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -133,4 +134,70 @@ func (p approvedPlan) draftAuthority() (*draftIntent, bool) {
 		return p.DraftIntent, true
 	}
 	return nil, p.PublicationAuthorized
+}
+
+const draftDecisionFile = "draft-decision.json"
+
+type draftEffect string
+
+const (
+	draftInitialPush draftEffect = "initial_topic_push"
+	draftCreate      draftEffect = "draft_create"
+	draftFastForward draftEffect = "ordinary_in_scope_topic_fast_forward"
+)
+
+type draftDecisionEvidence struct {
+	HandoffSHA256  string          `json:"handoff_sha256"`
+	Decision       string          `json:"decision"`
+	ReviewedSHA256 draftReviewHash `json:"reviewed_sha256"`
+	Binding        proposalBinding `json:"binding"`
+	Destination    draftIntent     `json:"destination"`
+	Response       string          `json:"response"`
+	Effects        []draftEffect   `json:"effects"`
+}
+
+func exactDraftSelection(response, repository string) bool {
+	switch strings.TrimSpace(response) {
+	case "1", "Run the job and open a draft PR", "Run the job and open a draft PR (in " + repository + ")":
+		return true
+	default:
+		return false
+	}
+}
+
+func (p approvedPlan) draftDecisionEvidence() draftDecisionEvidence {
+	return draftDecisionEvidence{
+		HandoffSHA256: handoffDigest(p), Decision: p.Approval.Decision,
+		ReviewedSHA256: p.Approval.DraftReviewSHA256, Binding: p.Approval.Binding,
+		Destination: *p.DraftIntent, Response: p.Approval.DraftOwnerResponse,
+		Effects: []draftEffect{draftInitialPush, draftCreate, draftFastForward},
+	}
+}
+
+func (p approvedPlan) verifyDraftDecisionEvidence(dir string, effects ...draftEffect) error {
+	if p.DraftIntent == nil || !exactDraftSelection(p.Approval.DraftOwnerResponse, p.DraftIntent.Repository) {
+		return errors.New("the modern sealed draft lacks an exact unrestricted owner decision")
+	}
+	data, err := readBoundedJobFile(dir, draftDecisionFile, true)
+	if err != nil {
+		return fmt.Errorf("read sealed draft decision evidence: %w", err)
+	}
+	var evidence draftDecisionEvidence
+	if err := decodeJobJSONWithKeys(data, &evidence, true); err != nil {
+		return err
+	}
+	want := p.draftDecisionEvidence()
+	if !slices.Equal(want.Effects, evidence.Effects) {
+		return errors.New("sealed draft decision lacks the ordinary publication effects")
+	}
+	for _, effect := range effects {
+		if !slices.Contains(evidence.Effects, effect) {
+			return errors.New("requested effect is outside the exact owner draft decision")
+		}
+	}
+	want.Effects, evidence.Effects = nil, nil
+	if continuationDigest(want) != continuationDigest(evidence) {
+		return errors.New("sealed draft decision evidence differs from the exact original owner decision")
+	}
+	return nil
 }

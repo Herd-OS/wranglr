@@ -247,6 +247,19 @@ func saveProposal(path string, data []byte) error {
 	return nil
 }
 
+func checkContinuationSealTemps(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".continuation-seal-") {
+			return errors.New("reviewed continuation seal is incomplete; preserve the recorded state")
+		}
+	}
+	return nil
+}
+
 func (p preparedPlan) requireUnsealed() error {
 	for _, name := range []string{pendingSeal, handoffFile} {
 		if _, err := os.Lstat(filepath.Join(p.directory(), name)); !errors.Is(err, os.ErrNotExist) {
@@ -268,6 +281,11 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 		if p.DraftIntent == nil || string(digest) != p.draftReviewDigest(binding) {
 			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
 		}
+	}
+	if approval.DraftOwnerResponse != "" &&
+		(p.DraftIntent == nil || approval.DraftReviewSHA256 == "" || !p.Setup.hasBoundManagedRunner() ||
+			!exactDraftSelection(approval.DraftOwnerResponse, p.DraftIntent.Repository)) {
+		return errors.New("draft_owner_response must be the exact unrestricted standard draft choice")
 	}
 	corrections, seconds := approval.Consumption.Corrections, approval.Consumption.ActiveSeconds
 	if corrections == nil || seconds == nil || *corrections < 0 || *seconds < 0 {
@@ -305,6 +323,11 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 		return approvedPlan{}, err
 	}
 	dir := p.directory()
+	if p.isContinuation() {
+		if err := checkContinuationSealTemps(dir); err != nil {
+			return approvedPlan{}, err
+		}
+	}
 	if _, err := os.Lstat(filepath.Join(dir, handoffFile)); err == nil {
 		return p.confirmSeal(approval)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -404,6 +427,12 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 	if err := p.checkCheckout(result.CommitID, ""); err != nil {
 		return approvedPlan{}, err
 	}
+	if approval.DraftOwnerResponse != "" {
+		evidence := result.draftDecisionEvidence()
+		if err := replaceJSON(dir, draftDecisionFile, ".draft-decision-", evidence, true); err != nil {
+			return approvedPlan{}, err
+		}
+	}
 	if err := os.Rename(filepath.Join(dir, pendingSeal), filepath.Join(dir, handoffFile)); err != nil {
 		return approvedPlan{}, err
 	}
@@ -485,6 +514,11 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 	}
 	if err := result.checkSealedCheckout(); err != nil {
 		return approvedPlan{}, err
+	}
+	if approval.DraftOwnerResponse != "" {
+		if err := result.verifyDraftDecisionEvidence(dir, draftInitialPush, draftCreate, draftFastForward); err != nil {
+			return approvedPlan{}, err
+		}
 	}
 	return result, nil
 }

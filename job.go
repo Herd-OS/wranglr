@@ -20,6 +20,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID [--preserve]
        wranglr job collect JOB_ID [--owner-acceptance FILE | --for-draft]
+       wranglr job open-managed-draft JOB_ID < draft.json
        wranglr job close-reviewed-continuation JOB_ID
        wranglr job update-reviewed-draft < inspection.json
 
@@ -32,6 +33,17 @@ func (c cli) job(args []string) int {
 	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
 		fmt.Fprint(c.out, jobUsage)
 		return 0
+	case len(args) == 2 && args[0] == "open-managed-draft":
+		var input draftPublicationInput
+		if err := decodePlanningInput(c.in, &input); err != nil {
+			return c.report(err)
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		ctx, limit := context.WithTimeout(ctx, operationTimeout)
+		defer limit()
+		result, err := openManagedDraft(ctx, args[1], input, hostContinuationRemote{})
+		return c.planResult(result, err)
 	case len(args) == 2 && args[0] == "close-reviewed-continuation":
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 		defer cancel()
