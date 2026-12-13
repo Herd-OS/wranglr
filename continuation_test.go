@@ -16,6 +16,9 @@ type fixtureContinuationRemote struct {
 	observation    continuationObservation
 	probes, pushes int
 	created        bool
+	creationCount  int
+	originalInput  draftPublicationInput
+	body           string
 	beforePush     func(planningGit)
 	afterPush      func(*continuationObservation)
 }
@@ -63,6 +66,8 @@ func (f *fixtureContinuationRemote) observeInitial(ctx context.Context, i public
 
 func (f *fixtureContinuationRemote) create(ctx context.Context, i publicationIntent, body string) (publicationObservation, error) {
 	f.created = true
+	f.creationCount++
+	f.body = body
 	f.observation.Topic = i.New
 	refs, err := f.observe(ctx, i.Destination, f.observation.Draft)
 	return publicationObservation{
@@ -162,6 +167,7 @@ func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture
 			assertAbsent(t, filepath.Join(dir, publicationFile))
 		}
 	}
+	remote.originalInput = input
 	opened, err := openManagedDraft(t.Context(), a.JobID, input, remote)
 	if err != nil || opened.After.Refs.Draft != draft || remote.pushes != 1 || !remote.created {
 		t.Fatalf("ordinary fixture draft did not open: %+v, %v", opened, err)

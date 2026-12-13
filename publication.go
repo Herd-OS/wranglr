@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -285,15 +287,10 @@ func (i draftPublicationInput) inspectedBody(ctx context.Context, p approvedPlan
 	if err != nil || patch != inspection.DiffSHA256 {
 		return "", errors.Join(err, errors.New("draft publication requires the exact inspected outgoing history"))
 	}
-	if strings.Contains(i.Body, "## Unresolved review findings") || strings.Contains(i.Body, "[Approved spec](") {
+	if strings.Contains(i.Body, draftFindingsHeading) || strings.Contains(i.Body, "[Approved spec](") {
 		return "", errors.New("send draft summary separately from the verified appendix and findings")
 	}
-	parts := strings.Split(p.SpecPath, "/")
-	for n, part := range parts {
-		parts[n] = url.PathEscape(part)
-	}
-	body := strings.TrimSpace(i.Body) + "\n\n[Approved spec](https://" + p.DraftIntent.Repository +
-		"/blob/" + p.CommitID + "/" + strings.Join(parts, "/") + ")"
+	body := strings.TrimSpace(i.Body) + "\n\n" + approvedDraftLink(*p.DraftIntent, p.CommitID, p.SpecPath)
 	var findings []string
 	for _, report := range out.Reviews {
 		for index := range report.Report.Findings {
@@ -313,10 +310,21 @@ func (i draftPublicationInput) inspectedBody(ctx context.Context, p approvedPlan
 		return "", errors.New("draft includes findings outside the exact verified reviews")
 	}
 	if len(findings) != 0 {
-		body += "\n\n## Unresolved review findings\n\nReviewed revision " + out.Candidate + ".\n\n" +
+		body += "\n\n" + draftFindingsHeading + "\n\nReviewed revision " + out.Candidate + ".\n\n" +
 			strings.Join(findings, "\n")
 	}
 	return body, nil
+}
+
+const draftFindingsHeading = "## Unresolved review findings"
+
+func approvedDraftLink(destination draftIntent, commit, path string) string {
+	parts := strings.Split(path, "/")
+	for n, part := range parts {
+		parts[n] = url.PathEscape(part)
+	}
+	return "[Approved spec](https://" + destination.Repository + "/blob/" + commit + "/" +
+		strings.Join(parts, "/") + ")"
 }
 
 type initialDraftRemote interface {
@@ -332,7 +340,8 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 		return result, err
 	}
 	defer release()
-	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, publicationFile)); err != nil {
+	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, publicationFile),
+		requireAbsent(dir, managedDraftStopSummaryFile)); err != nil {
 		return result, err
 	}
 	p, err := readSealedJob(dir)
@@ -405,7 +414,7 @@ type publicationPull struct {
 	NodeID  string              `json:"node_id"`
 	URL     string              `json:"html_url"`
 	Title   string              `json:"title"`
-	Body    string              `json:"body"`
+	Body    *string             `json:"body"`
 	Created time.Time           `json:"created_at"`
 	State   string              `json:"state"`
 	Draft   bool                `json:"draft"`
@@ -433,25 +442,55 @@ func matchingPublicationPulls(ctx context.Context, destination draftIntent) ([]p
 }
 
 func verifyPublishedAppendix(ctx context.Context, i publicationIntent) (string, error) {
+	digest, err := observePublishedAppendix(ctx, i, continuationAPI, false)
+	if err != nil {
+		return "", err
+	}
+	return digest, nil
+}
+
+type publicationAppendixContent struct {
+	text    string
+	present bool
+}
+
+func (c *publicationAppendixContent) UnmarshalJSON(data []byte) error {
+	// Preserve the existing string decoder's treatment of null, while
+	// distinguishing an absent value from a decoded empty file.
+	if err := json.Unmarshal(data, &c.text); err != nil {
+		return err
+	}
+	c.present = !bytes.Equal(data, []byte("null"))
+	return nil
+}
+
+func observePublishedAppendix(ctx context.Context, i publicationIntent, read publicationRead, requireContent bool) (string, error) {
 	host, repo, _ := strings.Cut(i.Destination.Repository, "/")
 	var blob struct {
-		SHA      string `json:"sha"`
-		Type     string `json:"type"`
-		Encoding string `json:"encoding"`
-		Content  string `json:"content"`
+		SHA      string                     `json:"sha"`
+		Type     string                     `json:"type"`
+		Encoding string                     `json:"encoding"`
+		Content  publicationAppendixContent `json:"content"`
 	}
 	parts := strings.Split(i.SpecPath, "/")
 	for n, part := range parts {
 		parts[n] = url.PathEscape(part)
 	}
-	err := continuationAPI(ctx, host, "repos/"+repo+"/contents/"+strings.Join(parts, "/")+"?ref="+i.SpecCommit, &blob)
-	data, decodeErr := base64.StdEncoding.DecodeString(blob.Content)
-	entry := strings.Fields(i.SpecEntry)
-	if err != nil || decodeErr != nil || len(entry) < 3 || blob.SHA != entry[2] ||
-		blob.Type != "file" || blob.Encoding != "base64" || digestBytes(data) != i.SpecSHA256 {
-		return "", errors.Join(err, decodeErr, errors.New("published immutable appendix differs from the approved spec"))
+	err := read(ctx, host, "repos/"+repo+"/contents/"+strings.Join(parts, "/")+"?ref="+i.SpecCommit, &blob)
+	if err == nil && requireContent && !blob.Content.present {
+		return "", errors.New("published appendix response is missing its content")
 	}
-	return i.SpecSHA256, nil
+	data, decodeErr := base64.StdEncoding.DecodeString(blob.Content.text)
+	entry := strings.Fields(i.SpecEntry)
+	digest := digestBytes(data)
+	if err != nil || decodeErr != nil || len(entry) < 3 || blob.SHA != entry[2] ||
+		blob.Type != "file" || blob.Encoding != "base64" || digest != i.SpecSHA256 {
+		if err != nil || decodeErr != nil || blob.Encoding != "base64" || !blob.Content.present {
+			digest = ""
+		}
+		return digest, errors.Join(err, decodeErr, errors.New("published immutable appendix differs from the approved spec"))
+	}
+	return digest, nil
 }
 
 func (hostContinuationRemote) observeInitial(ctx context.Context, i publicationIntent) (publicationObservation, error) {
@@ -514,7 +553,11 @@ func (hostContinuationRemote) create(ctx context.Context, i publicationIntent, b
 	if detail.identity(repoID) != identity || out.Refs.Draft != identity {
 		return out, errors.Join(createErr, err, errors.New("final draft details differ from the created and listed draft identity"))
 	}
-	out.MatchingPRs, out.Title, out.BodySHA256 = new(len(matches)), detail.Title, digestBytes([]byte(detail.Body))
+	var bodyBytes []byte
+	if detail.Body != nil {
+		bodyBytes = []byte(*detail.Body)
+	}
+	out.MatchingPRs, out.Title, out.BodySHA256 = new(len(matches)), detail.Title, digestBytes(bodyBytes)
 	out.Creator, out.Created = detail.User.Login, detail.Created
 	appendix, appendixErr := verifyPublishedAppendix(ctx, i)
 	out.AppendixSHA256 = appendix

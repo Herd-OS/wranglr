@@ -84,6 +84,12 @@ func (hostContinuationRemote) observe(ctx context.Context, dest draftIntent, dra
 }
 
 func observePublicationDraft(ctx context.Context, dest draftIntent, draft continuationDraft) (continuationObservation, publicationPull, error) {
+	return readPublicationDraft(ctx, dest, draft, continuationAPI, false)
+}
+
+type publicationRead func(context.Context, string, string, any) error
+
+func readPublicationDraft(ctx context.Context, dest draftIntent, draft continuationDraft, read publicationRead, retainRepository bool) (continuationObservation, publicationPull, error) {
 	var o continuationObservation
 	var pr publicationPull
 	host, repo, _ := strings.Cut(dest.Repository, "/")
@@ -92,10 +98,20 @@ func observePublicationDraft(ctx context.Context, dest draftIntent, draft contin
 		FullName      string `json:"full_name"`
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err := continuationAPI(ctx, host, "repos/"+repo, &repository); err != nil {
+	if err := read(ctx, host, "repos/"+repo, &repository); err != nil {
 		return o, pr, err
 	}
-	if err := continuationAPI(ctx, host, fmt.Sprintf("repos/%s/pulls/%d", repo, draft.Number), &pr); err != nil {
+	if err := read(ctx, host, fmt.Sprintf("repos/%s/pulls/%d", repo, draft.Number), &pr); err != nil {
+		if retainRepository {
+			o.Draft.RepositoryID = repository.ID
+			if repository.FullName != "" {
+				o.Repository = host + "/" + repository.FullName
+			}
+			if repository.DefaultBranch != "" {
+				o.DefaultRef = "refs/heads/" + repository.DefaultBranch
+			}
+			return o, publicationPull{}, err
+		}
 		return o, pr, err
 	}
 	o = continuationObservation{
@@ -342,7 +358,7 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 		return result, err
 	}
 	defer unlock()
-	if err := checkContinuationTemps(dir); err != nil {
+	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, managedDraftStopSummaryFile)); err != nil {
 		return result, err
 	}
 	original, err := readSealedJob(dir)
