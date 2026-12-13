@@ -239,7 +239,7 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	if err := p.checkFiles(postCtx); err != nil {
 		return err
 	}
-	receipt := reviewReceipt{jobBinding: req.jobBinding, reviewIdentity: req.Review.reviewIdentity,
+	receipt := reviewReceipt{jobBinding: req.jobBinding, reviewIdentity: req.Review.reviewIdentity, Protocol: req.Review.Protocol,
 		Direct: &composeDirectReviewEvidence{digestBytes([]byte(instructions)), 1}, AuthRemoved: true,
 		Attempt: req.Attempt, Mode: req.Mode, Codex: req.Codex, NativeStatus: run.Status, ElapsedMS: &run.Elapsed,
 		Pre: pre, Post: post, Context: jobContext{g.req.Owner, pre.View.Checkout, p.home, composeReviewView, composeReviewPolicy},

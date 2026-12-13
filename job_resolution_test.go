@@ -399,7 +399,7 @@ func TestResolutionLedgerRejectsUnavailableAllowanceAndPredecessors(t *testing.T
 			r.Stage, r.Limits.CorrectionsPerCategory = "resolution", &tc.allowance
 			a := &r.Implementation.Attempts[0]
 			one := int64(1)
-			a.Reviews = []reviewSlot{{Elapsed: &one}, {Elapsed: &one}, {Elapsed: &one}}
+			a.Reviews = []reviewSlot{{reviewRecord: reviewRecord{Elapsed: &one}}, {reviewRecord: reviewRecord{Elapsed: &one}}, {reviewRecord: reviewRecord{Elapsed: &one}}}
 			batch := a.Resolution
 			batch.PacketSHA256, batch.RetainSHA256 = digestBytes([]byte("packet")), digestBytes([]byte("retain"))
 			batch.Assessment = &resolutionEffect{Seconds: 1}

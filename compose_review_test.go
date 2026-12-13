@@ -8,7 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,8 +17,13 @@ import (
 
 func (f composeDockerFixture) captureReview(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
 	status, err := captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
-	if err == nil && f.reviewFault() == "input-drift" {
-		err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+	if err == nil {
+		switch f.reviewFault() {
+		case "input-drift":
+			err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+		case "native-interrupted":
+			status.Status, status.Exit = "canceled", nil
+		}
 	}
 	return status, err
 }
@@ -80,7 +85,10 @@ func runManagedReviewFixture(args []string) int {
 	if string(fixtureValue(os.ReadFile(filepath.Join(home, "config.toml")))) != string(layout["codex/config.toml"]) {
 		panic("review used the wrong instructions or native config")
 	}
-	trace := fixtureValue(os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600))
+	tracePath := filepath.Join(f.home, "docker-trace")
+	previous := string(fixtureValue(os.ReadFile(tracePath)))
+	ordinal := strings.Count(previous, "review fixture "+pass+" ") + 1
+	trace := fixtureValue(os.OpenFile(tracePath, os.O_APPEND|os.O_WRONLY, 0600))
 	_, err := fmt.Fprintln(trace, "review fixture", pass, candidate, home)
 	fixtureOK(err)
 	fixtureOK(trace.Close())
@@ -105,35 +113,84 @@ func runManagedReviewFixture(args []string) int {
 		}
 	case "report-candidate":
 		report.Candidate = strings.Repeat("c", len(candidate))
+	case "recover-report", "repeat-class", "exhausted-rejection", "missing-capture", "tampered-capture", "tampered-receipt", "cleanup-uncertain", "reused-retry-root", "retry-verdict-drift", "truncated-transfer", "native-interrupted":
+		invalid := "checks/manifest.json"
+		if fault == "repeat-class" && ordinal == 3 {
+			invalid = "outside check with a different name"
+		}
+		if ordinal == 1 && pass != "correctness" || fault == "repeat-class" && ordinal == 3 {
+			position, line := "", "2"
+			report.Findings = []reviewFinding{
+				{reviewLocation{"check", &candidate, invalid, &position}, "Unverified named check.", "Fixture impact.", "Fixture suggestion."},
+				{reviewLocation{"source", &candidate, "application.txt", &line}, "Rejected-only observation.", "Fixture impact.", "Fixture suggestion."},
+			}
+		}
+		if fault == "repeat-class" && ordinal == 2 {
+			report.Candidate = "wrong candidate in the report only"
+		}
+		if ordinal > 1 {
+			expected := "invalid_check_reference"
+			if fault == "repeat-class" && ordinal == 3 {
+				expected = "invalid_candidate"
+			}
+			if !strings.Contains(prompt, "preceding report with "+expected) || !strings.Contains(prompt, `["verify" "literal"]`) ||
+				strings.Contains(prompt, "Rejected-only observation") {
+				panic("retry did not receive exact bounded feedback and a fresh scope")
+			}
+		}
+		if fault == "recover-report" && pass == "tests" && ordinal == 2 {
+			source := string(fixtureValue(os.ReadFile(filepath.Join(view, "checkout", "stream-test.txt"))))
+			if !strings.Contains(source, "copy(stdout)\ncopy(stdout)") || strings.Contains(source, "copy(stderr)") {
+				panic("fresh tests reviewer did not observe the dual-stream fixture defect")
+			}
+			line := "2"
+			report.Scope = "Inspected both output streams in source and the named runner receipts. Lead's separate Doctor check is outside this review view."
+			report.Findings = []reviewFinding{{reviewLocation{"source", &candidate, "stream-test.txt", &line},
+				"The fixture copies stdout twice and omits stderr.", "The stderr path can regress without detection.", "Exercise each stream independently."}}
+		}
 	}
 	fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
-	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", index+7)
+	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", strings.Count(previous, "review fixture ")+7)
 	if fault == "stale-root" {
+
 		root = fixtureID
+	}
+	if fault == "reused-retry-root" && ordinal == 2 {
+		root = "00000007-1111-2222-3333-bbbbbbbbbbbb"
 	}
 	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", root)
 	return 0
 }
 
 func TestManagedComposeReviewPipelineFixture(t *testing.T) {
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		t.Skip("Linux amd64 host fixture")
-	}
+	requireLinuxAMD64ReviewFixture(t)
+	const all = "complexity correctness tests"
 	for _, tc := range []struct {
-		name, outcome string
-		launches      int
+		name, outcome, launches string
 	}{
-		{"", "reviews_complete_no_findings", 3},
-		{"owner-findings", "reviews_complete_with_findings", 3},
-		{"owner-findings-empty-checks", "reviews_complete_with_findings", 3},
-		{"coverage-gap", "reviews_incomplete", 3},
-		{"report-candidate", "ambiguous", 1},
-		{"stale-root", "ambiguous", 1},
-		{"mount-refusal", "blocked", 0},
-		{"mount-alias", "ambiguous", 0},
-		{"input-drift", "ambiguous", 1},
-		{"timeout", "timeout", 1},
-		{"transport-loss", "ambiguous", 1},
+		{"", "reviews_complete_no_findings", all},
+		{"owner-findings", "reviews_complete_with_findings", all},
+		{"owner-findings-empty-checks", "reviews_complete_with_findings", all},
+		{"coverage-gap", "reviews_incomplete", all},
+		{"recover-report", "reviews_complete_with_findings", "complexity complexity correctness tests tests"},
+		{"repeat-class", "blocked", "complexity complexity complexity"},
+		{"exhausted-rejection", "timeout", "complexity"},
+		{"report-candidate", "blocked", "complexity complexity"},
+		{"reused-retry-root", "ambiguous", "complexity complexity"},
+		{"retry-verdict-drift", "ambiguous", "complexity"},
+		{"next-pass-verdict-drift", "ambiguous", "complexity"},
+		{"truncated-transfer", "ambiguous", "complexity"},
+		{"native-interrupted", "interrupted", "complexity"},
+		{"stale-root", "ambiguous", "complexity"},
+		{"mount-refusal", "blocked", ""},
+		{"mount-alias", "ambiguous", ""},
+		{"input-drift", "ambiguous", "complexity"},
+		{"timeout", "timeout", "complexity"},
+		{"transport-loss", "ambiguous", "complexity"},
+		{"missing-capture", "ambiguous", "complexity"},
+		{"tampered-capture", "ambiguous", "complexity"},
+		{"tampered-receipt", "ambiguous", "complexity"},
+		{"cleanup-uncertain", "ambiguous", "complexity"},
 	} {
 		name := tc.name
 		if name == "" {
@@ -145,10 +202,13 @@ func TestManagedComposeReviewPipelineFixture(t *testing.T) {
 				wantChecks = 0
 			}
 			seconds := int64(60)
-			if tc.name == "timeout" {
+			switch tc.name {
+			case "timeout":
 				seconds = 6
+			case "exhausted-rejection":
+				seconds = 3
 			}
-			_, a := newManagedReviewFixture(t, tc.name, "final", seconds)
+			f, a := newManagedReviewFixture(t, tc.name, "final", seconds)
 			if tc.name == "mount-refusal" {
 				write(t, filepath.Join(a.directory(), "fixture-review-mount-refusal"), "", 0600)
 			}
@@ -168,56 +228,168 @@ func TestManagedComposeReviewPipelineFixture(t *testing.T) {
 				owner.Container.Name != "" || owner.Volume.Name != "" || owner.Network.Name != "" {
 				t.Fatalf("exact job resources remain: %+v %v", owner, err)
 			}
-			trace := contents(t, filepath.Join(ownerDir, "docker-trace"))
-			if n := strings.Count(trace, "launch check\n"); n != wantChecks {
-				t.Fatalf("review repeated or missed checks: %s", trace)
+			tracePath := filepath.Join(ownerDir, "docker-trace")
+			trace := contents(t, tracePath)
+			if strings.Count(trace, "launch check\n") != wantChecks || strings.Count(trace, "native turn\n") != 1 {
+				t.Fatalf("review repeated or missed writer or checks: %s", trace)
 			}
-			roots, homes, launched := map[string]bool{}, map[string]bool{}, 0
+			var launches, phases []string
+			homes := make(map[string]bool)
 			for _, line := range strings.Split(trace, "\n") {
+				if strings.HasPrefix(line, "launch review-") {
+					phases = append(phases, strings.TrimPrefix(line, "launch "))
+				}
 				if !strings.HasPrefix(line, "review fixture ") {
 					continue
 				}
 				fields := strings.Fields(line)
-				if launched >= len(reviewPasses) || fields[2] != reviewPasses[launched] || fields[3] != result.Candidate || homes[fields[4]] {
-					t.Fatalf("review did not use the correct pass, candidate or fresh home: %s", trace)
+				if fields[3] != result.Candidate || homes[fields[4]] {
+					t.Fatalf("review did not use the exact candidate or a fresh home: %s", trace)
 				}
+				launches = append(launches, fields[2])
 				homes[fields[4]] = true
 				assertAbsent(t, filepath.Dir(fields[4]))
-				launched++
 			}
-			if launched != tc.launches {
-				t.Fatalf("native review launches = %d, expected %d: %s", launched, tc.launches, trace)
+			if !slices.Equal(launches, strings.Fields(tc.launches)) {
+				t.Fatalf("native review launches = %v, expected %q: %s", launches, tc.launches, trace)
 			}
-			if tc.launches == 3 {
-				for _, summary := range result.Reviews {
-					var receipt reviewReceipt
-					if err := readImplementationJSON(summary.Evidence, "review.json", &receipt); err != nil ||
-						receipt.Root == fixtureID || roots[receipt.Root] || receipt.Candidate != result.Candidate ||
-						receipt.Route != composeDirectReviewRoute || receipt.Direct == nil || receipt.Direct.Launches != 1 ||
-						receipt.Saved != nil || receipt.InvokedRole != "" || receipt.Assignments != 0 {
-						t.Fatalf("invalid managed direct receipt: %+v %v", receipt, err)
+			var record jobExecution
+			fixtureOK(readJobJSON(a.directory(), jobRecordFile, &record))
+			fixtureOK(record.checkImplementationLedger())
+			attempt := record.Implementation.Attempts[0]
+			entries := reviewRecords(attempt.Reviews)
+			remaining := seconds - *attempt.TurnElapsed - *attempt.CheckElapsed
+			captures := make(map[string]string)
+			roots, views := make(map[string]bool), make(map[string]bool)
+			for _, entry := range entries {
+				if entry.record.Seconds != remaining {
+					t.Fatalf("reservation %d differs from remaining allowance %d", entry.record.Seconds, remaining)
+				}
+				if entry.record.Elapsed == nil {
+					if entry.managed.Verdict != (reviewVerdict{}) {
+						t.Fatal("unreconciled evidence authorized a verdict")
 					}
-					roots[receipt.Root] = true
+					continue
 				}
-				if len(roots) != 3 {
-					t.Fatalf("expected three distinct roots, received %v", roots)
+				remaining -= *entry.record.Elapsed
+				if entry.managed.Verdict.RawSHA256 == "" {
+					continue
 				}
-				inspected, diagnostic, _ := callManagedCLI("job", "status", a.JobID)
-				var recovered jobOutcome
-				if err := json.Unmarshal([]byte(inspected), &recovered); err != nil ||
-					recovered.Outcome != result.Outcome || len(recovered.Reviews) != len(result.Reviews) {
-					t.Fatalf("status did not reverify direct evidence: %s %s %v", inspected, diagnostic, err)
+				evidence := filepath.Join(result.EvidenceDir, "implementation-1", entry.operation())
+				var receipt reviewReceipt
+				if err := readImplementationJSON(evidence, "review.json", &receipt); err != nil ||
+					receipt.Root == fixtureID || roots[receipt.Root] || views[receipt.Pre.View.Checkout] ||
+					receipt.Candidate != result.Candidate || receipt.Protocol != entry.protocol() ||
+					receipt.ManifestSHA256 != attempt.ReviewManifestSHA256 || receipt.Route != composeDirectReviewRoute ||
+					receipt.Direct == nil || receipt.Direct.Launches != 1 || receipt.Saved != nil ||
+					receipt.InvokedRole != "" || receipt.Assignments != 0 ||
+					!owner.Claims[entry.operation()] || !owner.Claims[entry.operation()+"-complete"] ||
+					*entry.record.Elapsed != implementationCharge(*receipt.ElapsedMS, entry.record.Seconds) {
+					t.Fatalf("invalid qualified managed review: %+v %v", receipt, err)
 				}
-				for _, command := range [][]string{{"run", a.JobID, "--implement"}, {"resume", a.JobID}} {
-					if _, _, code := callManagedCLI(append([]string{"job"}, command...)...); code == 0 {
-						t.Fatalf("managed review replay accepted: %v", command)
-					}
+				roots[receipt.Root], views[receipt.Pre.View.Checkout] = true, true
+				for _, file := range []string{"result.json", "review.json", "invocation.json", "exit.json", "stdout", "stderr", managedReviewCleanupFile} {
+					path := filepath.Join(evidence, file)
+					captures[path] = contents(t, path)
 				}
-				if contents(t, filepath.Join(ownerDir, "docker-trace")) != trace {
-					t.Fatal("status or replay request launched boundary work")
+				if digestBytes([]byte(captures[filepath.Join(evidence, "result.json")])) != entry.managed.Verdict.RawSHA256 {
+					t.Fatal("host verdict does not bind the original report")
+				}
+			}
+			if tc.outcome == "ambiguous" && (len(entries) == 0 || entries[len(entries)-1].record.Elapsed != nil || result.ReservedSeconds == 0) {
+				t.Fatalf("uncertain review incorrectly reconciled its reservation: %+v", result)
+			}
+			if tc.name == "recover-report" || tc.name == "repeat-class" || tc.name == "exhausted-rejection" {
+				var wantPhases []string
+				for range launches {
+					wantPhases = append(wantPhases, composeReviewPrepare, composeReviewProbe, composeReviewTurn, composeReviewClear)
+				}
+				if !slices.Equal(phases, wantPhases) || len(roots) != len(launches) || *result.RemainingSeconds != remaining || result.ReservedSeconds != 0 {
+					t.Fatalf("recovery phase, evidence or budget mismatch: %v %+v", phases, result)
+				}
+				checkManagedReviewRecoveryFixture(t, f, a, tc.name, result, entries)
+			}
+			inspected, diagnostic, _ := callManagedCLI("job", "status", a.JobID)
+			var replayed jobOutcome
+			if err := json.Unmarshal([]byte(inspected), &replayed); err != nil ||
+				replayed.Outcome != result.Outcome || replayed.ReservedSeconds != result.ReservedSeconds ||
+				tc.outcome != "ambiguous" && !reflect.DeepEqual(replayed.Reviews, result.Reviews) {
+				t.Fatalf("status did not reverify direct evidence: %s %s %v", inspected, diagnostic, err)
+			}
+			for _, command := range [][]string{{"run", a.JobID, "--implement"}, {"resume", a.JobID}} {
+				if _, _, code := callManagedCLI(append([]string{"job"}, command...)...); code == 0 {
+					t.Fatalf("managed review replay accepted: %v", command)
+				}
+			}
+			if contents(t, tracePath) != trace {
+				t.Fatal("status, collection gate or replay request launched boundary work")
+			}
+			for path, raw := range captures {
+				if contents(t, path) != raw {
+					t.Fatalf("capture changed during replay: %s", path)
 				}
 			}
 		})
+	}
+}
+
+func checkManagedReviewRecoveryFixture(t *testing.T, f fixture, a approvedPlan, fault string, result jobOutcome, entries []reviewEntry) {
+	t.Helper()
+	if _, diagnostic, code := callManagedCLI("job", "collect", a.JobID); code == 0 ||
+		fault == "recover-report" && !strings.Contains(diagnostic, "exact owner acceptance") {
+		t.Fatalf("recovered review bypassed the collection gate: %d %s", code, diagnostic)
+	}
+	switch fault {
+	case "recover-report":
+		for _, index := range []int{0, 2} {
+			summary := result.Reviews[index]
+			if len(summary.Rejected) != 1 || summary.Rejected[0].Rejection != reviewCheck.diagnostic(0) ||
+				summary.Report == nil || !strings.HasSuffix(summary.Evidence, "-retry-2") ||
+				summary.EvidenceSHA256 == summary.Rejected[0].EvidenceSHA256 {
+				t.Fatalf("review did not retain qualified rejection separately: %+v", summary)
+			}
+		}
+		complexity, tests := result.Reviews[0].Report, result.Reviews[2].Report
+		if len(complexity.Findings) != 0 || len(tests.Findings) != 1 || len(tests.Gaps) != 0 ||
+			tests.Findings[0].Location.Kind != "source" || !strings.Contains(tests.Findings[0].Observation, "stdout twice") ||
+			!strings.Contains(tests.Scope, "outside this review view") {
+			t.Fatalf("aggregate does not contain the fresh report's verified finding: %+v", result.Reviews)
+		}
+
+		decision := ownerAcceptance{Version: 1, Decision: "accept_unresolved_findings", JobID: a.JobID,
+			Candidate: result.Candidate, Reviews: ownerFixtureDigests(result)}
+		decision.Reviews["tests"] = result.Reviews[2].Rejected[0].EvidenceSHA256
+		wrong := filepath.Join(f.base, "rejected-review-decision.json")
+		writeJobRecord(t, f.base, filepath.Base(wrong), decision)
+		if _, diagnostic, code := callManagedCLI("job", "collect", a.JobID, "--owner-acceptance", wrong); code == 0 ||
+			!strings.Contains(diagnostic, "review") {
+			t.Fatalf("owner acceptance bound to a rejected attempt passed: %d %s", code, diagnostic)
+		}
+		decision.Reviews = ownerFixtureDigests(result)
+		path := saveOwnerFixtureDecision(t, f, decision)
+		output, diagnostic, code := callManagedCLI("job", "collect", a.JobID, "--owner-acceptance", path)
+		var delivery deliveryResult
+		if err := json.Unmarshal([]byte(output), &delivery); err != nil || code != 0 {
+			t.Fatalf("accepted reports did not support exact owner collection: %d %s %s (%v)", code, output, diagnostic, err)
+		}
+		assertOwnerFixtureDelivery(t, delivery, a, result, decision)
+	case "repeat-class":
+		diagnostics := result.Reviews[0].Rejected
+		if len(diagnostics) != 3 || diagnostics[0].Rejection != reviewCheck.diagnostic(0) ||
+			diagnostics[1].Rejection != reviewCandidateField.diagnostic(-1) || diagnostics[2].Rejection != diagnostics[0].Rejection ||
+			diagnostics[0].RawSHA256 == diagnostics[2].RawSHA256 || !strings.Contains(result.Reason, "no progress") {
+			t.Fatalf("A → B → A did not stop on the repeated class: %+v", result)
+		}
+		for i, entry := range entries {
+			if entry.protocol().Ordinal != i+1 || i > 0 && entry.protocol().PredecessorSHA256 != entries[i-1].record.EvidenceSHA256 {
+				t.Fatalf("unbound predecessor: %+v", entry.protocol())
+			}
+		}
+	case "exhausted-rejection":
+		if len(result.Reviews[0].Rejected) != 1 || *result.RemainingSeconds != 0 ||
+			!strings.Contains(result.Reason, "allowance exhausted after invalid_check_reference") {
+			t.Fatalf("new class did not stop at exhausted allowance: %+v", result)
+		}
 	}
 }
 
@@ -302,28 +474,6 @@ func TestManagedDirectReviewRejectsWrongEvidence(t *testing.T) {
 				t.Fatalf("invalid direct evidence was admitted: %+v", result)
 			}
 		})
-	}
-}
-
-func TestManagedReviewClaimsOnlyOneLaunchPerSlot(t *testing.T) {
-	e := composeEngine{dir: t.TempDir(), owner: composeOwner{Claims: map[string]bool{"collect": true}}}
-	if err := e.claimReview("correctness"); err == nil {
-		t.Fatal("admitted a review out of order")
-	}
-	for _, pass := range reviewPasses {
-		if err := e.claimReview(pass); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.claimReview(pass); err == nil {
-			t.Fatal("admitted duplicate launch")
-		}
-		if err := e.claim(reviewOperation(pass) + "-complete"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	e.owner.Permanent = true
-	if err := e.claimReview("complexity"); err == nil {
-		t.Fatal("admitted a launch after permanent fence")
 	}
 }
 
@@ -435,4 +585,52 @@ env_key = "WRANGLR_INTENTIONALLY_ABSENT"
 	}
 	assertAbsent(t, filepath.Join(home, "sessions"))
 	t.Log("Pinned native config verified both delegation features disabled, external sandbox policy, exact developer instructions, excluded candidate overrides and direct ephemeral startup without model transport")
+}
+
+func (f composeDockerFixture) reviewCaptureFault() error {
+	fault := f.reviewFault()
+	switch fault {
+	case "cleanup-uncertain":
+		return fmt.Errorf("fixture lost review clear acknowledgement")
+	case "missing-capture", "tampered-capture", "tampered-receipt":
+		stages, err := filepath.Glob(filepath.Join(f.home, "review-receipt-*"))
+		if err != nil || len(stages) != 1 {
+			return fmt.Errorf("fixture could not identify the single pending review capture: %v", err)
+		}
+		dir := stages[0]
+		switch fault {
+		case "missing-capture":
+			return os.Remove(filepath.Join(dir, "result.json"))
+		case "tampered-capture":
+			return os.WriteFile(filepath.Join(dir, "result.json"), []byte(`{"bad":"after receipt"}`), 0600)
+		default:
+			var receipt reviewReceipt
+			if err := readImplementationJSON(dir, "review.json", &receipt); err != nil {
+				return err
+			}
+			receipt.Protocol.Ordinal++
+			return saveJSON(dir, "review.json", receipt)
+		}
+	}
+	return nil
+}
+
+// Simulate a changed durable host verdict after the controller reserves the
+// next reviewer and before the wrapper qualifies that intent under its lock.
+func (f composeDockerFixture) reviewIntentFault() error {
+	fault := f.reviewFault()
+	if fault != "retry-verdict-drift" && fault != "next-pass-verdict-drift" {
+		return nil
+	}
+	dir := filepath.Dir(f.home)
+	var record jobExecution
+	if err := readJobJSON(dir, jobRecordFile, &record); err != nil || record.Stage != "review" {
+		return nil
+	}
+	entries := reviewRecords(record.Implementation.Attempts[0].Reviews)
+	if len(entries) != 2 || entries[1].record.Elapsed != nil {
+		return nil
+	}
+	entries[0].managed.Verdict.Rejection = reviewCandidateField.diagnostic(-1)
+	return record.save(dir)
 }

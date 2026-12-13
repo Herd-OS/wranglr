@@ -1,0 +1,228 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+)
+
+const managedReviewCleanupFile = "review-cleanup.json"
+
+// Written by the host wrapper only after offline clear and project container
+// absence, with the same owner lock held from claim through capture.
+type managedReviewCleanup struct {
+	Job              string `json:"job_id"`
+	Owner            string `json:"owner"`
+	Daemon           string `json:"daemon"`
+	Operation        string `json:"operation"`
+	InvocationSHA256 string `json:"invocation_sha256"`
+	ReceiptSHA256    string `json:"receipt_sha256"`
+}
+
+func managedReviewCleanupBinding(dir string, owner composeOwner, operation string) (managedReviewCleanup, error) {
+	invocation, err := readJobBytes(dir, "invocation.json")
+	if err != nil {
+		return managedReviewCleanup{}, err
+	}
+	receipt, err := readJobBytes(dir, "review.json")
+	if err != nil {
+		return managedReviewCleanup{}, err
+	}
+	return managedReviewCleanup{
+		Job: owner.Binding, Owner: owner.Name, Daemon: owner.Daemon, Operation: operation,
+		InvocationSHA256: digestBytes(invocation), ReceiptSHA256: digestBytes(receipt),
+	}, nil
+}
+
+func writeManagedReviewCleanup(req jobRequest, owner composeOwner, operation string) error {
+	proof, err := managedReviewCleanupBinding(req.ArtifactDir, owner, operation)
+	if err != nil {
+		return err
+	}
+	data, err := encodeRecipeRequest(proof)
+	if err != nil {
+		return err
+	}
+	return errors.Join(writeSyncedFile(filepath.Join(req.ArtifactDir, managedReviewCleanupFile), data), syncDirectory(req.ArtifactDir))
+}
+
+func readManagedReviewOwner(evidence, id, boundary string) (composeOwner, error) {
+	var owner composeOwner
+	dir, err := jobEvidenceDirectory(filepath.Dir(evidence), "compose-owner")
+	if err != nil {
+		return owner, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return owner, err
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".owner-") {
+			return owner, errors.New("managed review owner has an unresolved record replacement")
+		}
+	}
+	if err := readJobJSON(dir, composeJournal, &owner); err != nil {
+		return owner, err
+	}
+	if owner.Binding != id || owner.Name != boundary || owner.Name != composeOwnerName(evidence, owner.Nonce) ||
+		owner.Nonce == "" || owner.Daemon == "" || !owner.Claims["collect"] {
+		return owner, errors.New("managed review owner or validated collection claim changed")
+	}
+	return owner, nil
+}
+
+func verifyManagedReviewCleanup(dir string, req jobRequest, receipt reviewReceipt) error {
+	owner, err := readManagedReviewOwner(req.EvidenceDir, req.JobID, receipt.Context.Boundary)
+	if err != nil {
+		return err
+	}
+	return verifyManagedReviewPhase(dir, owner, reviewAttemptOperation(req.Review.Pass, req.Review.Protocol.Ordinal))
+}
+
+func verifyManagedReviewPhase(dir string, owner composeOwner, operation string) error {
+	var saved managedReviewCleanup
+	if err := readImplementationJSON(dir, managedReviewCleanupFile, &saved); err != nil {
+		return err
+	}
+	want, err := managedReviewCleanupBinding(dir, owner, operation)
+	if err != nil || saved != want || !owner.Claims[operation] || !owner.Claims[operation+"-complete"] {
+		return errors.Join(err, errors.New("managed review lacks the exact completed phase and cleanup proof"))
+	}
+	return nil
+}
+
+func checkManagedReviewClaims(parent string, owner composeOwner, entries []reviewEntry) error {
+	allowed := make(map[string]bool)
+	for _, entry := range entries {
+		name := entry.operation()
+		launched, complete := owner.Claims[name], owner.Claims[name+"-complete"]
+		switch {
+		case entry.record.Elapsed != nil:
+			if !launched || !complete {
+				return fmt.Errorf("missing launch or cleanup claim for %s", name)
+			}
+		case entry.record.RefusalSHA256 != "":
+			if !launched || complete {
+				return fmt.Errorf("contradictory claims for failed %s", name)
+			}
+		case complete:
+			// A controller can stop after exchange completion and before its
+			// verdict. Verify the phase without classifying the pending report.
+			if err := verifyManagedReviewPhase(filepath.Join(parent, name), owner, name); err != nil {
+				return err
+			}
+		}
+		allowed[name], allowed[name+"-complete"] = true, true
+	}
+	for name, claimed := range owner.Claims {
+		if strings.HasPrefix(name, "review-") && (!allowed[name] || !claimed) {
+			return fmt.Errorf("unexpected managed review claim %q", name)
+		}
+	}
+	return nil
+}
+
+func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) error {
+	dir := filepath.Dir(req.EvidenceDir)
+	var record jobExecution
+	if err := readJobJSON(dir, jobRecordFile, &record); err != nil {
+		return err
+	}
+	if !record.managedDirectReview() || record.Stage != "review" || record.JobID != req.JobID ||
+		record.EvidenceDir != req.EvidenceDir || record.Binding != req.jobBinding {
+		return errors.New("managed review has no matching active host record")
+	}
+	if err := record.checkImplementationLedger(); err != nil {
+		return err
+	}
+	if err := errors.Join(checkRecordTemps(dir), requireAbsent(dir, jobCleanupFile)); err != nil {
+		return err
+	}
+	verify, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	approved, _, err := record.recordedImplementationInputs(dir, boundedInputs(verify))
+	if err != nil {
+		return err
+	}
+	a := record.Implementation.Attempts[0]
+	if len(record.Implementation.Attempts) != 1 || a.ReviewVersion != managedReviewVersion ||
+		record.Implementation.Prepared == nil || record.Implementation.Prepared.Context.Boundary != e.owner.Name ||
+		e.owner.Permanent || e.owner.Container != (composeClaim{}) || e.owner.Volume.Name == "" {
+		return errors.New("managed review does not match the owned writer attempt")
+	}
+	entries := reviewRecords(a.Reviews)
+	if len(entries) == 0 {
+		return errors.New("managed review has no durable intent")
+	}
+	current := entries[len(entries)-1]
+	name := current.operation()
+	if current.record.Elapsed != nil || current.record.RefusalSHA256 != "" || current.protocol() != req.Review.Protocol ||
+		req.ArtifactDir != filepath.Join(record.implementationAttemptDir(1), name) ||
+		e.owner.Claims[name] || e.owner.Claims[name+"-complete"] {
+		return errors.New("managed review does not match a fresh reserved intent")
+	}
+	owner, err := readManagedReviewOwner(req.EvidenceDir, req.JobID, e.owner.Name)
+	if err != nil || !reflect.DeepEqual(owner, e.owner) {
+		return errors.Join(err, errors.New("managed review owner changed during launch qualification"))
+	}
+	if err := record.checkReviewOrphans(); err != nil {
+		return err
+	}
+	if err := e.verifyNoProjectResources(ctx, "container"); err != nil {
+		return err
+	}
+	parent, err := record.openImplementationAttempt(1)
+	if err != nil {
+		return err
+	}
+	capture, err := jobEvidenceDirectory(parent, name)
+	if err != nil {
+		return err
+	}
+	collect, err := jobEvidenceDirectory(parent, "collect")
+	if err != nil {
+		return err
+	}
+	collection, err := readCollectionReceipt(collect)
+	if err != nil {
+		return err
+	}
+	if err := record.verifyReviewInputs(verify, 1, collection); err != nil {
+		return err
+	}
+	if err := record.verifyImplementationAttempt(verify, 1, "", true, approved.Repair); err != nil {
+		return err
+	}
+	previous := record.implementationRequest(1).Implementation.Head
+	err = inspectImplementationBundle(verify, req.EvidenceDir, collect, approved, previous, collection.Candidate, func(store, mode string) error {
+		if err := record.verifyReviewRecords(verify, store, mode, parent, 1, collection, entries[:len(entries)-1], record.reviewIdentities(), approved.Repair); err != nil {
+			return err
+		}
+		expected, err := record.reviewRequest(verify, 1, current.index, current.record.Seconds, mode, collection, approved.Repair, current.protocol())
+		if err != nil {
+			return err
+		}
+		expected.ArtifactDir, expected.Schema = capture, filepath.Join(capture, "result.schema.json")
+		var saved jobRequest
+		if err := readImplementationJSON(capture, "invocation.json", &saved); err != nil {
+			return err
+		}
+		if current.record.Identity != expected.Review.reviewIdentity || !reflect.DeepEqual(req, expected) || !reflect.DeepEqual(saved, expected) {
+			return errors.New("managed review launch request differs from the sealed host intent")
+		}
+		for _, name := range []string{"review.json", "result.json", "blocked.json", managedReviewCleanupFile} {
+			if err := requireAbsent(capture, name); err != nil {
+				return err
+			}
+		}
+		return syncImplementationInventory(capture, "turn", req, false)
+	})
+	if err != nil {
+		return err
+	}
+	return e.claim(name)
+}

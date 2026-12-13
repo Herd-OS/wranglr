@@ -320,6 +320,9 @@ func syncImplementationInventory(dir, operation string, req jobRequest, saved bo
 		allowed["blocked.json"] = smallFileLimit
 		if req.Review != nil {
 			allowed["review.json"] = smallFileLimit
+			if req.Review.Protocol.Version == managedReviewVersion {
+				allowed[managedReviewCleanupFile] = smallFileLimit
+			}
 		} else {
 			allowed["turn.json"] = smallFileLimit
 		}

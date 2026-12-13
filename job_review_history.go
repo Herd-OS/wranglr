@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req jobRequest, status jobProcessStatus, identities reviewNativeIdentities) (reviewRun, error) {
@@ -17,11 +19,19 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	}
 	dispatch := req.Review
 	if receipt.jobBinding != req.jobBinding || receipt.reviewIdentity != dispatch.reviewIdentity ||
-		receipt.Attempt != req.Attempt || receipt.Mode != req.Mode || receipt.Codex != req.Codex {
+		receipt.Attempt != req.Attempt || receipt.Mode != req.Mode || receipt.Codex != req.Codex ||
+		receipt.Protocol != dispatch.Protocol {
 		return run, errors.New("review receipt differs from the sealed assignment")
 	}
 	context := receipt.Context
 	direct := r.managedDirectReview() && req.Mode == "review"
+	managed := direct && dispatch.Protocol.Version == managedReviewVersion
+	if !direct && dispatch.Protocol != (reviewProtocol{}) {
+		return run, errors.New("managed review protocol used outside a direct assignment")
+	}
+	if managed && identities.views[context.Checkout] {
+		return run, errors.New("managed reviewer reused a checkout view")
+	}
 	if direct {
 		if !validComposeDirectReview(req, receipt) {
 			return run, errors.New("review did not establish the managed direct launch")
@@ -69,6 +79,7 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	run.Summary = reviewSummary{Pass: dispatch.Pass, State: "incomplete", Evidence: dir}
 	run.Elapsed = implementationCharge(*receipt.ElapsedMS, req.Seconds)
 	var stdout implementationStream
+	var raw []byte
 	switch {
 	case status.successful() && receipt.NativeStatus == "exit" && exit != nil && *exit == 0:
 		role := "wranglr_review_" + dispatch.Pass
@@ -84,30 +95,11 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 		if err := errors.Join(eventErr, root.Close()); err != nil || id != receipt.Root || (!original && identities.roots[id]) {
 			return run, fmt.Errorf("native events do not establish a distinct review root: %v", err)
 		}
-		if req.Mode == resolutionVerify {
-			data, err := readJobBytes(dir, "result.json")
-			if err != nil || digestBytes(data) != receipt.ReportSHA256 {
-				return run, errors.New("verification report missing or inconsistent with receipt")
-			}
-			run.Association = receipt.Followup.Association
-			run.Verification = new(resolutionVerification)
-			run.OutputError = decodeJobJSONWithKeys(data, run.Verification, true)
-		} else {
-			report, digest, err := readReviewResult(ctx, dir, store, req, r.Implementation.Checks)
-			if err != nil || digest != receipt.ReportSHA256 {
-				return run, fmt.Errorf("review report missing, invalid or inconsistent with receipt: %v", err)
-			}
-			run.Summary.State, run.Summary.Report = report.Coverage, &report
-			run.Summary.rawSHA256, run.Summary.saved = digest, receipt.Saved
-			if receipt.Saved != nil {
-				run.Association = receipt.Saved.Association
-			}
-			if report.Coverage == "incomplete" {
-				run.Summary.Reason = "reviewer reported scope gaps"
-			}
+		raw, err = readJobBytes(dir, "result.json")
+		if err != nil || digestBytes(raw) != receipt.ReportSHA256 || managed && len(raw) == 0 {
+			return run, errors.Join(err, errors.New("review report missing or inconsistent with receipt"))
 		}
 		run.Root = id
-		names = append(names, "result.json")
 	case *status.Exit != 0:
 		switch {
 		case receipt.NativeStatus == "exit" && exit != nil && *exit == *status.Exit:
@@ -137,12 +129,56 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	default:
 		return run, errors.New("native review exit contradicts wrapper status")
 	}
-	digest, err := implementationEvidenceDigest(ctx, dir, names...)
-	if err != nil {
+	if managed {
+		if err := verifyManagedReviewCleanup(dir, req, receipt); err != nil {
+			return run, err
+		}
+		names = append(names, managedReviewCleanupFile)
+	}
+	var evidence bytes.Buffer
+	if err := appendImplementationEvidence(ctx, dir, &evidence, names...); err != nil {
 		return run, err
 	}
+	if raw != nil {
+		fmt.Fprintf(&evidence, "result.json %d %s\n", len(raw), receipt.ReportSHA256)
+	}
 	run.Private = context.Private
-	run.Summary.EvidenceSHA256 = digestBytes(fmt.Appendf(nil, "%s\nstdout %d %s\n", digest, *stdout.Bytes, stdout.SHA256))
+	run.Summary.EvidenceSHA256 = digestBytes(fmt.Appendf(nil, "%s\nstdout %d %s\n", digestBytes(evidence.Bytes()), *stdout.Bytes, stdout.SHA256))
+	if raw != nil {
+		if req.Mode == resolutionVerify {
+			run.Association = receipt.Followup.Association
+			run.Verification = new(resolutionVerification)
+			run.OutputError = decodeJobJSONWithKeys(raw, run.Verification, true)
+		} else {
+			report, err := validateReviewResult(ctx, raw, store, req, r.Implementation.Checks)
+			var rejection reviewRejection
+			switch {
+			case err == nil:
+				run.Summary.State, run.Summary.Report = report.Coverage, &report
+				run.Summary.rawSHA256, run.Summary.saved = receipt.ReportSHA256, receipt.Saved
+				if receipt.Saved != nil {
+					run.Association = receipt.Saved.Association
+				}
+				if report.Coverage == "incomplete" {
+					run.Summary.Reason = "reviewer reported scope gaps"
+				}
+			case managed && errors.As(err, &rejection) && rejection.valid():
+				run.Summary.State, run.Summary.Reason = "rejected", rejection.Error()
+				run.Verdict.Rejection = rejection
+			default:
+				if errors.As(err, &rejection) && rejection.Index == -1 && rejection.Class != reviewSyntax && rejection.Class != reviewShape {
+					err = fmt.Errorf("invalid review scope, coverage or candidate: %w", err)
+				}
+				return run, fmt.Errorf("review report missing, invalid or inconsistent with receipt: %w", err)
+			}
+			run.Verdict.RawSHA256 = receipt.ReportSHA256
+		}
+	}
+	run.Verdict.Outcome = run.Outcome
+	if err := ctx.Err(); err != nil {
+		return run, err
+	}
+	identities.views[context.Checkout] = true
 	identities.homes[run.Private] = true
 	if run.Root != "" {
 		identities.roots[run.Root] = true
@@ -210,22 +246,41 @@ func (r jobExecution) validReviewObservation(req jobRequest, observation reviewO
 }
 
 func (r jobExecution) checkReviewSlots(a implementationAttempt, last bool, remaining int64) error {
-	if a.ReviewManifestSHA256 == "" && len(a.Reviews) == 0 {
+	if a.ReviewManifestSHA256 == "" && len(a.Reviews) == 0 && a.ReviewVersion == 0 {
 		return nil
 	}
 	if !r.Implementation.ReviewsEnabled || !last || !slices.Contains([]string{"passed", "no_checks_required"}, a.Validation) ||
 		!proposalDigest.MatchString(a.ReviewManifestSHA256) || len(a.Reviews) > len(reviewPasses) {
 		return errors.New("review intent has no final validated collection")
 	}
-	for i, slot := range a.Reviews {
-		if slot.Identity.Pass != reviewPasses[i] || slot.Identity.Candidate != a.Candidate ||
+	switch a.ReviewVersion {
+	case 0:
+		for _, slot := range a.Reviews {
+			if slot.Attempts != nil {
+				return errors.New("legacy review slot has managed attempt history")
+			}
+		}
+	case managedReviewVersion:
+		if !r.managedDirectReview() {
+			return errors.New("managed review history requires an opted-in managed job")
+		}
+		if err := checkManagedReviewSlots(a); err != nil {
+			return err
+		}
+	default:
+		return errors.New("unknown review history version")
+	}
+	entries := reviewRecords(a.Reviews)
+	for i, entry := range entries {
+		slot := entry.record
+		if slot.Identity.Pass != reviewPasses[entry.index] || slot.Identity.Candidate != a.Candidate ||
 			slot.Identity.CollectionSHA256 != a.CollectionSHA256 || slot.Identity.ManifestSHA256 != a.ReviewManifestSHA256 ||
 			slot.Seconds <= 0 || slot.Seconds != remaining {
 			return errors.New("review identity, order or reservation differs from validated attempt")
 		}
 		switch {
 		case slot.Elapsed == nil:
-			if i != len(a.Reviews)-1 || slot.EvidenceSHA256 != "" ||
+			if i != len(entries)-1 || slot.EvidenceSHA256 != "" ||
 				slot.RefusalSHA256 != "" && !proposalDigest.MatchString(slot.RefusalSHA256) {
 				return errors.New("unreconciled or refused review intent preceded another assignment")
 			}
@@ -234,6 +289,16 @@ func (r jobExecution) checkReviewSlots(a implementationAttempt, last bool, remai
 			return errors.New("invalid elapsed time or saved review evidence")
 		default:
 			remaining -= *slot.Elapsed
+		}
+	}
+	if a.ReviewVersion != 0 && len(entries) > 0 && r.Stage == "finished" {
+		tail := entries[len(entries)-1]
+		if tail.managed.Verdict.Rejection.valid() {
+			_, err := nextManagedReview(a.Reviews[tail.index].Attempts)
+			if err != nil && r.Outcome != "blocked" && !(r.Outcome == "ambiguous" && r.CleanupPending) ||
+				err == nil && remaining == 0 && r.Outcome != "timeout" && !(r.Outcome == "ambiguous" && r.CleanupPending) {
+				return errors.New("final outcome contradicts the terminal review rejection")
+			}
 		}
 	}
 	return nil
@@ -300,10 +365,29 @@ func (r jobExecution) checkReviewOrphans() error {
 		if err := checkResolutionInventory(parent, attempt.Resolution); err != nil {
 			return err
 		}
-		for index, pass := range reviewPasses {
-			if index >= len(attempt.Reviews) {
-				if err := requireAbsent(parent, reviewOperation(pass)); err != nil {
-					return fmt.Errorf("orphaned %s review capture: %w", pass, err)
+		if r.managedDirectReview() {
+			entries := reviewRecords(attempt.Reviews)
+			if err := checkManagedReviewInventory(parent, entries); err != nil {
+				return err
+			}
+			if attempt.ReviewVersion == managedReviewVersion {
+				if r.Implementation.Prepared == nil {
+					return errors.New("managed review history lacks an owned writer boundary")
+				}
+				owner, err := readManagedReviewOwner(r.EvidenceDir, r.JobID, r.Implementation.Prepared.Context.Boundary)
+				if err != nil {
+					return err
+				}
+				if err := checkManagedReviewClaims(parent, owner, entries); err != nil {
+					return err
+				}
+			}
+		} else {
+			for index, pass := range reviewPasses {
+				if index >= len(attempt.Reviews) {
+					if err := requireAbsent(parent, reviewOperation(pass)); err != nil {
+						return fmt.Errorf("orphaned %s review capture: %w", pass, err)
+					}
 				}
 			}
 		}
@@ -316,32 +400,57 @@ func (r jobExecution) checkReviewOrphans() error {
 	return nil
 }
 
+func checkManagedReviewInventory(parent string, entries []reviewEntry) error {
+	expected := make(map[string]bool)
+	for _, entry := range entries {
+		expected[entry.operation()] = true
+	}
+	children, err := os.ReadDir(parent)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		name := child.Name()
+		if strings.HasPrefix(name, "review-") && name != "review-checks" && (!expected[name] || !child.IsDir()) {
+			return fmt.Errorf("orphaned review capture %q", name)
+		}
+	}
+	return nil
+}
+
 type reviewNativeIdentities struct {
-	roots, homes, associations map[string]bool
+	roots, homes, views, associations map[string]bool
 }
 
 func (r jobExecution) reviewIdentities() reviewNativeIdentities {
 	return reviewNativeIdentities{
 		roots:        map[string]bool{r.NativeSessionID: true},
 		homes:        map[string]bool{r.Implementation.Prepared.Context.Private: true},
+		views:        map[string]bool{r.Implementation.Prepared.Context.Checkout: true},
 		associations: make(map[string]bool),
 	}
 }
 
 func (r *jobExecution) verifyReviewSlots(ctx context.Context, store, mode, parent string, ordinal int,
 	collection implementationCollection, slots []reviewSlot, identities reviewNativeIdentities, repair *repairInput) error {
-	for i, slot := range slots {
+	return r.verifyReviewRecords(ctx, store, mode, parent, ordinal, collection, reviewRecords(slots), identities, repair)
+}
+
+func (r *jobExecution) verifyReviewRecords(ctx context.Context, store, mode, parent string, ordinal int,
+	collection implementationCollection, entries []reviewEntry, identities reviewNativeIdentities, repair *repairInput) error {
+	for i, entry := range entries {
+		slot := entry.record
 		pass := slot.Identity.Pass
-		req, err := r.reviewRequest(ctx, ordinal, i, slot.Seconds, mode, collection, repair)
+		req, err := r.reviewRequest(ctx, ordinal, entry.index, slot.Seconds, mode, collection, repair, entry.protocol())
 		if err != nil || req.Review.reviewIdentity != slot.Identity {
 			return fmt.Errorf("review %s: stored review intent differs from pinned inputs: %v", pass, err)
 		}
 		if slot.Elapsed == nil && slot.RefusalSHA256 == "" {
-			r.reviewSummaries = append(r.reviewSummaries, reviewSummary{Pass: slot.Identity.Pass, State: "incomplete",
-				Reason: "review intent has no verified outcome", Evidence: filepath.Join(parent, reviewOperation(slot.Identity.Pass))})
+			r.recordReviewSummary(entry, reviewSummary{Pass: pass, State: "incomplete", Reason: "review intent has no verified outcome",
+				Evidence: filepath.Join(parent, entry.operation())}, reviewVerdict{})
 			return nil
 		}
-		dir, status, err := verifyImplementationInvocation(parent, reviewOperation(slot.Identity.Pass), req)
+		dir, status, err := verifyImplementationInvocation(parent, entry.operation(), req)
 		if err != nil {
 			return fmt.Errorf("review %s invocation: %w", pass, err)
 		}
@@ -353,16 +462,19 @@ func (r *jobExecution) verifyReviewSlots(ctx context.Context, store, mode, paren
 			if digest != slot.RefusalSHA256 {
 				return fmt.Errorf("review %s refusal changed: %v", pass, refusal)
 			}
-			r.reviewSummaries = append(r.reviewSummaries, reviewSummary{Pass: slot.Identity.Pass, State: "not_run",
-				Reason: refusal.Error(), Evidence: dir, EvidenceSHA256: digest})
+			r.recordReviewSummary(entry, reviewSummary{Pass: pass, State: "not_run", Reason: refusal.Error(),
+				Evidence: dir, EvidenceSHA256: digest}, reviewVerdict{})
 			return nil
 		}
 		run, err := r.readReviewRun(ctx, dir, store, req, status, identities)
 		if err != nil || run.Summary.EvidenceSHA256 != slot.EvidenceSHA256 || run.Elapsed != *slot.Elapsed {
-			return fmt.Errorf("review %s evidence or timing changed: %v", slot.Identity.Pass, err)
+			return fmt.Errorf("review %s evidence or timing changed: %v", pass, err)
 		}
-		r.reviewSummaries = append(r.reviewSummaries, run.Summary)
-		if run.Outcome != "" && i+1 < len(slots) {
+		if entry.managed != nil && run.Verdict != entry.managed.Verdict {
+			return fmt.Errorf("review %s host verdict changed", pass)
+		}
+		r.recordReviewSummary(entry, run.Summary, run.Verdict)
+		if run.Outcome != "" && i+1 < len(entries) {
 			return errors.New("assignment followed a failed review dispatch")
 		}
 	}
