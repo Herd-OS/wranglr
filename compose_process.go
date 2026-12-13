@@ -122,7 +122,7 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 	operation := g.req.Proof
 	schema := jobResultSchema
 	prompt := fmt.Sprintf("$wranglr-execution\nUse sandbox readiness mode. Read the approved spec %q from the raw committed Git blob at %s and return the exact readiness schema. Use only read-only inspection.", req.SpecPath, req.Commit)
-	head := req.Commit
+	head := req.executionStart()
 	switch {
 	case g.req.Version == 1:
 		schema = `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`
@@ -474,7 +474,7 @@ func (g composeGuestRun) check(control context.Context) (err error) {
 		return err
 	}
 	phase = composeGuestCheckAuth
-	if err := requireAbsent(filepath.Dir(composeGuestAuth), filepath.Base(composeGuestAuth)); err != nil {
+	if g.authSource == "" || requireAbsent(filepath.Dir(g.authSource), filepath.Base(g.authSource)) != nil {
 		return errors.New("auth must be absent from validation containers")
 	}
 	phase = composeGuestCheckProcess

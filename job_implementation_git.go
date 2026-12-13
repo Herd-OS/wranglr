@@ -153,6 +153,7 @@ func inspectImplementationBundle(ctx context.Context, evidence, dir string, appr
 
 func inspectImplementationStore(ctx context.Context, store, staged, dir string, approved approvedPlan, previous, candidate string, inspect func(store, specMode string) error) error {
 	binding := approved.binding()
+	start := binding.executionStart()
 	if !revisionPattern.MatchString(candidate) || len(candidate) != len(binding.Commit) {
 		return errors.New("invalid candidate object ID")
 	}
@@ -165,7 +166,7 @@ func inspectImplementationStore(ctx context.Context, store, staged, dir string, 
 		return err
 	}
 	defer root.Close()
-	if err := checkBundleHeader(root, "candidate.bundle", format, binding.Commit, candidate, approved.branchRef()); err != nil {
+	if err := checkBundleHeader(root, "candidate.bundle", format, start, candidate, approved.branchRef()); err != nil {
 		return err
 	}
 
@@ -180,10 +181,10 @@ func inspectImplementationStore(ctx context.Context, store, staged, dir string, 
 		}
 	}
 	refs, err := get("bundle", "unbundle", staged)
-	if err != nil || refs != binding.Commit+" "+approved.branchRef()+"\n" {
+	if err != nil || refs != start+" "+approved.branchRef()+"\n" {
 		return fmt.Errorf("staged approval bundle does not import the sealed topic: %v", err)
 	}
-	if _, err := get("update-ref", approved.branchRef(), binding.Commit); err != nil {
+	if _, err := get("update-ref", approved.branchRef(), start); err != nil {
 		return err
 	}
 	if _, err := get("bundle", "verify", bundle); err != nil {
@@ -193,7 +194,7 @@ func inspectImplementationStore(ctx context.Context, store, staged, dir string, 
 	if err != nil || refs != candidate+" "+approved.branchRef()+"\n" {
 		return fmt.Errorf("candidate bundle does not import the observed topic: %v", err)
 	}
-	if err := boundedImplementationGit(ctx, store, io.Discard, "fsck", "--strict", "--full", "--no-reflogs", "--no-dangling", binding.Commit, candidate); err != nil {
+	if err := boundedImplementationGit(ctx, store, io.Discard, "fsck", "--strict", "--full", "--no-reflogs", "--no-dangling", start, candidate); err != nil {
 		return err
 	}
 	parents, err := get("rev-list", "--parents", "-n", "1", binding.Commit)
@@ -220,11 +221,16 @@ func inspectImplementationStore(ctx context.Context, store, staged, dir string, 
 		return errors.New("approval bundle does not preserve the raw spec digest")
 	}
 
-	history, err := get("rev-list", "--reverse", "--parents", binding.Commit+".."+candidate)
+	if start != binding.Commit {
+		if err := verifyContinuationSpecHistory(get, binding.Commit, start, binding.SpecPath, specEntry); err != nil {
+			return err
+		}
+	}
+	history, err := get("rev-list", "--reverse", "--parents", start+".."+candidate)
 	if err != nil {
 		return err
 	}
-	parent, extends := binding.Commit, false
+	parent, extends := start, false
 	for row := range strings.SplitSeq(strings.TrimSuffix(history, "\n"), "\n") {
 		fields := strings.Fields(row)
 		if len(fields) != 2 || fields[1] != parent {
@@ -248,7 +254,7 @@ func inspectImplementationStore(ctx context.Context, store, staged, dir string, 
 	}
 	if approved.Repair != nil {
 		trees, err := get("rev-parse", "--verify", candidate+"^{tree}")
-		baseline, baseErr := get("rev-parse", "--verify", binding.Commit+"^{tree}")
+		baseline, baseErr := get("rev-parse", "--verify", start+"^{tree}")
 		if err != nil || baseErr != nil {
 			return errors.New("linked candidate and sealed tree must be readable")
 		}

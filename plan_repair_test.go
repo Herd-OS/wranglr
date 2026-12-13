@@ -45,7 +45,7 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	q := fixtureRepairDeletion(t, seed, old.Candidate, original.SpecPath, original.GitIdentity.environment())
 	fixtureValue(g.output("update-ref", original.branchRef(), q))
 	digest := strings.Repeat("a", 64)
-	input := repairInput{original.JobID, digest, seed, original.branchRef(), "Owner assignment: complete the approved fixture value at " + q, false}
+	input := repairInput{original.JobID, digest, seed, original.branchRef(), "Owner assignment: complete the approved fixture value at " + q, false, false}
 	grant := "fixture owner approved exact restoration"
 	record := repairRecord{
 		Version: 1, HandoffSHA256: handoffDigest(original), Repository: fixtureGitHubRepo,

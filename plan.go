@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 )
 
 const planUsage = `Usage: wranglr plan prepare < brief.json
+       wranglr plan prepare --managed-reviewed-continuation < decision.json
        wranglr plan review JOB_ID
        wranglr plan seal JOB_ID < approval.json
 
@@ -100,10 +102,11 @@ type reviewProposal struct {
 }
 
 type planningApproval struct {
-	Binding           proposalBinding     `json:"binding"`
-	Decision          string              `json:"decision"`
-	Consumption       planningConsumption `json:"consumption"`
-	DraftReviewSHA256 draftReviewHash     `json:"draft_review_sha256,omitempty"`
+	Binding            proposalBinding     `json:"binding"`
+	Decision           string              `json:"decision"`
+	Consumption        planningConsumption `json:"consumption"`
+	DraftReviewSHA256  draftReviewHash     `json:"draft_review_sha256,omitempty"`
+	DraftOwnerResponse string              `json:"draft_owner_response,omitempty"`
 }
 
 type approvedPlan struct {
@@ -117,6 +120,15 @@ func (c cli) plan(args []string) int {
 	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
 		fmt.Fprint(c.out, planUsage)
 		return 0
+	case len(args) == 2 && args[0] == "prepare" && args[1] == "--managed-reviewed-continuation":
+		var decision continuationDecision
+		if err := decodePlanningInput(c.in, &decision); err != nil {
+			return c.report(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+		defer cancel()
+		result, err := prepareContinuation(ctx, decision, hostContinuationRemote{})
+		return c.planResult(result, err)
 	case len(args) == 1 && args[0] == "prepare":
 		var brief planningBrief
 		if err := decodePlanningInput(c.in, &brief); err != nil {
@@ -225,6 +237,9 @@ func jobsDirectory() (string, error) {
 }
 
 func preparePlan(brief planningBrief) (preparedPlan, error) {
+	if brief.Repair != nil && brief.Repair.ReviewedContinuation {
+		return preparedPlan{}, errors.New("use the dedicated Managed Compose reviewed-continuation preparation mode")
+	}
 	if brief.PublicationAuthorized {
 		return preparedPlan{}, errors.New("new preparations require publication_authorized: false; use draft_intent for draft review")
 	}
@@ -304,7 +319,9 @@ func initializePlan(dir string, brief planningBrief, setup verification, book co
 		return preparedPlan{}, err
 	}
 	job := preparedPlan{Version: 1, JobID: filepath.Base(dir), Checkout: checkout, planningBrief: brief, Setup: setup, RepairProof: proof}
-	if err := job.git().initialize(source, format, brief); err != nil {
+	start := brief
+	start.BaseID = job.executionStart()
+	if err := job.git().initialize(source, format, start); err != nil {
 		return preparedPlan{}, err
 	}
 	config, _, err := readPlanningFile(checkout, ".git/config")
@@ -324,14 +341,14 @@ func initializePlan(dir string, brief planningBrief, setup verification, book co
 	if err != nil {
 		return preparedPlan{}, err
 	}
-	if _, err := os.Lstat(filepath.Join(checkout, path)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(checkout, path)); !job.isContinuation() && !errors.Is(err, os.ErrNotExist) {
 		return preparedPlan{}, fmt.Errorf("spec path %q already exists or is inaccessible at the approved base", path)
 	}
 	job.SpecPath = path
 	if proof != nil && path != proof.SpecPath {
 		return preparedPlan{}, errors.New("repair spec path differs from the original approval")
 	}
-	if err := job.checkCheckout(job.BaseID, ""); err != nil {
+	if err := job.checkCheckout(job.executionStart(), ""); err != nil {
 		return preparedPlan{}, err
 	}
 	if job.DraftIntent != nil {
@@ -404,6 +421,13 @@ func (p *preparedPlan) validatePreparedPlan(dir string) error {
 	}
 	if p.RepairProof != nil && !p.RepairProof.valid(p.SpecPath) {
 		return errors.New("invalid prepared repair proof")
+	}
+	if p.isContinuation() && (!p.Setup.hasBoundManagedRunner() || !revisionPattern.MatchString(p.RepairProof.Start) ||
+		len(p.RepairProof.Start) != len(p.BaseID) || p.RepairProof.Start == p.RepairProof.Appendix || p.RepairProof.Start == p.BaseID) {
+		return errors.New("invalid continuation start or Managed Compose setup")
+	}
+	if p.RepairProof != nil && !p.isContinuation() && p.RepairProof.Start != "" {
+		return errors.New("only a reviewed continuation may bind an execution start")
 	}
 	if err := p.planningBrief.validate(); err != nil {
 		return err

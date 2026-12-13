@@ -265,8 +265,16 @@ known consumption in this form.
 
 For **Run the job and open a draft PR**, also pass the exact returned
 `draft_review_sha256` as a top-level string. For **Run the job locally
-without pushing**, seal the same job without that field. For agreed local
-implementation and spec-only approval, also omit that field. A prepared intent
+without pushing**, seal the same job without that field. Omit it for local
+implementation and spec-only approval as well.
+
+For the ordinary Managed Compose draft path, also pass the exact unrestricted
+standard draft response as `draft_owner_response`. The seal accepts the exact
+choice `1` or its standard draft wording, including the named destination.
+Use the actual owner response and its native message reference. Preserve the
+private decision evidence emitted by the seal. An ambiguous, restricted or
+custom response cannot use this path. Keep the existing ordinary handling
+for an existing combined seal without the decision evidence. A prepared intent
 by itself grants no authority.
 
 Seal returns the versioned handoff also saved as `approved.json` in the private

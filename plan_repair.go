@@ -16,19 +16,29 @@ import (
 
 const repairRecordFile = "repair.json"
 
+func (p preparedPlan) isContinuation() bool { return p.Repair != nil && p.Repair.ReviewedContinuation }
+
+func (p preparedPlan) executionStart() string {
+	if p.isContinuation() {
+		return p.RepairProof.Start
+	}
+	return p.BaseID
+}
+
 func (p preparedPlan) revalidationOnly() bool { return p.Repair != nil && p.Repair.RevalidateOnly }
 
 type repairInput struct {
-	OriginalJob    string `json:"original_job"`
-	Reservation    string `json:"reservation"`
-	GitDir         string `json:"git_dir"`
-	Ref            string `json:"ref"`
-	Diagnostic     string `json:"diagnostic"`
-	RevalidateOnly bool   `json:"revalidate_only"`
+	OriginalJob          string `json:"original_job"`
+	Reservation          string `json:"reservation"`
+	GitDir               string `json:"git_dir"`
+	Ref                  string `json:"ref"`
+	Diagnostic           string `json:"diagnostic"`
+	RevalidateOnly       bool   `json:"revalidate_only"`
+	ReviewedContinuation bool   `json:"managed_reviewed_continuation,omitempty"`
 }
 
 func (r repairInput) validate(publication bool) error {
-	if publication || !proposalDigest.MatchString(r.Reservation) || !filepath.IsAbs(r.GitDir) ||
+	if publication || r.ReviewedContinuation && r.RevalidateOnly || !proposalDigest.MatchString(r.Reservation) || !filepath.IsAbs(r.GitDir) ||
 		!strings.HasPrefix(r.Ref, "refs/heads/") || len(r.Diagnostic) > 4096 || strings.TrimSpace(r.Diagnostic) == "" ||
 		strings.ContainsFunc(r.Diagnostic, func(c rune) bool {
 			return c != '\n' && c != '\t' && (unicode.IsControl(c) || unicode.Is(unicode.Cf, c))
@@ -46,6 +56,7 @@ type repairProof struct {
 	Appendix     string              `json:"appendix"`
 	Decision     string              `json:"decision"`
 	Carried      planningConsumption `json:"carried"`
+	Start        string              `json:"start,omitempty"`
 }
 
 func (p repairProof) valid(path string) bool {
@@ -186,6 +197,9 @@ func withRepairRecord(id string, use func(string, approvedPlan, repairRecord) er
 		return err
 	}
 	defer unlock()
+	if err := requireAbsent(dir, continuationFile); err != nil {
+		return errors.New("an existing Managed Compose continuation requires its own reconciliation")
+	}
 	original, err := readSealedJob(dir)
 	if err != nil {
 		return err
@@ -230,7 +244,7 @@ func prepareRepair(dir string, original approvedPlan, record repairRecord, brief
 		book.Config.Version != jobAgreement || !book.Config.implementationEnabled() || !book.Config.ImplementationReviews {
 		return planningGit{}, nil, errors.New("repair brief or verified setup differs from the original approval and remaining allowance")
 	}
-	proof := &repairProof{record.intentDigest(index), original.SpecPath, a.SpecSHA256, a.SpecMode, a.Appendix, a.Decision, a.Carried}
+	proof := &repairProof{record.intentDigest(index), original.SpecPath, a.SpecSHA256, a.SpecMode, a.Appendix, a.Decision, a.Carried, ""}
 	seed := planningGit{dir: brief.Repair.GitDir, bare: true}
 	if err := seed.checkRepairSnapshot(dir, brief, a.Head, format); err != nil {
 		return planningGit{}, nil, err
@@ -375,6 +389,28 @@ func (g planningGit) checkRepairSnapshot(originalDir string, brief planningBrief
 		within(g.dir, originalDir) {
 		return errors.New("repair seed must be a canonical independent Git directory")
 	}
+	if err := g.checkPrivateObjectStore(format); err != nil {
+		return err
+	}
+	ref := brief.Repair.Ref
+	if _, err := g.output("check-ref-format", ref); err != nil {
+		return err
+	}
+	if _, err := g.output("symbolic-ref", "-q", "--no-recurse", ref); !gitExited(err, 1) {
+		return errors.New("repair seed ref must be direct")
+	}
+	id, err := g.output("show-ref", "--verify", "--hash", ref)
+	commit, commitErr := g.output("rev-parse", "--verify", brief.BaseID+"^{commit}")
+	if err != nil || commitErr != nil || id != brief.BaseID+"\n" || commit != id {
+		return errors.New("repair seed ref must point to the exact full commit ID")
+	}
+	if _, err := g.output("merge-base", "--is-ancestor", head, brief.BaseID); err != nil {
+		return fmt.Errorf("repair seed does not retain the observed topic: %w", err)
+	}
+	return nil
+}
+
+func (g planningGit) checkPrivateObjectStore(format string) error {
 	info, err := os.Lstat(g.dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return errors.New("repair seed Git directory must be private")
@@ -417,23 +453,8 @@ func (g planningGit) checkRepairSnapshot(originalDir string, brief planningBrief
 	}
 	bare, err := g.output("rev-parse", "--is-bare-repository")
 	actualFormat, formatErr := g.objectFormat()
-	if err != nil || formatErr != nil || bare != "true\n" || actualFormat != format {
+	if err != nil || formatErr != nil || bare != "true\n" || format != "" && actualFormat != format {
 		return errors.New("repair seed must be bare and match the original Git object format")
-	}
-	ref := brief.Repair.Ref
-	if _, err := g.output("check-ref-format", ref); err != nil {
-		return err
-	}
-	if _, err := g.output("symbolic-ref", "-q", "--no-recurse", ref); !gitExited(err, 1) {
-		return errors.New("repair seed ref must be direct")
-	}
-	id, err := g.output("show-ref", "--verify", "--hash", ref)
-	commit, commitErr := g.output("rev-parse", "--verify", brief.BaseID+"^{commit}")
-	if err != nil || commitErr != nil || id != brief.BaseID+"\n" || commit != id {
-		return errors.New("repair seed ref must point to the exact full commit ID")
-	}
-	if _, err := g.output("merge-base", "--is-ancestor", head, brief.BaseID); err != nil {
-		return fmt.Errorf("repair seed does not retain the observed topic: %w", err)
 	}
 	return nil
 }
@@ -449,6 +470,12 @@ func (p approvedPlan) repairAdmission(claim bool) error {
 	}
 	if p.Repair.OriginalJob == p.JobID {
 		return errors.New("repair job cannot reserve itself")
+	}
+	if p.isContinuation() {
+		if claim {
+			return p.verifyContinuationBinding(true)
+		}
+		return p.verifyRecordedContinuationClaim()
 	}
 	return withRepairRecord(p.Repair.OriginalJob, func(dir string, _ approvedPlan, record repairRecord) error {
 		for i := range record.Attempts {

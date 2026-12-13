@@ -39,7 +39,7 @@ func (g composeGuestRun) prepareComposeReview(ctx context.Context) error {
 		}
 	}
 	ref, format := "refs/heads/"+req.Branch, composeObjectFormat(req.Commit)
-	if err := checkBundleHeader(root, "candidate.bundle", format, req.Commit, d.Candidate, ref); err != nil {
+	if err := checkBundleHeader(root, "candidate.bundle", format, req.executionStart(), d.Candidate, ref); err != nil {
 		return err
 	}
 	if err := os.Mkdir(view, 0755); err != nil {
@@ -154,7 +154,7 @@ func (g composeGuestRun) reviewView(ctx context.Context, view, id string) (revie
 	return reviewObservation{
 		Boundary: g.req.Owner, Authority: prepared.Authority, View: composeReviewGit(req, id, composeReviewView),
 		WriterFenced: true, Quiescent: true, ReadOnlyTree: true, ReadOnlyGit: true, ReadOnlyChecks: true,
-		ManifestSHA256: req.Review.ManifestSHA256,
+		ManifestSHA256: req.Review.ManifestSHA256, Baseline: req.Start,
 	}, nil
 }
 

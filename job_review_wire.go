@@ -338,7 +338,11 @@ func (location reviewLocation) check(ctx context.Context, store string, req jobR
 	case "check":
 		revisions = []string{req.Review.Candidate}
 	case "source":
-		revisions = []string{req.Review.Candidate, req.Parent}
+		baseline := req.Parent
+		if req.Start != "" {
+			baseline = req.Start
+		}
+		revisions = []string{req.Review.Candidate, baseline}
 	default:
 		return reviewKind.diagnostic(index)
 	}

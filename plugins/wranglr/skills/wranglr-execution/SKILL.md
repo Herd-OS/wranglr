@@ -67,6 +67,13 @@ prompt, “Assign only the linked correction” and “Assign revalidation only�
 identify initial assignments for a fresh linked job. Choose the turn type
 from the host assignment before reading any diagnostic.
 
+A Managed Compose reviewed continuation is a fresh implementation turn. The
+host prompt identifies the verified original candidate as the checkout start,
+and the earlier spec commit as the immutable approval locator. Verify the
+tracked spec blob at the checkout start and the same blob at the approval
+locator. Delegate only the bounded assignment named by the Lead. Inspect the
+result against that assignment and the approved spec.
+
 Start exactly one new staged native custom agent, `wranglr_implementer`,
 and send it one assignment. Save its native handle in this job's root
 conversation. Pass through the approved assignment, including the one

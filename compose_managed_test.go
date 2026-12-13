@@ -1462,7 +1462,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	if (source != "") != composeModelTurn(action) {
 		return errors.New("fixture expected an isolated login bind on the native turn only")
 	}
-	if source == "" && (action == composeReviewPrepare || action == composeReviewProbe) {
+	if source == "" && composeOfflineOperation(action) {
 		source = filepath.Join(f.home, "absent-offline-login")
 	}
 	var authOwner composeAuthOwner
@@ -1808,6 +1808,15 @@ func runManagedNativeFixture() int {
 			return fixtureValue(composeGitOutput(context.Background(), dir, args...))
 		}
 		git("add", "--", "application.txt")
+		if strings.Contains(prompt, "Assign only the reviewed continuation") {
+			want := string(fixtureValue(os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-expected-start"))))
+			if git("rev-parse", "--verify", "HEAD") != want+"\n" {
+				panic("fresh continuation writer did not start at the original reviewed candidate")
+			}
+
+			fixtureOK(os.WriteFile(filepath.Join(dir, "alternate-test.txt"), []byte("alternate input asserted\n"), 0600))
+			git("add", "--", "alternate-test.txt")
+		}
 		if f := (composeDockerFixture{home: home}); f.reviewFault() == "recover-report" {
 			fixtureOK(os.WriteFile(filepath.Join(dir, "stream-test.txt"), []byte("capture each stream independently\ncopy(stdout)\ncopy(stdout)\n"), 0600))
 			git("add", "--", "stream-test.txt")

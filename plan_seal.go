@@ -186,7 +186,11 @@ func (p preparedPlan) checkWorktreePaths(index, untrackedSpec string) error {
 }
 
 func (p preparedPlan) currentProposal() ([]byte, os.FileMode, error) {
-	if err := p.checkCheckout(p.BaseID, p.SpecPath); err != nil {
+	untracked := p.SpecPath
+	if p.isContinuation() {
+		untracked = ""
+	}
+	if err := p.checkCheckout(p.executionStart(), untracked); err != nil {
 		return nil, 0, err
 	}
 	data, mode, err := readPlanningFile(p.Checkout, p.SpecPath)
@@ -243,6 +247,19 @@ func saveProposal(path string, data []byte) error {
 	return nil
 }
 
+func checkContinuationSealTemps(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".continuation-seal-") {
+			return errors.New("reviewed continuation seal is incomplete; preserve the recorded state")
+		}
+	}
+	return nil
+}
+
 func (p preparedPlan) requireUnsealed() error {
 	for _, name := range []string{pendingSeal, handoffFile} {
 		if _, err := os.Lstat(filepath.Join(p.directory(), name)); !errors.Is(err, os.ErrNotExist) {
@@ -265,13 +282,21 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
 		}
 	}
+	if approval.DraftOwnerResponse != "" &&
+		(p.DraftIntent == nil || approval.DraftReviewSHA256 == "" || !p.Setup.hasBoundManagedRunner() ||
+			!exactDraftSelection(approval.DraftOwnerResponse, p.DraftIntent.Repository)) {
+		return errors.New("draft_owner_response must be the exact unrestricted standard draft choice")
+	}
 	corrections, seconds := approval.Consumption.Corrections, approval.Consumption.ActiveSeconds
 	if corrections == nil || seconds == nil || *corrections < 0 || *seconds < 0 {
 		return errors.New("provide known nonnegative planning corrections and active seconds")
 	}
-	if !p.Limits.allowsPlanningCorrections(corrections, p.Setup, p.Repair == nil && p.RepairProof == nil) ||
+	if !p.Limits.allowsPlanningCorrections(corrections, p.Setup, (p.Repair == nil && p.RepairProof == nil) || p.isContinuation()) ||
 		*seconds > *p.Limits.ActiveSeconds {
 		return errors.New("planning consumption exceeds the agreed limits")
+	}
+	if p.isContinuation() && (*corrections != *p.RepairProof.Carried.Corrections || *seconds >= *p.Limits.ActiveSeconds) {
+		return errors.New("continuation permits no additional planning corrections and requires remaining active time")
 	}
 	if proof := p.RepairProof; proof != nil && (approval.Decision != proof.Decision || binding.SHA256 != proof.SpecSHA256 ||
 		*corrections < *proof.Carried.Corrections || *seconds < *proof.Carried.ActiveSeconds) {
@@ -298,6 +323,11 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 		return approvedPlan{}, err
 	}
 	dir := p.directory()
+	if p.isContinuation() {
+		if err := checkContinuationSealTemps(dir); err != nil {
+			return approvedPlan{}, err
+		}
+	}
 	if _, err := os.Lstat(filepath.Join(dir, handoffFile)); err == nil {
 		return p.confirmSeal(approval)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -315,6 +345,16 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 		return approvedPlan{}, errors.New("review copy does not match the approved digest")
 	}
 
+	if p.isContinuation() {
+		result := approvedPlan{preparedPlan: p, Approval: approval, CommitID: p.RepairProof.Appendix}
+		if err := result.verifyContinuationBinding(false); err != nil {
+			return approvedPlan{}, err
+		}
+		if err := result.checkSealedCheckout(); err != nil {
+			return approvedPlan{}, err
+		}
+		return result, replaceJSON(dir, handoffFile, ".continuation-seal-", result, true)
+	}
 	return p.sealReviewed(approval, copyBytes)
 }
 
@@ -386,6 +426,12 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 	indexInstalled = true
 	if err := p.checkCheckout(result.CommitID, ""); err != nil {
 		return approvedPlan{}, err
+	}
+	if approval.DraftOwnerResponse != "" {
+		evidence := result.draftDecisionEvidence()
+		if err := replaceJSON(dir, draftDecisionFile, ".draft-decision-", evidence, true); err != nil {
+			return approvedPlan{}, err
+		}
 	}
 	if err := os.Rename(filepath.Join(dir, pendingSeal), filepath.Join(dir, handoffFile)); err != nil {
 		return approvedPlan{}, err
@@ -469,6 +515,11 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 	if err := result.checkSealedCheckout(); err != nil {
 		return approvedPlan{}, err
 	}
+	if approval.DraftOwnerResponse != "" {
+		if err := result.verifyDraftDecisionEvidence(dir, draftInitialPush, draftCreate, draftFastForward); err != nil {
+			return approvedPlan{}, err
+		}
+	}
 	return result, nil
 }
 
@@ -476,8 +527,19 @@ func (p approvedPlan) checkSealedCheckout() error {
 	if err := validateRelativePath(p.Checkout, p.SpecPath); err != nil {
 		return err
 	}
-	if err := p.checkCheckout(p.CommitID, ""); err != nil {
+	if err := p.checkCheckout(p.binding().executionStart(), ""); err != nil {
 		return err
 	}
-	return p.verifySpecCommit(p.CommitID, p.Approval.Binding.SHA256)
+	if err := p.verifySpecCommit(p.CommitID, p.Approval.Binding.SHA256); err != nil {
+		return err
+	}
+	if p.isContinuation() {
+		g := p.git()
+		entry, err := g.output("ls-tree", "-z", p.CommitID, "--", p.SpecPath)
+		if err != nil {
+			return err
+		}
+		return verifyContinuationSpecHistory(g.output, p.CommitID, p.RepairProof.Start, p.SpecPath, entry)
+	}
+	return nil
 }

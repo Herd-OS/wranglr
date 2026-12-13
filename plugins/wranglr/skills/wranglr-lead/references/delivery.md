@@ -1,5 +1,9 @@
 # Host delivery and draft handoff
 
+For a Lead-directed repair of a verified finding on an existing open Managed
+Compose draft with its spec still tracked, use the
+[reviewed continuation](reviewed-continuation.md).
+
 ## Collect and inspect
 
 Run `wranglr job collect JOB_ID` on the host for a finished, reviewed
@@ -166,6 +170,41 @@ performs acceptance, and readiness, review requests and merging remain with
 the owner.
 
 ### Push and verify the draft
+
+For a personal Managed Compose v2 job with a modern combined draft seal and
+its exact private owner decision evidence, use the ordinary managed draft
+workflow after the local authority and outgoing history inspection above.
+Pass the exact collected `candidate`, inspected `title` and summary
+`body`, and the expected GitHub login in `creator`. In `outgoing_inspection`
+bind the exact `candidate`, the Lead's recorded `inspection_decision`,
+`scope_verified` and `exposure_verified`, and the SHA-256 of the inspected history
+under `diff_sha256`. Use this exact patch stream from the private store, with the
+hardened Git environment described above.
+
+```sh
+git log --reverse --format=fuller --patch --binary --no-ext-diff --no-textconv --no-color "$base..$candidate" --
+```
+
+In `open_findings` give each verified finding in report order by `pass`,
+zero-based `finding`, `report_sha256` and a safe one-line `summary`. The command
+constructs the exact appendix permalink and findings section before any
+remote probe. Keep those fields out of the summary body.
+
+```sh
+wranglr job open-managed-draft JOB_ID < draft.json
+```
+
+It uses the push and create steps below under the job-directory lock and
+writes their verified intent and disposition history to `publication.json`.
+It requires the verified initial collection receipt. Managed API requests
+use the credential for the sealed GitHub host and refuse redirects. Managed
+HTTPS Git uses the same credential scoped to the exact approved repository
+URL, with redirects disabled.
+Preserve the returned draft identity and the private journal. A failed or
+uncertain effect stops the command and remains subject to publication
+reconciliation. An initial push confirmed without a recorded create intent
+also requires ordinary recovery. The command refuses to replay it.
+Other sealed and legacy draft paths use the host steps below.
 
 Push only the approved topic using an explicit source OID and the absence
 lease `--force-with-lease="$topic_ref:"`, with
