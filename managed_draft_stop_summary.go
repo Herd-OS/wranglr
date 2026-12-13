@@ -203,46 +203,55 @@ func trimDraftLineEnding(text string) (string, bool) {
 	return strings.CutPrefix(text, "\n")
 }
 
-func countDraftHeading(body, heading string) int {
-	title := strings.TrimPrefix(heading, "## ")
-	count := 0
-	var previous string
-	for raw := range strings.SplitSeq(body, "\n") {
-		line := strings.TrimSpace(raw)
-		marker := len(line) - len(strings.TrimLeft(line, "#"))
-		if marker > 0 && marker <= 6 && len(line) > marker &&
-			(line[marker] == ' ' || line[marker] == '\t') &&
-			strings.EqualFold(strings.TrimSpace(strings.TrimRight(line[marker:], "#")), title) {
-			count++
-		}
-		if line != "" && (strings.Trim(line, "-") == "" || strings.Trim(line, "=") == "") &&
-			strings.EqualFold(previous, title) {
-			count++
-		}
-		previous = line
+func draftATXTitle(line string) (string, bool) {
+	marker := len(line) - len(strings.TrimLeft(line, "#"))
+	if marker == 0 || marker > 6 || (marker < len(line) && line[marker] != ' ' && line[marker] != '\t') {
+		return "", false
 	}
-	return count
+	title := strings.TrimSpace(line[marker:])
+	if unclosed := strings.TrimRight(title, "#"); unclosed == "" || strings.HasSuffix(unclosed, " ") || strings.HasSuffix(unclosed, "\t") {
+		title = strings.TrimSpace(unclosed)
+	}
+	return title, true
 }
 
 var draftListMarker = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)`)
 
-// Only recognize block contexts whose boundaries we can establish without
-// rendering the PR body. In particular, don't infer where raw HTML ends.
-func standaloneDraftBlocks(body string, section, link, end int) bool {
-	blank, list, indented := true, false, false
-	var fence string
+// Check both owned locations and possible competing headings in one pass,
+// skipping literal code. Unsupported raw markup can conceal competing headings.
+func checkDraftBlocks(body string, section, link int, heading, alternate string) error {
+	title := strings.TrimPrefix(heading, "## ")
+	other := strings.TrimPrefix(alternate, "## ")
+	managedTitle := func(text string) bool {
+		text = strings.Join(strings.Fields(text), " ")
+		return strings.EqualFold(text, title) || strings.EqualFold(text, other)
+	}
+	ambiguous := errors.New("managed section and approved spec link must be standalone Markdown in a supported body")
+	duplicate := errors.New("duplicate or edited managed section heading")
+	checkHeading := func(name string) error {
+		if managedTitle(name) {
+			return duplicate
+		}
+		if strings.ContainsAny(name, "*_~`[]\\&") {
+			return ambiguous // Inline markup may render another managed heading.
+		}
+		return nil
+	}
+	blockStart, list, indented, plain := true, false, false, false
+	var fence, previous string
 	offset := 0
 	for raw := range strings.SplitSeq(body, "\n") {
-		if offset >= end {
-			break
-		}
-		if (offset == section || offset == link) && (!blank || fence != "") {
-			return false
-		}
+		at := offset
 		offset += len(raw) + 1
+		// A column-zero ATX heading can interrupt a paragraph. The
+		// link can follow a known block boundary or plain prose.
+		if (at == section || at == link) && fence != "" ||
+			at == link && !(blockStart || indented || plain) {
+			return ambiguous
+		}
 		line := strings.TrimSuffix(raw, "\r")
 		if strings.ContainsRune(line, '\r') {
-			return false
+			return ambiguous
 		}
 		trimmed := strings.TrimLeft(line, " \t")
 		indent := line[:len(line)-len(trimmed)]
@@ -250,43 +259,73 @@ func standaloneDraftBlocks(body string, section, link, end int) bool {
 		if fence != "" {
 			if !codeIndent && strings.HasPrefix(trimmed, fence) &&
 				strings.Trim(strings.TrimLeft(trimmed, fence[:1]), " \t") == "" {
-				fence = ""
+				fence, blockStart = "", true
 			}
-			blank = false
 			continue
 		}
 		if trimmed == "" {
-			blank = true
+			blockStart, plain, previous = true, false, ""
 			continue
 		}
-		if codeIndent && (indented || (blank && !list)) {
-			blank, indented = false, true
+		if codeIndent && (indented || (blockStart && !list)) {
+			blockStart, indented, plain, previous = false, true, false, ""
 			continue
 		}
-		indented = false
-		if blank && indent == "" {
+		blockStart, indented = blockStart || indented, false
+		if blockStart && indent == "" {
 			list = false
 		}
+		listItem := draftListMarker.MatchString(trimmed)
 		if !codeIndent {
-			list = list || draftListMarker.MatchString(trimmed)
 			if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 				marker := trimmed[:1]
 				run := len(trimmed) - len(strings.TrimLeft(trimmed, marker))
 				if marker != "`" || !strings.Contains(trimmed[run:], "`") {
 					if list && indent != "" {
-						return false // Could open inside a list instead of at the top level.
+						return ambiguous // Could open inside a list.
 					}
-					fence, list, blank = trimmed[:run], false, false
+					fence, list, blockStart, plain, previous = trimmed[:run], false, false, false, ""
 					continue
 				}
 			}
 		}
-		if !safeDraftBlockLine(trimmed, blank && !codeIndent) {
-			return false
+		if !safeDraftBlockLine(trimmed, blockStart && !codeIndent) {
+			return ambiguous
 		}
-		blank = false
+		if name, atx := draftATXTitle(trimmed); atx && !codeIndent {
+			if at != section {
+				if err := checkHeading(name); err != nil {
+					return err
+				}
+			}
+			blockStart, plain, previous = true, false, ""
+			continue
+		}
+		unquoted := strings.TrimLeft(trimmed, "> \t")
+		underline := strings.TrimRight(unquoted, " \t")
+		if !codeIndent && previous != "" && underline != "" &&
+			(strings.Trim(underline, "-") == "" || strings.Trim(underline, "=") == "") {
+			if err := checkHeading(previous); err != nil {
+				return err
+			}
+			if unquoted == trimmed {
+				blockStart, plain, previous = true, false, ""
+				continue
+			}
+		}
+		container := listItem || strings.HasPrefix(trimmed, ">") || (list && indent != "")
+		if marker := strings.IndexByte(trimmed, '#'); container && marker >= 0 {
+			if name, atx := draftATXTitle(trimmed[marker:]); atx && managedTitle(name) {
+				return ambiguous
+			}
+		}
+		plain = (blockStart || plain) && !container && !strings.ContainsAny(trimmed, "`[]\\$<")
+		list = list || listItem
+		// Check possible setext headings in quoted or listed text as well.
+		item := draftListMarker.FindString(unquoted)
+		blockStart, previous = false, strings.TrimSpace(unquoted[len(item):])
 	}
-	return fence == ""
+	return nil
 }
 
 func safeDraftBlockLine(line string, paragraphStart bool) bool {
@@ -325,25 +364,36 @@ func safeDraftBlockLine(line string, paragraphStart bool) bool {
 
 func ownedDraftRange(body, heading, alternate, owned, link string) (int, error) {
 	start, appendix := strings.Index(body, owned), strings.Index(body, link)
-	if countDraftHeading(body, heading) != 1 || countDraftHeading(body, alternate) != 0 ||
-		start < 0 || strings.Count(body, owned) != 1 || !draftBodyLineStart(body, start) ||
+	if start < 0 || strings.Count(body, owned) != 1 || !draftBodyLineStart(body, start) ||
 		appendix < 0 || strings.Count(body, link) != 1 || !draftBodyLineStart(body, appendix) ||
 		(appendix >= start && appendix < start+len(owned)) {
 		return 0, errors.New("missing, duplicate or edited managed section or approved spec link")
 	}
-	for _, end := range []int{appendix + len(link), start + len(owned)} {
-		suffix := body[end:]
-		if suffix == "" {
-			continue
-		}
-		rest, newline := trimDraftLineEnding(suffix)
-		line, _, _ := strings.Cut(rest, "\n")
-		if !newline || strings.Trim(line, " \t\r") != "" {
-			return 0, errors.New("managed section and approved spec link must end at EOF or a blank-line separator")
+	if suffix := body[appendix+len(link):]; suffix != "" {
+		if _, newline := trimDraftLineEnding(suffix); !newline {
+			return 0, errors.New("approved spec link must be on its own line")
 		}
 	}
-	if !standaloneDraftBlocks(body, start, appendix, max(start+len(owned), appendix+len(link))) {
-		return 0, errors.New("managed section and approved spec link must be standalone Markdown blocks")
+	if suffix := body[start+len(owned):]; suffix != "" {
+		rest, newline := trimDraftLineEnding(suffix)
+		first, _, _ := strings.Cut(rest, "\n")
+		if !newline || strings.Trim(first, " \t\r") != "" {
+			return 0, errors.New("managed section must end at EOF or a blank-line separator")
+		}
+		// Blank lines alone can leave a Markdown list or its last item open.
+		for raw := range strings.SplitSeq(rest, "\n") {
+			line := strings.TrimSuffix(raw, "\r")
+			if strings.Trim(line, " \t") == "" {
+				continue
+			}
+			if line != strings.TrimLeft(line, " \t") || draftListMarker.MatchString(line) {
+				return 0, errors.New("following content may continue the managed findings list")
+			}
+			break
+		}
+	}
+	if err := checkDraftBlocks(body, start, appendix, heading, alternate); err != nil {
+		return 0, err
 	}
 	return start, nil
 }

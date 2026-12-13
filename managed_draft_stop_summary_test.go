@@ -142,7 +142,37 @@ func checkStopSummaryMarkdown(t *testing.T) {
 					t.Errorf("rejected standalone Markdown after %q: %d, %v", prefix, start, err)
 				}
 			}
-			for _, prefix := range []string{"> quote\n", "- list\n", "Paragraph\n", "`code span\n"} {
+			for _, candidate := range []string{
+				"    " + section.alternate + "\n\n" + body,
+				body + "\n\n```text\n" + section.heading + "\n" + section.alternate + "\n```",
+				"```text\nExample\n```\n" + body,
+				strings.Replace(body, link+"\n\n", link+"\n", 1),
+				strings.Replace(body, link+"\n\n", link+"\nMaintainer prose.\n\n", 1),
+				strings.Replace(body, link+"\n\n", link+"\n## Maintainer notes\n\n", 1),
+				"Maintainer prose.\n" + body,
+			} {
+				if _, err := ownedDraftRange(candidate, section.heading, section.alternate, section.owned, link); err != nil {
+					t.Errorf("rejected active targets in %q: %v", candidate, err)
+				}
+			}
+			for _, tail := range []string{
+				"\n\n  Human detail in the last item.",
+				"\n\n- Human finding.",
+				"\n\n### " + strings.TrimPrefix(section.heading, "## ") + " ##",
+				"\n\n" + strings.TrimPrefix(section.alternate, "## ") + "\n---",
+				"\n\n<h2>" + strings.TrimPrefix(section.alternate, "## ") + "</h2>",
+				"\n\n## **" + strings.TrimPrefix(section.alternate, "## ") + "**",
+				"\n\n> " + strings.TrimPrefix(section.alternate, "## ") + "\n> ---",
+			} {
+				if _, err := ownedDraftRange(link+"\n\n"+section.owned+tail, section.heading, section.alternate, section.owned, link); err == nil {
+					t.Errorf("accepted ambiguous or competing suffix %q", tail)
+				}
+			}
+			sameLine := strings.Replace(body, link, link+" continued on the same line", 1)
+			if _, err := ownedDraftRange(sameLine, section.heading, section.alternate, section.owned, link); err == nil {
+				t.Error("accepted text on the approved spec link line")
+			}
+			for _, prefix := range []string{"> quote\n", "- list\n", "`code span\n"} {
 				if _, err := ownedDraftRange(prefix+body, section.heading, section.alternate, section.owned, link); err == nil {
 					t.Errorf("accepted link in a preceding paragraph after %q", prefix)
 				}
@@ -230,12 +260,14 @@ func TestManagedDraftStopSummary(t *testing.T) {
 	apiPR := fmt.Sprintf("%s/pulls/%d", apiRepo, refsAtCreation.Draft.Number)
 	pushLog := routeStopSummaryGit(t, intent.Destination, base.endpoint)
 
-	const prefix = "    <div>\n\nHuman examples: `<details>` and `<!--`.\r\n\r\n"
+	const prefix = "    <div>\n    ## Managed Draft Stop Summary\n\nHuman examples: `<details>` and `<!--`.\r\n\r\n"
+	const beforeLink = "```text\n## Unresolved review findings\n```\n"
+	const afterLink = "\n## Maintainer notes\n\n"
 	const suffix = "\n\nHuman edit following it. \t\n"
 	const title = "Human-edited title"
 	const competingProse = "Concurrent human edit.\r\n\r\n"
-	humanBody := prefix + base.body + suffix
 	link := approvedDraftLink(intent.Destination, intent.SpecCommit, intent.SpecPath)
+	humanBody := prefix + strings.Replace(base.body, link+"\n\n", beforeLink+link+afterLink, 1) + suffix
 	var bullets []string
 	for _, finding := range request.Draft.Findings {
 		bullets = append(bullets, "- "+strings.TrimSpace(finding.Summary))
@@ -245,10 +277,24 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		"Verification of the current published head " + prior.Candidate +
 		": required checks passed. The complexity, correctness, and test reviews completed with open findings.\n\n" +
 		"**Open findings at the current published head**\n\n" + strings.Join(bullets, "\n")
-	desired := prefix + request.Draft.Body + "\n\n" + link + "\n\n" + newRange + suffix
+	desired := prefix + request.Draft.Body + "\n\n" + beforeLink + link + afterLink + newRange + suffix
 	omit := func(key string) func(map[string]any) {
 		return func(fields map[string]any) { delete(fields, key) }
 	}
+
+	t.Run("legacy-digest-cannot-grant-refresh", func(t *testing.T) {
+		legacy := original
+		legacy.Approval.DraftReviewSHA256 = draftReviewHash(legacy.legacyDraftReviewDigest(legacy.Approval.Binding))
+		evidence := legacy.draftDecisionEvidence()
+		t.Cleanup(func() { write(t, decisionPath, decisionBytes, 0600) })
+		fixtureOK(replaceJSON(dir, draftDecisionFile, ".draft-decision-", evidence, true))
+		fixtureOK(modernDraftGrant(dir, legacy, draftInitialPush, draftCreate, draftFastForward))
+		evidence.Effects = append(evidence.Effects, draftStopSummary)
+		fixtureOK(replaceJSON(dir, draftDecisionFile, ".draft-decision-", evidence, true))
+		if err := modernDraftGrant(dir, legacy, draftStopSummary); err == nil {
+			t.Fatal("legacy review digest accepted the named refresh effect")
+		}
+	})
 
 	for _, tc := range []struct {
 		name              string
@@ -266,6 +312,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		preEditDrift      bool
 		postEditDrift     bool
 		postAppendixDrift bool
+		postGitDrift      bool
 	}{
 		{name: "missing-body-grant", wantReason: "draft", setup: func(t *testing.T, _ *managedDraftStopInput) {
 			var evidence draftDecisionEvidence
@@ -295,8 +342,15 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		{name: "edited-owned-range", wantReads: 1, wantReason: "edited managed section", changeBody: func(body string) string {
 			return strings.Replace(body, "Reviewed revision", "Human revision", 1)
 		}},
+		{name: "indented-human-detail", wantReads: 1, wantReason: "continue the managed findings list", changeBody: func(body string) string {
+			return strings.Replace(body, suffix, "\n\n  Human detail."+suffix, 1)
+		}},
+		{name: "human-list-item", wantReads: 1, wantReason: "continue the managed findings list", changeBody: func(body string) string {
+			return strings.Replace(body, suffix, "\n\n- Human finding."+suffix, 1)
+		}},
 		{name: "fenced-original", wantReads: 1, wantReason: "standalone Markdown", changeBody: func(body string) string {
-			return strings.Replace(body, draftFindingsHeading, "```bad`info\n```\n\n"+draftFindingsHeading, 1) + "\n```"
+			sectionStart := draftFindingsHeading + "\n\nReviewed revision"
+			return strings.Replace(body, sectionStart, "```bad`info\n```\n\n"+sectionStart, 1) + "\n```"
 		}},
 		{name: "mixed-heading", wantReads: 1, wantReason: "duplicate or edited managed section", changeBody: func(body string) string {
 			return body + "\n### Unresolved Review Findings ##\n"
@@ -323,6 +377,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 			head.SHA = original.BaseID
 			pr["head"] = head
 		}, wantReason: "pinned open draft"},
+		{name: "success-real-git-drift", wantReads: 3, patch: true, postGitDrift: true, wantReason: "pinned open draft"},
 		{name: "human-prose-preserved", wantReads: 3, patch: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -347,6 +402,10 @@ func TestManagedDraftStopSummary(t *testing.T) {
 				body = tc.changeBody(body)
 			}
 			startingBody := body
+			if tc.postGitDrift {
+				t.Cleanup(func() { git(t, base.endpoint, "update-ref", original.branchRef(), prior.Candidate) })
+			}
+			var pendingPatch managedDraftStopRecord
 			reads, patches := 0, 0
 			routeStopSummaryAPI(t, host, func(w http.ResponseWriter, r *http.Request) {
 				if r.Host != host || r.Header.Get("Authorization") != "Bearer fixture-publication" ||
@@ -366,6 +425,15 @@ func TestManagedDraftStopSummary(t *testing.T) {
 					reads++
 					if tc.preEditDrift && reads == 2 || tc.postEditDrift && reads == 3 {
 						body = competingProse + body
+					}
+					if tc.postGitDrift && patches == 1 && reads == 3 {
+						remote := planningGit{dir: base.endpoint, bare: true}
+						_, err := remote.input("", nil, "update-ref", original.branchRef(), original.BaseID, prior.Candidate)
+						if err != nil {
+							t.Errorf("change only the disposable Git topic ref: %v", err)
+							w.WriteHeader(http.StatusInternalServerError)
+							return
+						}
 					}
 					if tc.wrongRepository {
 						o.Draft.RepositoryID++
@@ -411,10 +479,11 @@ func TestManagedDraftStopSummary(t *testing.T) {
 					}
 					var pending managedDraftStopRecord
 					if err := readJobJSON(dir, managedDraftStopSummaryFile, &pending); err != nil ||
-						pending.Disposition != nil || pending.Intent.Before.BodySHA256 != digestBytes([]byte(startingBody)) ||
+						pending.Disposition != nil || pending.FailedObservation != nil || pending.Intent.Before.BodySHA256 != digestBytes([]byte(startingBody)) ||
 						pending.Intent.DesiredSHA256 != digestBytes([]byte(desired)) {
 						t.Errorf("PATCH lacked a durable pending intent: %+v, %v", pending, err)
 					}
+					pendingPatch = pending
 					if !tc.keepOldBody {
 						body = fields["body"]
 					}
@@ -487,6 +556,15 @@ func TestManagedDraftStopSummary(t *testing.T) {
 						t.Fatalf("incorrect evidence for the failed observation: %+v", recorded.FailedObservation)
 					}
 				}
+				if tc.postGitDrift {
+					wantFailed := recorded.Intent.Before
+					wantFailed.Refs.GitTopic = original.BaseID
+					wantFailed.BodySHA256 = digestBytes([]byte(desired))
+					if !reflect.DeepEqual(recorded.FailedObservation, &wantFailed) ||
+						recorded.Intent.Before.Refs.GitTopic != prior.Candidate || recorded.Intent.Before.Refs.Topic != prior.Candidate {
+						t.Fatalf("did not record fresh divergent Git and pinned PR observations: %+v", recorded)
+					}
+				}
 				if _, retry, exit := refresh(input); exit == 0 || !strings.Contains(retry, "reconciliation") ||
 					reads != tc.wantReads || patches != wantPatches || body != wantBody {
 					t.Fatalf("uncertain edit was replayed or read outside reconciliation: %s", retry)
@@ -497,8 +575,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 						!strings.Contains(diag, managedDraftStopSummaryFile) || reads != tc.wantReads {
 						t.Fatalf("unresolved summary failed to fence continuation publication: %s", diag)
 					}
-					recorded.Disposition = nil
-					fixtureOK(replaceJSON(dir, managedDraftStopSummaryFile, ".publication-", recorded, true))
+					fixtureOK(replaceJSON(dir, managedDraftStopSummaryFile, ".publication-", pendingPatch, true))
 					if _, diag, code := refresh(input); code == 0 || !strings.Contains(diag, "reconciliation") || reads != tc.wantReads {
 						t.Fatalf("interrupted intent failed to fence replay: %s", diag)
 					}
@@ -517,8 +594,11 @@ func TestManagedDraftStopSummary(t *testing.T) {
 				t.Fatalf("confirmed refresh failed its no-op: %+v, %s", second, diag)
 			}
 			for _, changed := range []string{
+				strings.Replace(updated, newRange, newRange+"\n\n  Human detail.", 1),
+				strings.Replace(updated, newRange, newRange+"\n\n- Human finding.", 1),
+				updated + "\n<h2>Unresolved review findings</h2>\n",
 				strings.Replace(updated, newRange, "```\n\n"+newRange+"\n\n```", 1),
-				strings.Replace(updated, link, "    <div>\n\n```\n</div>\n\n"+link+"\n\n```", 1),
+				strings.Replace(updated, link, "    <div>\n\n```\n</div>\n\n"+link+"\n\n```\n", 1),
 				strings.Replace(updated, managedDraftStopMessage, "Changed managed text.", 1),
 			} {
 				body = changed
