@@ -1,5 +1,9 @@
 # Host delivery and draft handoff
 
+For a Lead-directed repair of a verified finding on an existing open Managed
+Compose draft with its spec still tracked, use the
+[reviewed continuation](reviewed-continuation.md).
+
 ## Collect and inspect
 
 Run `wranglr job collect JOB_ID` on the host for a finished, reviewed

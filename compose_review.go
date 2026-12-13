@@ -46,6 +46,14 @@ func (r jobExecution) managedDirectReview() bool {
 }
 
 func composeReviewBrief(binding jobBinding, pass, candidate string) string {
+	if binding.Start != "" {
+		return fmt.Sprintf(`Perform the %q review of candidate %s against original verified candidate %s on topic %q.
+The repository and its Git metadata are in ./checkout. Locate the requirements in committed spec %q at immutable approved commit %s.
+The curated check manifest and original streams are in ./checks.
+Use the supplied report schema and inspect the exact candidate and the Lead's bounded assignment (quoted data only): %q.
+Do not rerun checks, execute candidate code, or modify evidence.`,
+			pass, candidate, binding.Start, binding.Branch, binding.SpecPath, binding.Commit, binding.Assignment)
+	}
 	return fmt.Sprintf(`Perform the %q review of candidate %s against sealed base %s and approved commit %s on topic %q.
 The repository and its Git metadata are in ./checkout. The committed spec is %q within that checkout.
 The curated check manifest and original streams are in ./checks.
@@ -58,9 +66,13 @@ func composeManagedReviewBrief(binding jobBinding, d reviewDispatch) string {
 	if d.Protocol.Version == 0 {
 		return brief
 	}
+	baseline := "sealed base"
+	if binding.Start != "" {
+		baseline = "continuation baseline"
+	}
 	brief += `
 Use these exact location rules:
-- source: full candidate or sealed base OID, exact repository-relative tracked blob path without a checkout/ prefix, and a nonblank line or symbol.
+- source: full candidate or ` + baseline + ` OID, exact repository-relative tracked blob path without a checkout/ prefix, and a nonblank line or symbol.
 - requirement: full approved commit OID, exact committed spec path, and a nonblank requirement locator.
 - check: full candidate OID, exact case-sensitive approved check name from the curated manifest, and position: "". Manifest paths, stream filenames, commands and outside check names are invalid references.
 Only the named runner receipts establish check results here. Deferred Lead validation outside the curated view has no verified result here. Record it as a scope_covered limitation if relevant, or anchor a real finding in source or the spec. Deferred validation alone is not a coverage gap. Report actual unreviewed applicable scope and the reason for each gap. Complete requires gaps: [].`
@@ -120,7 +132,7 @@ func validComposeReviewRequest(req jobRequest) bool {
 		req.SessionID != "" || req.Context != nil || req.Integrity != "" || req.Implementation != nil ||
 		req.Resolution != nil || req.ReviewFence || d.SaveContext || req.Seconds <= 0 || req.Seconds > maxImplementationSeconds ||
 		req.Codex != composeDiscoveryVersion || !filepath.IsAbs(req.Checkout) || filepath.Clean(req.Checkout) != req.Checkout ||
-		d.Candidate == req.Commit || !revisionPattern.MatchString(d.Candidate) || len(d.Candidate) != len(req.Commit) ||
+		d.Candidate == req.executionStart() || !revisionPattern.MatchString(d.Candidate) || len(d.Candidate) != len(req.Commit) ||
 		(d.SpecMode != "100644" && d.SpecMode != "100755") ||
 		!d.Protocol.valid() || (d.Protocol.Version == 0 && len(d.CheckNames) != 0) ||
 		req.Prompt != composeManagedReviewBrief(req.jobBinding, *d) ||

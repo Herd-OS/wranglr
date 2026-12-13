@@ -326,6 +326,11 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 		approved.Approval.Decision != r.Decision || !reflect.DeepEqual(approved.Approval.Consumption, r.CarriedConsumption) {
 		return approved, inputs, errors.New("sealed approval differs from the recorded implementation binding")
 	}
+	if approved.isContinuation() {
+		if err := approved.verifyRecordedContinuationClaim(); err != nil {
+			return approved, inputs, err
+		}
+	}
 	repairIntent := ""
 	if approved.RepairProof != nil {
 		repairIntent = approved.RepairProof.IntentSHA256

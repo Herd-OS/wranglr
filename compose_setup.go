@@ -126,8 +126,11 @@ func (c cookbookConfig) checkManagedPlan(brief planningBrief) error {
 	if brief.Limits.CorrectionsPerCategory == nil || *brief.Limits.CorrectionsPerCategory != 0 {
 		return errors.New("managed Compose requires explicit limits.corrections_per_category = 0")
 	}
-	if brief.Repair != nil {
+	if brief.Repair != nil && !brief.Repair.ReviewedContinuation {
 		return errors.New("managed Compose supports only the initial implementation turn")
+	}
+	if brief.Repair != nil && (c.Version != jobAgreement || !c.implementationEnabled() || !c.ImplementationReviews || c.ImplementationReviewResolution) {
+		return errors.New("reviewed continuation requires Managed Compose implementation and focused reviews with zero runtime corrections")
 	}
 	_, err := c.resolveImplementationChecks(brief.RequiredChecks)
 	return err

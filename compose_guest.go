@@ -283,7 +283,7 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 	if specErr != nil {
 		return specErr
 	}
-	if err := g.verifyCheckout(ctx, g.checkout(), binding.Commit, true); err != nil {
+	if err := g.verifyCheckout(ctx, g.checkout(), binding.executionStart(), true); err != nil {
 		return err
 	}
 	prepared := jobPrepared{
@@ -294,7 +294,7 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 	if req.Implementation != nil {
 		expected := req.Implementation
 		role := g.composeRole()
-		if expected.Head != binding.Commit || expected.Role != role {
+		if expected.Head != binding.executionStart() || expected.Role != role {
 			return errors.New("prepared implementation differs from the approved head or role")
 		}
 		if err := os.Mkdir(filepath.Join(g.private(), "checks"), 0700); err != nil {
@@ -318,6 +318,11 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 }
 
 func validateComposeBinding(binding jobBinding) error {
+	if binding.Start != "" && (!revisionPattern.MatchString(binding.Start) || len(binding.Start) != len(binding.Commit) ||
+		binding.Start == binding.Commit || binding.Start == binding.Parent || !nonblank(binding.Assignment) || len(binding.Assignment) > 4096) ||
+		binding.Start == "" && binding.Assignment != "" {
+		return errors.New("invalid managed continuation binding")
+	}
 	if !strings.HasPrefix(binding.JobID, "plan-") || !revisionPattern.MatchString(binding.Commit) ||
 		!revisionPattern.MatchString(binding.Parent) || len(binding.Commit) != len(binding.Parent) ||
 		!proposalDigest.MatchString(binding.SpecSHA256) || filepath.Clean(binding.SpecPath) != binding.SpecPath ||
@@ -339,7 +344,7 @@ func (g *composeGuestRun) importBundle(ctx context.Context, binding jobBinding, 
 	if g.req.Version == jobAgreement {
 		ref = "refs/heads/" + binding.Branch
 	}
-	if err := importComposeBundle(ctx, dir, bundle, format, binding.Commit+" "+ref+"\n"); err != nil {
+	if err := importComposeBundle(ctx, dir, bundle, format, binding.executionStart()+" "+ref+"\n"); err != nil {
 		return err
 	}
 	if g.req.Version == jobAgreement {
@@ -351,6 +356,16 @@ func (g *composeGuestRun) importBundle(ctx context.Context, binding jobBinding, 
 		if err != nil || changed != "A\x00"+binding.SpecPath+"\x00" {
 			return errors.New("sealed revision does not add only the approved spec")
 		}
+		if binding.Start != "" {
+			entry, err := composeSpecEntry(ctx, dir, binding, binding.Commit)
+			if err != nil {
+				return err
+			}
+			get := func(args ...string) (string, error) { return composeGitOutput(ctx, dir, args...) }
+			if err := verifyContinuationSpecHistory(get, binding.Commit, binding.Start, binding.SpecPath, entry); err != nil {
+				return err
+			}
+		}
 	} else {
 		ref = "refs/heads/wranglr-proof"
 	}
@@ -361,7 +376,7 @@ func (g *composeGuestRun) importBundle(ctx context.Context, binding jobBinding, 
 	if err := composeConfigureGit(ctx, dir, identity); err != nil {
 		return err
 	}
-	if err := checkoutComposeRevision(ctx, dir, ref, binding.Commit); err != nil {
+	if err := checkoutComposeRevision(ctx, dir, ref, binding.executionStart()); err != nil {
 		return err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
@@ -370,7 +385,7 @@ func (g *composeGuestRun) importBundle(ctx context.Context, binding jobBinding, 
 	}
 	g.state.GitConfig = digestBytes(data)
 	g.state.Identity = identity
-	if err := g.verifyCheckout(ctx, dir, binding.Commit, true); err != nil {
+	if err := g.verifyCheckout(ctx, dir, binding.executionStart(), true); err != nil {
 		return err
 	}
 	return g.chown(dir, composeNativeUID)
@@ -537,7 +552,7 @@ func (g composeGuestRun) collect(ctx context.Context) error {
 		if g.state.Readiness == nil || req.Checkout != g.checkout() {
 			return errors.New("managed readiness result is missing")
 		}
-		if err := g.verifyCheckout(ctx, g.checkout(), req.Commit, true); err != nil {
+		if err := g.verifyCheckout(ctx, g.checkout(), req.executionStart(), true); err != nil {
 			return err
 		}
 		return saveJSON(g.out, "collected.json", jobCollected{g.state.Prepared.jobObservation, *g.state.Readiness})
@@ -549,7 +564,7 @@ func (g composeGuestRun) collect(ctx context.Context) error {
 		return errors.New("collection does not match the observed native root")
 	}
 	candidate := req.Implementation.Head
-	if !revisionPattern.MatchString(candidate) || len(candidate) != len(req.Commit) || candidate == req.Commit {
+	if !revisionPattern.MatchString(candidate) || len(candidate) != len(req.Commit) || candidate == req.executionStart() {
 		return errors.New("candidate is not a new approved-format OID")
 	}
 	if err := g.verifyCandidate(ctx, candidate); err != nil {
@@ -557,7 +572,7 @@ func (g composeGuestRun) collect(ctx context.Context) error {
 	}
 	ref := "refs/heads/" + req.Branch
 	bundle := filepath.Join(g.out, "candidate.bundle")
-	if err := composeGitRun(ctx, g.checkout(), io.Discard, "bundle", "create", bundle, ref, "^"+req.Commit); err != nil {
+	if err := composeGitRun(ctx, g.checkout(), io.Discard, "bundle", "create", bundle, ref, "^"+req.executionStart()); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(g.out)
@@ -565,7 +580,7 @@ func (g composeGuestRun) collect(ctx context.Context) error {
 		return err
 	}
 	defer root.Close()
-	if err := checkBundleHeader(root, "candidate.bundle", composeObjectFormat(req.Commit), req.Commit, candidate, ref); err != nil {
+	if err := checkBundleHeader(root, "candidate.bundle", composeObjectFormat(req.Commit), req.executionStart(), candidate, ref); err != nil {
 		return err
 	}
 	hash, err := implementationFile(ctx, root, "candidate.bundle")
@@ -589,11 +604,11 @@ func (g composeGuestRun) verifyCandidate(ctx context.Context, candidate string) 
 		return err
 	}
 	req := g.req.Job
-	history, err := composeGitOutput(ctx, g.checkout(), "rev-list", "--reverse", "--parents", req.Commit+".."+candidate)
+	history, err := composeGitOutput(ctx, g.checkout(), "rev-list", "--reverse", "--parents", req.executionStart()+".."+candidate)
 	if err != nil {
 		return err
 	}
-	parent := req.Commit
+	parent := req.executionStart()
 	for row := range strings.SplitSeq(strings.TrimSpace(history), "\n") {
 		fields := strings.Fields(row)
 		if len(fields) != 2 || fields[1] != parent {
@@ -609,6 +624,13 @@ func (g composeGuestRun) verifyCandidate(ctx context.Context, candidate string) 
 			return errors.New("managed candidate used an unapproved Git identity")
 		}
 		parent = fields[0]
+	}
+	if req.Start != "" {
+		headTree, err := composeGitOutput(ctx, g.checkout(), "rev-parse", candidate+"^{tree}")
+		baseTree, baseErr := composeGitOutput(ctx, g.checkout(), "rev-parse", req.Start+"^{tree}")
+		if err != nil || baseErr != nil || headTree == baseTree {
+			return errors.New("managed continuation requires a repair tree delta")
+		}
 	}
 	if parent != candidate {
 		return errors.New("managed candidate differs from the observed direct topic")
@@ -630,7 +652,7 @@ func (g composeGuestRun) checkTurnBinding(turn bool) error {
 	}
 	p := g.state.Implementation
 	if req.Attempt != 1 || req.Mode != "implement" || req.Implementation.Context == nil || *req.Implementation.Context != p.Context ||
-		req.Implementation.Role != p.Context.Role || turn && req.Implementation.Head != req.Commit {
+		req.Implementation.Role != p.Context.Role || turn && req.Implementation.Head != req.executionStart() {
 		return errors.New("managed dispatch differs from the pinned implementation context")
 	}
 	return nil

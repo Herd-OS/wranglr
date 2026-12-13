@@ -186,7 +186,11 @@ func (p preparedPlan) checkWorktreePaths(index, untrackedSpec string) error {
 }
 
 func (p preparedPlan) currentProposal() ([]byte, os.FileMode, error) {
-	if err := p.checkCheckout(p.BaseID, p.SpecPath); err != nil {
+	untracked := p.SpecPath
+	if p.isContinuation() {
+		untracked = ""
+	}
+	if err := p.checkCheckout(p.executionStart(), untracked); err != nil {
 		return nil, 0, err
 	}
 	data, mode, err := readPlanningFile(p.Checkout, p.SpecPath)
@@ -269,9 +273,12 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	if corrections == nil || seconds == nil || *corrections < 0 || *seconds < 0 {
 		return errors.New("provide known nonnegative planning corrections and active seconds")
 	}
-	if !p.Limits.allowsPlanningCorrections(corrections, p.Setup, p.Repair == nil && p.RepairProof == nil) ||
+	if !p.Limits.allowsPlanningCorrections(corrections, p.Setup, (p.Repair == nil && p.RepairProof == nil) || p.isContinuation()) ||
 		*seconds > *p.Limits.ActiveSeconds {
 		return errors.New("planning consumption exceeds the agreed limits")
+	}
+	if p.isContinuation() && (*corrections != *p.RepairProof.Carried.Corrections || *seconds >= *p.Limits.ActiveSeconds) {
+		return errors.New("continuation permits no additional planning corrections and requires remaining active time")
 	}
 	if proof := p.RepairProof; proof != nil && (approval.Decision != proof.Decision || binding.SHA256 != proof.SpecSHA256 ||
 		*corrections < *proof.Carried.Corrections || *seconds < *proof.Carried.ActiveSeconds) {
@@ -315,6 +322,16 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 		return approvedPlan{}, errors.New("review copy does not match the approved digest")
 	}
 
+	if p.isContinuation() {
+		result := approvedPlan{preparedPlan: p, Approval: approval, CommitID: p.RepairProof.Appendix}
+		if err := result.verifyContinuationBinding(false); err != nil {
+			return approvedPlan{}, err
+		}
+		if err := result.checkSealedCheckout(); err != nil {
+			return approvedPlan{}, err
+		}
+		return result, replaceJSON(dir, handoffFile, ".continuation-seal-", result, true)
+	}
 	return p.sealReviewed(approval, copyBytes)
 }
 
@@ -476,8 +493,19 @@ func (p approvedPlan) checkSealedCheckout() error {
 	if err := validateRelativePath(p.Checkout, p.SpecPath); err != nil {
 		return err
 	}
-	if err := p.checkCheckout(p.CommitID, ""); err != nil {
+	if err := p.checkCheckout(p.binding().executionStart(), ""); err != nil {
 		return err
 	}
-	return p.verifySpecCommit(p.CommitID, p.Approval.Binding.SHA256)
+	if err := p.verifySpecCommit(p.CommitID, p.Approval.Binding.SHA256); err != nil {
+		return err
+	}
+	if p.isContinuation() {
+		g := p.git()
+		entry, err := g.output("ls-tree", "-z", p.CommitID, "--", p.SpecPath)
+		if err != nil {
+			return err
+		}
+		return verifyContinuationSpecHistory(g.output, p.CommitID, p.RepairProof.Start, p.SpecPath, entry)
+	}
+	return nil
 }

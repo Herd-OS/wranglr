@@ -20,6 +20,8 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID [--preserve]
        wranglr job collect JOB_ID [--owner-acceptance FILE | --for-draft]
+       wranglr job close-reviewed-continuation JOB_ID
+       wranglr job update-reviewed-draft < inspection.json
 
 Run sandbox readiness, a resumable read-only checkpoint, or approved implementation.
 Results are JSON on stdout.
@@ -30,6 +32,22 @@ func (c cli) job(args []string) int {
 	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
 		fmt.Fprint(c.out, jobUsage)
 		return 0
+	case len(args) == 2 && args[0] == "close-reviewed-continuation":
+		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+		defer cancel()
+		result, err := closeContinuation(ctx, args[1])
+		return c.planResult(result, err)
+	case len(args) == 1 && args[0] == "update-reviewed-draft":
+		var inspection continuationInspection
+		if err := decodePlanningInput(c.in, &inspection); err != nil {
+			return c.report(err)
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		ctx, limit := context.WithTimeout(ctx, operationTimeout)
+		defer limit()
+		result, err := publishContinuation(ctx, inspection, hostContinuationRemote{})
+		return c.planResult(result, err)
 	case len(args) == 2 && args[0] == "collect",
 		len(args) == 3 && args[0] == "collect" && args[2] == "--for-draft",
 		len(args) == 4 && args[0] == "collect" && args[2] == "--owner-acceptance" && args[3] != "":

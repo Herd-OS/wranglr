@@ -219,7 +219,7 @@ func validReviewRoute(req jobRequest, receipt reviewReceipt) bool {
 
 func (r jobExecution) validReviewObservation(req jobRequest, observation reviewObservation) bool {
 	dispatch := req.Review
-	var baseline, packet string
+	baseline, packet := req.Start, ""
 	if req.Mode == resolutionVerify {
 		baseline, packet = req.Resolution.Baseline, req.Resolution.Packet.SHA256
 	}

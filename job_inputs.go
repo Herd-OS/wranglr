@@ -29,10 +29,24 @@ type jobBinding struct {
 	Parent     string `json:"parent"`
 	SpecPath   string `json:"spec_path"`
 	SpecSHA256 string `json:"spec_sha256"`
+	Start      string `json:"start,omitempty"`
+	Assignment string `json:"continuation_assignment,omitempty"`
+}
+
+func (b jobBinding) executionStart() string {
+	if b.Start != "" {
+		return b.Start
+	}
+	return b.Commit
 }
 
 func (p approvedPlan) binding() jobBinding {
-	return jobBinding{p.JobID, p.TopicBranch, p.CommitID, p.BaseID, p.SpecPath, p.Approval.Binding.SHA256}
+	b := jobBinding{JobID: p.JobID, Branch: p.TopicBranch, Commit: p.CommitID, Parent: p.BaseID,
+		SpecPath: p.SpecPath, SpecSHA256: p.Approval.Binding.SHA256}
+	if p.isContinuation() {
+		b.Start, b.Assignment = p.RepairProof.Start, p.Repair.Diagnostic
+	}
+	return b
 }
 
 func admitJob(dir string) (approvedPlan, cookbook, error) {
@@ -383,10 +397,10 @@ func (p approvedPlan) createJobBundle(path string) error {
 	if err != nil {
 		return err
 	}
-	if ref != p.CommitID+" "+p.branchRef()+"\n" {
+	if ref != p.binding().executionStart()+" "+p.branchRef()+"\n" {
 		return errors.New("bundle does not import exactly the approved topic ref")
 	}
-	if _, err := verification.output("rev-list", "--objects", "--quiet", p.CommitID); err != nil {
+	if _, err := verification.output("rev-list", "--objects", "--quiet", p.binding().executionStart()); err != nil {
 		return fmt.Errorf("bundle is missing committed objects: %w", err)
 	}
 	file, err := os.OpenFile(path, os.O_RDWR, 0)

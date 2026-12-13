@@ -165,16 +165,24 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 		}
 		receiptPath = filepath.Join(destination, ownerAcceptanceReceiptFile)
 	}
-	if err := publishDeliveryStore(ctx, selected, approved.branchRef(), destination, receipt, storage); err != nil {
-		return deliveryResult{}, err
-	}
-	return deliveryResult{
+	result := deliveryResult{
 		JobID: id, DeliveryGitDir: destination, TopicRef: approved.branchRef(), BaseID: approved.BaseID,
 		SpecCommit: approved.CommitID, SpecPath: approved.SpecPath, SpecSHA256: approved.binding().SpecSHA256,
 		Candidate: selected.candidate, Validation: selected.validation, Outcome: record.Outcome,
 		EvidenceDir: evidence, CollectionDir: selected.collectionDir,
 		OwnerAcceptanceReceipt: receiptPath,
-	}, nil
+	}
+	_, draftAuthorized := approved.draftAuthority()
+	recordCollection := approved.isContinuation() || approved.Setup.hasBoundManagedRunner() && draftAuthorized && acceptance == nil
+	if recordCollection {
+		if err := writeContinuationCollection(selected.store, options, result); err != nil {
+			return deliveryResult{}, err
+		}
+	}
+	if err := publishDeliveryStore(ctx, selected, approved.branchRef(), destination, receipt, storage, recordCollection); err != nil {
+		return deliveryResult{}, err
+	}
+	return result, nil
 }
 
 func checkDeliveryCleanup(dir string, record jobExecution, identify inputIdentifier) (*jobCleanup, error) {
@@ -265,7 +273,7 @@ func prepareDeliveryRefs(ctx context.Context, selected inspectedDelivery, ref st
 }
 
 func publishDeliveryStore(ctx context.Context, selected inspectedDelivery, ref, destination string,
-	receipt *ownerAcceptanceReceipt, storage ownerAcceptanceStorage) error {
+	receipt *ownerAcceptanceReceipt, storage ownerAcceptanceStorage, durableCollection bool) error {
 	if err := prepareDeliveryRefs(ctx, selected, ref); err != nil {
 		return err
 	}
@@ -274,11 +282,21 @@ func publishDeliveryStore(ctx context.Context, selected inspectedDelivery, ref, 
 			return err
 		}
 	}
+	if durableCollection {
+		if err := syncEvidence(selected.store); err != nil {
+			return err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := renameDeliveryStore(selected.store, destination); err != nil {
 		return fmt.Errorf("install delivery repository at %s: %w", destination, err)
+	}
+	if durableCollection {
+		if err := errors.Join(syncDirectory(filepath.Dir(destination)), ctx.Err()); err != nil {
+			return fmt.Errorf("installed private collection requires reconciliation: %w", err)
+		}
 	}
 	if receipt != nil {
 		if err := errors.Join(storage.syncJobDirectory(filepath.Dir(destination)), ctx.Err()); err != nil {

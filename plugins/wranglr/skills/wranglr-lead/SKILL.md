@@ -98,3 +98,8 @@ disputed dispositions, unknown effects and failed correction checks require
 a Lead decision with the preserved evidence. Never replay an unfinished
 resolution effect. Qualification must cover continuation of the original
 children when resolution is enabled.
+
+
+For a Lead-directed repair after focused review on an existing open personal
+Managed Compose draft with the approved spec still tracked, follow
+[reviewed continuation](references/reviewed-continuation.md).

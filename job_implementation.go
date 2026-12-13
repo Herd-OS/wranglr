@@ -142,7 +142,7 @@ func (r jobExecution) implementationRequest(ordinal int) jobRequest {
 	}
 	req := jobRequest{
 		Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir,
-		Mode: mode, Attempt: ordinal, Implementation: &implementationDispatch{Role: r.Implementation.Role, Head: r.Binding.Commit},
+		Mode: mode, Attempt: ordinal, Implementation: &implementationDispatch{Role: r.Implementation.Role, Head: r.Binding.executionStart()},
 	}
 	if prepared := r.Implementation.Prepared; prepared != nil {
 		req.Checkout, req.Codex, req.Skill = prepared.Checkout, prepared.Codex, &r.Skill
@@ -404,7 +404,7 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	previous := r.implementationRequest(ordinal).Implementation.Head
 	var reviewStep, reviewResult string
 	err = inspectImplementationBundle(verifyCtx, r.EvidenceDir, collectDir, approved, previous, collection.Candidate, func(store, mode string) error {
-		if err := saveImplementationDiff(verifyCtx, store, collectDir, approved.CommitID, collection.Candidate); err != nil {
+		if err := saveImplementationDiff(verifyCtx, store, collectDir, approved.binding().executionStart(), collection.Candidate); err != nil {
 			return err
 		}
 		if inputs.Book.Config.Runner == composeRunner {
@@ -497,6 +497,9 @@ Return a typed implementation blocker if any local check fails.
 	if ordinal == 1 {
 		if repair != nil {
 			assignment := "Assign only the linked correction described by the Lead within the approved spec. Preserve prior accepted work and the restored spec."
+			if req.Start != "" {
+				assignment = fmt.Sprintf("Use implementation mode. Assign only the reviewed continuation described by the Lead. The immutable approved spec is %q at %s. Start the assignment at %s and preserve the tracked spec.", spec, req.Commit, req.Start)
+			}
 			if repair.RevalidateOnly {
 				assignment = "Assign revalidation only. Preserve the entire tree and create exactly one labeled empty candidate commit directly on the sealed revision."
 			}
