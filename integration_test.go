@@ -838,6 +838,93 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 
 }
 
+func TestDoctorMissingVerification(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "")
+	stdout, stderr, code := callManagedCLI("doctor")
+	const status = "Cookbook: not set up"
+	if code != 1 || !slices.Contains(strings.Split(stdout, "\n"), status) ||
+		!slices.Contains(strings.Split(stderr, "\n"), setupRequired) ||
+		strings.Contains(stderr, status) || strings.Contains(stdout, setupRequired) {
+		t.Fatalf("doctor exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	output := stdout + stderr
+	for _, unexpected := range []string{"Verified cookbook:", errVerificationMissing.Error(), "Recipe prerequisites:", "Recipe readiness:"} {
+		if strings.Contains(output, unexpected) {
+			t.Errorf("unexpected %q in doctor output %q", unexpected, output)
+		}
+	}
+	if calls := fixtureCalls(t, filepath.Join(f.base, "recipe.log")); len(calls) != 0 {
+		t.Errorf("unexpected recipe calls: %q", calls)
+	}
+}
+
+func TestDoctorVerificationErrors(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		prepare     func(*testing.T, fixture)
+		diagnostics []string
+	}{
+		{
+			name: "malformed verification",
+			prepare: func(t *testing.T, f fixture) {
+				mkdir(t, f.p.state)
+				write(t, filepath.Join(f.p.state, "verified.json"), "{", 0600)
+			},
+			diagnostics: []string{"Verified cookbook: read verified selection", "invalid verified.json"},
+		},
+		{
+			name: "unreadable verification",
+			prepare: func(t *testing.T, f fixture) {
+				mkdir(t, filepath.Join(f.p.state, "verified.json"))
+			},
+			diagnostics: []string{"Verified cookbook: read verified selection", "verified.json", "must be a regular file"},
+		},
+		{
+			name: "missing verified cookbook input",
+			prepare: func(t *testing.T, f fixture) {
+				t.Setenv("WRANGLR_SELECTION", "personal")
+				expect(t, 0, "Verified personal", "setup")
+				if err := os.Remove(filepath.Join(f.p.personal, "cookbook.md")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			diagnostics: []string{"Verified cookbook: inspect selected cookbook", "cookbook.md"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.writeCookbook(t, f.p.personal, "", "")
+			test.prepare(t, f)
+			stdout, stderr, code := callManagedCLI("doctor")
+			const repair = "Saved project verification could not be confirmed. Inspect the verified selection and use `wranglr setup --interactive` for explicit repair:"
+			if code != 1 || !strings.Contains(stderr, repair) || strings.Contains(stdout, repair) ||
+				strings.Contains(stdout+stderr, "Cookbook: not set up") || strings.Contains(stdout+stderr, setupRequired) {
+				t.Fatalf("doctor exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			for _, diagnostic := range test.diagnostics {
+				if !strings.Contains(stderr, diagnostic) {
+					t.Errorf("stderr %q lacks %q", stderr, diagnostic)
+				}
+			}
+		})
+	}
+}
+
+func TestDoctorVerifiedCookbook(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	expect(t, 0, "Verified personal", "setup")
+	stdout, stderr, code := callManagedCLI("doctor")
+	lines := strings.Split(stdout, "\n")
+	verified := fmt.Sprintf("Verified cookbook: personal at %s (fixture remote)", f.p.personal)
+	if code != 0 || stderr != "" || strings.Contains(stdout, "Cookbook: not set up") ||
+		!slices.Contains(lines, verified) || !slices.Contains(lines, "Recipe readiness: passed") {
+		t.Fatalf("doctor exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
 func TestDoctorRechecksInputsAfterReadiness(t *testing.T) {
 	f := newFixture(t)
 	f.writeCookbook(t, f.p.personal, "readiness-edit", "")
