@@ -69,7 +69,7 @@ func (f fakeBoundary) implementationFacts() implementationPrepared {
 	identity.Policy = "danger-full-access"
 	role := fixtureValue(os.ReadFile(filepath.Join(f.dir, "private Codex", "agents", filepath.Base(implementerFile))))
 	context := implementationContext{identity, filepath.Join(f.dir, "validation-logs"), true, true, fileDigest{implementerFile, digestBytes(role)}}
-	return implementationPrepared{prepared, f.req.Mode, f.req.Attempt, context}
+	return implementationPrepared{jobPrepared: prepared, Mode: f.req.Mode, Attempt: f.req.Attempt, Context: context}
 }
 
 func (f fakeBoundary) implementationHead() string {

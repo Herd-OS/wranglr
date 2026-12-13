@@ -39,7 +39,7 @@ func (r jobExecution) readImplementationTurn(ctx context.Context, dir string, re
 	}
 	if !status.Started || status.Exit == nil || status.TimedOut || status.Interrupted ||
 		facts.ElapsedMS == nil || *facts.ElapsedMS <= 0 || *facts.ElapsedMS > status.WallMilliseconds || facts.Head != req.Implementation.Head ||
-		facts.Integrity != req.Integrity || facts.Mode != req.Mode || facts.Attempt != req.Attempt ||
+		facts.AutomaticRepair != r.Implementation.AutomaticRepair || facts.Integrity != req.Integrity || facts.Mode != req.Mode || facts.Attempt != req.Attempt ||
 		(facts.NativeStatus != "timeout" && *facts.ElapsedMS > req.Seconds*1000) ||
 		!reflect.DeepEqual(facts.jobPrepared, r.Implementation.Prepared.jobPrepared) ||
 		facts.Context != *req.Implementation.Context {

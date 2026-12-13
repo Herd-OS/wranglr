@@ -34,20 +34,24 @@ const (
 )
 
 type composeSettings struct {
-	Reviews        bool                  `toml:"implementation_reviews,omitempty"`
-	SpecDir        *string               `toml:"spec_dir,omitempty"`
-	EngineVersion  string                `toml:"engine_version"`
-	ComposeVersion string                `toml:"compose_version"`
-	Image          string                `toml:"image"`
-	AuthFile       string                `toml:"auth_file"`
-	SetupCheck     string                `toml:"setup_check"`
-	Checks         []implementationCheck `toml:"checks"`
+	ValidationRepair bool                  `toml:"managed_validation_repair,omitempty"`
+	Reviews          bool                  `toml:"implementation_reviews,omitempty"`
+	SpecDir          *string               `toml:"spec_dir,omitempty"`
+	EngineVersion    string                `toml:"engine_version"`
+	ComposeVersion   string                `toml:"compose_version"`
+	Image            string                `toml:"image"`
+	AuthFile         string                `toml:"auth_file"`
+	SetupCheck       string                `toml:"setup_check"`
+	Checks           []implementationCheck `toml:"checks"`
 }
 
 func parseComposeSettings(data []byte) (composeSettings, error) {
 	var s composeSettings
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&s); err != nil {
 		return s, errors.New("compose.toml requires image, auth_file, setup_check and literal checks")
+	}
+	if s.ValidationRepair && !s.Reviews {
+		return s, errors.New("automatic validation repair requires focused implementation reviews")
 	}
 	if s.EngineVersion == "" || s.ComposeVersion == "" {
 		return s, errors.New("pin the approved Docker Engine and Compose versions")
@@ -89,12 +93,13 @@ func composeConfig(s composeSettings) cookbookConfig {
 	enabled := true
 	return cookbookConfig{
 		Runner: composeRunner, Version: jobAgreement, Implementation: &enabled,
-		ImplementationReviews: s.Reviews,
-		SpecDir:               s.SpecDir,
-		Boundary:              "Managed Compose (one local Linux amd64 job service)",
-		Inputs:                []string{"cookbook.md", "wranglr.toml", composeEntry, composeSettingsFile, composeTemplateFile},
-		StopInputs:            []string{"wranglr.toml", composeEntry, composeSettingsFile},
-		Prerequisites:         []string{"docker"}, ImplementationChecks: s.Checks,
+		ImplementationReviews:   s.Reviews,
+		ManagedValidationRepair: s.ValidationRepair,
+		SpecDir:                 s.SpecDir,
+		Boundary:                "Managed Compose (one local Linux amd64 job service)",
+		Inputs:                  []string{"cookbook.md", "wranglr.toml", composeEntry, composeSettingsFile, composeTemplateFile},
+		StopInputs:              []string{"wranglr.toml", composeEntry, composeSettingsFile},
+		Prerequisites:           []string{"docker"}, ImplementationChecks: s.Checks,
 		Readiness: composeArgv("readiness"), Prepare: composeArgv("prepare"), Turn: composeArgv("turn"),
 		Collect: composeArgv("collect"), Stop: composeArgv("stop"),
 	}
@@ -102,9 +107,12 @@ func composeConfig(s composeSettings) cookbookConfig {
 
 func (c cookbookConfig) checkManagedShape() error {
 	if c.Runner == "" {
+		if c.ManagedValidationRepair {
+			return errors.New("automatic validation repair requires Managed Compose")
+		}
 		return nil
 	}
-	if c.Runner != composeRunner || !c.implementationEnabled() || c.checkpointEnabled() || c.ImplementationReviewResolution {
+	if c.Runner != composeRunner || !c.implementationEnabled() || c.checkpointEnabled() || c.ImplementationReviewResolution || c.ManagedValidationRepair && !c.ImplementationReviews {
 		return errors.New("unsupported managed runner configuration")
 	}
 	expected := composeConfig(composeSettings{})
@@ -438,6 +446,10 @@ func composeKitMetadata(raw []byte, auth string) (map[string][]byte, error) {
 			"corrections and three direct focused reviews after validation. Each review\n"+
 				"gets an independent read-only view and a fresh private native process.\n"+
 				"Review resolution and checkpoints are disabled.", 1)
+	}
+	if settings.ValidationRepair {
+		cookbook += "\nAutomatic validation repair uses a fresh native root on the verified failed candidate.\n" +
+			"Each repair must advance the passing prefix and stay within the approved active time.\n"
 	}
 	return map[string][]byte{"cookbook.md": []byte(cookbook), "wranglr.toml": config,
 		composeSettingsFile: raw, composeTemplateFile: []byte(composeTemplate)}, nil

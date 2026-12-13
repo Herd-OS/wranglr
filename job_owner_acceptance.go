@@ -74,12 +74,12 @@ func checkFindingsCollectionEligibility(record jobExecution, approved approvedPl
 		return fmt.Errorf("%s requires a verified personal Managed Compose job on Linux amd64", action)
 	}
 	body := record.Implementation
-	if len(body.Attempts) != 1 || *approved.Limits.CorrectionsPerCategory != 0 ||
+	if (len(body.Attempts) != 1 && !body.AutomaticRepair) || *approved.Limits.CorrectionsPerCategory != 0 ||
 		approved.Repair != nil || approved.RepairProof != nil || body.RepairIntentSHA256 != "" ||
-		body.ResolutionEnabled || body.Attempts[0].Resolution != nil {
-		return fmt.Errorf("%s requires an initial implementation with zero allowed corrections and no repair or resolution", action)
+		body.ResolutionEnabled || body.Attempts[len(body.Attempts)-1].Resolution != nil {
+		return fmt.Errorf("%s requires an implementation with zero allowed corrections and no linked repair or review resolution", action)
 	}
-	attempt := body.Attempts[0]
+	attempt := body.Attempts[len(body.Attempts)-1]
 	if attempt.RetainSHA256 != "" || attempt.RecheckSHA256 != "" {
 		return fmt.Errorf("%s refuses validation repair dispatch evidence", action)
 	}
@@ -97,7 +97,8 @@ type ownerAcceptanceReceipt struct {
 }
 
 func bindOwnerAcceptance(decision ownerAcceptance, record jobExecution, selected inspectedDelivery) (*ownerAcceptanceReceipt, error) {
-	attempt := record.Implementation.Attempts[0]
+	ordinal := len(record.Implementation.Attempts)
+	attempt := record.Implementation.Attempts[ordinal-1]
 	if decision.JobID != record.JobID {
 		return nil, errors.New("owner acceptance job_id does not match the verified job")
 	}
@@ -112,7 +113,7 @@ func bindOwnerAcceptance(decision ownerAcceptance, record jobExecution, selected
 		}
 	}
 	return &ownerAcceptanceReceipt{
-		Version: 1, Decision: decision, Attempt: 1, HandoffSHA256: record.Implementation.HandoffSHA256,
+		Version: 1, Decision: decision, Attempt: ordinal, HandoffSHA256: record.Implementation.HandoffSHA256,
 		ManifestSHA256: attempt.ReviewManifestSHA256, CollectionSHA256: attempt.CollectionSHA256,
 	}, nil
 }

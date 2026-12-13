@@ -27,6 +27,19 @@ func (r jobExecution) readImplementationCollection(ctx context.Context, dir stri
 		*result.ElapsedMS < 0 || *result.ElapsedMS > status.WallMilliseconds {
 		return result, "", errors.New("collection did not verify the exact implementation dispatch, Git, fence, quiescence and timing")
 	}
+	if r.Implementation.AutomaticRepair {
+		boundary := result.ManagedBoundary
+		owner, err := readManagedOwner(r.EvidenceDir, r.JobID, result.Context.Boundary)
+		claim := managedAttemptClaim("collect", req.Attempt) + "-complete"
+		if err != nil || boundary == nil || !owner.Claims[claim] || boundary.Claim != claim ||
+			boundary.Daemon != owner.Daemon || boundary.Image != owner.Image ||
+			boundary.VolumeName != owner.Name+"-volume" || boundary.VolumeID == "" ||
+			owner.Volume != (composeClaim{}) && owner.Volume != (composeClaim{Name: boundary.VolumeName, ID: boundary.VolumeID}) {
+			return result, "", errors.New("collection lacks matching managed boundary evidence")
+		}
+	} else if result.ManagedBoundary != nil {
+		return result, "", errors.New("unexpected managed validation boundary evidence")
+	}
 	if result.Checks == nil || result.Unrun == nil {
 		return result, "", errors.New("check receipt must explicitly list completed and unrun checks")
 	}

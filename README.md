@@ -263,6 +263,15 @@ Missing or invalid UUIDs produce usage guidance before any readiness or Codex
 checks. Actual setup proof and native session acceptance require owner approval
 and are outside CI.
 
+To enable automatic validation repair, stage and verify a matching Managed
+Compose runner and guest image with `managed_validation_repair = true` and
+focused reviews enabled in `compose.toml` before sealing the job. Keep the explicit zero correction
+limit. A declared project failure can trigger a fresh writer turn on the
+failed candidate. Wranglr restarts the sealed check sequence after each
+repair and stops if the passing prefix fails to grow or approved active time
+runs out. Status shows the verified attempts and their charges. Focused
+reviews use the final passing revision. Collection also requires verified cleanup.
+
 For requested diagnosis, use a separate approved handoff and job ID with a
 verified version 2 cookbook. Run `wranglr job run JOB_ID` for one read-only
 sandbox readiness turn followed by cleanup. Use
@@ -275,7 +284,7 @@ After the Lead seals the approved implementation plan, run
 `wranglr job run JOB_ID --implement` directly with a verified
 version 2 cookbook that opts into sandbox implementation. It runs its own
 admission, preflight and prepare checks and skips the standalone native
-readiness turn. It runs one native writer, verifies its
+readiness turn. It launches a native writer, verifies its
 committed candidate and the approved checks, and saves the bundle, diff and
 logs in private job evidence. `repair_pending` authorizes one bounded check
 correction through `wranglr job resume JOB_ID`. `ready` means the candidate

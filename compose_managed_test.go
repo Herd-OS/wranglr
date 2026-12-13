@@ -874,6 +874,11 @@ func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
 
 func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []string) (fixture, planningBrief) {
 	t.Helper()
+	return managedPlanningFixtureWithSettings(t, reviews, checks, nil)
+}
+
+func managedPlanningFixtureWithSettings(t *testing.T, reviews bool, checks []string, configure func(*composeSettings)) (fixture, planningBrief) {
+	t.Helper()
 	f, brief := implementationFixture(t)
 	brief.RequiredChecks = checks
 	p, err := projectAt(f.root)
@@ -885,6 +890,9 @@ func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []stri
 		t.Fatal(err)
 	}
 	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
+	if configure != nil {
+		configure(&settings)
+	}
 	if err := os.WriteFile(settings.AuthFile, []byte(composeFixtureAuth), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1462,7 +1470,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	if (source != "") != composeModelTurn(action) {
 		return errors.New("fixture expected an isolated login bind on the native turn only")
 	}
-	if source == "" && (action == composeReviewPrepare || action == composeReviewProbe) {
+	if source == "" && (action == composeReviewPrepare || action == composeReviewProbe || action == "check" || action == "proof-validate") {
 		source = filepath.Join(f.home, "absent-offline-login")
 	}
 	var authOwner composeAuthOwner
@@ -1480,6 +1488,21 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	_, _ = fmt.Fprintln(trace, "launch", action)
 	_ = trace.Close()
 	dir := filepath.Join(f.home, "fake-volume")
+	if action == "turn" {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-validation-boundary-mismatch")); err == nil {
+			private := filepath.Join(dir, ".runner")
+			var state composeGuestState
+			if err := readJSON(private, "state.json", &state); err != nil {
+				return err
+			}
+			if state.WriterAttempt > 0 {
+				state.Candidate = state.Prepared.Commit
+				if err := saveJSON(private, "state.json", state); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if action == "proof-validate" {
 		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-missing-prepared-state")); err == nil {
 			if err := os.Remove(filepath.Join(dir, ".runner", "state.json")); err != nil {
@@ -1567,6 +1590,11 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	}
 	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
 		cmd.SysProcAttr.Credential = nil
+		if action == "check" {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-validation-infrastructure")); err == nil {
+				return composeNativeStatus{}, errors.New("validation fixture infrastructure failed")
+			}
+		}
 		if action == "proof-validate" {
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-check-supervision")); err == nil {
 				return composeNativeStatus{}, errors.New("private fixture diagnostic")
@@ -1773,6 +1801,7 @@ func runManagedNativeFixture() int {
 		fixtureOK(os.WriteFile(replacement, []byte("synthetic refresh sidecar"), 0600))
 	}
 	var result any
+	nativeRoot := fixtureID
 	switch schema {
 	case `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`:
 		if os.Getenv("WRANGLR_COMPOSE_ACTION") != composeReadOnlyTurn ||
@@ -1803,6 +1832,15 @@ func runManagedNativeFixture() int {
 			panic("implementation prompt is not the fixed host prompt")
 		}
 		value := fixtureValue(os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-candidate")))
+		if sequence, err := os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-repair-sequence")); err == nil {
+			trace := string(fixtureValue(os.ReadFile(filepath.Join(home, "docker-trace"))))
+			attempt := strings.Count(trace, "launch turn\n")
+			value = []byte(strings.Fields(string(sequence))[attempt-1])
+			if attempt > 1 && !strings.Contains(prompt, "Use automatic validation repair mode") {
+				panic("repair did not receive the fresh correction assignment")
+			}
+			nativeRoot = fmt.Sprintf("%08d-1111-2222-3333-aaaaaaaaaaaa", attempt)
+		}
 		fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), value, 0600))
 		git := func(args ...string) string {
 			return fixtureValue(composeGitOutput(context.Background(), dir, args...))
@@ -1844,7 +1882,7 @@ func runManagedNativeFixture() int {
 		panic("launcher did not transfer the exact result schema")
 	}
 	fixtureOK(os.WriteFile(resultFile, fixtureValue(json.Marshal(result)), 0600))
-	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", fixtureID)
+	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", nativeRoot)
 	return 0
 }
 

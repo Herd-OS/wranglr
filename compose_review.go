@@ -105,7 +105,7 @@ func composeReviewInstructions(d *reviewDispatch) (string, error) {
 
 func validComposeDirectReview(req jobRequest, receipt reviewReceipt) bool {
 	instructions, err := composeReviewInstructions(req.Review)
-	return err == nil && req.Mode == "review" && req.Attempt == 1 && !req.Review.SaveContext && req.Resolution == nil &&
+	return err == nil && req.Mode == "review" && req.Attempt > 0 && !req.Review.SaveContext && req.Resolution == nil &&
 		receipt.Route == composeDirectReviewRoute && receipt.Direct != nil &&
 		*receipt.Direct == (composeDirectReviewEvidence{digestBytes([]byte(instructions)), 1}) &&
 		receipt.Context.Policy == composeReviewPolicy && receipt.Context.Workdir == composeReviewView &&
@@ -116,7 +116,7 @@ func validComposeDirectReview(req jobRequest, receipt reviewReceipt) bool {
 
 func validComposeReviewRequest(req jobRequest) bool {
 	d := req.Review
-	if d == nil || req.Version != jobAgreement || req.Mode != "review" || req.Attempt != 1 ||
+	if d == nil || req.Version != jobAgreement || req.Mode != "review" || req.Attempt < 1 ||
 		req.SessionID != "" || req.Context != nil || req.Integrity != "" || req.Implementation != nil ||
 		req.Resolution != nil || req.ReviewFence || d.SaveContext || req.Seconds <= 0 || req.Seconds > maxImplementationSeconds ||
 		req.Codex != composeDiscoveryVersion || !filepath.IsAbs(req.Checkout) || filepath.Clean(req.Checkout) != req.Checkout ||
@@ -137,7 +137,7 @@ func validComposeReviewRequest(req jobRequest) bool {
 }
 
 func (c composeRecipe) managedComposeReview(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
-	if !settings.Reviews || op != "turn" || !validComposeReviewRequest(req) || req.Review.Protocol.Version == 0 {
+	if !settings.Reviews || op != "turn" || req.Attempt > 1 && !settings.ValidationRepair || !validComposeReviewRequest(req) || req.Review.Protocol.Version == 0 {
 		return errors.New("managed Compose reviews require an opted-in initial direct assignment")
 	}
 	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings)

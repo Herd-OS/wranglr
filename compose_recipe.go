@@ -262,8 +262,9 @@ func (c composeRecipe) managedProof(ctx context.Context, op string, settings com
 }
 
 func (c composeRecipe) managedJob(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
-	if req.Resolution != nil || req.Context != nil || req.Integrity != "" ||
-		req.ReviewFence && (!settings.Reviews || op != "stop" || req.Mode != "implementation_destroy") {
+	reviewStop := settings.Reviews && op == "stop" &&
+		(req.Mode == "implementation_destroy" || settings.ValidationRepair && req.Mode == "implementation_retain")
+	if req.Resolution != nil || req.Context != nil || req.Integrity != "" || req.ReviewFence && !reviewStop {
 		return errors.New("managed Compose does not enable checkpoints, review or resumed implementation")
 	}
 	if err := checkComposeArtifactDir(req.EvidenceDir, req.ArtifactDir); err != nil {
@@ -276,17 +277,19 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		return c.managedComposeReview(ctx, op, settings, req)
 	}
 	implement := req.Implementation != nil
+	automatic := settings.ValidationRepair && req.Mode == managedValidationRepairMode && req.Attempt > 1 && implement
 	valid := false
 	if op == "stop" {
 		valid = req.Mode == "" && req.Attempt == 0 && !implement ||
 			req.Mode == "implementation_destroy" && req.Attempt == 0 && !implement ||
-			req.Mode == "implementation_retain" && req.Attempt == 1 && implement && req.SessionID == ""
+			req.Mode == "implementation_retain" && (req.Attempt == 1 || settings.ValidationRepair && req.Attempt > 1) && implement && req.SessionID == ""
 	} else {
 		valid = req.Mode == "" && req.Attempt == 0 && !implement ||
-			req.Mode == "implement" && req.Attempt == 1 && implement && (req.SessionID == "" || op == "collect")
+			req.Mode == "implement" && req.Attempt == 1 && implement && (req.SessionID == "" || op == "collect") ||
+			automatic && (op == "turn" && req.SessionID == "" || op == "collect")
 	}
 	if !valid {
-		return errors.New("managed Compose only admits ordinary readiness and the initial implementation turn")
+		return errors.New("managed Compose dispatch does not match an enabled operation")
 	}
 	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings)
 	if err != nil {
@@ -308,8 +311,8 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		case "implementation_retain":
 			no, yes := false, true
 			return saveJSON(req.ArtifactDir, "stopped.json", implementationRetained{
-				JobID: req.JobID, Mode: req.Mode, Attempt: 1, ClosedThrough: 1, Quiescent: true, Removed: &no,
-				ServicesGone: true, AuthGone: true, PermanentlyFenced: &yes, SandboxWork: &yes,
+				JobID: req.JobID, Mode: req.Mode, Attempt: req.Attempt, ClosedThrough: req.Attempt, Quiescent: true, Removed: &no,
+				ServicesGone: true, AuthGone: true, PermanentlyFenced: &yes, SandboxWork: &yes, ReviewsRemoved: req.ReviewFence,
 			})
 		default:
 			return saveJSON(req.ArtifactDir, "stopped.json", stopped)
@@ -318,10 +321,16 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 	if err := e.readiness(ctx); err != nil {
 		return err
 	}
-	if op != "prepare" && !e.owner.Claims["prepare"] || op == "collect" && !e.owner.Claims["turn"] {
+	if op != "prepare" && !e.owner.Claims["prepare"] || op == "collect" && !e.owner.Claims[managedAttemptClaim("turn", req.Attempt)] {
 		return errors.New("managed Compose operation lacks its preceding claim")
 	}
-	if err := e.claim(op); err != nil {
+	if automatic && op == "turn" {
+		if err := e.qualifyAutomaticRepair(ctx, req); err != nil {
+			return err
+		}
+	}
+	claim := managedAttemptClaim(op, req.Attempt)
+	if err := e.claim(claim); err != nil {
 		return err
 	}
 	wire := jobRequest{Version: req.Version, jobBinding: req.jobBinding, Checkout: req.Checkout, Codex: req.Codex,
@@ -330,7 +339,7 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		d := req.Implementation
 		wire.Implementation = &implementationDispatch{Context: d.Context, Role: d.Role, Identity: d.Identity, Head: d.Head}
 	}
-	env := composeGuestRequest{Version: jobAgreement, Job: wire}
+	env := composeGuestRequest{Version: jobAgreement, Job: wire, ValidationRepair: implement && settings.ValidationRepair}
 	switch op {
 	case "prepare":
 		files, err := composeJobInputs(req)
@@ -506,6 +515,20 @@ func (e *composeEngine) collectImplementation(ctx context.Context, wire composeG
 			}
 			break
 		}
+	}
+	if e.settings.ValidationRepair {
+		if err := errors.Join(e.bindDaemon(ctx), e.verifyNoProjectResources(ctx, "container")); err != nil {
+			return err
+		}
+		volume := e.owner.Volume
+		if _, err := e.inspectResource(ctx, "volume", volume); err != nil {
+			return err
+		}
+		claim := managedAttemptClaim("collect", req.Attempt) + "-complete"
+		if err := e.claim(claim); err != nil {
+			return err
+		}
+		result.ManagedBoundary = &managedValidationBoundary{Daemon: e.owner.Daemon, Image: e.owner.Image, VolumeName: volume.Name, VolumeID: volume.ID, Claim: claim}
 	}
 	return replaceJSON(artifact, "collected.json", ".collect-", result, true)
 }

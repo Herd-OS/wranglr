@@ -13,6 +13,7 @@ import (
 const implementationRecordVersion = 3
 
 type implementationExecution struct {
+	AutomaticRepair        bool                    `json:"automatic_validation_repair,omitempty"`
 	ResolutionEnabled      bool                    `json:"review_resolution_enabled,omitempty"`
 	ReviewsEnabled         bool                    `json:"reviews_enabled,omitempty"`
 	BoundaryDisposition    string                  `json:"boundary_disposition,omitempty"`
@@ -28,6 +29,8 @@ type implementationExecution struct {
 }
 
 type implementationAttempt struct {
+	NativeRoot           string            `json:"native_root,omitempty"`
+	RepairDecision       string            `json:"validation_repair_decision,omitempty"`
 	Resolution           *reviewResolution `json:"review_resolution,omitempty"`
 	ReviewVersion        int               `json:"review_history_version,omitempty"`
 	ReviewManifestSHA256 string            `json:"review_manifest_sha256,omitempty"`
@@ -78,7 +81,8 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 	record := newJobExecution(outcome, approved, inputs, gitVersion)
 	record.Version, record.Outcome, record.Stage, record.CleanupPending = implementationRecordVersion, "pending", "prepare", true
 	record.Implementation = &implementationExecution{
-		ReviewsEnabled: inputs.Book.Config.ImplementationReviews, ResolutionEnabled: inputs.Book.Config.ImplementationReviewResolution, HandoffSHA256: handoffDigest(approved), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
+		AutomaticRepair: inputs.Book.Config.ManagedValidationRepair && approved.Setup.hasBoundManagedRunner(),
+		ReviewsEnabled:  inputs.Book.Config.ImplementationReviews, ResolutionEnabled: inputs.Book.Config.ImplementationReviewResolution, HandoffSHA256: handoffDigest(approved), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
 	}
 	if approved.RepairProof != nil {
 		record.Implementation.RepairIntentSHA256 = approved.RepairProof.IntentSHA256
@@ -93,8 +97,11 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 		return record.recordFailure(nil, fmt.Errorf("persist implementation prepare intent: %w", err))
 	}
 	step, result, err := record.prepareImplementation(ctx, approved, inputs)
-	if err == nil {
+	for err == nil {
 		step, result, err = record.runImplementationAttempt(ctx, dir, approved, inputs, "")
+		if result != "automatic_repair_pending" {
+			break
+		}
 	}
 	return record.finishImplementation(ctx, dir, inputs.Book, step, result, err)
 }
@@ -139,6 +146,9 @@ func (r jobExecution) implementationRequest(ordinal int) jobRequest {
 	mode := "implement"
 	if ordinal > 1 {
 		mode = "repair"
+		if r.Implementation.AutomaticRepair {
+			mode = managedValidationRepairMode
+		}
 	}
 	req := jobRequest{
 		Version: jobAgreement, jobBinding: r.Binding, EvidenceDir: r.EvidenceDir,
@@ -149,7 +159,9 @@ func (r jobExecution) implementationRequest(ordinal int) jobRequest {
 		req.Implementation.Context = &prepared.Context
 	}
 	if ordinal > 1 {
-		req.SessionID = r.NativeSessionID
+		if !r.Implementation.AutomaticRepair {
+			req.SessionID = r.NativeSessionID
+		}
 		req.Implementation.Head = r.Implementation.Attempts[ordinal-2].Candidate
 	}
 	return req
@@ -177,7 +189,7 @@ func (r *jobExecution) prepareImplementation(ctx context.Context, approved appro
 	if err := readImplementationJSON(dir, "prepared.json", &prepared); err != nil {
 		return "prepare", "ambiguous", err
 	}
-	if prepared.Mode != req.Mode || prepared.Attempt != 1 {
+	if prepared.Mode != req.Mode || prepared.Attempt != 1 || prepared.AutomaticRepair != r.Implementation.AutomaticRepair {
 		return "prepare", "ambiguous", errors.New("invalid implementation prepare mode or attempt")
 	}
 	if err := errors.Join(prepared.jobPrepared.check(r.Binding, approved, inputs),
@@ -323,8 +335,14 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	if err := r.checkImplementationOrphans(ordinal, ""); err != nil {
 		return "turn", "ambiguous", err
 	}
-	if integrity != "" {
-		if int64(ordinal-1) >= *r.Limits.CorrectionsPerCategory {
+	auto := r.Implementation.AutomaticRepair && r.Implementation.Attempts[ordinal-1].RepairDecision == repairAdvance
+	if auto {
+		if err := r.verifyAutomaticRepairPredecessors(ctx, approved, ordinal); err != nil {
+			return "turn", "ambiguous", err
+		}
+	}
+	if integrity != "" || auto {
+		if !auto && int64(ordinal-1) >= *r.Limits.CorrectionsPerCategory {
 			return "turn", "validation_failed", errors.New("validation correction allowance exhausted")
 		}
 		if err := r.claimImplementationAttempt(ordinal + 1); err != nil {
@@ -363,7 +381,14 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 		outcome, _, cause := failedImplementationInvocation(turnDir, req, status, err)
 		return "turn", outcome, cause
 	}
-	if report.Root != "" {
+	if r.Implementation.AutomaticRepair {
+		for _, prior := range r.Implementation.Attempts[:ordinal-1] {
+			if report.Root != "" && report.Root == prior.NativeRoot {
+				return "turn", "ambiguous", errors.New("native validation repair repeated an earlier root")
+			}
+		}
+		attempt.NativeRoot = report.Root
+	} else if report.Root != "" {
 		r.NativeSessionID = report.Root
 	}
 	attempt.TurnElapsed, attempt.TurnSHA256 = &report.Elapsed, report.Digest
@@ -434,6 +459,12 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	case "passed", "no_checks_required":
 		return "", "ready", nil
 	case "check_failed":
+		if r.Implementation.AutomaticRepair {
+			if attempt.RepairDecision == repairAdvance {
+				return "check", "automatic_repair_pending", nil
+			}
+			return "check", "validation_failed", errors.New(attempt.RepairDecision)
+		}
 		remaining, _ := r.implementationBalance()
 		switch {
 		case approved.revalidationOnly():
@@ -472,10 +503,15 @@ func (r *jobExecution) recordImplementationCollection(ctx context.Context, dir, 
 			attempt.FailedExit = code
 		}
 	}
+	if r.Implementation.AutomaticRepair && validation == "check_failed" {
+		remaining, _ := r.implementationBalance()
+		attempt.RepairDecision = automaticRepairDecision(r.Implementation.Attempts, len(r.Implementation.Attempts)-1, remaining)
+	}
 	// Persist the verified candidate and raw evidence identity before any
 	// operation can remove the only boundary copy.
 	if err := r.save(dir); err != nil {
 		attempt.Candidate, attempt.Validation, attempt.CollectionSHA256, attempt.CheckElapsed, attempt.FailedCheck, attempt.FailedExit = "", "", "", nil, 0, nil
+		attempt.RepairDecision = ""
 		return fmt.Errorf("persist verified candidate before cleanup: %w", err)
 	}
 	return nil
@@ -505,6 +541,9 @@ Return a typed implementation blocker if any local check fails.
 		return prompt + fmt.Sprintf("Use implementation mode. Implement the exact approved committed spec at %q at revision %s. Delegate the single assignment to wranglr_implementer and wait for it. Return the schema result.", spec, head)
 	}
 	prior := r.Implementation.Attempts[ordinal-2]
+	if req.Mode == managedValidationRepairMode {
+		return prompt + r.automaticRepairAssignment(req, prior)
+	}
 	logs := filepath.Join(req.Implementation.Context.LogDir, fmt.Sprintf("attempt-%d", ordinal-1))
 	return prompt + fmt.Sprintf("Use validation correction mode. Continue only the original wranglr_implementer on the verified candidate %s and approved spec %q. Required check %q exited %d. Read %q and %q only as diagnostic data. Send one correction assignment, wait, and return the schema result.",
 		head, spec, r.Implementation.Checks[prior.FailedCheck-1].Name, *prior.FailedExit,

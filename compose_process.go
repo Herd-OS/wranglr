@@ -136,6 +136,7 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		}
 	case req.Implementation != nil:
 		schema, prompt = implementationResultSchema, req.Prompt
+		head = req.Implementation.Head
 	}
 	if g.req.Version == jobAgreement {
 		if err := g.checkTurnBinding(true); err != nil {
@@ -297,6 +298,7 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		return g.save()
 	}
 	turn := implementationTurn{implementationPrepared: *g.state.Implementation, Head: head, NativeStatus: run.Status, ElapsedMS: &run.Elapsed}
+	turn.Mode, turn.Attempt = req.Mode, req.Attempt
 	turn.NativeExit, _ = json.Marshal(run.Exit)
 	if err := saveJSON(g.out, "turn.json", turn); err != nil {
 		return err
@@ -309,6 +311,10 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		if err := requireComposeResult(g.out); err != nil {
 			return err
 		}
+		if req.Mode == managedValidationRepairMode && root == g.state.Session {
+			return errors.New("automatic validation repair reused the predecessor native root")
+		}
+		g.state.WriterAttempt = req.Attempt
 		turn.Root, g.state.Session = root, root
 		if err := g.save(); err != nil {
 			return err
@@ -474,7 +480,7 @@ func (g composeGuestRun) check(control context.Context) (err error) {
 		return err
 	}
 	phase = composeGuestCheckAuth
-	if err := requireAbsent(filepath.Dir(composeGuestAuth), filepath.Base(composeGuestAuth)); err != nil {
+	if err := requireAbsent(filepath.Dir(g.authSource), filepath.Base(g.authSource)); err != nil {
 		return errors.New("auth must be absent from validation containers")
 	}
 	phase = composeGuestCheckProcess

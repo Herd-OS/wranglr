@@ -141,6 +141,7 @@ func validateRelativePath(root, relative string) error {
 }
 
 type cookbookConfig struct {
+	ManagedValidationRepair        bool                  `toml:"managed_validation_repair,omitempty"`
 	Runner                         string                `toml:"runner,omitempty"`
 	ImplementationReviewResolution bool                  `toml:"implementation_review_resolution"`
 	ImplementationReviews          bool                  `toml:"implementation_reviews"`

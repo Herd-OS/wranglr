@@ -17,7 +17,8 @@ func (r jobExecution) checkImplementationLedger() error {
 	if body == nil || len(body.Attempts) == 0 || !proposalDigest.MatchString(body.HandoffSHA256) ||
 		(body.RepairIntentSHA256 != "" && !proposalDigest.MatchString(body.RepairIntentSHA256)) ||
 		(r.NativeSessionID != "" && !sessionPattern.MatchString(r.NativeSessionID)) ||
-		r.Limits.CorrectionsPerCategory == nil || *r.Limits.CorrectionsPerCategory < int64(len(body.Attempts)-1) ||
+		r.Limits.CorrectionsPerCategory == nil || (!body.AutomaticRepair && *r.Limits.CorrectionsPerCategory < int64(len(body.Attempts)-1)) ||
+		(body.AutomaticRepair && (!r.Setup.hasBoundManagedRunner() || !body.ReviewsEnabled || *r.Limits.CorrectionsPerCategory != 0 || r.NativeSessionID != "" || body.RepairIntentSHA256 != "")) ||
 		r.CarriedConsumption.Corrections == nil || *r.CarriedConsumption.Corrections < 0 ||
 		r.Limits.ActiveSeconds == nil || *r.Limits.ActiveSeconds > maxImplementationSeconds ||
 		r.CarriedConsumption.ActiveSeconds == nil || *r.CarriedConsumption.ActiveSeconds < 0 ||
@@ -27,6 +28,7 @@ func (r jobExecution) checkImplementationLedger() error {
 		return errors.New("invalid implementation record or active-time ledger")
 	}
 	remaining := *r.Limits.ActiveSeconds - *r.CarriedConsumption.ActiveSeconds
+	roots := map[string]bool{}
 	for i, a := range body.Attempts {
 		last := i == len(body.Attempts)-1
 		if (a.TurnRefusalSHA256 != "" && (a.TurnElapsed != nil || a.TurnSeconds <= 0 || !proposalDigest.MatchString(a.TurnRefusalSHA256))) ||
@@ -64,13 +66,29 @@ func (r jobExecution) checkImplementationLedger() error {
 			a.Validation != "check_failed" && a.FailedExit != nil {
 			return fmt.Errorf("invalid failed check selection for implementation attempt %d", i+1)
 		}
+		if body.AutomaticRepair {
+			if a.NativeRoot != "" && (!sessionPattern.MatchString(a.NativeRoot) || a.TurnElapsed == nil || roots[a.NativeRoot]) ||
+				a.CollectionSHA256 != "" && a.NativeRoot == "" || a.RetainSHA256 != "" || a.RecheckSHA256 != "" {
+				return fmt.Errorf("invalid automatic repair root or boundary evidence in attempt %d", i+1)
+			}
+			roots[a.NativeRoot] = true
+			decision := ""
+			if a.Validation == "check_failed" {
+				decision = automaticRepairDecision(body.Attempts, i, remaining)
+			}
+			if a.RepairDecision != decision || !last && decision != repairAdvance {
+				return fmt.Errorf("invalid automatic validation repair progress in attempt %d", i+1)
+			}
+		} else if a.NativeRoot != "" || a.RepairDecision != "" {
+			return fmt.Errorf("unexpected automatic repair evidence in attempt %d", i+1)
+		}
 		if err := r.checkReviewSlots(a, last, remaining); err != nil {
 			return err
 		}
 		if err := r.checkResolutionLedger(a, last, remaining); err != nil {
 			return err
 		}
-		if !last && (a.Validation != "check_failed" || !proposalDigest.MatchString(a.RetainSHA256) ||
+		if !last && !body.AutomaticRepair && (a.Validation != "check_failed" || !proposalDigest.MatchString(a.RetainSHA256) ||
 			!proposalDigest.MatchString(a.RecheckSHA256) || remaining <= 0) {
 			return fmt.Errorf("repair attempt %d lacks a verified failed predecessor", i+2)
 		}
@@ -102,7 +120,7 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 		if err != nil {
 			return implementationRetained{}, err
 		}
-		if delivery {
+		if delivery || body.AutomaticRepair {
 			if err := syncImplementationInventory(dir, "prepare", jobRequest{}, true); err != nil {
 				return implementationRetained{}, err
 			}
@@ -116,7 +134,7 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 		}
 		digest, err := implementationEvidenceDigest(ctx, dir, "prepared.json", "exit.json", "invocation.json")
 		if err != nil || digest != body.PrepareSHA256 || !reflect.DeepEqual(observed, *body.Prepared) ||
-			observed.Attempt != 1 || observed.Mode != "implement" {
+			observed.Attempt != 1 || observed.Mode != "implement" || observed.AutomaticRepair != body.AutomaticRepair {
 			return implementationRetained{}, errors.New("implementation prepare evidence changed")
 		}
 		if err := errors.Join(observed.jobPrepared.check(r.Binding, approved, jobInputs{Skill: r.Skill}),
@@ -127,6 +145,20 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 		return implementationRetained{}, errors.New("missing implementation prepare observation")
 	}
 
+	if body.AutomaticRepair && body.Prepared != nil {
+		if r.Stage == "finished" && body.BoundaryDisposition != "unknown" {
+			stopReceipt := ""
+			if cleanup != nil {
+				stopReceipt = cleanup.Receipt
+			}
+			if err := r.checkDeliveryOrphans(stopReceipt); err != nil {
+				return implementationRetained{}, err
+			}
+		}
+		if err := r.verifyAutomaticRepairBoundary(cleanup); err != nil {
+			return implementationRetained{}, err
+		}
+	}
 	var retained implementationRetained
 	for i, attempt := range body.Attempts {
 		ordinal := i + 1
@@ -134,6 +166,11 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 			return implementationRetained{}, fmt.Errorf("attempt %d: %w", ordinal, err)
 		}
 		retained = implementationRetained{}
+		if body.AutomaticRepair && attempt.CollectionSHA256 != "" {
+			if err := r.verifyAutomaticRepairBundle(ctx, approved, ordinal); err != nil {
+				return retained, err
+			}
+		}
 		if attempt.RetainSHA256 != "" {
 			var err error
 			retained, err = r.verifySavedImplementationRetain(ctx, ordinal, "retain", "", attempt.RetainSHA256, delivery)
@@ -217,7 +254,7 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal i
 	if err != nil {
 		return err
 	}
-	if delivery {
+	if delivery || r.Implementation.AutomaticRepair {
 		if err := syncImplementationInventory(turn, "turn", req, true); err != nil {
 			return err
 		}
@@ -230,7 +267,11 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal i
 		return nil
 	}
 	report, err := r.readImplementationTurn(ctx, turn, req, status)
-	if err != nil || (report.Root != "" && report.Root != r.NativeSessionID) || report.Elapsed != *attempt.TurnElapsed {
+	rootChanged := report.Root != "" && report.Root != r.NativeSessionID
+	if r.Implementation.AutomaticRepair {
+		rootChanged = report.Root != attempt.NativeRoot
+	}
+	if err != nil || rootChanged || report.Elapsed != *attempt.TurnElapsed {
 		return fmt.Errorf("native root or time cannot be verified: %v", err)
 	}
 	if report.Digest != attempt.TurnSHA256 {
@@ -250,7 +291,7 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal i
 	if err != nil {
 		return err
 	}
-	if delivery {
+	if delivery || r.Implementation.AutomaticRepair {
 		if err := syncImplementationInventory(collect, "collect", req, true); err != nil {
 			return err
 		}

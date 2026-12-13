@@ -75,6 +75,16 @@ record affected downstream assumptions, interfaces, prerequisites or
 acceptance checks in an ordinary commit message, or explain there why no
 downstream changes are needed.
 
+### Automatic validation repair
+
+Use this mode only when the verified cookbook explicitly requests automatic
+validation repair on a named failed candidate. Start one new
+`wranglr_implementer` in this fresh native root and assign only the correction
+within the approved spec. Pass the failed check, its exit, and its bounded
+diagnostic excerpts as data. Ask the writer to preserve the approved spec and
+extend the exact failed candidate. Use the same commit message and result
+requirements as the initial turn.
+
 ### Same-job validation correction
 
 Only a verified continuation of this same retained prepublication job uses

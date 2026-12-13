@@ -28,14 +28,28 @@ type jobRecordedOutcome struct {
 	NativeSessionID string `json:"native_root_id,omitempty"`
 }
 
+type validationAttemptSummary struct {
+	Attempt          int    `json:"attempt"`
+	NativeRoot       string `json:"native_root,omitempty"`
+	Candidate        string `json:"candidate,omitempty"`
+	Validation       string `json:"validation,omitempty"`
+	FailedCheck      string `json:"failed_check,omitempty"`
+	FailedExit       *int   `json:"failed_exit,omitempty"`
+	TurnSeconds      *int64 `json:"turn_seconds,omitempty"`
+	CheckSeconds     *int64 `json:"check_seconds,omitempty"`
+	CollectionSHA256 string `json:"collection_sha256,omitempty"`
+	RepairDecision   string `json:"repair_decision,omitempty"`
+}
+
 type jobOutcome struct {
-	Preservation          *jobPreservationSummary `json:"preservation,omitempty"`
-	Resolution            *resolutionSummary      `json:"review_resolution,omitempty"`
-	Reviews               []reviewSummary         `json:"reviews,omitempty"`
-	ReviewCoverage        string                  `json:"review_coverage,omitempty"`
-	Candidate             string                  `json:"candidate,omitempty"`
-	Validation            string                  `json:"validation,omitempty"`
-	ValidationCorrections *int                    `json:"validation_corrections,omitempty"`
+	ValidationAttempts    []validationAttemptSummary `json:"validation_attempts,omitempty"`
+	Preservation          *jobPreservationSummary    `json:"preservation,omitempty"`
+	Resolution            *resolutionSummary         `json:"review_resolution,omitempty"`
+	Reviews               []reviewSummary            `json:"reviews,omitempty"`
+	ReviewCoverage        string                     `json:"review_coverage,omitempty"`
+	Candidate             string                     `json:"candidate,omitempty"`
+	Validation            string                     `json:"validation,omitempty"`
+	ValidationCorrections *int                       `json:"validation_corrections,omitempty"`
 	jobRecordedOutcome
 	Kind             string               `json:"kind,omitempty"`
 	CurrentStage     string               `json:"stage_recorded,omitempty"`

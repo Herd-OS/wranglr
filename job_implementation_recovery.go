@@ -192,6 +192,22 @@ func (r jobExecution) implementationSummary(cleanup *jobCleanup) jobOutcome {
 	}
 	corrections := last - 1
 	out.ValidationCorrections, out.Candidate, out.Validation = &corrections, a.Candidate, a.Validation
+	if r.Implementation.AutomaticRepair {
+		for index, attempt := range r.Implementation.Attempts {
+			summary := validationAttemptSummary{
+				Attempt: index + 1, NativeRoot: attempt.NativeRoot, Candidate: attempt.Candidate,
+				Validation: attempt.Validation, FailedExit: attempt.FailedExit, TurnSeconds: attempt.TurnElapsed,
+				CheckSeconds: attempt.CheckElapsed, CollectionSHA256: attempt.CollectionSHA256, RepairDecision: attempt.RepairDecision,
+			}
+			if attempt.FailedCheck > 0 && attempt.FailedCheck <= len(r.Implementation.Checks) {
+				summary.FailedCheck = r.Implementation.Checks[attempt.FailedCheck-1].Name
+			}
+			out.ValidationAttempts = append(out.ValidationAttempts, summary)
+			if attempt.Candidate != "" {
+				out.Candidate, out.Validation = attempt.Candidate, attempt.Validation
+			}
+		}
+	}
 	if cleanup == nil && r.Implementation.BoundaryDisposition == "quiescent_retained" &&
 		!r.CleanupPending && r.Stage == "finished" {
 		out.CleanupPending, out.BoundaryState = false, "quiescent_retained"
@@ -244,7 +260,8 @@ func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir
 		return blockedRecovery(expected, err)
 	}
 	out := r.implementationSummary(cleanup)
-	if r.Stage != "finished" && r.Stage != "review" && r.Stage != "resolution" {
+	pendingWriter := r.Stage != "finished" && r.Stage != "review" && r.Stage != "resolution"
+	if pendingWriter && !r.Implementation.AutomaticRepair {
 		out.Outcome, out.FailedStep = "ambiguous", r.Stage
 		out.Reason = "an implementation intent has no durable result; further dispatch is fenced"
 		if command == "resume" {
@@ -266,6 +283,7 @@ func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir
 	if err := errors.Join(cleanupErr, historyErr, reviewErr); err != nil {
 		out = r.implementationSummary(cleanup)
 		out.Outcome, out.Reason = "blocked", err.Error()
+		out.ValidationAttempts = nil
 		if out.Resolution != nil {
 			if out.Resolution.State == "resolved" {
 				out.Resolution.State = "unverified"
@@ -278,6 +296,9 @@ func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir
 	if r.Stage != "finished" {
 		out.Outcome, out.FailedStep = "ambiguous", r.Stage
 		out.Reason = "a review intent has no durable terminal result; further dispatch is fenced"
+		if pendingWriter {
+			out.Reason = "an implementation intent has no durable result; further dispatch is fenced"
+		}
 		if r.Stage == "resolution" {
 			out.Reason = errResolutionPending.Error()
 			if out.Resolution != nil && out.Resolution.UnresolvedEffect != "" {
@@ -337,7 +358,8 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 	if err != nil {
 		return approved, inputs, err
 	}
-	if inputs.Book.Config.ImplementationReviews != r.Implementation.ReviewsEnabled ||
+	if (inputs.Book.Config.ManagedValidationRepair && approved.Setup.hasBoundManagedRunner()) != r.Implementation.AutomaticRepair ||
+		inputs.Book.Config.ImplementationReviews != r.Implementation.ReviewsEnabled ||
 		inputs.Book.Config.ImplementationReviewResolution != r.Implementation.ResolutionEnabled {
 		return approved, inputs, errors.New("frozen review selection differs from the implementation record")
 	}

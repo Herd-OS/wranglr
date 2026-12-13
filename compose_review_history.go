@@ -51,6 +51,14 @@ func writeManagedReviewCleanup(req jobRequest, owner composeOwner, operation str
 }
 
 func readManagedReviewOwner(evidence, id, boundary string) (composeOwner, error) {
+	owner, err := readManagedOwner(evidence, id, boundary)
+	if err == nil && !owner.Claims["collect"] {
+		err = errors.New("managed review has no collection claim")
+	}
+	return owner, err
+}
+
+func readManagedOwner(evidence, id, boundary string) (composeOwner, error) {
 	var owner composeOwner
 	dir, err := jobEvidenceDirectory(filepath.Dir(evidence), "compose-owner")
 	if err != nil {
@@ -62,15 +70,15 @@ func readManagedReviewOwner(evidence, id, boundary string) (composeOwner, error)
 	}
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), ".owner-") {
-			return owner, errors.New("managed review owner has an unresolved record replacement")
+			return owner, errors.New("managed boundary owner has an unresolved record replacement")
 		}
 	}
 	if err := readJobJSON(dir, composeJournal, &owner); err != nil {
 		return owner, err
 	}
 	if owner.Binding != id || owner.Name != boundary || owner.Name != composeOwnerName(evidence, owner.Nonce) ||
-		owner.Nonce == "" || owner.Daemon == "" || !owner.Claims["collect"] {
-		return owner, errors.New("managed review owner or validated collection claim changed")
+		owner.Nonce == "" || owner.Daemon == "" || owner.Claims == nil {
+		return owner, errors.New("managed boundary owner identity or claims changed")
 	}
 	return owner, nil
 }
@@ -148,8 +156,12 @@ func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) 
 	if err != nil {
 		return err
 	}
-	a := record.Implementation.Attempts[0]
-	if len(record.Implementation.Attempts) != 1 || a.ReviewVersion != managedReviewVersion ||
+	ordinal := len(record.Implementation.Attempts)
+	if req.Attempt != ordinal || ordinal > 1 && !record.Implementation.AutomaticRepair {
+		return errors.New("managed review does not match the final writer attempt")
+	}
+	a := record.Implementation.Attempts[ordinal-1]
+	if a.ReviewVersion != managedReviewVersion ||
 		record.Implementation.Prepared == nil || record.Implementation.Prepared.Context.Boundary != e.owner.Name ||
 		e.owner.Permanent || e.owner.Container != (composeClaim{}) || e.owner.Volume.Name == "" {
 		return errors.New("managed review does not match the owned writer attempt")
@@ -161,7 +173,7 @@ func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) 
 	current := entries[len(entries)-1]
 	name := current.operation()
 	if current.record.Elapsed != nil || current.record.RefusalSHA256 != "" || current.protocol() != req.Review.Protocol ||
-		req.ArtifactDir != filepath.Join(record.implementationAttemptDir(1), name) ||
+		req.ArtifactDir != filepath.Join(record.implementationAttemptDir(ordinal), name) ||
 		e.owner.Claims[name] || e.owner.Claims[name+"-complete"] {
 		return errors.New("managed review does not match a fresh reserved intent")
 	}
@@ -175,7 +187,7 @@ func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) 
 	if err := e.verifyNoProjectResources(ctx, "container"); err != nil {
 		return err
 	}
-	parent, err := record.openImplementationAttempt(1)
+	parent, err := record.openImplementationAttempt(ordinal)
 	if err != nil {
 		return err
 	}
@@ -191,18 +203,22 @@ func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) 
 	if err != nil {
 		return err
 	}
-	if err := record.verifyReviewInputs(verify, 1, collection); err != nil {
+	if err := record.verifyReviewInputs(verify, ordinal, collection); err != nil {
 		return err
 	}
-	if err := record.verifyImplementationAttempt(verify, 1, "", true, approved.Repair); err != nil {
-		return err
-	}
-	previous := record.implementationRequest(1).Implementation.Head
-	err = inspectImplementationBundle(verify, req.EvidenceDir, collect, approved, previous, collection.Candidate, func(store, mode string) error {
-		if err := record.verifyReviewRecords(verify, store, mode, parent, 1, collection, entries[:len(entries)-1], record.reviewIdentities(), approved.Repair); err != nil {
+	if record.Implementation.AutomaticRepair {
+		if _, err := record.verifyImplementationHistory(verify, approved, nil, true); err != nil {
 			return err
 		}
-		expected, err := record.reviewRequest(verify, 1, current.index, current.record.Seconds, mode, collection, approved.Repair, current.protocol())
+	} else if err := record.verifyImplementationAttempt(verify, ordinal, "", true, approved.Repair); err != nil {
+		return err
+	}
+	previous := record.implementationRequest(ordinal).Implementation.Head
+	err = inspectImplementationBundle(verify, req.EvidenceDir, collect, approved, previous, collection.Candidate, func(store, mode string) error {
+		if err := record.verifyReviewRecords(verify, store, mode, parent, ordinal, collection, entries[:len(entries)-1], record.reviewIdentities(), approved.Repair); err != nil {
+			return err
+		}
+		expected, err := record.reviewRequest(verify, ordinal, current.index, current.record.Seconds, mode, collection, approved.Repair, current.protocol())
 		if err != nil {
 			return err
 		}

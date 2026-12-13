@@ -21,10 +21,11 @@ its findings, blocks this path before any publication-side Git, GitHub or
 credential probes. Keep non-preauthorized jobs private and use the existing
 local acceptance path where appropriate.
 
-For an eligible initial personal Managed Compose job with verified
+For an eligible personal Managed Compose implementation job with verified
 `reviews_complete_with_findings`, run `wranglr job collect JOB_ID --for-draft`
 on the host. The command verifies sealed draft authority and installs the
-exact candidate privately.
+exact candidate privately. A verified automatic validation repair chain can
+qualify on its final passing candidate under the original sealed grant.
 Proceed under the prior grant without a separate chat acceptance or rationale.
 Preserve a failed attempt and stop this path without retrying in another mode.
 
@@ -38,7 +39,7 @@ which invocation ran or whether it succeeded.
 
 ### Collect with explicit local acceptance
 
-For an initial personal Managed Compose job with complete reviews and
+For a personal Managed Compose implementation job with complete reviews and
 unresolved findings, use a successful terminal `wranglr job status JOB_ID` from
 a supported verifier. Present the full job and candidate IDs, validation,
 confirmed removal, and the verified `evidence_sha256` for each of `complexity`,

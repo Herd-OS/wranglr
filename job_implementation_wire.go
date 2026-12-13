@@ -114,9 +114,10 @@ func (c implementationContext) check(approved approvedPlan, role fileDigest) err
 
 type implementationPrepared struct {
 	jobPrepared
-	Mode    string                `json:"mode"`
-	Attempt int                   `json:"attempt"`
-	Context implementationContext `json:"context"`
+	AutomaticRepair bool                  `json:"automatic_validation_repair,omitempty"`
+	Mode            string                `json:"mode"`
+	Attempt         int                   `json:"attempt"`
+	Context         implementationContext `json:"context"`
 }
 
 type implementationTurn struct {
@@ -156,7 +157,16 @@ type implementationStream struct {
 	SHA256 string `json:"sha256"`
 }
 
+type managedValidationBoundary struct {
+	Daemon     string `json:"daemon"`
+	Image      string `json:"image"`
+	VolumeName string `json:"volume_name"`
+	VolumeID   string `json:"volume_id"`
+	Claim      string `json:"completed_claim"`
+}
+
 type implementationCollection struct {
+	ManagedBoundary  *managedValidationBoundary `json:"managed_validation_boundary,omitempty"`
 	rawReceipt       []byte
 	ResolutionSHA256 string `json:"review_resolution_sha256,omitempty"`
 	jobObservation

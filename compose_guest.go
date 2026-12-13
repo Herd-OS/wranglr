@@ -37,6 +37,7 @@ type composeGuestState struct {
 	SetupLoginHash string `json:",omitempty"`
 	Readiness      *jobResult
 	Candidate      string
+	WriterAttempt  int `json:",omitempty"`
 }
 
 type composeGuestRun struct {
@@ -224,13 +225,13 @@ func (g *composeGuestRun) pinGuestOutput() error {
 				return errors.New("unknown setup turn claim")
 			}
 		} else if g.req.Job.Implementation != nil {
-			name = "writer"
+			name = managedAttemptClaim("writer", g.req.Job.Attempt)
 		}
 	case "check":
 		if g.req.Position < 0 || g.req.Position > 9998 {
 			return errors.New("unsupported check ordinal")
 		}
-		name = fmt.Sprintf("check-%04d", g.req.Position+1)
+		name = managedAttemptClaim(fmt.Sprintf("check-%04d", g.req.Position+1), g.req.Job.Attempt)
 	default:
 		return nil
 	}
@@ -255,6 +256,9 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 		return err
 	}
 	req := g.req.Job
+	if g.req.ValidationRepair && req.Implementation == nil {
+		return errors.New("automatic repair requires a prepared implementation")
+	}
 	g.state.Owner = g.req.Owner
 	binding := req.jobBinding
 	if g.req.Version == 1 {
@@ -300,7 +304,7 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 		if err := os.Mkdir(filepath.Join(g.private(), "checks"), 0700); err != nil {
 			return err
 		}
-		g.state.Implementation = &implementationPrepared{jobPrepared: prepared, Mode: req.Mode, Attempt: req.Attempt,
+		g.state.Implementation = &implementationPrepared{jobPrepared: prepared, Mode: req.Mode, Attempt: req.Attempt, AutomaticRepair: g.req.ValidationRepair,
 			Context: implementationContext{jobContext: jobContext{
 				Boundary: g.req.Owner, Checkout: digestBytes([]byte(g.req.Owner + "/checkout")),
 				Private: digestBytes([]byte(g.req.Owner + "/codex")), Workdir: g.checkout(), Policy: "danger-full-access",
@@ -629,8 +633,17 @@ func (g composeGuestRun) checkTurnBinding(turn bool) error {
 		return nil
 	}
 	p := g.state.Implementation
-	if req.Attempt != 1 || req.Mode != "implement" || req.Implementation.Context == nil || *req.Implementation.Context != p.Context ||
-		req.Implementation.Role != p.Context.Role || turn && req.Implementation.Head != req.Commit {
+	valid := req.Attempt == 1 && req.Mode == "implement" && (!turn || req.Implementation.Head == req.Commit)
+	if p.AutomaticRepair && req.Mode == managedValidationRepairMode && req.Attempt > 1 {
+		if turn {
+			valid = req.Attempt == g.state.WriterAttempt+1 && req.SessionID == "" &&
+				g.state.Candidate != "" && req.Implementation.Head == g.state.Candidate
+		} else {
+			valid = req.Attempt == g.state.WriterAttempt
+		}
+	}
+	if !valid || g.req.ValidationRepair != p.AutomaticRepair || req.Implementation.Context == nil || *req.Implementation.Context != p.Context ||
+		req.Implementation.Role != p.Context.Role {
 		return errors.New("managed dispatch differs from the pinned implementation context")
 	}
 	return nil
