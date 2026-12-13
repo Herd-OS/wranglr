@@ -1808,16 +1808,38 @@ func runManagedNativeFixture() int {
 			return fixtureValue(composeGitOutput(context.Background(), dir, args...))
 		}
 		git("add", "--", "application.txt")
+		reviewFault := (composeDockerFixture{home: home}).reviewFault()
+		if reviewFault == "automatic-draft-findings" {
+			fixtureOK(os.WriteFile(filepath.Join(dir, "fixture-behavior.sh"),
+				[]byte("case \"$1\" in final|alternate) echo accepted;; *) echo rejected;; esac\n"), 0600))
+			git("add", "--", "fixture-behavior.sh")
+		}
 		if strings.Contains(prompt, "Assign only the reviewed continuation") {
-			want := string(fixtureValue(os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-expected-start"))))
+			jobDir := filepath.Dir(home)
+			want := string(fixtureValue(os.ReadFile(filepath.Join(jobDir, "fixture-expected-start"))))
 			if git("rev-parse", "--verify", "HEAD") != want+"\n" {
 				panic("fresh continuation writer did not start at the original reviewed candidate")
 			}
+			assignment, err := os.ReadFile(filepath.Join(jobDir, "fixture-expected-assignment"))
+			if err == nil {
+				if !strings.Contains(prompt, fmt.Sprintf("%q", string(assignment))) {
+					panic("continuation execution prompt lost the Lead's writer-visible assignment")
+				}
+			} else if !os.IsNotExist(err) {
+				fixtureOK(err)
+			}
 
-			fixtureOK(os.WriteFile(filepath.Join(dir, "alternate-test.txt"), []byte("alternate input asserted\n"), 0600))
+			assertion := "alternate input asserted\n"
+			switch reviewFault {
+			case "continuation-nonprogress":
+				assertion = "# alternate input is still untested\n"
+			case "continuation-nonblocking":
+				assertion = "test \"$(sh fixture-behavior.sh alternate)\" = accepted\n"
+			}
+			fixtureOK(os.WriteFile(filepath.Join(dir, "alternate-test.txt"), []byte(assertion), 0600))
 			git("add", "--", "alternate-test.txt")
 		}
-		if f := (composeDockerFixture{home: home}); f.reviewFault() == "recover-report" {
+		if reviewFault == "recover-report" {
 			fixtureOK(os.WriteFile(filepath.Join(dir, "stream-test.txt"), []byte("capture each stream independently\ncopy(stdout)\ncopy(stdout)\n"), 0600))
 			git("add", "--", "stream-test.txt")
 		}

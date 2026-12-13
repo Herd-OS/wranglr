@@ -1,12 +1,14 @@
 # Managed Compose reviewed continuation
 
+For automatic repair, use the [Lead triage procedure](delivery.md#automatic-lead-directed-review-repair).
+
 Use this path once for an already approved personal Managed Compose v2
 delivery with a confirmed open draft and its spec still tracked. Keep the
 original approved base `B`, spec-only commit `S`, and verified implementation
 `C0` pinned. The continuation starts in a fresh job at `C0` and produces
 `C1`. Use full object IDs.
 
-## Verify and record the decision
+## Verify the original draft
 
 Verify the original sealed handoff and private owner response using the
 [publication authority rules](delivery.md#verify-publication-authority).
@@ -16,16 +18,10 @@ covers this fast-forward. Stop before publication-side probes if any part
 of the grant, transport mapping or coverage is uncertain or restricted.
 A seal for local work or draft intent alone supplies insufficient authority.
 
-Use verified terminal status and confirmed private collection for the original
-job. With open findings, require the successful `--for-draft` collection and
-all three verified reports at `C0`. With complete finding-free reviews, require
-ordinary collection and a substantive acceptance finding that you documented
-independently at `C0`. Keep the acceptance evidence in the original job directory
-as a private `lead-acceptance-finding.json` with `candidate` and `finding`. Use the
-report's finding and location fields. Source locations identify the exact
-candidate and requirement locations identify the original spec at `S`.
-Record the raw SHA-256 of that file. Review reports are evidence. The Lead
-makes an explicit repair decision before any preparation.
+Require verified terminal status, passing ordered original checks, confirmed
+boundary removal and all three verified reports at `C0`. Require a successful
+`--for-draft` collection receipt in `delivery.git` for a draft with open
+findings, or an ordinary collection receipt for finding-free reviews.
 
 Use the original `publication.json` produced by
 [ordinary Managed Compose draft delivery](delivery.md#push-and-verify-the-draft).
@@ -33,15 +29,26 @@ It records the initial push and draft creation as chronological intent and
 disposition pairs, with their observed Git and PR states. The confirmed
 creation pins the PR identity. The journal supplies evidence of those
 effects. Authority comes from the modern sealed draft decision, its exact
-review binding, and the approved destination. The private decision evidence is emitted by the\noriginal modern seal and binds the exact unrestricted standard draft choice.
+review binding, and the approved destination. The original modern seal
+emits the private decision evidence and binds the exact unrestricted
+standard draft choice.
 
-Use the collection receipt written by successful initial collection into
-`delivery.git`, and preserve the original terminal check, review and removal
-evidence. Preparation binds the exact receipt and journal to the reservation.
-Seal and dispatch recheck their bytes and the verified terminal evidence
-before any writer or cookbook effect. Preserve drafts lacking the ordinary
-journal or the collection receipt, and stop the continuation. Legacy grants,
-outstanding effects and contradictory evidence also block continuation.
+Verify the saved candidate and exact tracked spec entry against `S`. Only
+after local verification, confirm the same recorded open draft, Git and PR
+heads at `C0` and pinned base `B`. Stop if evidence or authority is missing,
+stale, conflicting or uncertain. Legacy grants and outstanding effects also
+block continuation. Preparation binds the exact receipt and journal to the
+reservation; seal and dispatch recheck their bytes and terminal evidence.
+
+## Record the decision
+
+The Lead makes an explicit repair decision before preparation. Review reports
+are evidence, not authority. With finding-free reviews, require a substantive
+acceptance finding independently documented at `C0`. Keep it in the original
+job directory as a private `lead-acceptance-finding.json` with `candidate` and
+`finding`. Use the report's finding and location fields. Source locations
+identify the exact candidate; requirement locations identify the spec at `S`.
+Record the raw SHA-256 of that file.
 
 ## Prepare, seal and run
 
@@ -52,8 +59,12 @@ wranglr plan prepare --managed-reviewed-continuation < decision.json
 ```
 
 Set `original_job`, `candidate` at `C0`, the explicit Lead `decision`,
-the approved `requirement`, the bounded `assignment`, the `scope_reason`,
-and known new Lead `planning_seconds`. Specify one to three selected
+and known new Lead `planning_seconds`. Put the approved requirement, bounded
+repair and scope rationale in the writer-visible `assignment`, with distinct
+`Approved requirement:`, `Bounded repair:` and `Scope rationale:` labels.
+Also keep `requirement` and `scope_reason` as separate fields in the private
+decision; the writer receives only the `assignment` text from that record.
+Specify one to three selected
 `findings` with `pass`, verified `report_sha256`, zero-based `finding`
 index and exact `location` from the report. For independent acceptance
 evidence, provide its raw `acceptance_sha256` instead of review selections.
@@ -84,15 +95,23 @@ exact validated `C1` to `C0`, and use `S` for spec requirements. Close a
 known reconciled terminal attempt with `wranglr job close-reviewed-continuation
 NEW_JOB_ID`, including a rejected repair. For incomplete or uncertain effects,
 use the existing status, stop and preservation procedure. Preserve the slot
-and its evidence. An uncertain effect never authorizes another writer.
+and its evidence. The reservation and claim permit no replay, retry or
+replacement writer.
 
 ## Inspect and update the same draft
 
-After passing checks, complete finding-free reviews and confirmed removal,
-use ordinary `wranglr job collect NEW_JOB_ID`. Verify both `C0..C1` and
-`B..C1` for scope, exposure and check weakening. Inspect every commit and
-the net deltas from the new private store. Keep the full inspected patches
-and hashes in private evidence. The patch hash for each range comes from
+Require verified `reviews_complete_no_findings` on `C1`, passing original
+checks and confirmed removal before ordinary `wranglr job collect NEW_JOB_ID`.
+Any verified finding at `C1`, including a nonblocking suggestion after a
+material fix, blocks collection and the draft update under this finding-free
+gate. Preserve the report and leave the draft at `C0`. Report that gate
+explicitly. Failed checks, incomplete reviews or missing removal also block
+collection and the update. Use `--for-draft` for initial collection only.
+
+Verify both `C0..C1` and `B..C1` for scope, exposure and check weakening.
+Inspect every commit and the net deltas from the new private store. Keep
+the full inspected patches and hashes in private evidence. The patch hash
+for each range comes from
 the raw output of `git log --reverse --format=fuller --patch --binary
 --no-ext-diff --no-textconv --no-color BASE..C1 --` with the hardened
 object-only environment described in the [delivery reference](delivery.md).
@@ -104,11 +123,16 @@ the two inspected ranges. Record `scope_verified`, `exposure_verified`,
 entry for each assigned finding in the decision's order. Bind each
 `review_finding` to its exact selection, or use `acceptance_sha256` for
 the acceptance finding. Include direct `evidence` that the repair addressed
-that finding at `C1`. Check success and empty reports alone leave the
-original finding open. Preserve all unrelated baseline findings. Any
-remaining substantive blocker prevents the update.
+that finding at `C1`, such as an assertion that reproduces the regression
+at `C0` and passes at `C1`. Require a material change that addresses the
+finding. Check success, empty reports or a new commit ID alone leave the
+original finding open. Preserve baseline findings and their dispositions.
+Missing material progress, an unverified fix or a remaining substantive
+blocker prevents the update. Preserve the attempt and close it when
+reconciled.
 
-Invoke the update with verified authority.
+Use only the command below to deliver the repair. Require confirmed terminal
+closure, ordinary collection and the exact publication rechecks.
 
 ```sh
 wranglr job update-reviewed-draft < inspection.json
@@ -118,9 +142,10 @@ The CLI re-verifies both jobs, the original authority, the confirmed
 closure, and the checked and collected `C1`. Under the original lock it
 reads exact Git and PR state, records the intent, and uses one explicit
 `C1:<topic-ref>` push with the lease set to `C0`. It then records the
-immediate post-effect Git and PR observations. The lease and strict fast-forward check protect the existing topic. The
-existing PR stays open and draft with its existing
-text and tracked spec. All new dispositions stay in the private journal.
+immediate post-effect Git and PR observations. The lease and strict
+fast-forward check protect the existing topic. The same PR stays open and
+draft and retains its title, body and exact tracked spec entry. Keep all
+new repair dispositions private.
 
 On base or head drift, changed draft identity or state, lease rejection,
 or an ambiguous post-effect read, preserve the journal and withhold further

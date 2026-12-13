@@ -1,9 +1,5 @@
 # Host delivery and draft handoff
 
-For a Lead-directed repair of a verified finding on an existing open Managed
-Compose draft with its spec still tracked, use the
-[reviewed continuation](reviewed-continuation.md).
-
 ## Collect and inspect
 
 Run `wranglr job collect JOB_ID` on the host for a finished, reviewed
@@ -228,6 +224,52 @@ On an uncertain effect, preserve the open intent and stop further writes.
 Use the [bounded recovery procedure](recovery.md#reconcile-one-outstanding-effect)
 before continuing to any distinct authorized effect.
 
+## Automatic Lead-directed review repair
+
+After confirming the ordinary Managed Compose draft, triage its verified
+review findings before acceptance, finalization or spec cleanup. If the
+verified reviews are finding-free, proceed to
+[ordinary acceptance](#accept-the-implementation-and-reconcile-plans).
+
+For a finding-bearing draft, use the shared
+[original draft verification](reviewed-continuation.md#verify-the-original-draft),
+including its `--for-draft` collection and all three reports at `C0`.
+Use the full object IDs verified there; `C1` denotes the linked repair candidate.
+
+Compare every verified finding with `C0` and the approved requirements at
+`S`. Record the decision and rationale privately against the exact job,
+candidate and finding identity (pass, verified report SHA-256, zero-based
+index and exact location).
+
+- For concrete regressions or unmet approved requirements, select **1 to 3**
+  exact findings that cover every substantive blocker with one safe, bounded
+  assignment. Record the approved requirement, the repair and why it fits
+  the original scope and permissions. If the remaining slot and budget
+  are known and sufficient, start the
+  [reviewed continuation](reviewed-continuation.md#prepare-seal-and-run)
+  without another owner prompt. Pass the Lead's recorded decision and
+  rationale, the selected finding identities and measured planning time.
+- For a nonblocking suggestion, keep the original report and disposition
+  intact, record the candidate-bound triage rationale privately and leave
+  the suggestion open or deferred in the normal draft findings record.
+  If all findings are nonblocking, use zero continuation slots and
+  proceed to ordinary acceptance subject to its existing gates.
+- Stop before `plan prepare` if four or more findings are required, any
+  substantive blocker is unbound, evidence is ambiguous, no safe assignment
+  fits the approved scope and permissions, or the slot or budget is
+  exhausted or unknown. Do not select a subset to get under the limit.
+  Preserve the verified state and name the exact blocker for the owner.
+
+Use the continuation procedure for preparation, sealing, the single
+dispatch, status, closure, collection and the same-draft update. A blocked
+repair leaves regular publication, finalization and spec cleanup stopped.
+Preserve the original findings and the verified state, including any
+uncertain effects for reconciliation. After a confirmed repair update,
+resume ordinary acceptance and finalization with `C` set to `C1` and its
+collected evidence, retaining the original approval and `C0` evidence.
+Report one concise outcome with the draft when known, the verified
+revision and the repair result or concrete blocker.
+
 ## Accept the implementation and reconcile plans
 
 Ask for downstream impact in the original implementation assignment, before
@@ -244,6 +286,12 @@ named revision in the approved environment. Report unavailable required checks
 as blockers. On failed acceptance preserve `C`, its spec and the evidence. If
 the existing draft's identity and state are certain, record the actual blocker
 there and leave it draft. Keep rejected changes and cleanup off the remote.
+
+For an independently documented substantive acceptance finding on the
+original finding-free Managed Compose draft, use the
+[reviewed continuation](reviewed-continuation.md) only if its original
+authority, tracked spec and unused slot are still verified. Failed checks
+alone do not start a repair.
 
 After acceptance, the Lead checks affected downstream outcomes, boundaries,
 prerequisites and acceptance criteria. Get explicit owner approval for any

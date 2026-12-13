@@ -73,13 +73,18 @@ func (f *fixtureContinuationRemote) create(ctx context.Context, i publicationInt
 
 func setupContinuationFixture(t *testing.T, fault string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
 	t.Helper()
+	return setupContinuationFixtureWithSpec(t, fault, fixtureSpec)
+}
+
+func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
+	t.Helper()
 	requireOwnerFixtureHost(t)
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	brief.DraftIntent = fixtureDraftIntent(brief)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(142))}
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
-	writeDraft(t, prepared, fixtureSpec)
+	writeDraft(t, prepared, spec)
 	approval := reviewDraft(t, prepared)
 	approval.DraftOwnerResponse = "1"
 	approval.Consumption = planningConsumption{new(int64(1)), new(int64(22))}
@@ -98,12 +103,13 @@ func setupContinuationFixture(t *testing.T, fault string) (fixture, approvedPlan
 	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
 	write(t, filepath.Join(dir, "fixture-review-fault"), fault, 0600)
 	outcome := "reviews_complete_no_findings"
-	if fault == "draft-findings" {
+	hasFindings := fault == "draft-findings" || fault == "automatic-draft-findings" || fault == "draft-findings-limit"
+	if hasFindings {
 		outcome = ownerFindingsOutcome
 	}
 	requireJobState(t, f, a.JobID, "run", 0, outcome, "removed", "--implement")
 	out := requireJobState(t, f, a.JobID, "status", 0, outcome, "removed")
-	if fault == "draft-findings" {
+	if hasFindings {
 		_, diag, code := runCollectCLI(t, f, a.JobID, "--for-draft")
 		if code != 0 {
 			t.Fatalf("original draft collection: %s", diag)
@@ -134,8 +140,8 @@ func setupContinuationFixture(t *testing.T, fault string) (fixture, approvedPlan
 			DiffSHA256:         fixtureValue(continuationPatchDigest(t.Context(), collection.Result.DeliveryGitDir, a.BaseID, out.Candidate))},
 	}
 	for _, review := range out.Reviews {
-		for index := range review.Report.Findings {
-			input.Findings = append(input.Findings, draftFinding{review.Pass, index, review.EvidenceSHA256, "The alternate input lacks a regression assertion."})
+		for index, finding := range review.Report.Findings {
+			input.Findings = append(input.Findings, draftFinding{review.Pass, index, review.EvidenceSHA256, finding.Observation})
 		}
 	}
 	if fault == "draft-findings" {
@@ -171,9 +177,11 @@ func setupContinuationFixture(t *testing.T, fault string) (fixture, approvedPlan
 	decision := continuationDecision{OriginalJob: a.JobID, Candidate: out.Candidate, Decision: "Address the missing alternate case.",
 		Requirement: "Verify application behavior", Assignment: "Cover the alternate application input.", ScopeReason: "The approved behavior already applies to the alternate input.",
 		PlanningSeconds: new(int64(1))}
-	if fault == "draft-findings" {
+	if hasFindings {
 		tests := out.Reviews[2]
-		decision.Findings = []continuationSelection{{tests.Pass, tests.EvidenceSHA256, 0, tests.Report.Findings[0].Location}}
+		for n, finding := range tests.Report.Findings {
+			decision.Findings = append(decision.Findings, continuationSelection{tests.Pass, tests.EvidenceSHA256, n, finding.Location})
+		}
 	}
 	return f, a, out, decision, journal, remote
 }

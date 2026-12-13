@@ -88,7 +88,9 @@ validated candidate. `reviews_complete_no_findings` and
 assignment and preserve earlier verified findings. Keep the approved spec and
 evidence through [delivery](references/delivery.md), including its
 candidate-specific local findings acceptance, draft eligibility and final-head
-rules. Leave review requests and merging to the owner.
+rules. After ordinary Managed Compose draft creation, follow
+[automatic Lead-directed review repair](references/delivery.md#automatic-lead-directed-review-repair)
+before acceptance or spec cleanup. Leave review requests and merging to the owner.
 
 For opted-in resolution, inspect the baseline and the current or last
 collected candidate separately. Report validation, review resolution,
@@ -98,8 +100,3 @@ disputed dispositions, unknown effects and failed correction checks require
 a Lead decision with the preserved evidence. Never replay an unfinished
 resolution effect. Qualification must cover continuation of the original
 children when resolution is enabled.
-
-
-For a Lead-directed repair after focused review on an existing open personal
-Managed Compose draft with the approved spec still tracked, follow
-[reviewed continuation](references/reviewed-continuation.md).
