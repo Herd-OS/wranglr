@@ -149,6 +149,8 @@ func checkStopSummaryMarkdown(t *testing.T) {
 				"    " + section.alternate + "\n\n" + body,
 				body + "\n\n```text\n" + section.heading + "\n" + section.alternate + "\n```",
 				"```text\nExample\n```\n" + body,
+				"<!-- Maintainer note -->\r\n" + body,
+				"Maintainer prose.\n<!-- Maintainer note -->\n" + body,
 				strings.Replace(body, link+"\n\n", link+"\n", 1),
 				strings.Replace(body, link+"\n\n", link+"\nMaintainer prose.\n\n", 1),
 				strings.Replace(body, link+"\n\n", link+"\n## Maintainer notes\n\n", 1),
@@ -182,6 +184,7 @@ func checkStopSummaryMarkdown(t *testing.T) {
 				"Maintainer note.\n> " + first + "\n> " + last + "\n> ---",
 				"- ## **" + otherTitle + "**",
 				first + "\n" + last + "\n---",
+				"<!-- Maintainer note -->\n" + otherTitle + "\n---",
 			} {
 				if _, err := ownedDraftRange(body+"\n\n"+duplicate, section.heading, section.alternate, section.owned, link); err == nil {
 					t.Errorf("accepted competing heading %q", duplicate)
@@ -237,9 +240,35 @@ func checkStopSummaryEmptyAppendix(t *testing.T) {
 	}
 }
 
+func checkStopSummaryUnicode(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		valid     bool
+	}{
+		{name: "paired-surrogates", raw: `"\uD83D\uDE00"`, valid: true},
+		{name: "explicit-replacement", raw: `"\uFFFD"`, valid: true},
+		{name: "literal-escaped-backslash", raw: `"\\uD800"`, valid: true},
+		{name: "raw-utf8", raw: `"😀 �"`, valid: true},
+		{name: "unpaired-high", raw: `"\uD800"`},
+		{name: "unpaired-low", raw: `"\uDC00"`},
+		{name: "high-then-ordinary", raw: `"\uD800\u0041"`},
+		{name: "separate-strings", raw: `["\uD800","\uDC00"]`},
+		{name: "invalid-utf8", raw: "\"" + "\xff" + "\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw json.RawMessage
+			fixtureOK(json.Unmarshal([]byte(tc.raw), &raw))
+			if err := checkStopSummaryJSONText(raw); (err == nil) != tc.valid {
+				t.Fatalf("unexpected Unicode validation for %q: %v", tc.raw, err)
+			}
+		})
+	}
+}
+
 func TestManagedDraftStopSummary(t *testing.T) {
 	checkStopSummaryMarkdown(t)
 	t.Run("empty-appendix-content", checkStopSummaryEmptyAppendix)
+	t.Run("lossless-json-text", checkStopSummaryUnicode)
 	checkLeadRepairGuidance(t)
 	refs := leadDraftReferences()
 	delivery := contents(t, filepath.Join(refs, "delivery.md"))
@@ -318,8 +347,8 @@ func TestManagedDraftStopSummary(t *testing.T) {
 	pushLog := routeStopSummaryGit(t, intent.Destination, base.endpoint)
 
 	const prefix = "***\n    <div>\n    ## Managed Draft Stop Summary\n\n" +
-		"123. Maintainer note\n\n    <details>\n\nHuman examples: `<details>` and `<!--`.\r\n\r\n"
-	const beforeLink = "```text\n## Unresolved review findings\n```\n- - -\n"
+		"123. Maintainer note\n\n    <details>\n\nHuman examples: `<details>` and `<!--`, with an explicit �.\r\n\r\n"
+	const beforeLink = "```text\n## Unresolved review findings\n```\n- - -\n<!-- Maintainer note -->\n"
 	const afterLink = "\n## Maintainer notes\n\n"
 	const suffix = "\n\nHuman edit following it. \t\n"
 	const title = "Human-edited title"
@@ -367,6 +396,8 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		keepOldBody       bool
 		postPRFailure     bool
 		duplicatePR       string
+		malformedFirstPR  string
+		malformedPostPR   string
 		wrongRepository   bool
 		wrongAppendix     bool
 		preEditDrift      bool
@@ -424,6 +455,10 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		{name: "multiline-setext-heading", wantReads: 1, wantReason: "duplicate or edited managed section", changeBody: func(body string) string {
 			return body + "\nManaged Draft Stop\nSummary\n---\n"
 		}},
+		{name: "setext-heading-after-comment", wantReads: 1, wantReason: "duplicate or edited managed section", changeBody: func(body string) string {
+			return body + "\n<!-- Maintainer note -->\nManaged Draft Stop Summary\n---\n"
+		}},
+		{name: "invalid-utf8-before-edit", wantReads: 1, malformedFirstPR: "\xff", wantReason: "invalid UTF-8"},
 		{name: "nested-setext-heading", wantReads: 1, wantReason: "standalone Markdown", changeBody: func(body string) string {
 			return "1. Notes\n\n    Managed Draft Stop Summary\n    ===\n\n" + body
 		}},
@@ -440,6 +475,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		{name: "success-duplicate-pr-identity", wantReads: 3, patch: true, duplicatePR: `"node_id":"foreign"`, wantReason: "duplicate JSON key"},
 		{name: "success-duplicate-pr-body", wantReads: 3, patch: true, duplicatePR: `"BODY":"contradictory body"`, wantReason: "duplicate JSON key"},
 		{name: "success-conflicting-unicode-state", wantReads: 3, patch: true, duplicatePR: `"ſtate":"closed"`, wantReason: "duplicate JSON key"},
+		{name: "success-unpaired-surrogate", wantReads: 3, patch: true, malformedPostPR: `\uD800`, wantReason: "unpaired UTF-16 surrogate"},
 		{name: "success-missing-body", wantReads: 3, patch: true, postPR: omit("body"), wantReason: "missing its body"},
 		{name: "success-null-body", wantReads: 3, patch: true, postPR: func(pr map[string]any) { pr["body"] = nil }, wantReason: "missing its body"},
 		{name: "success-missing-title", wantReads: 3, patch: true, postPR: omit("title"), wantReason: "required PR metadata"},
@@ -529,6 +565,15 @@ func TestManagedDraftStopSummary(t *testing.T) {
 					baseSide.Repo.ID, baseSide.Repo.FullName = o.BaseRepositoryID, repo
 					headSide.Repo.ID, headSide.Repo.FullName = o.TopicRepositoryID, repo
 					pr["base"], pr["head"] = baseSide, headSide
+					malformed := tc.malformedFirstPR
+					if patches != 0 {
+						malformed = tc.malformedPostPR
+					}
+					if malformed != "" {
+						data := fixtureValue(json.Marshal(pr))
+						fmt.Fprint(w, strings.Replace(string(data), "�", malformed, 1))
+						return
+					}
 					if patches != 0 {
 						if tc.postPRFailure {
 							w.WriteHeader(http.StatusServiceUnavailable)
@@ -634,14 +679,14 @@ func TestManagedDraftStopSummary(t *testing.T) {
 					wantDigest := digestBytes([]byte(wantBody))
 					switch tc.name {
 					case "success-unreadable-pr", "success-missing-body", "success-null-body",
-						"success-duplicate-pr-identity", "success-duplicate-pr-body", "success-conflicting-unicode-state":
+						"success-duplicate-pr-identity", "success-duplicate-pr-body", "success-conflicting-unicode-state", "success-unpaired-surrogate":
 						wantDigest = ""
 					}
 					if recorded.FailedObservation == nil || recorded.FailedObservation.BodySHA256 != wantDigest {
 						t.Fatalf("incorrect evidence for the failed observation: %+v", recorded.FailedObservation)
 					}
 				}
-				if tc.postPRFailure || tc.duplicatePR != "" {
+				if tc.postPRFailure || tc.duplicatePR != "" || tc.malformedPostPR != "" {
 					wantRefs := continuationObservation{Draft: continuationDraft{RepositoryID: refsAtCreation.Draft.RepositoryID},
 						Repository: host + "/" + repo, DefaultRef: refsAtCreation.DefaultRef}
 					if tc.postPRFailure {
@@ -699,6 +744,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 				updated + "\n<h2>Unresolved review findings</h2>\n",
 				updated + "\n> ## **Unresolved review findings**\n",
 				updated + "\nUnresolved review\nfindings\n---\n",
+				updated + "\n<!-- Maintainer note -->\nUnresolved review findings\n---\n",
 				updated + "\n1. Notes\n\n    Unresolved review findings\n    ===\n",
 				updated + "\nMaintainer note.\n> Unresolved review\n> findings\n> ---\n",
 				strings.Replace(updated, newRange, "```\n\n"+newRange+"\n\n```", 1),

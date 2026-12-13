@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -62,6 +64,9 @@ func readStopSummaryAPI(ctx context.Context, host, path string, result any) erro
 	if err := continuationAPI(ctx, host, path, &raw); err != nil {
 		return err
 	}
+	if err := checkStopSummaryJSONText(raw); err != nil {
+		return err
+	}
 	// Match encoding/json's case-insensitive struct field lookup, including
 	// Unicode aliases of ASCII field names.
 	foldKey := func(key string) string {
@@ -79,6 +84,44 @@ func readStopSummaryAPI(ctx context.Context, host, path string, result any) erro
 		return err
 	}
 	return json.Unmarshal(raw, result)
+}
+
+// RawMessage has validated the JSON syntax and retained the original bytes.
+// Check string escapes before decoding can replace invalid text with U+FFFD.
+func checkStopSummaryJSONText(data []byte) error {
+	if !utf8.Valid(data) {
+		return errors.New("invalid UTF-8 in draft summary observation")
+	}
+	unpaired := errors.New("unpaired UTF-16 surrogate in draft summary observation")
+	expectLow := false
+	for {
+		escape := bytes.IndexByte(data, '\\')
+		if escape < 0 {
+			break
+		}
+		if expectLow && (escape != 0 || data[escape+1] != 'u') {
+			return unpaired
+		}
+		kind := data[escape+1]
+		data = data[escape+2:]
+		if kind != 'u' {
+			continue
+		}
+		unit, err := strconv.ParseUint(string(data[:4]), 16, 16)
+		if err != nil {
+			return err
+		}
+		data = data[4:]
+		low := 0xdc00 <= unit && unit <= 0xdfff
+		if expectLow != low {
+			return unpaired
+		}
+		expectLow = 0xd800 <= unit && unit <= 0xdbff
+	}
+	if expectLow {
+		return unpaired
+	}
+	return nil
 }
 
 func observeStopSummary(ctx context.Context, intent publicationIntent, draft continuationDraft) (publicationObservation, string, error) {
@@ -324,6 +367,15 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 				}
 			}
 		}
+		if comment, ok := strings.CutPrefix(trimmed, "<!--"); ok && !codeIndent && (blockStart || indent == "") {
+			if _, tail, closed := strings.Cut(comment, "-->"); closed && strings.TrimSpace(tail) == "" {
+				if indent == "" {
+					list = false
+				}
+				blockStart, plain, paragraph, quotedParagraph = true, false, nil, false
+				continue
+			}
+		}
 		if !safeDraftBlockLine(trimmed, blockStart && !codeIndent) {
 			return ambiguous
 		}
@@ -393,11 +445,6 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 }
 
 func safeDraftBlockLine(line string, paragraphStart bool) bool {
-	if comment, ok := strings.CutPrefix(line, "<!--"); ok {
-		if _, tail, closed := strings.Cut(comment, "-->"); closed && strings.TrimSpace(tail) == "" && paragraphStart {
-			return true
-		}
-	}
 	lastMarker := max(strings.LastIndexByte(line, '<'), strings.LastIndex(line, "$$"))
 	for lastMarker >= 0 {
 		length := len(line)
