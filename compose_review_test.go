@@ -101,18 +101,34 @@ func runManagedReviewFixture(args []string) int {
 		if pass == "correctness" {
 			report.Coverage, report.Gaps = "incomplete", []reviewGap{{Scope: "unseen branch", Reason: "fixture gap"}}
 		}
-	case "owner-findings", "owner-findings-empty-checks", "draft-findings":
-		if (fault == "draft-findings" && pass == "tests") || (fault != "draft-findings" && pass == "correctness") {
+	case "owner-findings", "owner-findings-empty-checks", "draft-findings", "automatic-draft-findings":
+		draft := fault == "draft-findings" || fault == "automatic-draft-findings"
+		if (draft && pass == "tests") || (!draft && pass == "correctness") {
+			source, observation := "application.txt", "The fixture uses one fixed value."
+			if fault == "automatic-draft-findings" {
+				source, observation = "fixture-behavior.sh", "The accepted alternate input has no regression assertion."
+			}
 			position := "1"
 			report.Findings = []reviewFinding{{
-				Location:    reviewLocation{Kind: "source", Revision: &candidate, Reference: "application.txt", Position: &position},
-				Observation: "The fixture uses one fixed value.",
+				Location:    reviewLocation{Kind: "source", Revision: &candidate, Reference: source, Position: &position},
+				Observation: observation,
 				Impact:      "An alternate value is not exercised.",
 				Suggestion:  "Add an alternate-value case.",
 			}}
 		}
 	case "report-candidate":
 		report.Candidate = strings.Repeat("c", len(candidate))
+	case "draft-findings-limit":
+		if pass == "tests" {
+			for _, input := range []string{"alternate", "empty", "uppercase", "whitespace"} {
+				report.Findings = append(report.Findings, reviewFinding{
+					Location:    reviewLocation{Kind: "source", Revision: &candidate, Reference: "application.txt", Position: new("1")},
+					Observation: fmt.Sprintf("The %s input is not covered.", input),
+					Impact:      fmt.Sprintf("A regression for the %s input would go undetected.", input),
+					Suggestion:  fmt.Sprintf("Add a regression case for the %s input.", input),
+				})
+			}
+		}
 	case "continuation-nonblocking":
 		if pass == "tests" {
 			report.Findings = []reviewFinding{{

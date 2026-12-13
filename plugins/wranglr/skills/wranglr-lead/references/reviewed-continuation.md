@@ -1,6 +1,6 @@
 # Managed Compose reviewed continuation
 
-For automatic repair, first apply the [Lead triage and authority checks](delivery.md#automatic-lead-directed-review-repair).
+For automatic repair, use the [Lead triage procedure](delivery.md#automatic-lead-directed-review-repair).
 
 Use this path once for an already approved personal Managed Compose v2
 delivery with a confirmed open draft and its spec still tracked. Keep the
@@ -8,7 +8,7 @@ original approved base `B`, spec-only commit `S`, and verified implementation
 `C0` pinned. The continuation starts in a fresh job at `C0` and produces
 `C1`. Use full object IDs.
 
-## Verify and record the decision
+## Verify the original draft
 
 Verify the original sealed handoff and private owner response using the
 [publication authority rules](delivery.md#verify-publication-authority).
@@ -18,16 +18,10 @@ covers this fast-forward. Stop before publication-side probes if any part
 of the grant, transport mapping or coverage is uncertain or restricted.
 A seal for local work or draft intent alone supplies insufficient authority.
 
-Use verified terminal status and confirmed private collection for the original
-job. With open findings, require the successful `--for-draft` collection and
-all three verified reports at `C0`. With complete finding-free reviews, require
-ordinary collection and a substantive acceptance finding that you documented
-independently at `C0`. Keep the acceptance evidence in the original job directory
-as a private `lead-acceptance-finding.json` with `candidate` and `finding`. Use the
-report's finding and location fields. Source locations identify the exact
-candidate and requirement locations identify the original spec at `S`.
-Record the raw SHA-256 of that file. Review reports are evidence. The Lead
-makes an explicit repair decision before any preparation.
+Require verified terminal status, passing ordered original checks, confirmed
+boundary removal and all three verified reports at `C0`. Require a successful
+`--for-draft` collection receipt in `delivery.git` for a draft with open
+findings, or an ordinary collection receipt for finding-free reviews.
 
 Use the original `publication.json` produced by
 [ordinary Managed Compose draft delivery](delivery.md#push-and-verify-the-draft).
@@ -39,13 +33,22 @@ review binding, and the approved destination. The original modern seal
 emits the private decision evidence and binds the exact unrestricted
 standard draft choice.
 
-Use the collection receipt written by successful initial collection into
-`delivery.git`, and preserve the original terminal check, review and removal
-evidence. Preparation binds the exact receipt and journal to the reservation.
-Seal and dispatch recheck their bytes and the verified terminal evidence
-before any writer or cookbook effect. Preserve drafts lacking the ordinary
-journal or the collection receipt, and stop the continuation. Legacy grants,
-outstanding effects and contradictory evidence also block continuation.
+Verify the saved candidate and exact tracked spec entry against `S`. Only
+after local verification, confirm the same recorded open draft, Git and PR
+heads at `C0` and pinned base `B`. Stop if evidence or authority is missing,
+stale, conflicting or uncertain. Legacy grants and outstanding effects also
+block continuation. Preparation binds the exact receipt and journal to the
+reservation; seal and dispatch recheck their bytes and terminal evidence.
+
+## Record the decision
+
+The Lead makes an explicit repair decision before preparation. Review reports
+are evidence, not authority. With finding-free reviews, require a substantive
+acceptance finding independently documented at `C0`. Keep it in the original
+job directory as a private `lead-acceptance-finding.json` with `candidate` and
+`finding`. Use the report's finding and location fields. Source locations
+identify the exact candidate; requirement locations identify the spec at `S`.
+Record the raw SHA-256 of that file.
 
 ## Prepare, seal and run
 
@@ -56,8 +59,12 @@ wranglr plan prepare --managed-reviewed-continuation < decision.json
 ```
 
 Set `original_job`, `candidate` at `C0`, the explicit Lead `decision`,
-the approved `requirement`, the bounded `assignment`, the `scope_reason`,
-and known new Lead `planning_seconds`. Specify one to three selected
+and known new Lead `planning_seconds`. Put the approved requirement, bounded
+repair and scope rationale in the writer-visible `assignment`, with distinct
+`Approved requirement:`, `Bounded repair:` and `Scope rationale:` labels.
+Also keep `requirement` and `scope_reason` as separate fields in the private
+decision; the writer receives only the `assignment` text from that record.
+Specify one to three selected
 `findings` with `pass`, verified `report_sha256`, zero-based `finding`
 index and exact `location` from the report. For independent acceptance
 evidence, provide its raw `acceptance_sha256` instead of review selections.
