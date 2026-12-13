@@ -464,6 +464,10 @@ func uniqueJSONKeys(decoder *json.Decoder) error {
 }
 
 func validateJobJSONKeys(decoder *json.Decoder, exact bool) error {
+	return validateJSONKeys(decoder, exact, strings.ToLower)
+}
+
+func validateJSONKeys(decoder *json.Decoder, exact bool, foldKey func(string) string) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return err
@@ -482,18 +486,18 @@ func validateJobJSONKeys(decoder *json.Decoder, exact bool) error {
 			}) {
 				return fmt.Errorf("noncanonical JSON key %q", name)
 			}
-			name = strings.ToLower(name)
+			name = foldKey(name)
 			if seen[name] {
 				return fmt.Errorf("duplicate JSON key %q", key)
 			}
 			seen[name] = true
-			if err := validateJobJSONKeys(decoder, exact); err != nil {
+			if err := validateJSONKeys(decoder, exact, foldKey); err != nil {
 				return err
 			}
 		}
 	case json.Delim('['):
 		for decoder.More() {
-			if err := validateJobJSONKeys(decoder, exact); err != nil {
+			if err := validateJSONKeys(decoder, exact, foldKey); err != nil {
 				return err
 			}
 		}

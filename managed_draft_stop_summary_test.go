@@ -177,12 +177,19 @@ func checkStopSummaryMarkdown(t *testing.T) {
 			first, last, _ := strings.Cut(otherTitle, " ")
 			for _, duplicate := range []string{
 				"> ## **" + otherTitle + "**",
+				"1. Notes\n\n    " + otherTitle + "\n    ===",
+				"123. " + otherTitle + "\n     ---",
+				"Maintainer note.\n> " + first + "\n> " + last + "\n> ---",
 				"- ## **" + otherTitle + "**",
 				first + "\n" + last + "\n---",
 			} {
 				if _, err := ownedDraftRange(body+"\n\n"+duplicate, section.heading, section.alternate, section.owned, link); err == nil {
 					t.Errorf("accepted competing heading %q", duplicate)
 				}
+			}
+			literal := "    " + otherTitle + "\n    ===\n\n"
+			if _, err := ownedDraftRange(literal+body, section.heading, section.alternate, section.owned, link); err != nil {
+				t.Errorf("rejected literal root code: %v", err)
 			}
 			if _, err := ownedDraftRange("1. List item\n\n    <div>\n\n"+body, section.heading, section.alternate, section.owned, link); err == nil {
 				t.Error("treated ambiguous list continuation as standalone code")
@@ -200,8 +207,39 @@ func checkStopSummaryMarkdown(t *testing.T) {
 	}
 }
 
+func checkStopSummaryEmptyAppendix(t *testing.T) {
+	const emptyBlob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+	intent := publicationIntent{SpecEntry: "100644 blob " + emptyBlob, SpecSHA256: digestBytes(nil)}
+	for _, tc := range []struct {
+		name, field string
+		present     bool
+	}{
+		{name: "explicit-empty", field: `,"content":""`, present: true},
+		{name: "omitted"},
+		{name: "null", field: `,"content":null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(_ context.Context, _, _ string, result any) error {
+				return json.Unmarshal([]byte(`{"sha":"`+emptyBlob+`","type":"file","encoding":"base64"`+tc.field+`}`), result)
+			}
+			got, err := observePublishedAppendix(t.Context(), intent, read, true)
+			if tc.present {
+				if err != nil || got != intent.SpecSHA256 {
+					t.Fatalf("explicitly empty appendix was not verified: %q, %v", got, err)
+				}
+			} else if err == nil || got != "" {
+				t.Fatalf("unobserved appendix was verified: %q, %v", got, err)
+			}
+			if got, err := observePublishedAppendix(t.Context(), intent, read, false); err != nil || got != intent.SpecSHA256 {
+				t.Fatalf("ordinary publication appendix behavior changed: %q, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestManagedDraftStopSummary(t *testing.T) {
 	checkStopSummaryMarkdown(t)
+	t.Run("empty-appendix-content", checkStopSummaryEmptyAppendix)
 	checkLeadRepairGuidance(t)
 	refs := leadDraftReferences()
 	delivery := contents(t, filepath.Join(refs, "delivery.md"))
@@ -386,6 +424,12 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		{name: "multiline-setext-heading", wantReads: 1, wantReason: "duplicate or edited managed section", changeBody: func(body string) string {
 			return body + "\nManaged Draft Stop\nSummary\n---\n"
 		}},
+		{name: "nested-setext-heading", wantReads: 1, wantReason: "standalone Markdown", changeBody: func(body string) string {
+			return "1. Notes\n\n    Managed Draft Stop Summary\n    ===\n\n" + body
+		}},
+		{name: "quote-interrupts-prose", wantReads: 1, wantReason: "standalone Markdown", changeBody: func(body string) string {
+			return body + "\nMaintainer note.\n> Managed Draft Stop\n> Summary\n> ---\n"
+		}},
 		{name: "drift-before-edit", wantReads: 2, preEditDrift: true, wantReason: "pre-edit observation failed: did not observe the exact expected draft body"},
 		{name: "lost-response-new-body", wantReads: 3, patch: true, lostReply: true, wantReason: "body PATCH failed"},
 		{name: "lost-response-old-body", wantReads: 3, patch: true, lostReply: true, keepOldBody: true, wantReason: "body PATCH failed"},
@@ -395,6 +439,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		{name: "success-unreadable-pr", wantReads: 3, patch: true, postPRFailure: true, wantReason: "HTTP 503"},
 		{name: "success-duplicate-pr-identity", wantReads: 3, patch: true, duplicatePR: `"node_id":"foreign"`, wantReason: "duplicate JSON key"},
 		{name: "success-duplicate-pr-body", wantReads: 3, patch: true, duplicatePR: `"BODY":"contradictory body"`, wantReason: "duplicate JSON key"},
+		{name: "success-conflicting-unicode-state", wantReads: 3, patch: true, duplicatePR: `"ſtate":"closed"`, wantReason: "duplicate JSON key"},
 		{name: "success-missing-body", wantReads: 3, patch: true, postPR: omit("body"), wantReason: "missing its body"},
 		{name: "success-null-body", wantReads: 3, patch: true, postPR: func(pr map[string]any) { pr["body"] = nil }, wantReason: "missing its body"},
 		{name: "success-missing-title", wantReads: 3, patch: true, postPR: omit("title"), wantReason: "required PR metadata"},
@@ -589,7 +634,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 					wantDigest := digestBytes([]byte(wantBody))
 					switch tc.name {
 					case "success-unreadable-pr", "success-missing-body", "success-null-body",
-						"success-duplicate-pr-identity", "success-duplicate-pr-body":
+						"success-duplicate-pr-identity", "success-duplicate-pr-body", "success-conflicting-unicode-state":
 						wantDigest = ""
 					}
 					if recorded.FailedObservation == nil || recorded.FailedObservation.BodySHA256 != wantDigest {
@@ -654,6 +699,8 @@ func TestManagedDraftStopSummary(t *testing.T) {
 				updated + "\n<h2>Unresolved review findings</h2>\n",
 				updated + "\n> ## **Unresolved review findings**\n",
 				updated + "\nUnresolved review\nfindings\n---\n",
+				updated + "\n1. Notes\n\n    Unresolved review findings\n    ===\n",
+				updated + "\nMaintainer note.\n> Unresolved review\n> findings\n> ---\n",
 				strings.Replace(updated, newRange, "```\n\n"+newRange+"\n\n```", 1),
 				strings.Replace(updated, link, "    <div>\n\n```\n</div>\n\n"+link+"\n\n```\n", 1),
 				strings.Replace(updated, managedDraftStopMessage, "Changed managed text.", 1),

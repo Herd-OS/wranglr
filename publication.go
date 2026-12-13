@@ -442,7 +442,7 @@ func matchingPublicationPulls(ctx context.Context, destination draftIntent) ([]p
 }
 
 func verifyPublishedAppendix(ctx context.Context, i publicationIntent) (string, error) {
-	digest, err := observePublishedAppendix(ctx, i, continuationAPI)
+	digest, err := observePublishedAppendix(ctx, i, continuationAPI, false)
 	if err != nil {
 		return "", err
 	}
@@ -464,7 +464,7 @@ func (c *publicationAppendixContent) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func observePublishedAppendix(ctx context.Context, i publicationIntent, read publicationRead) (string, error) {
+func observePublishedAppendix(ctx context.Context, i publicationIntent, read publicationRead, requireContent bool) (string, error) {
 	host, repo, _ := strings.Cut(i.Destination.Repository, "/")
 	var blob struct {
 		SHA      string                     `json:"sha"`
@@ -477,6 +477,9 @@ func observePublishedAppendix(ctx context.Context, i publicationIntent, read pub
 		parts[n] = url.PathEscape(part)
 	}
 	err := read(ctx, host, "repos/"+repo+"/contents/"+strings.Join(parts, "/")+"?ref="+i.SpecCommit, &blob)
+	if err == nil && requireContent && !blob.Content.present {
+		return "", errors.New("published appendix response is missing its content")
+	}
 	data, decodeErr := base64.StdEncoding.DecodeString(blob.Content.text)
 	entry := strings.Fields(i.SpecEntry)
 	digest := digestBytes(data)

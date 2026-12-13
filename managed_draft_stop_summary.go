@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -61,7 +62,20 @@ func readStopSummaryAPI(ctx context.Context, host, path string, result any) erro
 	if err := continuationAPI(ctx, host, path, &raw); err != nil {
 		return err
 	}
-	if err := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(raw))); err != nil {
+	// Match encoding/json's case-insensitive struct field lookup, including
+	// Unicode aliases of ASCII field names.
+	foldKey := func(key string) string {
+		return strings.Map(func(r rune) rune {
+			for {
+				next := unicode.SimpleFold(r)
+				if next <= r {
+					return next
+				}
+				r = next
+			}
+		}, key)
+	}
+	if err := validateJSONKeys(json.NewDecoder(bytes.NewReader(raw)), false, foldKey); err != nil {
 		return err
 	}
 	return json.Unmarshal(raw, result)
@@ -81,7 +95,7 @@ func observeStopSummary(ctx context.Context, intent publicationIntent, draft con
 	if detail.Body == nil {
 		return o, body, errors.New("draft response is missing its body")
 	}
-	o.AppendixSHA256, err = observePublishedAppendix(ctx, intent, readStopSummaryAPI)
+	o.AppendixSHA256, err = observePublishedAppendix(ctx, intent, readStopSummaryAPI, true)
 	if err != nil {
 		return o, body, fmt.Errorf("observe approved appendix: %w", err)
 	}
@@ -255,6 +269,7 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 	blockStart, list, indented, plain := true, false, false, false
 	var fence string
 	var paragraph []string
+	var quotedParagraph bool
 	offset, listIndent := 0, 0
 	for raw := range strings.SplitSeq(body, "\n") {
 		at := offset
@@ -323,12 +338,22 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 		}
 		unquoted := strings.TrimLeft(trimmed, "> \t")
 		underline := strings.TrimRight(unquoted, " \t")
-		if !codeIndent && len(paragraph) != 0 && underline != "" &&
-			(strings.Trim(underline, "-") == "" || strings.Trim(underline, "=") == "") {
-			if err := checkHeading(strings.Join(paragraph, " ")); err != nil {
-				return err
+		quoted := unquoted != trimmed
+		hadParagraph := len(paragraph) != 0
+		if quoted != quotedParagraph {
+			paragraph = nil
+		}
+		quotedParagraph = quoted
+		if underline != "" && (strings.Trim(underline, "-") == "" || strings.Trim(underline, "=") == "") {
+			// Quoted paragraphs may have lazy continuations. Here an
+			// indented underline is also outside proven literal code.
+			if (quoted && hadParagraph) || (list && indent != "") {
+				return ambiguous
 			}
-			if unquoted == trimmed {
+			if !codeIndent && len(paragraph) != 0 {
+				if err := checkHeading(strings.Join(paragraph, " ")); err != nil {
+					return err
+				}
 				blockStart, plain, paragraph = true, false, nil
 				continue
 			}
