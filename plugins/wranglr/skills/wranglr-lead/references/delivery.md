@@ -228,6 +228,63 @@ On an uncertain effect, preserve the open intent and stop further writes.
 Use the [bounded recovery procedure](recovery.md#reconcile-one-outstanding-effect)
 before continuing to any distinct authorized effect.
 
+## Automatic Lead-directed review repair
+
+Immediately after the ordinary Managed Compose draft is confirmed and before
+acceptance, finalization or spec cleanup, triage the verified review findings
+on that draft under the original approval. When verified reviews on the
+confirmed draft are finding-free, proceed to ordinary acceptance.
+For review repair, use full object IDs. Pin the original base `B`, the
+spec-only commit `S` and the original collected candidate and confirmed
+draft head `C0`. The linked repair candidate is `C1`.
+
+Before any publication-side probe for this decision, verify the original
+modern seal, its exact private review binding and unrestricted standard
+owner draft decision. Match the effect coverage and the approved repository,
+endpoint, transport and full refs. Verify the successful original
+`--for-draft` collection receipt in `delivery.git`, confirmed terminal
+removal, ordered required checks and all three verified reports at `C0`.
+Require ordinary `publication.json` with confirmed initial push and
+creation. Verify the saved candidate and exact tracked spec entry against
+the approved spec at `S`. With this local evidence verified, confirm the
+same recorded open draft, Git and PR heads at `C0` and pinned base `B`.
+Stop the affected path if evidence or authority is missing, stale,
+conflicting or uncertain.
+
+Compare every verified finding with `C0` and the approved requirements at
+`S`. Record the decision and rationale privately against the exact job,
+candidate and finding identity (pass, verified report SHA-256, zero-based
+index and exact location).
+
+- For a concrete regression or unmet approved requirement with a safe,
+  bounded fix, record the approved requirement, the repair assignment and
+  why it fits the original scope and permissions. If all substantive
+  blockers can be addressed within this one assignment and the remaining
+  slot and budget are known and sufficient, start the
+  [reviewed continuation](reviewed-continuation.md#prepare-seal-and-run)
+  without another owner prompt. Pass the Lead's recorded decision and
+  rationale, the selected finding identities and measured planning time.
+- For a nonblocking suggestion, keep the original report and disposition
+  intact, record the candidate-bound triage rationale privately and leave
+  the suggestion open or deferred in the normal draft findings record.
+  If all findings are nonblocking, use zero continuation slots and
+  proceed to ordinary acceptance subject to its existing gates.
+- If the repair needs wider scope or permissions, a safe actionable
+  assignment cannot be made, evidence is ambiguous, an unrelated
+  substantive blocker remains, or the slot or budget is exhausted or
+  unknown, stop the affected path. Preserve the verified state for the
+  owner and name the exact blocker.
+
+Use the continuation procedure for preparation, sealing, the single
+dispatch, status, closure, collection and the same-draft update. A blocked
+repair leaves regular publication, finalization and spec cleanup stopped.
+Preserve the original findings and the verified state, including any
+uncertain effects for reconciliation. After a confirmed repair update,
+resume ordinary acceptance and finalization with `C` set to `C1` and its
+collected evidence, retaining the original approval and `C0` evidence.
+Report one concise outcome with the draft when known, the verified
+revision and the repair result or concrete blocker.
+
 ## Accept the implementation and reconcile plans
 
 Ask for downstream impact in the original implementation assignment, before

@@ -323,6 +323,17 @@ decision, verified against the private record of the exact review. See the
 [planning workflow](plugins/wranglr/skills/wranglr-lead/references/planning.md)
 for the exact approval and legacy handoffs.
 
+With a confirmed Managed Compose draft under the unrestricted standard
+draft approval, automatic Lead-directed review repair can address an
+in-scope review finding in one bounded continuation under that approval.
+The Lead verifies the original draft, candidate and reviews before deciding.
+Nonblocking suggestions stay recorded and use no continuation slot.
+A verified repair can update the same draft once after passing the original
+checks and completing all reviews with no findings. A finding on the repair
+candidate, missing proof of a fix or a scope or delivery blocker stops the
+repair path. See the
+[Lead delivery procedure](plugins/wranglr/skills/wranglr-lead/references/delivery.md#automatic-lead-directed-review-repair).
+
 ## Run the checks locally
 
 From the repository root, run the Go formatting, vet, test, and build checks.

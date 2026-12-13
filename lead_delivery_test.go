@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -260,6 +262,146 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 				if !slices.Equal(bodies, []string{want, want}) {
 					t.Fatalf("initial and edited bodies must show the same substantive open finding at C: %q", bodies)
 				}
+			}
+		})
+	}
+}
+
+// The owner, writer, reviewers, PR service and Lead decisions are simulated
+// for these controls. The Git and continuation lifecycle use the same
+// contracts as the ordinary delivery fixture.
+func TestLeadAutomaticReviewRepair(t *testing.T) {
+	delivery := strings.Join(strings.Fields(contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")), " ")
+	continuation := strings.Join(strings.Fields(contents(t, "plugins/wranglr/skills/wranglr-lead/references/reviewed-continuation.md")), " ")
+	draft := strings.Index(delivery, "## Push and verify the draft")
+	triage := strings.Index(delivery, "## Automatic Lead-directed review repair")
+	accept := strings.Index(delivery, "## Accept the implementation and reconcile plans")
+	if draft < 0 || triage <= draft || accept <= triage {
+		t.Fatal("Lead review triage must run after draft confirmation and before acceptance")
+	}
+	for _, step := range []string{
+		"without another owner prompt", "use zero continuation slots",
+		"repair needs wider scope or permissions", "stop the affected path",
+	} {
+		if !strings.Contains(delivery[triage:accept], step) {
+			t.Errorf("delivery guidance is missing %q", step)
+		}
+	}
+	for _, step := range []string{
+		"Require verified `reviews_complete_no_findings` on `C1`",
+		"Missing material progress", "no replay, retry or replacement writer",
+	} {
+		if !strings.Contains(continuation, step) {
+			t.Errorf("continuation guidance is missing %q", step)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, rationale, fault, outcome string
+	}{
+		{name: "nonblocking-only", rationale: "The approved behavior covers the fixed input; an alternate assertion is optional."},
+		{name: "out-of-scope", rationale: "Supporting alternate input requires widening the owner's approved fixed-input behavior."},
+		{name: "nonprogress", fault: "continuation-nonprogress", outcome: "reviews_complete_no_findings"},
+		{name: "c1-review-gate", fault: "continuation-nonblocking", outcome: ownerFindingsOutcome},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := "# Application behavior\n\nAdd a regression assertion for the alternate input.\n"
+			if tc.fault == "" {
+				spec = "# Application behavior\n\nSupport and verify only the fixed input.\n"
+			}
+			f, original, prior, decision, _, remote := setupContinuationFixtureWithSpec(t, "draft-findings", spec)
+			dir := original.directory()
+			report := filepath.Join(prior.Reviews[2].Evidence, "result.json")
+			before := contents(t, report)
+			journal := filepath.Join(dir, publicationFile)
+			originalJournal := contents(t, journal)
+			t.Cleanup(func() {
+				if contents(t, report) != before || contents(t, journal) != originalJournal {
+					t.Error("control changed original findings or publication history")
+				}
+				if remote.pushes != 0 || remote.observation.Topic != prior.Candidate ||
+					strings.TrimSpace(git(t, remote.endpoint, "rev-parse", original.branchRef())) != prior.Candidate {
+					t.Error("control moved Git or simulated PR away from C0")
+				}
+			})
+
+			if tc.fault == "" {
+				type triageRecord struct {
+					Candidate   string                `json:"candidate"`
+					Finding     continuationSelection `json:"finding"`
+					Disposition string                `json:"disposition"`
+					Rationale   string                `json:"rationale"`
+				}
+				record := triageRecord{prior.Candidate, decision.Findings[0], tc.name, tc.rationale}
+				path := filepath.Join(dir, "fixture-lead-triage.json")
+				write(t, path, string(fixtureValue(json.Marshal(record))), 0600)
+				var got triageRecord
+				fixtureOK(readJobJSON(dir, filepath.Base(path), &got))
+				if !reflect.DeepEqual(got, record) || got.Finding.ReportSHA256 != prior.Reviews[2].EvidenceSHA256 {
+					t.Fatal("private disposition lost the exact finding or rationale")
+				}
+				assertAbsent(t, filepath.Join(dir, continuationFile))
+				return
+			}
+
+			decision.Requirement = "Add a regression assertion for the alternate input."
+			prepared := fixtureValue(prepareContinuation(t.Context(), decision, remote))
+			p := runContinuationFixture(t, prepared, f, "final", tc.fault, tc.outcome, 0)
+			out := requireJobState(t, f, p.JobID, "status", 0, tc.outcome, "removed")
+			if out.Candidate == prior.Candidate || out.Validation != "passed" || out.LastAttempt != 1 {
+				t.Fatalf("incorrect continuation evidence: %+v", out)
+			}
+			closed := fixtureValue(closeContinuation(t.Context(), p.JobID))
+			var reservation continuationReservation
+			fixtureOK(readJobJSON(dir, continuationFile, &reservation))
+			if reservation.Job != p.JobID || reservation.Claim != handoffDigest(p) ||
+				!reflect.DeepEqual(reservation.Closed, &closed) {
+				t.Fatal("rejected continuation lacked its original claim and terminal closure")
+			}
+			originalStore := filepath.Join(dir, "delivery.git")
+			if entry := git(t, originalStore, "ls-tree", prior.Candidate, "--", "alternate-test.txt"); entry != "" {
+				t.Fatal("C0 already asserts the alternate input")
+			}
+			_, diag, code := runCollectCLI(t, f, p.JobID)
+			if tc.name == "nonprogress" {
+				if code != 0 {
+					t.Fatalf("nonprogress control requires a collectable candidate: %s", diag)
+				}
+				store := filepath.Join(p.directory(), "delivery.git")
+				if got := git(t, store, "show", out.Candidate+":alternate-test.txt"); got != "alternate input is still untested\n" {
+					t.Fatalf("fixture omitted the still-unexercised input: %q", got)
+				}
+				for _, review := range out.Reviews {
+					if len(review.Report.Findings) != 0 {
+						t.Fatal("nonprogress control requires green checks and empty reports")
+					}
+				}
+				// The Lead cannot supply direct repair evidence or authorize
+				// an update. The closed attempt and original draft stand.
+				return
+			}
+			if code == 0 {
+				t.Fatal("finding-bearing C1 passed ordinary collection")
+			}
+			assertAbsent(t, filepath.Join(p.directory(), "delivery.git"))
+			diff := contents(t, filepath.Join(out.EvidenceDir, "implementation-1", "collect", "candidate.diff"))
+			if !strings.Contains(diff, "+alternate input asserted\n") {
+				t.Fatal("finding-bearing C1 did not add the missing assertion")
+			}
+			tests := out.Reviews[2]
+			var receipt reviewReceipt
+			fixtureOK(readJobJSON(tests.Evidence, "review.json", &receipt))
+			if len(tests.Report.Findings) != 1 || tests.Report.Findings[0].Location.Reference != "alternate-test.txt" ||
+				tests.Report.Findings[0].Observation != "The new assertion could have a more descriptive name." ||
+				digestBytes([]byte(contents(t, filepath.Join(tests.Evidence, "result.json")))) != receipt.ReportSHA256 {
+				t.Fatal("linked review did not preserve the new nonblocking finding")
+			}
+			probes := remote.probes
+			_, err := publishContinuation(t.Context(), continuationInspection{
+				OriginalJob: original.JobID, NewJob: p.JobID, Old: prior.Candidate, New: out.Candidate,
+			}, remote)
+			if err == nil || !strings.Contains(err.Error(), "complete finding-free reviews") || remote.probes != probes {
+				t.Fatalf("finding-bearing C1 did not stop at the review gate: %v", err)
 			}
 		})
 	}

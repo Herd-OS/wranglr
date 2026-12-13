@@ -113,6 +113,15 @@ func runManagedReviewFixture(args []string) int {
 		}
 	case "report-candidate":
 		report.Candidate = strings.Repeat("c", len(candidate))
+	case "continuation-nonblocking":
+		if pass == "tests" {
+			report.Findings = []reviewFinding{{
+				Location:    reviewLocation{Kind: "source", Revision: &candidate, Reference: "alternate-test.txt", Position: new("1")},
+				Observation: "The new assertion could have a more descriptive name.",
+				Impact:      "A clearer name would improve readability.",
+				Suggestion:  "Consider renaming the assertion.",
+			}}
+		}
 	case "recover-report", "repeat-class", "exhausted-rejection", "missing-capture", "tampered-capture", "tampered-receipt", "cleanup-uncertain", "reused-retry-root", "retry-verdict-drift", "truncated-transfer", "native-interrupted":
 		invalid := "checks/manifest.json"
 		if fault == "repeat-class" && ordinal == 3 {

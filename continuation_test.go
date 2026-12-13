@@ -73,13 +73,18 @@ func (f *fixtureContinuationRemote) create(ctx context.Context, i publicationInt
 
 func setupContinuationFixture(t *testing.T, fault string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
 	t.Helper()
+	return setupContinuationFixtureWithSpec(t, fault, fixtureSpec)
+}
+
+func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
+	t.Helper()
 	requireOwnerFixtureHost(t)
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	brief.DraftIntent = fixtureDraftIntent(brief)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(142))}
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
-	writeDraft(t, prepared, fixtureSpec)
+	writeDraft(t, prepared, spec)
 	approval := reviewDraft(t, prepared)
 	approval.DraftOwnerResponse = "1"
 	approval.Consumption = planningConsumption{new(int64(1)), new(int64(22))}

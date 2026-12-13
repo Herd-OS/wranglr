@@ -1814,7 +1814,11 @@ func runManagedNativeFixture() int {
 				panic("fresh continuation writer did not start at the original reviewed candidate")
 			}
 
-			fixtureOK(os.WriteFile(filepath.Join(dir, "alternate-test.txt"), []byte("alternate input asserted\n"), 0600))
+			assertion := "alternate input asserted\n"
+			if (composeDockerFixture{home: home}).reviewFault() == "continuation-nonprogress" {
+				assertion = "alternate input is still untested\n"
+			}
+			fixtureOK(os.WriteFile(filepath.Join(dir, "alternate-test.txt"), []byte(assertion), 0600))
 			git("add", "--", "alternate-test.txt")
 		}
 		if f := (composeDockerFixture{home: home}); f.reviewFault() == "recover-report" {
