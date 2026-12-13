@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -440,25 +442,52 @@ func matchingPublicationPulls(ctx context.Context, destination draftIntent) ([]p
 }
 
 func verifyPublishedAppendix(ctx context.Context, i publicationIntent) (string, error) {
+	digest, err := observePublishedAppendix(ctx, i, continuationAPI)
+	if err != nil {
+		return "", err
+	}
+	return digest, nil
+}
+
+type publicationAppendixContent struct {
+	text    string
+	present bool
+}
+
+func (c *publicationAppendixContent) UnmarshalJSON(data []byte) error {
+	// Preserve the existing string decoder's treatment of null, while
+	// distinguishing an absent value from a decoded empty file.
+	if err := json.Unmarshal(data, &c.text); err != nil {
+		return err
+	}
+	c.present = !bytes.Equal(data, []byte("null"))
+	return nil
+}
+
+func observePublishedAppendix(ctx context.Context, i publicationIntent, read publicationRead) (string, error) {
 	host, repo, _ := strings.Cut(i.Destination.Repository, "/")
 	var blob struct {
-		SHA      string `json:"sha"`
-		Type     string `json:"type"`
-		Encoding string `json:"encoding"`
-		Content  string `json:"content"`
+		SHA      string                     `json:"sha"`
+		Type     string                     `json:"type"`
+		Encoding string                     `json:"encoding"`
+		Content  publicationAppendixContent `json:"content"`
 	}
 	parts := strings.Split(i.SpecPath, "/")
 	for n, part := range parts {
 		parts[n] = url.PathEscape(part)
 	}
-	err := continuationAPI(ctx, host, "repos/"+repo+"/contents/"+strings.Join(parts, "/")+"?ref="+i.SpecCommit, &blob)
-	data, decodeErr := base64.StdEncoding.DecodeString(blob.Content)
+	err := read(ctx, host, "repos/"+repo+"/contents/"+strings.Join(parts, "/")+"?ref="+i.SpecCommit, &blob)
+	data, decodeErr := base64.StdEncoding.DecodeString(blob.Content.text)
 	entry := strings.Fields(i.SpecEntry)
+	digest := digestBytes(data)
 	if err != nil || decodeErr != nil || len(entry) < 3 || blob.SHA != entry[2] ||
-		blob.Type != "file" || blob.Encoding != "base64" || digestBytes(data) != i.SpecSHA256 {
-		return "", errors.Join(err, decodeErr, errors.New("published immutable appendix differs from the approved spec"))
+		blob.Type != "file" || blob.Encoding != "base64" || digest != i.SpecSHA256 {
+		if err != nil || decodeErr != nil || blob.Encoding != "base64" || !blob.Content.present {
+			digest = ""
+		}
+		return digest, errors.Join(err, decodeErr, errors.New("published immutable appendix differs from the approved spec"))
 	}
-	return i.SpecSHA256, nil
+	return digest, nil
 }
 
 func (hostContinuationRemote) observeInitial(ctx context.Context, i publicationIntent) (publicationObservation, error) {

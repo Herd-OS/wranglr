@@ -134,6 +134,9 @@ func checkStopSummaryMarkdown(t *testing.T) {
 				"Human prose.\r\n\r\n",
 				"```text\nSample\n  ```\n\n<!-- comment -->\n\n",
 				"    <div>\n\n",
+				"***\n    <div>\n\n",
+				"- - -\n\n    <div>\n\n",
+				"123. Maintainer note\n\n    <div>\n\n",
 				"Examples: `<details>` and ``<!--``.\r\n\r\n",
 				"```bad`info\n\n",
 			} {
@@ -150,6 +153,8 @@ func checkStopSummaryMarkdown(t *testing.T) {
 				strings.Replace(body, link+"\n\n", link+"\nMaintainer prose.\n\n", 1),
 				strings.Replace(body, link+"\n\n", link+"\n## Maintainer notes\n\n", 1),
 				"Maintainer prose.\n" + body,
+				"- - -\n" + body,
+				strings.Replace(body, "Human suffix.", "- - -\n\nHuman suffix.", 1),
 			} {
 				if _, err := ownedDraftRange(candidate, section.heading, section.alternate, section.owned, link); err != nil {
 					t.Errorf("rejected active targets in %q: %v", candidate, err)
@@ -167,6 +172,20 @@ func checkStopSummaryMarkdown(t *testing.T) {
 				if _, err := ownedDraftRange(link+"\n\n"+section.owned+tail, section.heading, section.alternate, section.owned, link); err == nil {
 					t.Errorf("accepted ambiguous or competing suffix %q", tail)
 				}
+			}
+			otherTitle := strings.TrimPrefix(section.alternate, "## ")
+			first, last, _ := strings.Cut(otherTitle, " ")
+			for _, duplicate := range []string{
+				"> ## **" + otherTitle + "**",
+				"- ## **" + otherTitle + "**",
+				first + "\n" + last + "\n---",
+			} {
+				if _, err := ownedDraftRange(body+"\n\n"+duplicate, section.heading, section.alternate, section.owned, link); err == nil {
+					t.Errorf("accepted competing heading %q", duplicate)
+				}
+			}
+			if _, err := ownedDraftRange("1. List item\n\n    <div>\n\n"+body, section.heading, section.alternate, section.owned, link); err == nil {
+				t.Error("treated ambiguous list continuation as standalone code")
 			}
 			sameLine := strings.Replace(body, link, link+" continued on the same line", 1)
 			if _, err := ownedDraftRange(sameLine, section.heading, section.alternate, section.owned, link); err == nil {
@@ -260,11 +279,13 @@ func TestManagedDraftStopSummary(t *testing.T) {
 	apiPR := fmt.Sprintf("%s/pulls/%d", apiRepo, refsAtCreation.Draft.Number)
 	pushLog := routeStopSummaryGit(t, intent.Destination, base.endpoint)
 
-	const prefix = "    <div>\n    ## Managed Draft Stop Summary\n\nHuman examples: `<details>` and `<!--`.\r\n\r\n"
-	const beforeLink = "```text\n## Unresolved review findings\n```\n"
+	const prefix = "***\n    <div>\n    ## Managed Draft Stop Summary\n\n" +
+		"123. Maintainer note\n\n    <details>\n\nHuman examples: `<details>` and `<!--`.\r\n\r\n"
+	const beforeLink = "```text\n## Unresolved review findings\n```\n- - -\n"
 	const afterLink = "\n## Maintainer notes\n\n"
 	const suffix = "\n\nHuman edit following it. \t\n"
 	const title = "Human-edited title"
+	const appendixDrift = "Unexpected appendix bytes.\n"
 	const competingProse = "Concurrent human edit.\r\n\r\n"
 	link := approvedDraftLink(intent.Destination, intent.SpecCommit, intent.SpecPath)
 	humanBody := prefix + strings.Replace(base.body, link+"\n\n", beforeLink+link+afterLink, 1) + suffix
@@ -307,6 +328,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		lostReply         bool
 		keepOldBody       bool
 		postPRFailure     bool
+		duplicatePR       string
 		wrongRepository   bool
 		wrongAppendix     bool
 		preEditDrift      bool
@@ -358,6 +380,12 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		{name: "unexpected-refresh-heading", wantReads: 1, wantReason: "duplicate or edited managed section", changeBody: func(body string) string {
 			return body + "\n" + managedDraftStopHeading + "\n"
 		}},
+		{name: "quoted-formatted-heading", wantReads: 1, wantReason: "standalone Markdown", changeBody: func(body string) string {
+			return body + "\n> ## **Managed Draft Stop Summary**\n"
+		}},
+		{name: "multiline-setext-heading", wantReads: 1, wantReason: "duplicate or edited managed section", changeBody: func(body string) string {
+			return body + "\nManaged Draft Stop\nSummary\n---\n"
+		}},
 		{name: "drift-before-edit", wantReads: 2, preEditDrift: true, wantReason: "pre-edit observation failed: did not observe the exact expected draft body"},
 		{name: "lost-response-new-body", wantReads: 3, patch: true, lostReply: true, wantReason: "body PATCH failed"},
 		{name: "lost-response-old-body", wantReads: 3, patch: true, lostReply: true, keepOldBody: true, wantReason: "body PATCH failed"},
@@ -365,6 +393,8 @@ func TestManagedDraftStopSummary(t *testing.T) {
 		{name: "success-then-wrong-appendix", wantReads: 3, patch: true, postAppendixDrift: true, wantReason: "immutable appendix"},
 		{name: "success-stale-body", wantReads: 3, patch: true, keepOldBody: true, wantReason: "exact expected draft body"},
 		{name: "success-unreadable-pr", wantReads: 3, patch: true, postPRFailure: true, wantReason: "HTTP 503"},
+		{name: "success-duplicate-pr-identity", wantReads: 3, patch: true, duplicatePR: `"node_id":"foreign"`, wantReason: "duplicate JSON key"},
+		{name: "success-duplicate-pr-body", wantReads: 3, patch: true, duplicatePR: `"BODY":"contradictory body"`, wantReason: "duplicate JSON key"},
 		{name: "success-missing-body", wantReads: 3, patch: true, postPR: omit("body"), wantReason: "missing its body"},
 		{name: "success-null-body", wantReads: 3, patch: true, postPR: func(pr map[string]any) { pr["body"] = nil }, wantReason: "missing its body"},
 		{name: "success-missing-title", wantReads: 3, patch: true, postPR: omit("title"), wantReason: "required PR metadata"},
@@ -438,8 +468,12 @@ func TestManagedDraftStopSummary(t *testing.T) {
 					if tc.wrongRepository {
 						o.Draft.RepositoryID++
 					}
-					encode(map[string]any{"id": o.Draft.RepositoryID, "full_name": repo,
-						"default_branch": strings.TrimPrefix(o.DefaultRef, "refs/heads/")})
+					repository := map[string]any{"id": o.Draft.RepositoryID, "full_name": repo,
+						"default_branch": strings.TrimPrefix(o.DefaultRef, "refs/heads/")}
+					if patches != 0 && tc.postPRFailure {
+						repository["id"], repository["full_name"], repository["default_branch"] = o.Draft.RepositoryID+1, repo+"-renamed", "changed-default"
+					}
+					encode(repository)
 				case r.Method == http.MethodGet && r.URL.RequestURI() == apiPR:
 					pr := map[string]any{"number": o.Draft.Number, "node_id": o.Draft.NodeID, "html_url": o.Draft.URL,
 						"state": o.State, "draft": o.IsDraft, "title": title, "created_at": created,
@@ -455,6 +489,11 @@ func TestManagedDraftStopSummary(t *testing.T) {
 							w.WriteHeader(http.StatusServiceUnavailable)
 							return
 						}
+						if tc.duplicatePR != "" {
+							data := fixtureValue(json.Marshal(pr))
+							fmt.Fprint(w, "{"+tc.duplicatePR+","+string(data[1:]))
+							return
+						}
 						if tc.postPR != nil {
 							tc.postPR(pr)
 						}
@@ -464,7 +503,7 @@ func TestManagedDraftStopSummary(t *testing.T) {
 					r.URL.RawQuery == "ref="+intent.SpecCommit:
 					content := spec
 					if tc.wrongAppendix || tc.postAppendixDrift && patches != 0 {
-						content += "Unexpected appendix bytes.\n"
+						content += appendixDrift
 					}
 					encode(map[string]string{"sha": strings.Fields(intent.SpecEntry)[2],
 						"type": "file", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content))})
@@ -549,12 +588,28 @@ func TestManagedDraftStopSummary(t *testing.T) {
 				if stage != "body PATCH failed" {
 					wantDigest := digestBytes([]byte(wantBody))
 					switch tc.name {
-					case "success-unreadable-pr", "success-missing-body", "success-null-body":
+					case "success-unreadable-pr", "success-missing-body", "success-null-body",
+						"success-duplicate-pr-identity", "success-duplicate-pr-body":
 						wantDigest = ""
 					}
 					if recorded.FailedObservation == nil || recorded.FailedObservation.BodySHA256 != wantDigest {
 						t.Fatalf("incorrect evidence for the failed observation: %+v", recorded.FailedObservation)
 					}
+				}
+				if tc.postPRFailure || tc.duplicatePR != "" {
+					wantRefs := continuationObservation{Draft: continuationDraft{RepositoryID: refsAtCreation.Draft.RepositoryID},
+						Repository: host + "/" + repo, DefaultRef: refsAtCreation.DefaultRef}
+					if tc.postPRFailure {
+						wantRefs.Draft.RepositoryID++
+						wantRefs.Repository += "-renamed"
+						wantRefs.DefaultRef = "refs/heads/changed-default"
+					}
+					if !reflect.DeepEqual(recorded.FailedObservation, &publicationObservation{Refs: wantRefs}) {
+						t.Fatalf("did not preserve only the decoded repository facts: %+v", recorded.FailedObservation)
+					}
+				}
+				if tc.postAppendixDrift && recorded.FailedObservation.AppendixSHA256 != digestBytes([]byte(spec+appendixDrift)) {
+					t.Fatalf("lost the observed appendix digest: %+v", recorded.FailedObservation)
 				}
 				if tc.postGitDrift {
 					wantFailed := recorded.Intent.Before
@@ -597,6 +652,8 @@ func TestManagedDraftStopSummary(t *testing.T) {
 				strings.Replace(updated, newRange, newRange+"\n\n  Human detail.", 1),
 				strings.Replace(updated, newRange, newRange+"\n\n- Human finding.", 1),
 				updated + "\n<h2>Unresolved review findings</h2>\n",
+				updated + "\n> ## **Unresolved review findings**\n",
+				updated + "\nUnresolved review\nfindings\n---\n",
 				strings.Replace(updated, newRange, "```\n\n"+newRange+"\n\n```", 1),
 				strings.Replace(updated, link, "    <div>\n\n```\n</div>\n\n"+link+"\n\n```\n", 1),
 				strings.Replace(updated, managedDraftStopMessage, "Changed managed text.", 1),

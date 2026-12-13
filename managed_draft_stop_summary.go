@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -54,8 +56,19 @@ type managedDraftStopRecord struct {
 	FailedObservation *publicationObservation `json:"failed_observation,omitempty"`
 }
 
+func readStopSummaryAPI(ctx context.Context, host, path string, result any) error {
+	var raw json.RawMessage
+	if err := continuationAPI(ctx, host, path, &raw); err != nil {
+		return err
+	}
+	if err := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(raw))); err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, result)
+}
+
 func observeStopSummary(ctx context.Context, intent publicationIntent, draft continuationDraft) (publicationObservation, string, error) {
-	refs, detail, err := observePublicationDraft(ctx, intent.Destination, draft)
+	refs, detail, err := readPublicationDraft(ctx, intent.Destination, draft, readStopSummaryAPI, true)
 	o := publicationObservation{Refs: refs, Title: detail.Title, Creator: detail.User.Login, Created: detail.Created}
 	var body string
 	if detail.Body != nil {
@@ -68,7 +81,7 @@ func observeStopSummary(ctx context.Context, intent publicationIntent, draft con
 	if detail.Body == nil {
 		return o, body, errors.New("draft response is missing its body")
 	}
-	o.AppendixSHA256, err = verifyPublishedAppendix(ctx, intent)
+	o.AppendixSHA256, err = observePublishedAppendix(ctx, intent, readStopSummaryAPI)
 	if err != nil {
 		return o, body, fmt.Errorf("observe approved appendix: %w", err)
 	}
@@ -215,6 +228,8 @@ func draftATXTitle(line string) (string, bool) {
 	return title, true
 }
 
+var draftThematicBreak = regexp.MustCompile(`^(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,})[ \t]*$`)
+
 var draftListMarker = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)`)
 
 // Check both owned locations and possible competing headings in one pass,
@@ -238,8 +253,9 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 		return nil
 	}
 	blockStart, list, indented, plain := true, false, false, false
-	var fence, previous string
-	offset := 0
+	var fence string
+	var paragraph []string
+	offset, listIndent := 0, 0
 	for raw := range strings.SplitSeq(body, "\n") {
 		at := offset
 		offset += len(raw) + 1
@@ -264,18 +280,22 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 			continue
 		}
 		if trimmed == "" {
-			blockStart, plain, previous = true, false, ""
+			blockStart, plain, paragraph = true, false, nil
 			continue
 		}
-		if codeIndent && (indented || (blockStart && !list)) {
-			blockStart, indented, plain, previous = false, true, false, ""
+		// Only a simple root ordered item with a known wider content indent
+		// establishes that four-space code is outside the list.
+		outdented := listIndent > len(indent) && !strings.ContainsRune(indent, '\t')
+		if codeIndent && (indented || (blockStart && (!list || outdented))) {
+			blockStart, indented, plain, paragraph = false, true, false, nil
+			list, listIndent = false, 0
 			continue
 		}
 		blockStart, indented = blockStart || indented, false
 		if blockStart && indent == "" {
 			list = false
 		}
-		listItem := draftListMarker.MatchString(trimmed)
+		listIndent = 0
 		if !codeIndent {
 			if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 				marker := trimmed[:1]
@@ -284,7 +304,7 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 					if list && indent != "" {
 						return ambiguous // Could open inside a list.
 					}
-					fence, list, blockStart, plain, previous = trimmed[:run], false, false, false, ""
+					fence, list, blockStart, plain, paragraph = trimmed[:run], false, false, false, nil
 					continue
 				}
 			}
@@ -298,32 +318,51 @@ func checkDraftBlocks(body string, section, link int, heading, alternate string)
 					return err
 				}
 			}
-			blockStart, plain, previous = true, false, ""
+			blockStart, plain, paragraph = true, false, nil
 			continue
 		}
 		unquoted := strings.TrimLeft(trimmed, "> \t")
 		underline := strings.TrimRight(unquoted, " \t")
-		if !codeIndent && previous != "" && underline != "" &&
+		if !codeIndent && len(paragraph) != 0 && underline != "" &&
 			(strings.Trim(underline, "-") == "" || strings.Trim(underline, "=") == "") {
-			if err := checkHeading(previous); err != nil {
+			if err := checkHeading(strings.Join(paragraph, " ")); err != nil {
 				return err
 			}
 			if unquoted == trimmed {
-				blockStart, plain, previous = true, false, ""
+				blockStart, plain, paragraph = true, false, nil
 				continue
 			}
 		}
+		if !codeIndent && draftThematicBreak.MatchString(trimmed) {
+			if indent == "" {
+				list = false
+			}
+			blockStart, plain, paragraph = true, false, nil
+			continue
+		}
+		item := draftListMarker.FindString(unquoted)
+		listItem := item != "" && unquoted == trimmed
+		if blockStart && !list && indent == "" && listItem && len(item) > 4 &&
+			item[0] >= '0' && item[0] <= '9' && strings.HasSuffix(item, " ") &&
+			len(trimmed) > len(item) && trimmed[len(item)] != ' ' && trimmed[len(item)] != '\t' {
+			listIndent = len(item)
+		}
 		container := listItem || strings.HasPrefix(trimmed, ">") || (list && indent != "")
 		if marker := strings.IndexByte(trimmed, '#'); container && marker >= 0 {
-			if name, atx := draftATXTitle(trimmed[marker:]); atx && managedTitle(name) {
-				return ambiguous
+			if name, atx := draftATXTitle(trimmed[marker:]); atx {
+				if err := checkHeading(name); err != nil {
+					return err
+				}
 			}
 		}
 		plain = (blockStart || plain) && !container && !strings.ContainsAny(trimmed, "`[]\\$<")
 		list = list || listItem
 		// Check possible setext headings in quoted or listed text as well.
-		item := draftListMarker.FindString(unquoted)
-		blockStart, previous = false, strings.TrimSpace(unquoted[len(item):])
+		if item != "" {
+			paragraph = nil
+		}
+		paragraph = append(paragraph, strings.TrimSpace(unquoted[len(item):]))
+		blockStart = false
 	}
 	return nil
 }
@@ -386,7 +425,7 @@ func ownedDraftRange(body, heading, alternate, owned, link string) (int, error) 
 			if strings.Trim(line, " \t") == "" {
 				continue
 			}
-			if line != strings.TrimLeft(line, " \t") || draftListMarker.MatchString(line) {
+			if line != strings.TrimLeft(line, " \t") || (draftListMarker.MatchString(line) && !draftThematicBreak.MatchString(line)) {
 				return 0, errors.New("following content may continue the managed findings list")
 			}
 			break
