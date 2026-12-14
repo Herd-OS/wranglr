@@ -1279,9 +1279,31 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 	var obj composeDockerObject
 	read := readJSON(f.home, path, &obj)
 	last := args[len(args)-1]
+	if kind == "container" && (args[0] == "stop" || args[0] == "rm") {
+		path := filepath.Join(f.home, "fixture-retention-container-operations")
+		trace, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+		if err == nil {
+			_, err := fmt.Fprintf(trace, "%s %s\n", args[0], last)
+			if err := errors.Join(err, trace.Close()); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	switch args[0] {
 	case "ls":
 		if read == nil {
+			if filter := slices.Index(args, "--filter"); filter >= 0 {
+				key, value, _ := strings.Cut(strings.TrimPrefix(args[filter+1], "label="), "=")
+				labels := obj.Labels
+				if kind == "container" {
+					labels = obj.Config.Labels
+				}
+				if labels[key] != value {
+					return nil
+				}
+			}
 			if slices.Contains(args, "{{.ID}}") {
 				fmt.Println(obj.ID)
 			} else {
@@ -1298,10 +1320,12 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		obj.Driver = "local"
 		if kind == "network" {
 			obj.Driver = "bridge"
+			obj.Containers = make(map[string]json.RawMessage)
 		}
 		obj.Labels = map[string]string{composeOwnerLabel: strings.TrimPrefix(args[2], composeOwnerLabel+"=")}
 		if kind == "volume" {
-			if err := os.Mkdir(filepath.Join(f.home, "fake-volume"), 0700); err != nil {
+			obj.Mountpoint = filepath.Join(f.home, "fake-volume")
+			if err := os.Mkdir(obj.Mountpoint, 0700); err != nil {
 				return err
 			}
 		}
@@ -1315,6 +1339,15 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 	case "inspect":
 		if read != nil || (last != obj.Name && last != obj.ID && last != strings.TrimPrefix(obj.Name, "/")) {
 			return errors.New("exact resource absent")
+		}
+		if kind == "container" {
+			switch f.reviewFault() {
+			case "retention-container-inspect-fails":
+				return errors.New("fixture cannot inspect listed container")
+			case "retention-container-inspect-malformed":
+				_, err := fmt.Fprintln(os.Stdout, "{")
+				return err
+			}
 		}
 		return json.NewEncoder(os.Stdout).Encode(obj)
 	case "start":
@@ -1351,6 +1384,14 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		}
 		if composeModelTurn(obj.Action) {
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-lost-after-turn")); err == nil {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-retention-dirty")); err == nil {
+					// Model transport loss that leaves the container's tmpfs alive
+					// after the guest has refreshed the private copy.
+					home := filepath.Join(f.home, "fake-tmpfs", "codex")
+					fixtureOK(os.MkdirAll(home, 0700))
+					fixtureOK(os.WriteFile(filepath.Join(home, composeNativeAuthName), []byte("synthetic rotated login"), 0600))
+					fixtureOK(os.WriteFile(filepath.Join(home, "refresh-sidecar"), []byte("synthetic refresh sidecar"), 0600))
+				}
 				return errors.New("fixture lost acknowledgement after native execution")
 			}
 		}
@@ -1369,12 +1410,41 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		if _, err := os.Stat(filepath.Join(f.home, "fixture-deny-remove")); err == nil {
 			return errors.New("fixture cleanup refused")
 		}
+		if kind == "network" && (len(args) != 2 || len(obj.Containers) != 0) {
+			return errors.New("fixture bridge removal requires a non-forced request and no attached endpoints")
+		}
+		if kind == "container" && obj.Action == composeReviewTurn && f.reviewFault() == "retention-review-reap" {
+			return errors.New("fixture interrupted before review container removal")
+		}
+		if kind == "container" && f.reviewFault() == "retention-container-remove-refused" {
+			return errors.New("fixture refused to remove the verified writer")
+		}
 		if kind == "volume" {
 			if err := os.RemoveAll(filepath.Join(f.home, "fake-volume")); err != nil {
 				return err
 			}
 		}
-		return os.Remove(filepath.Join(f.home, path))
+		if kind == "container" {
+			if err := os.RemoveAll(filepath.Join(f.home, "fake-tmpfs")); err != nil {
+				return err
+			}
+		}
+		if err := os.Remove(filepath.Join(f.home, path)); err != nil {
+			return err
+		}
+		if kind == "container" {
+			switch f.reviewFault() {
+			case "volume-disappears-after-container-removal":
+				return errors.Join(os.Remove(filepath.Join(f.home, "volume.json")), os.RemoveAll(filepath.Join(f.home, "fake-volume")))
+			case "volume-mountpoint-changed-after-container-removal":
+				var volume composeDockerObject
+				if err := readJSON(f.home, "volume.json", &volume); err != nil {
+					return err
+				}
+				volume.Mountpoint += "-suspect"
+				return saveJSON(f.home, "volume.json", volume)
+			}
+		}
 	default:
 		return fmt.Errorf("unexpected fixture resource command %s %v", kind, args)
 	}
@@ -1426,20 +1496,26 @@ func (f composeDockerFixture) createContainer(args []string) error {
 	obj.Path, obj.Args = composeGuestBinary, s.Command
 	obj.Action = s.Command[2]
 	obj.State.Status = "created"
+	var volume composeDockerObject
+	if err := readJSON(f.home, "volume.json", &volume); err != nil {
+		return err
+	}
 	for _, m := range s.Volumes {
 		item := struct {
 			Type, Name, Source, Destination string
 			RW                              bool
 		}{Type: m.Type, Source: m.Source, Destination: m.Target, RW: !m.RO}
+		mount := composeVolumeMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.RO}
 		if m.Type == "volume" {
 			item.Name = model.Volumes[m.Source].Name
-			mount := composeVolumeMount{Type: m.Type, Source: item.Name, Target: m.Target, ReadOnly: m.RO}
+			item.Source = volume.Mountpoint
+			mount.Source = item.Name
 			mount.VolumeOptions.Subpath = m.Volume.Subpath
 			if obj.Action == composeReviewProbe && f.reviewFault() == "mount-alias" {
 				item.RW = true
 			}
-			obj.HostConfig.Mounts = append(obj.HostConfig.Mounts, mount)
 		}
+		obj.HostConfig.Mounts = append(obj.HostConfig.Mounts, mount)
 		obj.Mounts = append(obj.Mounts, item)
 	}
 	if err := saveJSON(f.home, "container.json", obj); err != nil {
@@ -1678,11 +1754,11 @@ func TestManagedComposeReconcilesTransportAndFencesDelayedWork(t *testing.T) {
 			dir := filepath.Join(base, "setup-transport", "evidence")
 			mkdir(t, dir)
 			settings := managedTestSettings(filepath.Join(base, "auth"))
-			e, close, err := lockComposeOwner(dir, "setup-transport", settings)
+			e, close, err := lockComposeOwner(dir, "setup-transport", settings, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := lockComposeOwner(dir, "setup-transport", settings); err == nil {
+			if _, _, err := lockComposeOwner(dir, "setup-transport", settings, false); err == nil {
 				t.Fatal("duplicate owner lock accepted")
 			}
 			if err := e.bindDaemon(t.Context()); err != nil {
@@ -1709,7 +1785,7 @@ func TestManagedComposeReconcilesTransportAndFencesDelayedWork(t *testing.T) {
 				t.Fatal("delayed duplicate launch accepted")
 			}
 			close()
-			e, close, err = lockComposeOwner(dir, "setup-transport", settings)
+			e, close, err = lockComposeOwner(dir, "setup-transport", settings, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1878,6 +1954,17 @@ func runManagedNativeFixture() int {
 			fmt.Println("native command exit")
 			fmt.Fprintln(os.Stderr, "original diagnostic")
 			return 8
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(home), "fixture-retention-dirty")); err == nil {
+			fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("staged\x00bytes\n"), 0600))
+			git("add", "--", "application.txt")
+			fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("unstaged\x00bytes\n"), 0600))
+			fixtureOK(os.WriteFile(filepath.Join(dir, "retained-untracked"), []byte("untracked\x00bytes"), 0600))
+			fixtureOK(os.WriteFile(filepath.Join(dir, "retained.ignored"), []byte("ignored\x00bytes"), 0600))
+			fixtureOK(saveJSON(home, "fixture-retention-snapshot.json", snapshotRetentionCheckout(dir)))
+			var volume composeDockerObject
+			fixtureOK(readJSON(home, "volume.json", &volume))
+			fixtureOK(saveJSON(home, "fixture-retention-volume.json", volume))
 		}
 		result = implementationResult{Candidate: &head}
 	default:

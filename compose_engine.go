@@ -55,7 +55,12 @@ func composeTurnAction(req composeGuestRequest) string {
 var dockerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type composeClaim struct {
-	Name, ID string
+	Name, ID                  string
+	ExecutableSource          string `json:",omitempty"`
+	ReviewOperation           string `json:",omitempty"`
+	RetentionIdentityVerified bool   `json:",omitempty"`
+	// Retain the original journal key so earlier mount conflicts stay fenced.
+	ReviewInspectionConflict bool `json:"ReviewMountConflict,omitempty"`
 }
 
 type composeOwner struct {
@@ -64,6 +69,8 @@ type composeOwner struct {
 	Nonce, Daemon              string
 	Image                      string
 	Permanent                  bool
+	ReviewUncertain            bool   `json:"ReviewUncertain,omitempty"`
+	RetentionVolumeRoot        string `json:",omitempty"`
 	Claims                     map[string]bool
 	Volume, Network, Container composeClaim
 }
@@ -73,6 +80,7 @@ type composeEngine struct {
 	settings            composeSettings
 	owner               composeOwner
 	authOwner           composeAuthOwner
+	reviewOperation     string
 }
 
 func newComposeEngine(dir string, s composeSettings) (composeEngine, error) {
@@ -133,7 +141,7 @@ func (e composeEngine) readiness(ctx context.Context) error {
 	return nil
 }
 
-func lockComposeOwner(evidence, id string, s composeSettings) (composeEngine, func(), error) {
+func lockComposeOwner(evidence, id string, s composeSettings, strict bool) (composeEngine, func(), error) {
 	if !filepath.IsAbs(evidence) || filepath.Clean(evidence) != evidence ||
 		!filepath.IsLocal(id) || filepath.Base(id) != id || filepath.Base(filepath.Dir(evidence)) != id {
 		return composeEngine{}, nil, errors.New("managed Compose requires a canonical job or proof state path")
@@ -160,9 +168,22 @@ func lockComposeOwner(evidence, id string, s composeSettings) (composeEngine, fu
 		closeOwner()
 		return composeEngine{}, nil, errors.New("managed Compose boundary has an active claim")
 	}
+	var owner composeOwner
+	var readErr error
+	if strict {
+		readErr = readReviewRetentionOwner(dir, &owner)
+		if readErr != nil && !(mkdir == nil && errors.Is(readErr, os.ErrNotExist)) {
+			closeOwner()
+			return composeEngine{}, nil, readErr
+		}
+	}
 	e, err := newComposeEngine(dir, s)
 	if err == nil {
-		err = readJSON(dir, composeJournal, &e.owner)
+		if strict {
+			e.owner, err = owner, readErr
+		} else {
+			err = readJSON(dir, composeJournal, &e.owner)
+		}
 		if mkdir == nil && errors.Is(err, os.ErrNotExist) {
 			nonce := rand.Text()
 			e.owner = composeOwner{Binding: id, Nonce: nonce, Name: composeOwnerName(evidence, nonce), Image: s.Image, Claims: map[string]bool{}}
@@ -243,14 +264,16 @@ func (e composeEngine) registeredPresent(ctx context.Context, kind string, claim
 }
 
 type composeResource struct {
-	ID     string `json:"Id"`
-	Name   string
-	Image  string
-	Labels map[string]string
-	Driver string
-	Path   string
-	Args   []string
-	Mounts []struct {
+	ID         string `json:"Id"`
+	Name       string
+	Image      string
+	Labels     map[string]string
+	Driver     string
+	Mountpoint string
+	Containers map[string]json.RawMessage
+	Path       string
+	Args       []string
+	Mounts     []struct {
 		Type, Name, Source, Destination string
 		RW                              bool
 	}
@@ -263,6 +286,7 @@ type composeResource struct {
 		PidMode, NetworkMode       string
 		Privileged, ReadonlyRootfs bool
 		Tmpfs                      map[string]string
+		Binds                      []string
 		Mounts                     []composeVolumeMount
 	}
 	State struct {
@@ -316,9 +340,17 @@ func (e composeEngine) inspectResource(ctx context.Context, kind string, claim c
 }
 
 func (e composeEngine) verifyContainer(r composeResource, action string) error {
+	return e.verifyContainerLaunch(r, action, false, "")
+}
+
+func (e composeEngine) verifyContainerLaunch(r composeResource, action string, retaining bool, volumeRoot string) error {
 	network := "none"
 	if composeModelTurn(action) {
 		network = e.owner.Network.Name
+		if retaining && network == "" {
+			// A previous retention stop may have reaped the detached bridge.
+			network = e.owner.Name + "-network"
+		}
 	}
 	if r.Path != composeGuestBinary || !slices.Equal(r.Args, []string{composeRunner, "guest", action}) ||
 		r.Config.User != "0:0" || r.Config.Tty || !r.Config.OpenStdin ||
@@ -327,6 +359,10 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 		len(r.HostConfig.Tmpfs) != 1 || r.HostConfig.Tmpfs["/tmp"] != composeTmpfsOptions {
 		return errors.New("Compose container differs from the approved isolated launch shape")
 	}
+	return e.verifyContainerMounts(r, action, retaining, volumeRoot)
+}
+
+func (e composeEngine) verifyContainerMounts(r composeResource, action string, retaining bool, volumeRoot string) error {
 	want := map[string]bool{composeGuestBinary: false}
 	if composeReviewViewAction(action) {
 		want[composeReviewView] = false
@@ -346,6 +382,9 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 		}
 		if seen, exists := want[m.Destination]; !exists || seen {
 			return errors.New("unexpected Compose mount")
+		}
+		if retaining && m.Type == "volume" && (volumeRoot == "" || m.Source != volumeRoot) {
+			return errors.New("Compose volume mount differs from the inspected owned volume mountpoint")
 		}
 		switch m.Destination {
 		case composeWork:
@@ -371,7 +410,14 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 				return errors.New("review requires exactly the owned read-only view subpath")
 			}
 		case composeGuestBinary:
-			if m.Type != "bind" || m.RW || m.Source != e.binary {
+			// Stop runs from its own pinned copy, after the launch copy may
+			// already have been unlinked.
+			sourceOK := m.Source == e.binary
+			if retaining {
+				source := e.owner.Container.ExecutableSource
+				sourceOK = filepath.IsAbs(source) && m.Source == source
+			}
+			if m.Type != "bind" || m.RW || !sourceOK {
 				return errors.New("managed executable mount differs from the pinned copy")
 			}
 		case composeGuestAuth:
@@ -444,52 +490,102 @@ func (e *composeEngine) remove(ctx context.Context, kind string, claim *composeC
 	if err := e.save(); err != nil {
 		return err
 	}
-	if kind == "container" {
-		if r.State.Pid != 0 || (r.State.Status != "exited" && r.State.Status != "created") {
-			if !stop {
-				return errors.New("Compose process quiescence is unconfirmed")
-			}
-			if _, err := e.dockerOutput(ctx, "container", "stop", "--time", "2", r.ID); err != nil {
-				return err
-			}
-			after, err := e.inspectResource(ctx, kind, *claim)
-			if err != nil || after.State.Pid != 0 || after.State.Status != "exited" {
-				return errors.New("Compose process did not reach an observed exited state")
-			}
+	if kind == "container" && !composeContainerQuiescent(r) {
+		if !stop {
+			return errors.New("Compose process quiescence is unconfirmed")
+		}
+		if _, err := e.stopContainer(ctx, *claim); err != nil {
+			return err
 		}
 	}
-	if _, err := e.dockerOutput(ctx, kind, "rm", r.ID); err != nil {
+	if err := e.removeObservedResource(ctx, kind, *claim); err != nil {
 		return err
-	}
-	exists, err = e.registeredPresent(ctx, kind, *claim)
-	if err != nil || exists {
-		return fmt.Errorf("%s removal could not be confirmed", kind)
 	}
 	*claim = composeClaim{}
 	return e.save()
 }
 
+func composeContainerQuiescent(r composeResource) bool {
+	return r.State.Pid == 0 && (r.State.Status == "exited" || r.State.Status == "created")
+}
+
+func (e composeEngine) stopContainer(ctx context.Context, claim composeClaim) (composeResource, error) {
+	if _, err := e.dockerOutput(ctx, "container", "stop", "--time", "2", claim.ID); err != nil {
+		return composeResource{}, err
+	}
+	after, err := e.inspectResource(ctx, "container", claim)
+	if err != nil || after.State.Pid != 0 || after.State.Status != "exited" {
+		return after, errors.New("Compose process did not reach an observed exited state")
+	}
+	return after, nil
+}
+
+func (e composeEngine) removeObservedResource(ctx context.Context, kind string, claim composeClaim) error {
+	if _, err := e.dockerOutput(ctx, kind, "rm", claim.ID); err != nil {
+		return err
+	}
+	exists, err := e.registeredPresent(ctx, kind, claim)
+	if err != nil || exists {
+		return fmt.Errorf("%s removal could not be confirmed", kind)
+	}
+	return nil
+}
+
 func (e *composeEngine) stop(ctx context.Context, retain bool) error {
+	return e.stopBoundary(ctx, retain, false)
+}
+
+func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain bool) error {
 	e.owner.Permanent = true
 	if err := e.save(); err != nil {
 		return err
 	}
-	if err := e.remove(ctx, "container", &e.owner.Container, true); err != nil {
-		return err
+	var containerErr error
+	if reviewRetain {
+		containerErr = e.reapReviewRetentionContainer(ctx, func() (string, error) {
+			return e.inspectRetainedVolumeRoot(ctx)
+		})
+		if containerErr == nil {
+			containerErr = e.verifyReviewRetentionContainerAbsence(ctx)
+		}
+	} else {
+		containerErr = e.remove(ctx, "container", &e.owner.Container, true)
 	}
-	if err := e.remove(ctx, "network", &e.owner.Network, true); err != nil {
+	if containerErr != nil {
+		if reviewRetain {
+			return errors.Join(containerErr, e.reapReviewRetentionBridge(ctx))
+		}
+		return containerErr
+	}
+	if reviewRetain && e.owner.ReviewUncertain {
+		if err := e.reapReviewRetentionBridge(ctx); err != nil {
+			return err
+		}
+	} else if err := e.remove(ctx, "network", &e.owner.Network, true); err != nil {
 		return err
 	}
 	if err := e.bindDaemon(ctx); err != nil {
 		return err
 	}
 	for _, kind := range []string{"container", "network"} {
+		if reviewRetain && kind == "container" {
+			if err := e.verifyReviewRetentionContainerAbsence(ctx); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := e.verifyNoProjectResources(ctx, kind); err != nil {
 			return err
 		}
 	}
 	if retain {
-		return nil
+		if reviewRetain {
+			// Reaping the last attached container can expose the volume to external cleanup.
+			_, err := e.inspectRetainedVolumeRoot(ctx)
+			return err
+		}
+		_, err := e.inspectRetainedVolume(ctx)
+		return err
 	}
 	if err := e.remove(ctx, "volume", &e.owner.Volume, true); err != nil {
 		return err
@@ -500,25 +596,65 @@ func (e *composeEngine) stop(ctx context.Context, retain bool) error {
 	return e.verifyNoProjectResources(ctx, "volume")
 }
 
+func (e composeEngine) inspectRetainedVolume(ctx context.Context) (composeResource, error) {
+	claim := e.owner.Volume
+	if claim.Name != e.owner.Name+"-volume" || claim.ID != claim.Name {
+		return composeResource{}, errors.New("retained Compose volume lacks an acknowledged owner claim")
+	}
+	return e.inspectResource(ctx, "volume", claim)
+}
+
+func (e composeEngine) inspectRetainedVolumeRoot(ctx context.Context) (string, error) {
+	volume, err := e.inspectRetainedVolume(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(volume.Mountpoint) || filepath.Clean(volume.Mountpoint) != volume.Mountpoint ||
+		strings.ContainsRune(volume.Mountpoint, 0) {
+		return "", errors.New("retained Compose volume lacks a canonical absolute mountpoint")
+	}
+	if root := e.owner.RetentionVolumeRoot; root != "" && volume.Mountpoint != root {
+		return "", errors.New("retained Compose volume mountpoint differs from its verified root")
+	}
+	return volume.Mountpoint, nil
+}
+
 func (e composeEngine) verifyNoProjectResources(ctx context.Context, kind string) error {
+	survivor, err := e.scanProjectResources(ctx, kind)
+	if err != nil {
+		return err
+	}
+	if survivor != "" {
+		return fmt.Errorf("cannot verify the absence of %s %s resources", survivor, kind)
+	}
+	return nil
+}
+
+func (e composeEngine) scanProjectResources(ctx context.Context, kind string) (string, error) {
 	args := []string{kind, "ls", "--filter", "label=" + composeOwnerLabel + "=" + e.owner.Name, "--format", "{{.Name}}"}
 	if kind == "container" {
 		args = append(args, "--all")
 		args[5] = "{{.Names}}"
 	}
 	out, err := e.dockerOutput(ctx, args...)
-	if err != nil || out != "" {
-		return fmt.Errorf("cannot verify the absence of owned %s resources", kind)
+	if err != nil {
+		return "", fmt.Errorf("cannot verify the absence of owned %s resources", kind)
+	}
+	if out != "" {
+		return "owned", nil
 	}
 	if kind == "volume" {
-		return nil
+		return "", nil
 	}
 	args[3] = "label=com.docker.compose.project=" + e.owner.Name
 	out, err = e.dockerOutput(ctx, args...)
-	if err != nil || out != "" {
-		return fmt.Errorf("cannot verify the absence of Compose project %s resources", kind)
+	if err != nil {
+		return "", fmt.Errorf("cannot verify the absence of Compose project %s resources", kind)
 	}
-	return nil
+	if out != "" {
+		return "Compose project", nil
+	}
+	return "", nil
 }
 
 func composeBind(host, guest string) map[string]any {
@@ -595,7 +731,10 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 	if err := replaceComposeModel(e.dir, model); err != nil {
 		return err
 	}
-	e.owner.Container.Name = name
+	e.owner.Container = composeClaim{Name: name, ExecutableSource: e.binary}
+	if composeReviewerAction(action) {
+		e.owner.Container.ReviewOperation = e.reviewOperation
+	}
 	if err := e.save(); err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -448,6 +449,10 @@ func decodeJobJSON(data []byte, result any) error {
 }
 
 func decodeJobJSONWithKeys(data []byte, result any, exact bool) error {
+	return decodeJobJSONWithKeyFold(data, result, exact, strings.ToLower)
+}
+
+func decodeJobJSONWithKeyFold(data []byte, result any, exact bool, foldKey func(string) string) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(result); err != nil {
@@ -456,7 +461,20 @@ func decodeJobJSONWithKeys(data []byte, result any, exact bool) error {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return errors.New("expected one JSON value")
 	}
-	return validateJobJSONKeys(json.NewDecoder(bytes.NewReader(data)), exact)
+	return validateJSONKeys(json.NewDecoder(bytes.NewReader(data)), exact, foldKey)
+}
+
+// Match encoding/json's case-insensitive struct field lookup, including Unicode aliases.
+func foldJSONFieldName(key string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, key)
 }
 
 func uniqueJSONKeys(decoder *json.Decoder) error {

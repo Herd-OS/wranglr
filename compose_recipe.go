@@ -47,8 +47,8 @@ type composeRecipe struct {
 	authOwner composeAuthOwner
 }
 
-func (c composeRecipe) lockOwner(evidence, id string, settings composeSettings) (composeEngine, func(), error) {
-	e, close, err := lockComposeOwner(evidence, id, settings)
+func (c composeRecipe) lockOwner(evidence, id string, settings composeSettings, strict bool) (composeEngine, func(), error) {
+	e, close, err := lockComposeOwner(evidence, id, settings, strict)
 	e.authOwner = c.authOwner
 	return e, close, err
 }
@@ -178,7 +178,7 @@ func (c composeRecipe) managedProof(ctx context.Context, op string, settings com
 	if err := checkComposeArtifactDir(req.EvidenceDir, req.ArtifactDir); err != nil {
 		return err
 	}
-	e, close, err := c.lockOwner(req.EvidenceDir, req.ProofID, settings)
+	e, close, err := c.lockOwner(req.EvidenceDir, req.ProofID, settings, false)
 	if err != nil {
 		return err
 	}
@@ -263,7 +263,7 @@ func (c composeRecipe) managedProof(ctx context.Context, op string, settings com
 
 func (c composeRecipe) managedJob(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
 	if req.Resolution != nil || req.Context != nil || req.Integrity != "" ||
-		req.ReviewFence && (!settings.Reviews || op != "stop" || req.Mode != "implementation_destroy") {
+		req.ReviewFence && (!settings.Reviews || op != "stop" || req.Mode != "implementation_destroy" && req.Mode != "implementation_retain") {
 		return errors.New("managed Compose does not enable checkpoints, review or resumed implementation")
 	}
 	if err := checkComposeArtifactDir(req.EvidenceDir, req.ArtifactDir); err != nil {
@@ -288,18 +288,40 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 	if !valid {
 		return errors.New("managed Compose only admits ordinary readiness and the initial implementation turn")
 	}
-	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings)
+	retain := op == "stop" && req.Mode == "implementation_retain"
+	reviewRetain := retain && req.ReviewFence
+	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings, reviewRetain)
 	if err != nil {
 		return err
 	}
 	defer close()
+	if reviewRetain {
+		if err := checkComposeOwnerReplacement(e.dir); err != nil {
+			return err
+		}
+		if e.owner.Daemon == "" && (e.owner.Volume != (composeClaim{}) ||
+			e.owner.Network != (composeClaim{}) || e.owner.Container != (composeClaim{})) {
+			return errors.New("managed Compose resource claims lack a registered Docker daemon")
+		}
+	}
 	if err := e.bindDaemon(ctx); err != nil {
 		return err
 	}
 	if op == "stop" {
-		retain := req.Mode == "implementation_retain"
-		if err := e.stop(ctx, retain); err != nil {
+		if err := e.stopBoundary(ctx, retain, reviewRetain); err != nil {
 			return err
+		}
+		if reviewRetain {
+			if err := verifyRetainedManagedReviews(req.EvidenceDir, e.owner); err != nil {
+				return err
+			}
+			// Keep the registered identity until both boundary and review proof pass.
+			if e.owner.Container != (composeClaim{}) {
+				e.owner.Container = composeClaim{}
+				if err := e.save(); err != nil {
+					return err
+				}
+			}
 		}
 		stopped := jobStopped{req.JobID, true, !retain}
 		switch req.Mode {
@@ -309,7 +331,7 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 			no, yes := false, true
 			return saveJSON(req.ArtifactDir, "stopped.json", implementationRetained{
 				JobID: req.JobID, Mode: req.Mode, Attempt: 1, ClosedThrough: 1, Quiescent: true, Removed: &no,
-				ServicesGone: true, AuthGone: true, PermanentlyFenced: &yes, SandboxWork: &yes,
+				ServicesGone: true, AuthGone: true, PermanentlyFenced: &yes, SandboxWork: &yes, ReviewsRemoved: req.ReviewFence,
 			})
 		default:
 			return saveJSON(req.ArtifactDir, "stopped.json", stopped)
