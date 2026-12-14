@@ -55,7 +55,9 @@ func composeTurnAction(req composeGuestRequest) string {
 var dockerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type composeClaim struct {
-	Name, ID string
+	Name, ID            string
+	ExecutableSource    string `json:",omitempty"`
+	ReviewMountConflict bool   `json:",omitempty"`
 }
 
 type composeOwner struct {
@@ -385,7 +387,8 @@ func (e composeEngine) verifyContainerMounts(r composeResource, action string, r
 			// already have been unlinked.
 			sourceOK := m.Source == e.binary
 			if retaining {
-				sourceOK = filepath.IsAbs(m.Source)
+				source := e.owner.Container.ExecutableSource
+				sourceOK = filepath.IsAbs(source) && m.Source == source
 			}
 			if m.Type != "bind" || m.RW || !sourceOK {
 				return errors.New("managed executable mount differs from the pinned copy")
@@ -675,7 +678,7 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 	if err := replaceComposeModel(e.dir, model); err != nil {
 		return err
 	}
-	e.owner.Container.Name = name
+	e.owner.Container = composeClaim{Name: name, ExecutableSource: e.binary}
 	if err := e.save(); err != nil {
 		return err
 	}

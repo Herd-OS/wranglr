@@ -90,7 +90,7 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 		return nil
 	}
 	action, named := strings.CutPrefix(claim.Name, e.owner.Name+"-")
-	if !named || !composeNonReviewAction(action) {
+	if !named || !composeNonReviewAction(action) || claim.ReviewMountConflict || !filepath.IsAbs(claim.ExecutableSource) {
 		if err := e.markReviewUncertain(); err != nil {
 			return err
 		}
@@ -106,7 +106,7 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 		return errors.Join(err, e.markReviewUncertain())
 	}
 	if !present {
-		return e.clearRetainedContainer(ctx)
+		return e.verifyRetainedContainerNameAbsence(ctx)
 	}
 	if claim.Name == "" {
 		return errors.New("registered container ID has no acknowledged name")
@@ -127,10 +127,13 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 			return err
 		}
 	}
+	if claim.ReviewMountConflict {
+		return errors.New("managed review container mount evidence remains unresolved")
+	}
 	if err := e.removeObservedResource(ctx, "container", *claim); err != nil {
 		return errors.Join(err, e.markReviewUncertain())
 	}
-	return e.clearRetainedContainer(ctx)
+	return e.verifyRetainedContainerNameAbsence(ctx)
 }
 
 func (e *composeEngine) verifyReviewRetentionContainerAbsence(ctx context.Context) error {
@@ -185,7 +188,7 @@ func (e *composeEngine) reapReviewRetentionBridge(ctx context.Context) error {
 	return e.save()
 }
 
-func (e *composeEngine) clearRetainedContainer(ctx context.Context) error {
+func (e *composeEngine) verifyRetainedContainerNameAbsence(ctx context.Context) error {
 	if name := e.owner.Container.Name; name != "" {
 		present, err := e.exists(ctx, "container", name)
 		if err != nil {
@@ -195,12 +198,7 @@ func (e *composeEngine) clearRetainedContainer(ctx context.Context) error {
 			return errors.Join(errors.New("registered container name survived without its acknowledged identity"), e.markReviewUncertain())
 		}
 	}
-	// Keep the registered claim as ownership evidence after confirming absence.
-	if e.owner.ReviewUncertain {
-		return nil
-	}
-	e.owner.Container = composeClaim{}
-	return e.save()
+	return nil
 }
 
 func composeNonReviewAction(action string) bool {
@@ -215,11 +213,19 @@ func composeNonReviewAction(action string) bool {
 // Only a recognized non-review launch can support the separate claim that
 // no reviewer view was prepared by this container.
 func (e *composeEngine) classifyRetainedContainer(r composeResource) error {
-	if r.Path == composeGuestBinary && len(r.Args) == 3 && r.Args[0] == composeRunner && r.Args[1] == "guest" {
-		action := r.Args[2]
-		name := strings.TrimPrefix(r.Name, "/")
-		if composeNonReviewAction(action) && name == e.owner.Container.Name && name == e.owner.Name+"-"+action &&
-			e.verifyContainerMounts(r, action, true) == nil && r.verifyRetentionMountConfiguration() {
+	action, named := strings.CutPrefix(e.owner.Container.Name, e.owner.Name+"-")
+	if named && composeNonReviewAction(action) {
+		if e.verifyContainerMounts(r, action, true) != nil || !r.verifyRetentionMountConfiguration() {
+			if !e.owner.Container.ReviewMountConflict {
+				// Keep the stopped container's inspectable mount evidence.
+				e.owner.Container.ReviewMountConflict = true
+				e.owner.ReviewUncertain = true
+				return e.save()
+			}
+			return nil
+		}
+		if r.Path == composeGuestBinary && len(r.Args) == 3 && r.Args[0] == composeRunner &&
+			r.Args[1] == "guest" && r.Args[2] == action && strings.TrimPrefix(r.Name, "/") == e.owner.Container.Name {
 			return nil
 		}
 	}
@@ -244,6 +250,11 @@ func (r composeResource) verifyRetentionMountConfiguration() bool {
 			return false
 		}
 		seen[target] = true
+	}
+	for _, mount := range r.Mounts {
+		if mount.Type != "tmpfs" && !seen[mount.Destination] {
+			return false
+		}
 	}
 	return true
 }

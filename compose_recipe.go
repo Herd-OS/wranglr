@@ -315,6 +315,13 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 			if err := verifyRetainedManagedReviews(req.EvidenceDir, e.owner); err != nil {
 				return err
 			}
+			// Keep the registered identity until both boundary and review proof pass.
+			if e.owner.Container != (composeClaim{}) {
+				e.owner.Container = composeClaim{}
+				if err := e.save(); err != nil {
+					return err
+				}
+			}
 		}
 		stopped := jobStopped{req.JobID, true, !retain}
 		switch req.Mode {

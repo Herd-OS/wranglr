@@ -1482,15 +1482,16 @@ func (f composeDockerFixture) createContainer(args []string) error {
 			Type, Name, Source, Destination string
 			RW                              bool
 		}{Type: m.Type, Source: m.Source, Destination: m.Target, RW: !m.RO}
+		mount := composeVolumeMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.RO}
 		if m.Type == "volume" {
 			item.Name = model.Volumes[m.Source].Name
-			mount := composeVolumeMount{Type: m.Type, Source: item.Name, Target: m.Target, ReadOnly: m.RO}
+			mount.Source = item.Name
 			mount.VolumeOptions.Subpath = m.Volume.Subpath
 			if obj.Action == composeReviewProbe && f.reviewFault() == "mount-alias" {
 				item.RW = true
 			}
-			obj.HostConfig.Mounts = append(obj.HostConfig.Mounts, mount)
 		}
+		obj.HostConfig.Mounts = append(obj.HostConfig.Mounts, mount)
 		obj.Mounts = append(obj.Mounts, item)
 	}
 	if err := saveJSON(f.home, "container.json", obj); err != nil {
