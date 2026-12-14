@@ -107,6 +107,11 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context, retain
 		return errors.Join(err, e.markReviewUncertain())
 	}
 	if !present {
+		if !claim.RetentionIdentityVerified {
+			if err := e.markReviewUncertain(); err != nil {
+				return err
+			}
+		}
 		return e.verifyRetainedContainerNameAbsence(ctx)
 	}
 	if claim.Name == "" {
@@ -132,8 +137,16 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context, retain
 	if claim.ReviewInspectionConflict {
 		return errors.Join(errors.New("managed review container inspection evidence remains unresolved"), volumeErr)
 	}
+	// Only a quiescent, verified non-review launch can establish identity
+	// for a later absence check. Save the proof before removal can erase it.
+	if !e.owner.ReviewUncertain && !claim.RetentionIdentityVerified {
+		claim.RetentionIdentityVerified = true
+		if err := e.save(); err != nil {
+			return err
+		}
+	}
 	if err := e.removeObservedResource(ctx, "container", *claim); err != nil {
-		return errors.Join(err, e.markReviewUncertain())
+		return err
 	}
 	return e.verifyRetainedContainerNameAbsence(ctx)
 }

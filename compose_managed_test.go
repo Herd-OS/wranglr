@@ -1416,6 +1416,9 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		if kind == "container" && obj.Action == composeReviewTurn && f.reviewFault() == "retention-review-reap" {
 			return errors.New("fixture interrupted before review container removal")
 		}
+		if kind == "container" && f.reviewFault() == "retention-container-remove-refused" {
+			return errors.New("fixture refused to remove the verified writer")
+		}
 		if kind == "volume" {
 			if err := os.RemoveAll(filepath.Join(f.home, "fake-volume")); err != nil {
 				return err
