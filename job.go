@@ -21,7 +21,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job stop JOB_ID [--preserve]
        wranglr job collect JOB_ID [--owner-acceptance FILE | --for-draft]
        wranglr job open-managed-draft JOB_ID < draft.json
-       wranglr job close-reviewed-continuation JOB_ID
+       wranglr job close-reviewed-continuation JOB_ID [--inspect]
        wranglr job update-reviewed-draft < inspection.json
        wranglr job refresh-managed-draft-stop-summary < stop-summary.json
 
@@ -45,10 +45,18 @@ func (c cli) job(args []string) int {
 		defer limit()
 		result, err := openManagedDraft(ctx, args[1], input, hostContinuationRemote{})
 		return c.planResult(result, err)
-	case len(args) == 2 && args[0] == "close-reviewed-continuation":
+	case len(args) == 2 && args[0] == "close-reviewed-continuation",
+		len(args) == 3 && args[0] == "close-reviewed-continuation" && args[2] == "--inspect":
+		var inspection *roundInspection
+		if len(args) == 3 {
+			inspection = new(roundInspection)
+			if err := decodePlanningInput(c.in, inspection); err != nil {
+				return c.report(err)
+			}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 		defer cancel()
-		result, err := closeContinuation(ctx, args[1])
+		result, err := closeContinuationWithInspection(ctx, args[1], inspection)
 		return c.planResult(result, err)
 	case len(args) == 1 && args[0] == "refresh-managed-draft-stop-summary":
 		var input managedDraftStopInput

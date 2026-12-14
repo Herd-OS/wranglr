@@ -235,52 +235,49 @@ review findings before acceptance, finalization or spec cleanup. If the
 verified reviews are finding-free, proceed to
 [ordinary acceptance](#accept-the-implementation-and-reconcile-plans).
 
-For a finding-bearing draft, use the shared
-[original draft verification](reviewed-continuation.md#verify-the-original-draft),
-including its `--for-draft` collection and all three reports at `C0`.
-Use the full object IDs verified there; `C1` denotes the linked repair candidate.
+For a finding-bearing draft, verify the original `--for-draft` collection,
+all three reports and confirmed removal at `C0`. Check each entry against
+its exact source, approved requirement at `S`, or check evidence. Preserve
+every entry with its pass, report SHA-256, zero-based index and exact
+location. Group duplicate symptoms by underlying defect and record the
+evidence and scope rationale. Select 1 to 3 representatives covering
+all actionable groups. Preserve nonblocking entries. If every entry is
+nonblocking, record the disposition and continue ordinary acceptance.
 
-Compare every verified finding with `C0` and the approved requirements at
-`S`. Record the decision and rationale privately against the exact job,
-candidate and finding identity (pass, verified report SHA-256, zero-based
-index and exact location).
+An unbound or out-of-scope substantive blocker, an assignment needing more than three
+representatives, or unknown or exhausted allowance blocks writer dispatch before `plan prepare`.
+For eligible work under `automatic_repair_policy` version 2, follow
+[automatic repair rounds](reviewed-continuation.md#automatic-repair-rounds)
+without another owner prompt. Each persisted claim spends one of the three
+total automatic attempts. A checked private result can advance only through
+its verified closure and recorded disposition. Withhold intermediate pushes.
 
-- For concrete regressions or unmet approved requirements, select **1 to 3**
-  exact findings that cover every substantive blocker with one safe, bounded
-  assignment. Record the approved requirement, the repair and why it fits
-  the original scope and permissions. If the remaining slot and budget
-  are known and sufficient, start the
-  [reviewed continuation](reviewed-continuation.md#prepare-seal-and-run)
-  without another owner prompt. Pass the Lead's recorded decision and
-  rationale, the selected finding identities and measured planning time. Set
-  `automatic_review_repair` to `true` when preparing this automatic repair.
-  The reservation binds it to the claimed repair.
-- For a nonblocking suggestion, keep the original report and disposition
-  intact, record the candidate-bound triage rationale privately and leave
-  the suggestion open or deferred in the normal draft findings record.
-  If all findings are nonblocking, use zero continuation slots and
-  proceed to ordinary acceptance subject to its existing gates.
-- Stop before `plan prepare` if four or more findings are required, any
-  substantive blocker is unbound, evidence is ambiguous, no safe assignment
-  fits the approved scope and permissions, or the slot or budget is
-  exhausted or unknown. Do not select a subset to get under the limit.
-  Preserve the verified state and name the exact blocker for the owner.
+An existing v1 reservation or older seal retains the single reviewed
+continuation and its original summary eligibility. Use the one-off
+[prepare, seal and run procedure](reviewed-continuation.md#prepare-seal-and-run)
+for the recorded attempt. Set `automatic_review_repair` to `true` when
+preparing this automatic repair. If the eligible one-off repair stops on
+a fresh finding, close the reconciled linked job and use the
+[Managed Draft Stop Summary](#managed-draft-stop-summary). For
+human-directed work use the same one-off procedure and omit the
+automatic flag.
 
-Use the continuation procedure for preparation, sealing, the single
-dispatch, status, closure, collection and the same-draft update. A blocked
-repair leaves regular publication, finalization and spec cleanup stopped.
-Preserve the original findings and the verified state, including any
-uncertain effects for reconciliation. If the automatic repair passes its
-checks and stops on a fresh finding, close the reconciled linked job and
-use the [Managed Draft Stop Summary](#managed-draft-stop-summary). After a
-confirmed repair update, resume ordinary acceptance and finalization with `C` set to `C1` and its
-collected evidence, retaining the original approval and `C0` evidence.
-Report one concise outcome with the draft when known, the verified
-revision and the repair result or concrete blocker.
+Resume ordinary acceptance only after the same draft's final fast-forward
+is confirmed. Use the exact collected final candidate and keep its private
+decision history. On a stop, preserve all spend, findings and outstanding
+effects. Return the verified published revision and the concrete blocker.
 
 ### Managed Draft Stop Summary
 
-After closing the claimed automatic review repair, invoke this host operation
+For a v2 chain, use the exact durable tip with a verified `stop` decision.
+Include `round_tip_sha256`, the terminal reservation ID, its claim SHA-256,
+the exact candidate from the closure when available, and the recorded
+reason. A safe stop requires known cumulative usage, confirmed removal,
+the original evidence and unchanged `C0`, and no outstanding effect.
+Use the same body-only command below with the retained original draft
+request. Check for a confirmed edit or an exact repeat no-op.
+
+For a v1 reservation, after closing the claimed automatic review repair, invoke this host operation
 once if the linked terminal outcome has passing checks, complete focused
 reviews with a fresh finding, and confirmed cleanup. Hold delivery at the
 published candidate `C0`. For other stop reasons or human-directed repairs,
@@ -305,8 +302,7 @@ and a fixed stop reason. Keep the repair revision, checks and findings
 private. Leave any edits outside the generated range in place. On a skip
 or uncertain effect, report the exact diagnostic and preserve the companion
 record for [publication recovery](recovery.md#reconcile-one-outstanding-effect).
-The summary leaves the existing review gate and single automatic repair
-budget in force.
+The summary preserves the original review gate and recorded spend.
 
 ## Accept the implementation and reconcile plans
 

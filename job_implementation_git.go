@@ -262,7 +262,7 @@ func inspectImplementationStore(ctx context.Context, store, staged, dir string, 
 			if trees != baseline || history != candidate+" "+binding.Commit+"\n" {
 				return errors.New("revalidation-only requires one commit preserving the sealed tree")
 			}
-		} else if trees == baseline {
+		} else if trees == baseline && binding.ReviewBaseline == "" {
 			return errors.New("linked correction has no delta from the sealed tree")
 		}
 	}

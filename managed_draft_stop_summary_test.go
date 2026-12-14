@@ -103,7 +103,8 @@ func checkStopSummaryMarkdown(t *testing.T) {
 	t.Helper()
 	const link = "[Approved spec](https://fixture.invalid/owner/repo/blob/spec)"
 	const original = draftFindingsHeading + "\n\nReviewed revision.\n\n- Open finding."
-	refreshed := managedDraftSummaryRange("published-head", "- Open finding.")
+	binding := managedDraftStopBinding{Original: publicationIntent{New: "published-head"}}
+	refreshed := binding.summaryRange("- Open finding.")
 	for _, section := range []struct{ heading, alternate, owned string }{
 		{draftFindingsHeading, managedDraftStopHeading, original},
 		{managedDraftStopHeading, draftFindingsHeading, refreshed},

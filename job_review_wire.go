@@ -340,7 +340,7 @@ func (location reviewLocation) check(ctx context.Context, store string, req jobR
 	case "source":
 		baseline := req.Parent
 		if req.Start != "" {
-			baseline = req.Start
+			baseline = req.reviewBaseline()
 		}
 		revisions = []string{req.Review.Candidate, baseline}
 	default:

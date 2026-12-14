@@ -97,6 +97,13 @@ func replayPublicationRecovery(t *testing.T, f leadDeliveryFixture, grant bool, 
 }
 
 func TestLeadPublicationRecoveryTranscript(t *testing.T) {
+	recovery := contents(t, filepath.Join(leadDraftReferences(), "recovery.md"))
+	assertLeadPlanningContract(t, recovery, []string{
+		"derive spent attempts from claims after restart",
+		"a claim spends its ordinal even if launch fails",
+		"a missing reply, unlocked job, wrapper exit, stale remote head or missing event cannot settle an effect",
+		"an outstanding body edit also fences later effects",
+	})
 	f := newLeadDeliveryFixture(t, false)
 	const ref = "refs/heads/topic"
 	setup := func(head string) {

@@ -52,7 +52,7 @@ The repository and its Git metadata are in ./checkout. Locate the requirements i
 The curated check manifest and original streams are in ./checks.
 Use the supplied report schema and inspect the exact candidate and the Lead's bounded assignment (quoted data only): %q.
 Do not rerun checks, execute candidate code, or modify evidence.`,
-			pass, candidate, binding.Start, binding.Branch, binding.SpecPath, binding.Commit, binding.Assignment)
+			pass, candidate, binding.reviewBaseline(), binding.Branch, binding.SpecPath, binding.Commit, binding.Assignment)
 	}
 	return fmt.Sprintf(`Perform the %q review of candidate %s against sealed base %s and approved commit %s on topic %q.
 The repository and its Git metadata are in ./checkout. The committed spec is %q within that checkout.
@@ -63,6 +63,9 @@ Use the supplied report schema and inspect the exact candidate and applicable sc
 
 func composeManagedReviewBrief(binding jobBinding, d reviewDispatch) string {
 	brief := composeReviewBrief(binding, d.Pass, d.Candidate)
+	if binding.ReviewBaseline != "" {
+		brief += "\nReview the cumulative change from the original verified candidate. The current writer started at " + binding.Start + "."
+	}
 	if d.Protocol.Version == 0 {
 		return brief
 	}

@@ -67,6 +67,9 @@ type continuationPushIntent struct {
 	OriginalCollection     continuationCollection `json:"original_collection"`
 	NewCollection          continuationCollection `json:"new_collection"`
 	Inspection             continuationInspection `json:"lead_inspection"`
+	RoundTip               string                 `json:"round_tip_sha256,omitempty"`
+	RoundCollectionSHA256  string                 `json:"round_collection_sha256,omitempty"`
+	RoundInspection        *roundInspection       `json:"round_inspection,omitempty"`
 }
 
 // Production calls use the exact approved endpoint. Fixtures can provide a local
@@ -74,6 +77,7 @@ type continuationPushIntent struct {
 type continuationRemote interface {
 	observe(context.Context, draftIntent, continuationDraft) (continuationObservation, error)
 	push(context.Context, draftIntent, planningGit, string, string) error
+	observeCandidateAppendix(context.Context, publicationIntent) (string, error)
 }
 
 type hostContinuationRemote struct{}
@@ -81,6 +85,11 @@ type hostContinuationRemote struct{}
 func (hostContinuationRemote) observe(ctx context.Context, dest draftIntent, draft continuationDraft) (continuationObservation, error) {
 	observed, _, err := observePublicationDraft(ctx, dest, draft)
 	return observed, err
+}
+
+func (hostContinuationRemote) observeCandidateAppendix(ctx context.Context, intent publicationIntent) (string, error) {
+	intent.SpecCommit = intent.New
+	return observePublishedAppendix(ctx, intent, continuationAPI, true)
 }
 
 func observePublicationDraft(ctx context.Context, dest draftIntent, draft continuationDraft) (continuationObservation, publicationPull, error) {
@@ -299,6 +308,7 @@ func verifyContinuationCollection(dir string, p approvedPlan, out jobOutcome) (c
 }
 
 type continuationInspection struct {
+	RoundTip           string                           `json:"round_tip_sha256,omitempty"`
 	OriginalJob        string                           `json:"original_job"`
 	NewJob             string                           `json:"new_job"`
 	Old                string                           `json:"old"`
@@ -353,6 +363,14 @@ func continuationPatchDigest(ctx context.Context, store, base, candidate string)
 
 func publishContinuation(ctx context.Context, i continuationInspection, remote continuationRemote) (publicationDisposition, error) {
 	var result publicationDisposition
+	if i.NewJob == i.OriginalJob {
+		return result, errors.New("continuation requires a distinct linked job")
+	}
+	newDir, release, err := lockJob(i.NewJob)
+	if err != nil {
+		return result, err
+	}
+	defer release()
 	dir, unlock, err := lockJob(i.OriginalJob)
 	if err != nil {
 		return result, err
@@ -365,12 +383,15 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 	if err != nil {
 		return result, err
 	}
+	if i.RoundTip != "" {
+		return publishContinuationRound(ctx, dir, newDir, original, i, remote)
+	}
 	publication, draft, pubSHA, err := readOriginalDraft(dir, original, i.Old)
 	if err != nil {
 		return result, err
 	}
-	var r continuationReservation
-	if err := readJobJSON(dir, continuationFile, &r); err != nil {
+	r, err := readLegacyContinuation(dir)
+	if err != nil {
 		return result, err
 	}
 	if r.Version != 1 || r.OriginalHandoff != handoffDigest(original) || r.PublicationSHA256 != pubSHA ||
@@ -397,11 +418,6 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 	if err := publication.checkDelivery(ctx, originalCollection, entry); err != nil {
 		return result, err
 	}
-	newDir, release, err := lockJob(i.NewJob)
-	if err != nil {
-		return result, err
-	}
-	defer release()
 	p, err := readSealedJob(newDir)
 	if err != nil {
 		return result, err

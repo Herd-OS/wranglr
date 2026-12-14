@@ -202,6 +202,9 @@ func (i publicationIntent) checkAfter(o publicationObservation) error {
 		}
 		return o.Refs.check(o.Refs.Draft, i.Destination, i.Base, i.New)
 	default:
+		if i.Continuation != nil && i.Continuation.RoundTip != "" && o.AppendixSHA256 != i.SpecSHA256 {
+			return errors.New("final draft head does not have the approved appendix")
+		}
 		return o.Refs.check(i.Before.Refs.Draft, i.Destination, i.Base, i.New)
 	}
 }
@@ -246,8 +249,10 @@ func (j *publicationJournal) perform(dir string, intent publicationIntent, effec
 	return result, nil
 }
 
+const publicationBlockerFile = "publication-blocker.json"
+
 func savePublicationBlocker(dir string, before continuationObservation, problem error) error {
-	return replaceJSON(dir, "publication-blocker.json", ".publication-", struct {
+	return replaceJSON(dir, publicationBlockerFile, ".publication-", struct {
 		Observation continuationObservation `json:"observation"`
 		Reason      string                  `json:"reason"`
 	}{before, problem.Error()}, true)
@@ -341,7 +346,7 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	}
 	defer release()
 	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, publicationFile),
-		requireAbsent(dir, managedDraftStopSummaryFile)); err != nil {
+		requireAbsent(dir, managedDraftStopSummaryFile), requireAbsent(dir, continuationFile), checkRoundEventPins(dir, nil)); err != nil {
 		return result, err
 	}
 	p, err := readSealedJob(dir)

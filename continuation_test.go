@@ -13,6 +13,7 @@ import (
 
 type fixtureContinuationRemote struct {
 	endpoint       string
+	oldValues      []string
 	observation    continuationObservation
 	probes, pushes int
 	created        bool
@@ -36,6 +37,7 @@ func (f *fixtureContinuationRemote) observe(ctx context.Context, dest draftInten
 
 func (f *fixtureContinuationRemote) push(ctx context.Context, dest draftIntent, store planningGit, old, next string) error {
 	f.pushes++
+	f.oldValues = append(f.oldValues, old)
 	if f.beforePush != nil {
 		f.beforePush(planningGit{dir: f.endpoint, bare: true})
 	}
@@ -45,6 +47,11 @@ func (f *fixtureContinuationRemote) push(ctx context.Context, dest draftIntent, 
 		f.observation.Topic = next
 	}
 	return err
+}
+
+func (f *fixtureContinuationRemote) observeCandidateAppendix(ctx context.Context, i publicationIntent) (string, error) {
+	text, err := implementationGitOutput(ctx, f.endpoint, "show", i.New+":"+i.SpecPath)
+	return digestBytes([]byte(text)), err
 }
 
 func (f *fixtureContinuationRemote) observeInitial(ctx context.Context, i publicationIntent) (publicationObservation, error) {
@@ -92,6 +99,10 @@ func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture
 	writeDraft(t, prepared, spec)
 	approval := reviewDraft(t, prepared)
 	approval.DraftOwnerResponse = "1"
+	if fault != "rounds-original" {
+		// Keep the one-off fixtures on the previously issued scope of authority.
+		approval.DraftReviewSHA256 = draftReviewHash(prepared.draftReviewDigest(approval.Binding))
+	}
 	approval.Consumption = planningConsumption{new(int64(1)), new(int64(22))}
 	restricted := approval
 	restricted.DraftOwnerResponse = "1, but do not push any follow-up"
@@ -108,7 +119,7 @@ func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture
 	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
 	write(t, filepath.Join(dir, "fixture-review-fault"), fault, 0600)
 	outcome := "reviews_complete_no_findings"
-	hasFindings := fault == "draft-findings" || fault == "automatic-draft-findings" || fault == "draft-findings-limit"
+	hasFindings := fault == "rounds-original" || fault == "draft-findings" || fault == "automatic-draft-findings" || fault == "draft-findings-limit"
 	if hasFindings {
 		outcome = ownerFindingsOutcome
 	}
@@ -213,6 +224,15 @@ func TestManagedComposeReviewedContinuationDelivery(t *testing.T) {
 			f, original, prior, decision, _, remote := setupContinuationFixture(t, "draft-findings")
 			dir := original.directory()
 			originalReport := contents(t, filepath.Join(prior.Reviews[2].Evidence, "result.json"))
+			round := decision
+			round.AutomaticReviewRepair = true
+			round.Rounds = &roundPrepareInput{Ordinal: 1}
+			probesBefore := remote.probes
+			if _, err := prepareContinuation(t.Context(), round, remote); err == nil ||
+				!strings.Contains(err.Error(), "sealed three-attempt") || remote.probes != probesBefore {
+				t.Fatal("a real v1 seal gained a v2 attempt")
+			}
+
 			before := continuationDigest(original)
 			prepared, err := prepareContinuation(t.Context(), decision, remote)
 			if err != nil {

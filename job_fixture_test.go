@@ -418,7 +418,7 @@ func (f fakeBoundary) observe() jobObservation {
 	_, direct := g.output("symbolic-ref", "-q", "--no-recurse", strings.TrimSuffix(head, "\n"))
 	_, index := g.output("diff-index", "--cached", "--quiet", "HEAD", "--")
 	status := fixtureValue(g.output("status", "--porcelain", "--untracked-files=all", "--ignored"))
-	return jobObservation{jobBinding{f.req.JobID, branch, commit, parent, f.req.SpecPath, digestBytes([]byte(blob)), "", ""},
+	return jobObservation{jobBinding{f.req.JobID, branch, commit, parent, f.req.SpecPath, digestBytes([]byte(blob)), "", "", ""},
 		f.checkout, gitExited(direct, 1), index == nil, status == ""}
 }
 

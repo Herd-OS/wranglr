@@ -135,6 +135,51 @@ func (p preparedPlan) draftReviewDigest(binding proposalBinding) string {
 	}{preparedDigest(p), binding, []draftEffect{draftInitialPush, draftCreate, draftFastForward, draftStopSummary}})
 }
 
+const automaticRepairLimit = 3
+
+type draftRoundPolicy struct {
+	Version           int  `json:"version"`
+	Attempts          int  `json:"total_attempts"`
+	PrivateRepair     bool `json:"private_in_scope_repair"`
+	FinalFastForwards int  `json:"same_draft_fast_forwards"`
+	StopBodyUpdates   int  `json:"stop_body_updates"`
+}
+
+func roundPolicy() draftRoundPolicy {
+	return draftRoundPolicy{2, automaticRepairLimit, true, 1, 1}
+}
+
+func (p preparedPlan) roundsDraftReviewDigest(binding proposalBinding) string {
+	return continuationDigest(struct {
+		DraftReview string           `json:"draft_review_sha256"`
+		Policy      draftRoundPolicy `json:"policy"`
+	}{p.draftReviewDigest(binding), roundPolicy()})
+}
+
+func (p preparedPlan) supportsDraftRounds() bool {
+	if !p.Setup.hasBoundManagedRunner() || p.Limits.CorrectionsPerCategory == nil || *p.Limits.CorrectionsPerCategory != 0 {
+		return false
+	}
+	project, err := projectAt(p.Source)
+	if err != nil {
+		return false
+	}
+	book, err := project.match(p.Setup)
+	return err == nil && book.Config.Version == jobAgreement && book.Config.Runner == composeRunner &&
+		book.Config.implementationEnabled() && book.Config.ImplementationReviews && !book.Config.ImplementationReviewResolution
+}
+
+func (p approvedPlan) hasDraftRounds() bool {
+	return string(p.Approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(p.Approval.Binding)
+}
+
+func (p approvedPlan) verifyRoundGrant(dir string) error {
+	if !p.hasDraftRounds() || !p.Setup.hasBoundManagedRunner() || *p.Limits.CorrectionsPerCategory != 0 {
+		return errors.New("automatic rounds require the original sealed three-attempt Managed Compose draft policy")
+	}
+	return modernDraftGrant(dir, p, draftInitialPush, draftCreate, draftFastForward, draftStopSummary)
+}
+
 // draftAuthority is for seals already validated by checkApproval. A nil
 // intent with authority identifies a legacy seal requiring its original grant.
 func (p approvedPlan) draftAuthority() (*draftIntent, bool) {
@@ -156,13 +201,14 @@ const (
 )
 
 type draftDecisionEvidence struct {
-	HandoffSHA256  string          `json:"handoff_sha256"`
-	Decision       string          `json:"decision"`
-	ReviewedSHA256 draftReviewHash `json:"reviewed_sha256"`
-	Binding        proposalBinding `json:"binding"`
-	Destination    draftIntent     `json:"destination"`
-	Response       string          `json:"response"`
-	Effects        []draftEffect   `json:"effects"`
+	HandoffSHA256  string            `json:"handoff_sha256"`
+	Decision       string            `json:"decision"`
+	ReviewedSHA256 draftReviewHash   `json:"reviewed_sha256"`
+	Binding        proposalBinding   `json:"binding"`
+	Destination    draftIntent       `json:"destination"`
+	Response       string            `json:"response"`
+	Effects        []draftEffect     `json:"effects"`
+	RoundPolicy    *draftRoundPolicy `json:"automatic_repair_policy,omitempty"`
 }
 
 func exactDraftSelection(response, repository string) bool {
@@ -176,14 +222,18 @@ func exactDraftSelection(response, repository string) bool {
 
 func (p approvedPlan) draftDecisionEvidence() draftDecisionEvidence {
 	effects := []draftEffect{draftInitialPush, draftCreate, draftFastForward}
-	if string(p.Approval.DraftReviewSHA256) == p.draftReviewDigest(p.Approval.Binding) {
+	if p.hasDraftRounds() || string(p.Approval.DraftReviewSHA256) == p.draftReviewDigest(p.Approval.Binding) {
 		effects = append(effects, draftStopSummary)
+	}
+	var policy *draftRoundPolicy
+	if p.hasDraftRounds() {
+		policy = new(roundPolicy())
 	}
 	return draftDecisionEvidence{
 		HandoffSHA256: handoffDigest(p), Decision: p.Approval.Decision,
 		ReviewedSHA256: p.Approval.DraftReviewSHA256, Binding: p.Approval.Binding,
 		Destination: *p.DraftIntent, Response: p.Approval.DraftOwnerResponse,
-		Effects: effects,
+		Effects: effects, RoundPolicy: policy,
 	}
 }
 
@@ -201,7 +251,7 @@ func (p approvedPlan) verifyDraftDecisionEvidence(dir string, effects ...draftEf
 	}
 	want := p.draftDecisionEvidence()
 	if !slices.Equal(want.Effects, evidence.Effects) &&
-		!slices.Equal([]draftEffect{draftInitialPush, draftCreate, draftFastForward}, evidence.Effects) {
+		(p.hasDraftRounds() || !slices.Equal([]draftEffect{draftInitialPush, draftCreate, draftFastForward}, evidence.Effects)) {
 		return errors.New("sealed draft decision has unexpected publication effects")
 	}
 	for _, effect := range effects {

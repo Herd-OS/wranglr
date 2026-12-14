@@ -170,6 +170,25 @@ before applying an answer. It may release an unattempted effect or a verified
 resumable correction. It cannot reopen a terminal job, clear an uncertain
 effect, reset an allowance or authorize a material spec deviation.
 
+## Recover automatic review rounds
+
+Read status and preserve the original `managed-continuation.json`, its
+ordered event pins, the linked handoff, claim and native ledgers. Derive
+spent attempts from claims after restart. A claim spends its ordinal
+even if launch fails. Close only a proven terminal with reconciled
+usage and confirmed removal. Record the exact closure and replay the
+verified inspection before admitting another seed or draft effect.
+
+An incomplete reservation or claim fences later writers and draft
+effects. A missing reply, unlocked job, wrapper exit, stale remote head
+or missing event cannot settle an effect. Preserve the original and
+linked records and use status, close, stop or preservation and
+[publication reconciliation](#reconcile-one-outstanding-effect) as
+appropriate. Keep earlier claims through any confirmed disposition.
+An outstanding body edit also fences later effects. Coordinate with
+the owner before an edit if there are competing edits to the owned
+range, and preserve uncertain observations without retry.
+
 ## Later owner follow-up
 
 Require an explicit bounded assignment in the latest exact approved spec on

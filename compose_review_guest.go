@@ -145,6 +145,11 @@ func (g composeGuestRun) reviewView(ctx context.Context, view, id string) (revie
 	if err := observer.verifyCheckout(ctx, observer.checkout(), req.Review.Candidate, true); err != nil {
 		return reviewObservation{}, err
 	}
+	if req.ReviewBaseline != "" {
+		if _, err := composeGitOutput(ctx, observer.checkout(), "merge-base", "--is-ancestor", req.ReviewBaseline, req.Review.Candidate); err != nil {
+			return reviewObservation{}, errors.New("cumulative review baseline is absent from the reviewed history")
+		}
+	}
 	if _, err := readComposeReviewManifest(ctx, filepath.Join(view, "checks"), *req.Review); err != nil {
 		return reviewObservation{}, err
 	}
@@ -154,7 +159,7 @@ func (g composeGuestRun) reviewView(ctx context.Context, view, id string) (revie
 	return reviewObservation{
 		Boundary: g.req.Owner, Authority: prepared.Authority, View: composeReviewGit(req, id, composeReviewView),
 		WriterFenced: true, Quiescent: true, ReadOnlyTree: true, ReadOnlyGit: true, ReadOnlyChecks: true,
-		ManifestSHA256: req.Review.ManifestSHA256, Baseline: req.Start,
+		ManifestSHA256: req.Review.ManifestSHA256, Baseline: req.reviewBaseline(),
 	}, nil
 }
 

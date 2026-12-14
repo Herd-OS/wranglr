@@ -1836,14 +1836,23 @@ func runManagedNativeFixture() int {
 			case "continuation-nonblocking":
 				assertion = "test \"$(sh fixture-behavior.sh alternate)\" = accepted\n"
 			}
-			fixtureOK(os.WriteFile(filepath.Join(dir, "alternate-test.txt"), []byte(assertion), 0600))
-			git("add", "--", "alternate-test.txt")
+			if !strings.HasPrefix(reviewFault, "rounds-") {
+				fixtureOK(os.WriteFile(filepath.Join(dir, "alternate-test.txt"), []byte(assertion), 0600))
+				git("add", "--", "alternate-test.txt")
+			}
+		}
+		if strings.HasPrefix(reviewFault, "rounds-") {
+			fixtureRoundWriter(reviewFault, dir, git)
 		}
 		if reviewFault == "recover-report" {
 			fixtureOK(os.WriteFile(filepath.Join(dir, "stream-test.txt"), []byte("capture each stream independently\ncopy(stdout)\ncopy(stdout)\n"), 0600))
 			git("add", "--", "stream-test.txt")
 		}
-		git("commit", "-qm", "fixture candidate")
+		if reviewFault == "rounds-unchanged-tree" {
+			git("commit", "--allow-empty", "-qm", "fixture candidate")
+		} else {
+			git("commit", "-qm", "fixture candidate")
+		}
 		head := strings.TrimSpace(git("rev-parse", "--verify", "HEAD"))
 		fault, _ := os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-fault"))
 		switch string(fault) {

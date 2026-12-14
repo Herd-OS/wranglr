@@ -275,6 +275,9 @@ func (r *jobExecution) dispatchReviews(ctx context.Context, dir, store, mode str
 			if !run.Verdict.Rejection.valid() {
 				break
 			}
+			if r.Binding.ReviewBaseline != "" {
+				return "blocked", run.Verdict.Rejection
+			}
 			protocol, err = nextManagedReview(a.Reviews[index].Attempts)
 			if err != nil {
 				return "blocked", err

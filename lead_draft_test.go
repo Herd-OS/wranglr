@@ -37,6 +37,10 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		"The focused check will verify that your filters survive reopening and that clearing them resets the results.",
 		"The draft would go to `" + destination + "`, targeting the release branch.",
 		"pushing the scoped changes, opening the draft PR and ordinary in-scope updates to its branch and description",
+		"up to three total automatic repair attempts",
+		"address in-scope review findings privately",
+		"one final fast-forward of the same draft",
+		"one body-only update on a safe stop",
 	} {
 		if !strings.Contains(prompt, phrase) {
 			t.Errorf("draft example is missing %q", phrase)
@@ -79,6 +83,7 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		"authorizes no seal, dispatch or publication",
 		"a draft choice on a review that omits the destination grants no publication authority",
 		"literal argv and `failure_exits`", "identify gaps",
+		"an older review, disclose its recorded effects and attempt limit",
 	})
 }
 

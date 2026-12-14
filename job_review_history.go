@@ -219,7 +219,7 @@ func validReviewRoute(req jobRequest, receipt reviewReceipt) bool {
 
 func (r jobExecution) validReviewObservation(req jobRequest, observation reviewObservation) bool {
 	dispatch := req.Review
-	baseline, packet := req.Start, ""
+	baseline, packet := req.reviewBaseline(), ""
 	if req.Mode == resolutionVerify {
 		baseline, packet = req.Resolution.Baseline, req.Resolution.Packet.SHA256
 	}
@@ -264,6 +264,13 @@ func (r jobExecution) checkReviewSlots(a implementationAttempt, last bool, remai
 		if !r.managedDirectReview() {
 			return errors.New("managed review history requires an opted-in managed job")
 		}
+		if r.Binding.ReviewBaseline != "" {
+			for _, slot := range a.Reviews {
+				if len(slot.Attempts) > 1 {
+					return errors.New("automatic repair forbids managed review redispatch")
+				}
+			}
+		}
 		if err := checkManagedReviewSlots(a); err != nil {
 			return err
 		}
@@ -295,8 +302,8 @@ func (r jobExecution) checkReviewSlots(a implementationAttempt, last bool, remai
 		tail := entries[len(entries)-1]
 		if tail.managed.Verdict.Rejection.valid() {
 			_, err := nextManagedReview(a.Reviews[tail.index].Attempts)
-			if err != nil && r.Outcome != "blocked" && !(r.Outcome == "ambiguous" && r.CleanupPending) ||
-				err == nil && remaining == 0 && r.Outcome != "timeout" && !(r.Outcome == "ambiguous" && r.CleanupPending) {
+			if (err != nil || r.Binding.ReviewBaseline != "") && r.Outcome != "blocked" && !(r.Outcome == "ambiguous" && r.CleanupPending) ||
+				err == nil && r.Binding.ReviewBaseline == "" && remaining == 0 && r.Outcome != "timeout" && !(r.Outcome == "ambiguous" && r.CleanupPending) {
 				return errors.New("final outcome contradicts the terminal review rejection")
 			}
 		}

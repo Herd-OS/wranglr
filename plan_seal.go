@@ -220,6 +220,10 @@ func (p preparedPlan) review() (reviewProposal, error) {
 	proposal := reviewProposal{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, digest}, Copy: copyPath}
 	if p.DraftIntent != nil {
 		proposal.DraftReviewSHA256 = p.draftReviewDigest(proposal.Binding)
+		if p.supportsDraftRounds() {
+			proposal.DraftReviewSHA256 = p.roundsDraftReviewDigest(proposal.Binding)
+			proposal.RoundPolicy = new(roundPolicy())
+		}
 	}
 	return proposal, nil
 }
@@ -279,7 +283,7 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	}
 	if digest := approval.DraftReviewSHA256; digest != "" {
 		if p.DraftIntent == nil || (string(digest) != p.draftReviewDigest(binding) &&
-			string(digest) != p.legacyDraftReviewDigest(binding)) {
+			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.roundsDraftReviewDigest(binding)) {
 			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
 		}
 	}
@@ -295,6 +299,9 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	if !p.Limits.allowsPlanningCorrections(corrections, p.Setup, (p.Repair == nil && p.RepairProof == nil) || p.isContinuation()) ||
 		*seconds > *p.Limits.ActiveSeconds {
 		return errors.New("planning consumption exceeds the agreed limits")
+	}
+	if p.RepairProof != nil && p.RepairProof.ReviewBaseline != "" && *seconds != *p.RepairProof.Carried.ActiveSeconds {
+		return errors.New("automatic round seal must retain the exact carried active charge")
 	}
 	if p.isContinuation() && (*corrections != *p.RepairProof.Carried.Corrections || *seconds >= *p.Limits.ActiveSeconds) {
 		return errors.New("continuation permits no additional planning corrections and requires remaining active time")
@@ -322,6 +329,9 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 	}
 	if err := p.checkApproval(approval); err != nil {
 		return approvedPlan{}, err
+	}
+	if string(approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(approval.Binding) && !p.supportsDraftRounds() {
+		return approvedPlan{}, errors.New("review no longer supports the automatic draft repair policy")
 	}
 	dir := p.directory()
 	if p.isContinuation() {
