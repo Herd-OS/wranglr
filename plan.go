@@ -14,6 +14,7 @@ import (
 
 const planUsage = `Usage: wranglr plan prepare < brief.json
        wranglr plan prepare --managed-reviewed-continuation < decision.json
+       wranglr plan prepare --managed-local-review-repair < decision.json
        wranglr plan review JOB_ID
        wranglr plan seal JOB_ID < approval.json
 
@@ -96,13 +97,15 @@ type proposalBinding struct {
 }
 
 type reviewProposal struct {
-	Binding           proposalBinding   `json:"binding"`
-	Copy              string            `json:"copy"`
-	DraftReviewSHA256 string            `json:"draft_review_sha256,omitempty"`
-	RoundPolicy       *draftRoundPolicy `json:"automatic_repair_policy,omitempty"`
+	LocalRepair       *localContinuationReview `json:"local_review_repair,omitempty"`
+	Binding           proposalBinding          `json:"binding"`
+	Copy              string                   `json:"copy"`
+	DraftReviewSHA256 string                   `json:"draft_review_sha256,omitempty"`
+	RoundPolicy       *draftRoundPolicy        `json:"automatic_repair_policy,omitempty"`
 }
 
 type planningApproval struct {
+	LocalRepairSHA256  string              `json:"local_review_repair_sha256,omitempty"`
 	Binding            proposalBinding     `json:"binding"`
 	Decision           string              `json:"decision"`
 	Consumption        planningConsumption `json:"consumption"`
@@ -129,6 +132,15 @@ func (c cli) plan(args []string) int {
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 		defer cancel()
 		result, err := prepareContinuation(ctx, decision, hostContinuationRemote{})
+		return c.planResult(result, err)
+	case len(args) == 2 && args[0] == "prepare" && args[1] == "--managed-local-review-repair":
+		var decision localContinuationDecision
+		if err := decodePlanningInput(c.in, &decision); err != nil {
+			return c.report(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+		defer cancel()
+		result, err := prepareLocalContinuation(ctx, decision)
 		return c.planResult(result, err)
 	case len(args) == 1 && args[0] == "prepare":
 		var brief planningBrief
@@ -426,6 +438,10 @@ func (p *preparedPlan) validatePreparedPlan(dir string) error {
 	if p.isContinuation() && (!p.Setup.hasBoundManagedRunner() || !revisionPattern.MatchString(p.RepairProof.Start) ||
 		len(p.RepairProof.Start) != len(p.BaseID) || p.RepairProof.Start == p.RepairProof.Appendix || p.RepairProof.Start == p.BaseID) {
 		return errors.New("invalid continuation start or Managed Compose setup")
+	}
+	if p.isLocalReviewRepair() && (!p.isContinuation() || p.DraftIntent != nil || p.PublicationAuthorized ||
+		p.RepairProof.ReviewBaseline != "" || p.RepairProof.ReviewTriage == "" || *p.Limits.CorrectionsPerCategory != 0) {
+		return errors.New("invalid local reviewed repair proof")
 	}
 	if proof := p.RepairProof; proof != nil && proof.ReviewBaseline != "" &&
 		(!p.isContinuation() || !revisionPattern.MatchString(proof.ReviewBaseline) || len(proof.ReviewBaseline) != len(p.BaseID) ||

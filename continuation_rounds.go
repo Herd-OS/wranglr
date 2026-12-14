@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -340,7 +339,7 @@ func stageReservedRound(ctx context.Context, dir string, c *continuationRounds, 
 		}
 	}
 	child, err := createContinuationPlan(dir, v.p, book, seed, format, r.ID, a.reservation, v.origin.SpecEntry,
-		d, r.Carried, v.origin.Published, roundReviewTriage(r.Groups, prior))
+		d, r.Carried, v.origin.Published, roundReviewTriage(r.Groups, prior), false)
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -469,41 +468,19 @@ func verifyRoundCandidate(ctx context.Context, p approvedPlan, origin roundOrigi
 	if err := checkContinuationTerminal(p, out, out.Candidate); err != nil {
 		return err
 	}
+	ctx, err := pinDeliveryGit(ctx)
+	if err != nil {
+		return err
+	}
 	dir := p.directory()
-	var record jobExecution
-	if err := readJobJSON(dir, jobRecordFile, &record); err != nil {
-		return err
-	}
-	evidence := filepath.Join(dir, jobAttemptDir)
-	cleanup, err := checkDeliveryCleanup(dir, record, boundedInputs(ctx))
-	if err != nil {
-		return err
-	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		return err
-	}
-	git, err = filepath.EvalSymlinks(git)
-	if err != nil {
-		return err
-	}
-	ctx = context.WithValue(ctx, deliveryGitKey{}, git)
 	scratch, err := os.MkdirTemp(dir, ".delivery-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	importer := deliveryImport{scratch: scratch, approvalBundle: filepath.Join(scratch, "approved.bundle")}
-	if err := snapshotDeliveryBundle(ctx, evidence, importer.approvalBundle, record.BundleSHA256); err != nil {
+	selected, approvalBundle, err := importVerifiedContinuationCandidate(ctx, scratch, p, out)
+	if err != nil {
 		return err
-	}
-	_, historyErr, reviewErr := record.verifyImplementationEvidence(ctx, p, cleanup, &importer)
-	if err := errors.Join(historyErr, reviewErr); err != nil {
-		return err
-	}
-	selected := importer.selected
-	if selected.store == "" || selected.candidate != out.Candidate || selected.validation != out.Validation {
-		return errors.New("private seed must import the exact validated candidate")
 	}
 	get := func(args ...string) (string, error) { return implementationGitOutput(ctx, selected.store, args...) }
 	if _, err := get("merge-base", "--is-ancestor", origin.Published, p.RepairProof.Start); err != nil {
@@ -526,7 +503,7 @@ func verifyRoundCandidate(ctx context.Context, p approvedPlan, origin roundOrigi
 		return err
 	}
 	receipt := roundSeedReceipt{Origin: continuationDigest(origin), Ordinal: a.ordinal, Claim: a.claim,
-		Revision: out.Candidate, Terminal: continuationDigest(out), ApprovalBundle: record.BundleSHA256,
+		Revision: out.Candidate, Terminal: continuationDigest(out), ApprovalBundle: approvalBundle,
 		CandidateBundle: selected.bundleSHA256, Store: identity}
 	for _, review := range out.Reviews {
 		receipt.Reports = append(receipt.Reports, review.EvidenceSHA256)
@@ -541,6 +518,33 @@ func verifyRoundCandidate(ctx context.Context, p approvedPlan, origin roundOrigi
 		return err
 	}
 	return publishDeliveryStore(ctx, selected, p.branchRef(), target, nil, hostOwnerAcceptanceStorage, true)
+}
+
+// Import a verified candidate into caller-owned scratch without publishing it.
+func importVerifiedContinuationCandidate(ctx context.Context, scratch string, p approvedPlan, out jobOutcome) (inspectedDelivery, string, error) {
+	dir := p.directory()
+	var record jobExecution
+	if err := readJobJSON(dir, jobRecordFile, &record); err != nil {
+		return inspectedDelivery{}, "", err
+	}
+	evidence := filepath.Join(dir, jobAttemptDir)
+	cleanup, err := checkDeliveryCleanup(dir, record, boundedInputs(ctx))
+	if err != nil {
+		return inspectedDelivery{}, "", err
+	}
+	importer := deliveryImport{scratch: scratch, approvalBundle: filepath.Join(scratch, "approved.bundle")}
+	if err := snapshotDeliveryBundle(ctx, evidence, importer.approvalBundle, record.BundleSHA256); err != nil {
+		return inspectedDelivery{}, "", err
+	}
+	_, historyErr, reviewErr := record.verifyImplementationEvidence(ctx, p, cleanup, &importer)
+	if err := errors.Join(historyErr, reviewErr); err != nil {
+		return inspectedDelivery{}, "", err
+	}
+	selected := importer.selected
+	if selected.store == "" || selected.candidate != out.Candidate || selected.validation != out.Validation {
+		return inspectedDelivery{}, "", errors.New("private seed must import the exact validated candidate")
+	}
+	return selected, record.BundleSHA256, nil
 }
 
 func closeContinuationRound(ctx context.Context, dir string, p approvedPlan, inspection *roundInspection) (continuationClosure, error) {

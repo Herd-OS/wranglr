@@ -218,6 +218,12 @@ func (p preparedPlan) review() (reviewProposal, error) {
 		return reviewProposal{}, err
 	}
 	proposal := reviewProposal{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, digest}, Copy: copyPath}
+	if p.isLocalReviewRepair() {
+		proposal.LocalRepair, err = p.localReview(proposal.Binding)
+		if err != nil {
+			return reviewProposal{}, err
+		}
+	}
 	if p.DraftIntent != nil {
 		proposal.DraftReviewSHA256 = p.draftReviewDigest(proposal.Binding)
 		if p.supportsDraftRounds() {
@@ -306,7 +312,14 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	if p.isContinuation() && (*corrections != *p.RepairProof.Carried.Corrections || *seconds >= *p.Limits.ActiveSeconds) {
 		return errors.New("continuation permits no additional planning corrections and requires remaining active time")
 	}
-	if proof := p.RepairProof; proof != nil && (approval.Decision != proof.Decision || binding.SHA256 != proof.SpecSHA256 ||
+	if p.isLocalReviewRepair() {
+		if approval.LocalRepairSHA256 != p.localReviewDigest(binding) || strings.TrimSpace(approval.Decision) == strings.TrimSpace(p.RepairProof.Decision) {
+			return errors.New("local repair needs a distinct owner decision for this exact private repair review")
+		}
+	} else if approval.LocalRepairSHA256 != "" {
+		return errors.New("local review approval applies only to a local repair")
+	}
+	if proof := p.RepairProof; proof != nil && (!p.isLocalReviewRepair() && approval.Decision != proof.Decision || binding.SHA256 != proof.SpecSHA256 ||
 		*corrections < *proof.Carried.Corrections || *seconds < *proof.Carried.ActiveSeconds) {
 		return errors.New("repair approval must match the reservation decision, appendix and carried consumption")
 	}

@@ -17,6 +17,32 @@ import (
 
 func recoverJob(ctx context.Context, dir string, outcome jobOutcome, command string) (jobOutcome, error) {
 	if err := requireAbsent(dir, jobRecordFile); err == nil {
+		hasHandoff := requireAbsent(dir, handoffFile) != nil
+		var approved approvedPlan
+		var sealErr error
+		if hasHandoff {
+			approved, sealErr = readSealedJob(dir)
+		}
+		if sealErr == nil && approved.isLocalReviewRepair() {
+			origin := filepath.Join(filepath.Dir(dir), approved.Repair.OriginalJob)
+			r, err := approved.readOneOffClaim(origin)
+			if err = errors.Join(err, checkContinuationTemps(origin), checkRecordTemps(dir)); err != nil {
+				return blockedRecovery(outcome, err)
+			}
+			if r.Claim != "" {
+				if r.Claim != handoffDigest(approved) {
+					return blockedRecovery(outcome, errors.New("the spent local repair claim differs from the sealed handoff"))
+				}
+				outcome.Outcome, outcome.BoundaryState = "spent_unresolved", "unknown"
+				outcome.Reason = "the durable local repair claim has no execution record"
+				outcome.NextAction = "reconcile the claimed local repair without running another writer"
+				outcome.Kind, outcome.CleanupPending = "implementation", true
+				if command == "resume" {
+					return outcome, errors.New("the claimed local repair cannot resume")
+				}
+				return outcome, nil
+			}
+		}
 		if err := checkPreviousJob(dir, &outcome); err != nil {
 			return outcome, err
 		}
@@ -25,10 +51,9 @@ func recoverJob(ctx context.Context, dir string, outcome jobOutcome, command str
 		}
 		outcome.Outcome, outcome.BoundaryState, outcome.NextAction = "unused", "no_execution", "run the job after sealing approval"
 		outcome.EvidenceDir = dir
-		if requireAbsent(dir, handoffFile) != nil {
-			approved, err := readSealedJob(dir)
-			if err != nil {
-				return blockedRecovery(outcome, err)
+		if hasHandoff {
+			if sealErr != nil {
+				return blockedRecovery(outcome, sealErr)
 			}
 			outcome.Consumption = &approved.Approval.Consumption
 			remaining := approved.remainingSeconds()

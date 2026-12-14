@@ -335,7 +335,7 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 	if approved.RepairProof != nil {
 		repairIntent = approved.RepairProof.IntentSHA256
 	}
-	if r.Implementation.RepairIntentSHA256 != repairIntent {
+	if r.Implementation.RepairIntentSHA256 != repairIntent || r.Implementation.LocalReviewRepair != approved.isLocalReviewRepair() {
 		return approved, inputs, errors.New("implementation lacks its sealed repair dispatch binding")
 	}
 	inputs.Book, err = r.verifyFrozenCookbook(false, identify)
