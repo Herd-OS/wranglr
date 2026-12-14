@@ -316,7 +316,8 @@ func TestLeadAutomaticReviewRepair(t *testing.T) {
 	assertLeadPlanningContract(t, continuation, []string{
 		"`rounds.previous_sha256` from the verified advance closure",
 		"the latest checked private candidate as `candidate`",
-		"all three reviewers compare to `c0`",
+		"each independent reviewer performs a targeted",
+		"the exact predecessor and candidate",
 		"a rejected report ends the attempt",
 		"for a safe no-push stop follow the",
 	})

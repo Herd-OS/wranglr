@@ -88,9 +88,13 @@ func composeManagedReviewBrief(binding jobBinding, d reviewDispatch) string {
 	if binding.Start != "" {
 		baseline = "continuation baseline"
 	}
+	sourceRevisions := "full candidate or " + baseline + " OID"
+	if binding.hasReviewPredecessor() {
+		sourceRevisions = "full candidate, continuation baseline, or exact immediate predecessor OID"
+	}
 	brief += `
 Use these exact location rules:
-- source: full candidate or ` + baseline + ` OID, exact repository-relative tracked blob path without a checkout/ prefix, and a nonblank line or symbol.
+- source: ` + sourceRevisions + `, exact repository-relative tracked blob path without a checkout/ prefix, and a nonblank line or symbol.
 - requirement: full approved commit OID, exact committed spec path, and a nonblank requirement locator.
 - check: full candidate OID, exact case-sensitive approved check name from the curated manifest, and position: "". Manifest paths, stream filenames, commands and outside check names are invalid references.
 Only the named runner receipts establish check results here. Deferred Lead validation outside the curated view has no verified result here. Record it as a scope_covered limitation if relevant, or anchor a real finding in source or the spec. Deferred validation alone is not a coverage gap. Report actual unreviewed applicable scope and the reason for each gap. Complete requires gaps: [].`

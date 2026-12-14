@@ -202,7 +202,10 @@ the exact predecessor and candidate, the bounded assignment and approved
 requirements at `S`. Each independent reviewer performs a targeted
 follow-up and receives only the previously verified dispositions relevant to
 its pass as quoted data. Carry earlier closed concerns when the assignment
-affects their evidence paths, even if the latest reports omitted them. A rejected report ends the attempt.
+affects their evidence paths, even if the latest reports omitted them.
+A targeted source finding may cite a tracked blob at the exact immediate
+predecessor, original review baseline or candidate. A rejected report ends
+the attempt.
 
 Inspect the private store reported by closure. Verify each commit and the
 net deltas from the predecessor, `C0` and `B`. Use the reported patch
@@ -224,7 +227,11 @@ Record the following fields.
   `triage.reopen.prior_group_sha256` to the exact closed group digest.
   Include `triage.reopen.evidence` with the same ID and group digest,
   disposition `recurred`, and exact before-and-after evidence comparing the
-  closed revision to the current candidate. For genuinely new evidence in
+  closed revision to the current candidate. Cite that path in the verified
+  source reports for both decisions. For a removal the current report may
+  cite the predecessor blob. Resolve overlapping verified evidence before
+  advancing a blocker under a new identity, including when a source report
+  gives the same path a new line or symbol label. For genuinely new evidence in
   an unchanged source blob, use `new_source` with the exact entry and excerpt
   in both revisions. Anchor it in a current verified source finding at a path
   absent from the closed evidence. For a new verified requirement or check

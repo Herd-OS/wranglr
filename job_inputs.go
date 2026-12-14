@@ -42,6 +42,10 @@ func (b jobBinding) reviewBaseline() string {
 	return b.Start
 }
 
+func (b jobBinding) hasReviewPredecessor() bool {
+	return b.Start != "" && b.ReviewBaseline != "" && b.ReviewTriage != ""
+}
+
 func (b jobBinding) executionStart() string {
 	if b.Start != "" {
 		return b.Start

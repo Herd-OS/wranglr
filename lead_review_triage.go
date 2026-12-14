@@ -93,6 +93,13 @@ func verifyRoundTriage(ctx context.Context, store string, a roundAttempt, prior 
 			continue
 		}
 		earlier, wasClosed := closed[g.ID]
+		if g.blocks() && !wasClosed {
+			for _, concern := range closed {
+				if sharesConcernAnchor(g, concern.group) {
+					return errors.New("a blocker at a closed concern's evidence anchor must retain its original identity")
+				}
+			}
+		}
 		reopen := g.Triage.Reopen
 		if reopen == nil {
 			if wasClosed && g.Disposition != earlier.group.Disposition {
@@ -122,20 +129,25 @@ func verifyRoundTriage(ctx context.Context, store string, a roundAttempt, prior 
 			return errors.New("reopening needs exact evidence bound to the closed concern")
 		}
 		f := *reopen.Evidence
+		usesPath := func(entry continuationSelection) bool {
+			return entry.Location.Kind == "source" && entry.Location.Reference == f.Path
+		}
+		wasAnchored := slices.ContainsFunc(earlier.group.Entries, usesPath)
+		citedAt := func(revision string) bool {
+			return slices.ContainsFunc(g.Entries, func(entry continuationSelection) bool {
+				return usesPath(entry) && entry.Location.Revision != nil && *entry.Location.Revision == revision
+			})
+		}
 		switch f.Disposition {
 		case "recurred":
-			// A relevant excerpt must have actually changed.
+			if !wasAnchored || (!citedAt(i.Candidate) && !(f.AfterEntry == "" && citedAt(i.Predecessor))) {
+				return errors.New("changed reopening evidence must use a prior evidence path cited by the current report")
+			}
 		case "new_source":
 			// Previously unseen source can invalidate a decision even when its
 			// blob did not change. Bind it to a current verified report entry.
-			usesPath := func(entry continuationSelection) bool {
-				return entry.Location.Kind == "source" && entry.Location.Reference == f.Path
-			}
 			if f.AfterEntry == "" || f.BeforeEntry != f.AfterEntry || f.BeforeCode != f.AfterCode ||
-				slices.ContainsFunc(earlier.group.Entries, usesPath) || slices.Contains(earlier.group.RepairPaths, f.Path) ||
-				!slices.ContainsFunc(g.Entries, func(entry continuationSelection) bool {
-					return usesPath(entry) && entry.Location.Revision != nil && *entry.Location.Revision == i.Candidate
-				}) {
+				wasAnchored || slices.Contains(earlier.group.RepairPaths, f.Path) || !citedAt(i.Candidate) {
 				return errors.New("new source evidence must add an exact current source anchor absent from the closed evidence")
 			}
 		default:
@@ -146,6 +158,26 @@ func verifyRoundTriage(ctx context.Context, store string, a roundAttempt, prior 
 		}
 	}
 	return nil
+}
+
+// Report hashes, revisions, pass labels and source line labels can change
+// without a new concern. Overlapping verified evidence needs Lead resolution
+// before it can advance under a fresh blocker identity.
+func sharesConcernAnchor(current, closed roundFindingGroup) bool {
+	for _, entry := range current.Entries {
+		location := entry.Location
+		if slices.ContainsFunc(closed.Entries, func(previous continuationSelection) bool {
+			other := previous.Location
+			if location.Kind != other.Kind || location.Reference != other.Reference {
+				return false
+			}
+			return location.Kind == "source" || (location.Kind == "requirement" && current.Requirement == closed.Requirement) ||
+				reflect.DeepEqual(location.Position, other.Position)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // The reservation and its prefix bind these dispositions to exact reviewed
