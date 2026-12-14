@@ -89,7 +89,8 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 	if *claim == (composeClaim{}) {
 		return nil
 	}
-	if claim.Name == "" || strings.HasPrefix(claim.Name, e.owner.Name+"-review-") {
+	action, named := strings.CutPrefix(claim.Name, e.owner.Name+"-")
+	if !named || !composeNonReviewAction(action) {
 		if err := e.markReviewUncertain(); err != nil {
 			return err
 		}
@@ -194,8 +195,20 @@ func (e *composeEngine) clearRetainedContainer(ctx context.Context) error {
 			return errors.Join(errors.New("registered container name survived without its acknowledged identity"), e.markReviewUncertain())
 		}
 	}
+	// Keep the registered claim as ownership evidence after confirming absence.
+	if e.owner.ReviewUncertain {
+		return nil
+	}
 	e.owner.Container = composeClaim{}
 	return e.save()
+}
+
+func composeNonReviewAction(action string) bool {
+	switch action {
+	case "prepare", "turn", "collect", "check", composeReadOnlyProbe, composeReadOnlyTurn, "proof-validate", "proof-collect":
+		return true
+	}
+	return false
 }
 
 // Ownership inspection establishes whether the container can be reaped.
@@ -204,58 +217,72 @@ func (e *composeEngine) clearRetainedContainer(ctx context.Context) error {
 func (e *composeEngine) classifyRetainedContainer(r composeResource) error {
 	if r.Path == composeGuestBinary && len(r.Args) == 3 && r.Args[0] == composeRunner && r.Args[1] == "guest" {
 		action := r.Args[2]
-		switch action {
-		case "prepare", "turn", "collect", "check", composeReadOnlyProbe, composeReadOnlyTurn, "proof-validate", "proof-collect":
-			name := strings.TrimPrefix(r.Name, "/")
-			if name == e.owner.Container.Name && name == e.owner.Name+"-"+action &&
-				e.hasNonReviewStorage(r, action) {
-				return nil
-			}
+		name := strings.TrimPrefix(r.Name, "/")
+		if composeNonReviewAction(action) && name == e.owner.Container.Name && name == e.owner.Name+"-"+action &&
+			e.verifyContainerMounts(r, action, true) == nil && r.verifyRetentionMountConfiguration() {
+			return nil
 		}
 	}
 	return e.markReviewUncertain()
 }
 
-func (e composeEngine) hasNonReviewStorage(r composeResource, action string) bool {
-	review := filepath.Base(composeReviewView)
-	var checkoutConfigured, runnerConfigured bool
-	for _, mount := range r.HostConfig.Mounts {
-		subpath := filepath.Clean(mount.VolumeOptions.Subpath)
-		if filepath.Clean(mount.Target) == composeReviewView || subpath == review || strings.HasPrefix(subpath, review+"/") {
-			return false
-		}
-		if mount.Type == "volume" && mount.Source == e.owner.Volume.Name {
-			checkoutConfigured = checkoutConfigured || mount.Target == composeWork+"/checkout" && subpath == "checkout" && mount.ReadOnly
-			runnerConfigured = runnerConfigured || mount.Target == composeWork+"/.runner" && subpath == ".runner" && !mount.ReadOnly
-		}
+func (r composeResource) verifyRetentionMountConfiguration() bool {
+	if len(r.HostConfig.Tmpfs) != 1 || r.HostConfig.Tmpfs["/tmp"] != composeTmpfsOptions {
+		return false
 	}
-	var work, checkout, runner bool
-	for _, mount := range r.Mounts {
-		target := filepath.Clean(mount.Destination)
-		if target == composeReviewView {
+	seen := make(map[string]bool)
+	for _, mount := range r.HostConfig.Mounts {
+		if seen[mount.Target] || !r.hasConfiguredMount(mount) {
 			return false
 		}
-		if mount.Type != "volume" || mount.Name != e.owner.Volume.Name {
+		seen[mount.Target] = true
+	}
+	for _, bind := range r.HostConfig.Binds {
+		source, rest, ok := strings.Cut(bind, ":")
+		target, options, _ := strings.Cut(rest, ":")
+		if !ok || seen[target] || !r.hasLegacyMount(source, target, options) {
+			return false
+		}
+		seen[target] = true
+	}
+	return true
+}
+
+// The runtime mounts have already passed the launch layout check.
+func (r composeResource) hasConfiguredMount(spec composeVolumeMount) bool {
+	for _, actual := range r.Mounts {
+		if actual.Destination != spec.Target || actual.Type != spec.Type || actual.RW == spec.ReadOnly {
 			continue
 		}
-		if filepath.Base(mount.Source) == review {
+		switch spec.Type {
+		case "bind":
+			return spec.Source == actual.Source && spec.VolumeOptions.Subpath == ""
+		case "volume":
+			subpath := ""
+			if spec.Target != composeWork {
+				subpath = filepath.Base(spec.Target)
+			}
+			return spec.Source == actual.Name && spec.VolumeOptions.Subpath == subpath
+		}
+	}
+	return false
+}
+
+func (r composeResource) hasLegacyMount(source, target, options string) bool {
+	// Legacy entries cannot describe the required checkout and state subpaths.
+	switch target {
+	case composeGuestBinary, composeGuestAuth:
+		if options != "ro" && options != "ro,rprivate" && options != "rprivate,ro" {
 			return false
 		}
-		switch target {
-		case composeWork:
-			work = mount.RW
-		case composeWork + "/checkout":
-			checkout = !mount.RW
-		case composeWork + "/.runner":
-			runner = mount.RW
+		return r.hasConfiguredMount(composeVolumeMount{Type: "bind", Source: source, Target: target, ReadOnly: true})
+	case composeWork:
+		switch options {
+		case "", "rw", "nocopy", "rw,nocopy", "nocopy,rw":
+			return r.hasConfiguredMount(composeVolumeMount{Type: "volume", Source: source, Target: target})
 		}
 	}
-	if composeReadOnlyAction(action) {
-		return checkout && checkoutConfigured && runner && runnerConfigured
-	}
-	// The whole-volume launch is verified from the actual mount. The
-	// configured subpath specifications are required for split mounts.
-	return work
+	return false
 }
 
 func (e *composeEngine) markReviewUncertain() error {

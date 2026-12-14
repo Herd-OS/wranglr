@@ -19,6 +19,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 		{name: "automatic-pre-collection", dirty: true},
 		{name: "explicit-pre-collection", dirty: true},
 		{name: "collect-claimed-no-review", dirty: true},
+		{name: "retention-container-legacy-mounts", dirty: true},
 		{name: "completed-review"},
 		{name: "review-proof-missing", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "review-proof-missing-container-gone", reviewFault: "retention-review-reap", unresolved: true},
@@ -28,7 +29,10 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 		{name: "retention-container-inspect-fails", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "retention-container-inspect-malformed", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "retention-container-malformed-id", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "retention-container-unrecognized-name", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "retention-container-inspected-review-mount", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "retention-container-inspected-review-bind", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "retention-container-configured-review-bind", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "retention-container-configured-review-target", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "retention-container-configured-review-subpath", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "retention-container-mount-inspection-absent", reviewFault: "retention-review-reap", unresolved: true},
@@ -71,7 +75,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 				}
 				assertAbsent(t, volume)
 				assertAbsent(t, filepath.Join(ownerDir, "volume.json"))
-				assertReviewRetentionReaped(t, ownerDir)
+				assertReviewRetentionReaped(t, ownerDir, composeClaim{})
 				return
 			}
 
@@ -114,11 +118,27 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 				case "collect-claimed-no-review":
 					owner.Claims["collect"] = true
 					fixtureOK(saveJSON(ownerDir, composeJournal, owner))
-				case "review-proof-missing-container-gone":
+				case "retention-container-legacy-mounts":
+					var obj composeDockerObject
+					fixtureOK(readJSON(ownerDir, "container.json", &obj))
+					obj.HostConfig.Mounts = nil
+					for _, mount := range obj.Mounts {
+						switch mount.Type {
+						case "volume":
+							obj.HostConfig.Binds = append(obj.HostConfig.Binds, mount.Name+":"+mount.Destination+":rw,nocopy")
+						case "bind":
+							obj.HostConfig.Binds = append(obj.HostConfig.Binds, mount.Source+":"+mount.Destination+":ro")
+						}
+					}
+					fixtureOK(saveJSON(ownerDir, "container.json", obj))
+				case "review-proof-missing", "review-proof-missing-container-gone":
 					if !owner.Claims[name] || owner.Claims[name+"-complete"] {
 						t.Fatalf("expected a pending review claim: %+v", owner)
 					}
-					fixtureOK(os.Remove(filepath.Join(ownerDir, "container.json")))
+					unverifiedClaim = owner.Container
+					if scenario.name == "review-proof-missing-container-gone" {
+						fixtureOK(os.Remove(filepath.Join(ownerDir, "container.json")))
+					}
 				case "review-proof-corrupt":
 					if !owner.Claims[name+"-complete"] {
 						t.Fatal("review did not record its cleanup")
@@ -130,6 +150,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 					}
 					delete(owner.Claims, name)
 					owner.Container.Name = owner.Name + "-turn"
+					unverifiedClaim = owner.Container
 					fixtureOK(saveJSON(ownerDir, composeJournal, owner))
 					var obj composeDockerObject
 					fixtureOK(readJSON(ownerDir, "container.json", &obj))
@@ -140,7 +161,9 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 					}
 					fixtureOK(saveJSON(ownerDir, "container.json", obj))
 					reviewBytes = snapshotRetentionCheckout(view)
-				case "retention-container-malformed-id", "retention-container-inspected-review-mount",
+				case "retention-container-malformed-id", "retention-container-unrecognized-name",
+					"retention-container-inspected-review-mount", "retention-container-inspected-review-bind",
+					"retention-container-configured-review-bind",
 					"retention-container-configured-review-target", "retention-container-configured-review-subpath",
 					"retention-container-mount-inspection-absent":
 					if !owner.Claims[name] || owner.Claims[name+"-complete"] || owner.ReviewUncertain || !dockerID.MatchString(owner.Container.ID) {
@@ -153,12 +176,15 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 						}
 					}
 					owner.Container.Name = owner.Name + "-turn"
-					if malformedID {
+					if malformedID || scenario.name == "retention-container-unrecognized-name" {
 						if !dockerID.MatchString(owner.Network.ID) {
 							t.Fatalf("expected an acknowledged bridge: %+v", owner.Network)
 						}
-						owner.Container.ID = "invalid-container-id"
-						unverifiedClaim = owner.Container
+						if malformedID {
+							owner.Container.ID = "invalid-container-id"
+						} else {
+							owner.Container.Name = owner.Name + "-review"
+						}
 						fixtureOK(os.Remove(filepath.Join(ownerDir, "container.json")))
 						fixtureOK(os.RemoveAll(filepath.Join(ownerDir, "fake-tmpfs")))
 					} else {
@@ -178,6 +204,10 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 							reviewer := *mount
 							mount.Destination, mount.RW = composeWork, true
 							if scenario.name == "retention-container-inspected-review-mount" {
+								obj.Mounts = append(obj.Mounts, reviewer)
+							} else if scenario.name == "retention-container-inspected-review-bind" {
+								reviewer.Type, reviewer.Name = "bind", ""
+								reviewer.Source, reviewer.Destination = filepath.Join(view, "checkout"), composeWork+"/alias"
 								obj.Mounts = append(obj.Mounts, reviewer)
 							}
 							break
@@ -203,8 +233,12 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 						if scenario.name == "retention-container-mount-inspection-absent" {
 							obj.Mounts = nil
 						}
+						if scenario.name == "retention-container-configured-review-bind" {
+							obj.HostConfig.Binds = append(obj.HostConfig.Binds, filepath.Join(view, "checkout")+":"+composeWork+"/alias:ro")
+						}
 						fixtureOK(saveJSON(ownerDir, "container.json", obj))
 					}
+					unverifiedClaim = owner.Container
 					fixtureOK(saveJSON(ownerDir, composeJournal, owner))
 					reviewBytes = snapshotRetentionCheckout(view)
 				case "retention-container-inspect-fails", "retention-container-inspect-malformed",
@@ -329,8 +363,6 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 
 			switch scenario.name {
 			case "owner-replacement":
-			case "retention-container-malformed-id":
-				assertMalformedRetentionContainerClaim(t, ownerDir, unverifiedClaim)
 			case "daemon-binding-lost":
 				var owner composeOwner
 				fixtureOK(readJSON(ownerDir, composeJournal, &owner))
@@ -380,13 +412,17 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 				fixtureOK(os.Remove(filepath.Join(ownerDir, "container.json")))
 				fixtureOK(os.RemoveAll(filepath.Join(ownerDir, "fake-tmpfs")))
 			default:
-				assertReviewRetentionReaped(t, ownerDir)
+				assertReviewRetentionReaped(t, ownerDir, unverifiedClaim)
 			}
 			if reviewBytes != nil {
 				var owner composeOwner
 				fixtureOK(readJSON(ownerDir, composeJournal, &owner))
 				if !owner.ReviewUncertain {
 					t.Fatal("reaping discarded contradictory review identity")
+				}
+				if !reflect.DeepEqual(reviewBytes, snapshotRetentionCheckout(view)) ||
+					!reflect.DeepEqual(before, snapshotRetentionCheckout(checkout)) {
+					t.Fatal("the first stop changed the review view or authoritative checkout and Git bytes")
 				}
 				root := filepath.Join(evidence, jobPreservationDir)
 				first, second := filepath.Join(root, "attempt-1"), filepath.Join(root, "attempt-2")
@@ -419,13 +455,10 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 							t.Fatalf("stop did not reject the malformed container claim in %s", attemptDir)
 						}
 					}
-					assertMalformedRetentionContainerClaim(t, ownerDir, unverifiedClaim)
-				} else {
-					if !strings.Contains(contents(t, filepath.Join(second, "stop", "stderr")), "managed review container identity or cleanup remains unresolved") {
-						t.Fatal("the second stop did not reach the persisted review uncertainty refusal")
-					}
-					assertReviewRetentionReaped(t, ownerDir)
+				} else if !strings.Contains(contents(t, filepath.Join(second, "stop", "stderr")), "managed review container identity or cleanup remains unresolved") {
+					t.Fatal("the second stop did not reach the persisted review uncertainty refusal")
 				}
+				assertReviewRetentionReaped(t, ownerDir, unverifiedClaim)
 				if contents(t, tracePath) != trace {
 					t.Fatal("the second stop launched a guest")
 				}
@@ -492,17 +525,6 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 	}
 }
 
-func assertMalformedRetentionContainerClaim(t *testing.T, dir string, claim composeClaim) {
-	t.Helper()
-	var owner composeOwner
-	fixtureOK(readJSON(dir, composeJournal, &owner))
-	if !owner.Permanent || !owner.ReviewUncertain || owner.Container != claim || owner.Network != (composeClaim{}) {
-		t.Fatalf("malformed container claim was not kept under the permanent fence with detached bridge reaped: %+v", owner)
-	}
-	assertAbsent(t, filepath.Join(dir, "container.json"))
-	assertAbsent(t, filepath.Join(dir, "network.json"))
-}
-
 // Run the real wrapper stages up to the controller's terminal action. The
 // persisted job and boundary are then available to a separate stop command.
 func seedReviewRetentionBoundary(t *testing.T, a approvedPlan, dirty bool, reviewFault string) jobExecution {
@@ -546,11 +568,12 @@ func seedReviewRetentionBoundary(t *testing.T, a approvedPlan, dirty bool, revie
 	return record
 }
 
-func assertReviewRetentionReaped(t *testing.T, dir string) {
+func assertReviewRetentionReaped(t *testing.T, dir string, claim composeClaim) {
 	t.Helper()
 	var owner composeOwner
 	fixtureOK(readJSON(dir, composeJournal, &owner))
-	if !owner.Permanent || owner.Container != (composeClaim{}) || owner.Network != (composeClaim{}) {
+	if !owner.Permanent || owner.Container != claim || owner.Network != (composeClaim{}) ||
+		claim != (composeClaim{}) && !owner.ReviewUncertain {
 		t.Fatalf("owner was not permanently fenced and reaped: %+v", owner)
 	}
 	for _, name := range []string{"container.json", "network.json", "fake-tmpfs", "fake-volume/codex"} {
@@ -571,13 +594,15 @@ func assertReviewRetentionLaunchFenced(t *testing.T, record jobExecution, ownerD
 	fixtureOK(readJSON(capture, "invocation.json", &req))
 	var owner composeOwner
 	fixtureOK(readJSON(ownerDir, composeJournal, &owner))
-	if !owner.Permanent || owner.Container != (composeClaim{}) {
-		t.Fatalf("expected a permanently closed owner without a container: %+v", owner)
+	if !owner.Permanent {
+		t.Fatalf("expected a permanently closed owner: %+v", owner)
 	}
+	assertAbsent(t, filepath.Join(ownerDir, "container.json"))
 	// Restore the disposable attempt to its pre-launch reservation. Use the
 	// canonical capture path and vary only the permanent fence in the owner.
 	delete(owner.Claims, phase)
 	delete(owner.Claims, phase+"-complete")
+	owner.Container = composeClaim{}
 	owner.ReviewUncertain = false
 	fixtureOK(saveJSON(ownerDir, composeJournal, owner))
 	fixtureOK(os.RemoveAll(capture))

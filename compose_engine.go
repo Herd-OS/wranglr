@@ -265,6 +265,7 @@ type composeResource struct {
 		PidMode, NetworkMode       string
 		Privileged, ReadonlyRootfs bool
 		Tmpfs                      map[string]string
+		Binds                      []string
 		Mounts                     []composeVolumeMount
 	}
 	State struct {
@@ -329,6 +330,10 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 		len(r.HostConfig.Tmpfs) != 1 || r.HostConfig.Tmpfs["/tmp"] != composeTmpfsOptions {
 		return errors.New("Compose container differs from the approved isolated launch shape")
 	}
+	return e.verifyContainerMounts(r, action, false)
+}
+
+func (e composeEngine) verifyContainerMounts(r composeResource, action string, retaining bool) error {
 	want := map[string]bool{composeGuestBinary: false}
 	if composeReviewViewAction(action) {
 		want[composeReviewView] = false
@@ -348,6 +353,9 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 		}
 		if seen, exists := want[m.Destination]; !exists || seen {
 			return errors.New("unexpected Compose mount")
+		}
+		if retaining && m.Type == "volume" && filepath.Base(m.Source) == filepath.Base(composeReviewView) {
+			return errors.New("unexpected Compose review storage source")
 		}
 		switch m.Destination {
 		case composeWork:
@@ -373,7 +381,13 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 				return errors.New("review requires exactly the owned read-only view subpath")
 			}
 		case composeGuestBinary:
-			if m.Type != "bind" || m.RW || m.Source != e.binary {
+			// Stop runs from its own pinned copy, after the launch copy may
+			// already have been unlinked.
+			sourceOK := m.Source == e.binary
+			if retaining {
+				sourceOK = filepath.IsAbs(m.Source)
+			}
+			if m.Type != "bind" || m.RW || !sourceOK {
 				return errors.New("managed executable mount differs from the pinned copy")
 			}
 		case composeGuestAuth:
@@ -511,7 +525,11 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 		}
 		return containerErr
 	}
-	if err := e.remove(ctx, "network", &e.owner.Network, true); err != nil {
+	if reviewRetain && e.owner.ReviewUncertain {
+		if err := e.reapReviewRetentionBridge(ctx); err != nil {
+			return err
+		}
+	} else if err := e.remove(ctx, "network", &e.owner.Network, true); err != nil {
 		return err
 	}
 	if err := e.bindDaemon(ctx); err != nil {
