@@ -261,8 +261,12 @@ brief to the sealed job and round evidence where applicable. Replay earlier
 requests with their original prompt and hashes. Unchanged deferred and dismissed
 concerns stay closed under the same identity. Reopen that identity only when
 the relevant behavior changed or genuinely new exact evidence invalidates the
-previous decision. Record the reason and evidence. A different revision or
-wording alone cannot reopen a concern.
+previous decision. Record the prior decision, reason and exact evidence.
+The Lead decides whether the verified evidence concerns the same behavior,
+a distinct new behavior, or a material reason to reopen. A paraphrased
+locator or an edit to a different function leaves the prior disposition
+in place. Distinct behaviors can share a source path. The CLI checks
+provenance and consistency of the recorded decision.
 
 Use these same rules for Managed Compose and any standalone sandboxed review
 fallback already authorized by the owner. The Lead dispatches the existing

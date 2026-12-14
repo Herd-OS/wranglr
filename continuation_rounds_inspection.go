@@ -350,7 +350,7 @@ func verifyRoundInspection(ctx context.Context, store string, p approvedPlan, v 
 	if err := verifyRoundGroups(out, i.Groups, v.requirements); err != nil {
 		return err
 	}
-	if err := verifyRoundTriage(ctx, store, a, prior, i); err != nil {
+	if err := verifyRoundTriage(ctx, store, p, a, prior, i); err != nil {
 		return err
 	}
 	progressing, recurrence, err := checkRoundFixes(ctx, store, a, prior, i)

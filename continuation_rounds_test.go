@@ -191,7 +191,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 	d.Requirement = "Verify each approved application input."
 	d.Assignment = "Verify each approved application input. Add the bounded missing assertion."
 	groups := fixtureRoundGroups(prior, "case-1")
-	groups[0].Disposition, groups[0].Triage = "blocker", &roundTriage{Priority: "P2"}
+	groups[0].Disposition, groups[0].Triage = "blocker", &roundTriage{Priority: "P2", Relation: roundConcernNew}
 	d.Rounds = &roundPrepareInput{Ordinal: 1, InitialGroups: groups}
 	d.Findings = []continuationSelection{groups[0].Entries[0]}
 	legacyGroup := groups[0]
@@ -325,12 +325,20 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 		}
 		i := fixtureRoundInspection(t, sealed, a, view, out, decision, reason, next, fixes...)
 		if len(i.Groups) > 0 {
-			i.Groups[0].Disposition, i.Groups[0].Triage = "blocker", &roundTriage{Priority: "P2"}
+			relation := roundConcernNew
+			for _, previous := range attempts {
+				if slices.ContainsFunc(previous.reserved.Groups, func(group roundFindingGroup) bool {
+					return group.ID == i.Groups[0].ID
+				}) {
+					relation = roundConcernSame
+				}
+			}
+			i.Groups[0].Disposition, i.Groups[0].Triage = "blocker", &roundTriage{Priority: "P2", Relation: relation}
 		}
 		if scenario == "deferred-follow-up" && n == 1 {
 			blocker := &i.Groups[0]
 			optional := roundFindingGroup{ID: "optional", Requirement: blocker.Requirement, Disposition: "deferred",
-				Triage: &roundTriage{Priority: "P3"}, Evidence: "Private optional note sentinel"}
+				Triage: &roundTriage{Priority: "P3", Relation: roundConcernNew}, Evidence: "Private optional note sentinel"}
 			for _, entry := range blocker.Entries {
 				if entry.Pass == "complexity" {
 					optional.Entries = append(optional.Entries, entry)

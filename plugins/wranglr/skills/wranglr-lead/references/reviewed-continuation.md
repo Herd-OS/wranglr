@@ -173,8 +173,10 @@ original collection and all original limits. Use the existing
   `entries` lists every exact pass, report SHA-256, index and location
   for that defect. For actionable groups, list the approved source or
   assertion paths in `repair_evidence_paths`. Include proposed new
-  assertion paths when they are part of the bounded repair. For every fresh automatic reservation record
-  `triage.priority` as `P1`, `P2` or `P3`, and use `blocker`, `deferred`,
+  assertion paths when they are part of the bounded repair. For the initial
+  groups of a fresh automatic reservation, set `triage.relation` to `new`
+  and omit reopening evidence. Record `triage.priority` as `P1`, `P2` or
+  `P3`, and use `blocker`, `deferred`,
   `dismissed`, `out_of_scope` or `uncertain` as the disposition. Explain
   the verified material effect, reachability and scope in `evidence`.
   Preserve revised wording and duplicate reports in full. Keep one
@@ -222,23 +224,25 @@ Record the following fields.
   entry with its `gate`, exact `path`, raw `before_entry` at `C0`, raw
   `after_entry` at the candidate and `evidence` explaining the failure.
   Retain all current finding groups in
-  `groups` with the same fields as the original groups. For a changed
-  disposition of a closed concern, keep the original ID and set
-  `triage.reopen.prior_group_sha256` to the exact closed group digest.
-  Include `triage.reopen.evidence` with the same ID and group digest,
-  disposition `recurred`, and exact before-and-after evidence comparing the
-  closed revision to the current candidate. Cite that path in the verified
-  source reports for both decisions. For a removal the current report may
-  cite the predecessor blob. Resolve overlapping verified evidence before
-  advancing a blocker under a new identity, including when a source report
-  gives the same path a new line or symbol label. For genuinely new evidence in
-  an unchanged source blob, use `new_source` with the exact entry and excerpt
-  in both revisions. Anchor it in a current verified source finding at a path
-  absent from the closed evidence. For a new verified requirement or check
-  anchor, use `triage.reopen.new_entry` with the exact current report entry
-  at a locator absent from the closed evidence, and `triage.reopen.reason`
-  with the evidence-backed explanation. Explain why the changed or newly
-  verified evidence invalidates the earlier disposition.
+  `groups` with the same fields as the original groups. The Lead records
+  `triage.relation` as `new` for a distinct behavior with an unused ID,
+  `same` for an already recorded behavior, or `reopened` for a change to a
+  prior closed disposition. Keep the original ID for `same` and `reopened`,
+  including when earlier reports omitted the concern. An unchanged deferred
+  or dismissed concern keeps its disposition even if the locator is
+  paraphrased or another function in the same file changed. A verified
+  distinct concern can use its own ID in that file.
+  For `reopened`, set `triage.reopen.prior_group_sha256` to the exact latest
+  closed group digest and `triage.reopen.reason` to the rationale explaining
+  what materially changes the earlier decision. Set `triage.reopen.entry`
+  to an exact current verified report entry in that group. Include
+  `triage.reopen.excerpt` for source or requirement evidence, quoting the
+  blob at the cited candidate, immediate predecessor, or sealed spec.
+  Check evidence cites the verified check at the exact candidate and omits
+  the excerpt. The CLI verifies the recorded relation against the existing
+  identities and dispositions, the entry against the verified report, and
+  the excerpt against Git. The Lead determines which behavior it describes
+  and whether it warrants reopening.
 - `fixes` covers every assigned defect and every previously verified
   fix. Each row needs the group `id` and its exact `group_sha256` from
   closure, a `disposition`, the repository-relative evidence `path`,

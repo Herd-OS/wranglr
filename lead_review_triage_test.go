@@ -78,129 +78,203 @@ func TestLeadReviewTriage(t *testing.T) {
 		}
 	})
 
-	t.Run("closed disposition and exact reopening", func(t *testing.T) {
-		dir := t.TempDir()
-		git := func(args ...string) string { return leadFixtureGit(t, dir, args...) }
-		git("init", "-q")
-		identity := planningIdentity{AuthorName: "Lead fixture", AuthorEmail: "lead@example.invalid", CommitterName: "Lead fixture", CommitterEmail: "lead@example.invalid"}
-		write(t, filepath.Join(dir, "evidence.txt"), "unseen assertion fails\n", 0600)
-		write(t, filepath.Join(dir, "observed.txt"), "observed behavior\n", 0600)
-		write(t, filepath.Join(dir, "unrelated.txt"), "old unrelated text\n", 0600)
-		git("add", "--", "evidence.txt", "observed.txt", "unrelated.txt")
-		fixtureValue((planningGit{dir: dir}).input("", identity.environment(), "commit", "-qm", "First reviewed candidate"))
-		old := strings.TrimSpace(git("rev-parse", "HEAD"))
-		write(t, filepath.Join(dir, "unrelated.txt"), "new unrelated text\n", 0600)
-		git("add", "--", "unrelated.txt")
-		fixtureValue((planningGit{dir: dir}).input("", identity.environment(), "commit", "-qm", "Unrelated content change"))
-		next := strings.TrimSpace(git("rev-parse", "HEAD"))
-		out := jobOutcome{Candidate: next}
-		// Report evidence is reconstructed independently at each exact revision.
-		loc := reviewLocation{Kind: "source", Revision: &next, Reference: "observed.txt", Position: new("1")}
-		report := reviewResult{Findings: []reviewFinding{{Location: loc}}}
-		out.Reviews = append(out.Reviews, reviewSummary{Pass: "tests", Report: &report, EvidenceSHA256: strings.Repeat("b", 64)})
-		closedLoc := loc
-		closedLoc.Revision = &old
-		closed := roundFindingGroup{ID: "edge", Requirement: "Inspect behavior", Disposition: "deferred", Evidence: "Low impact",
-			Triage: &roundTriage{Priority: "P3"}, Entries: []continuationSelection{{"tests", strings.Repeat("a", 64), 0, closedLoc}}}
-		a := roundAttempt{reserved: &roundReservation{Groups: []roundFindingGroup{closed}}}
-		i := roundInspection{Predecessor: old, Candidate: next, Groups: []roundFindingGroup{closed}}
-		current := &i.Groups[0]
-		if verifyRoundGroups(out, i.Groups, "Inspect behavior") == nil {
-			t.Fatal("stale report digest was accepted")
-		}
-		current.Entries = []continuationSelection{{"tests", strings.Repeat("b", 64), 0, loc}}
-		fixtureOK(verifyRoundGroups(out, i.Groups, "Inspect behavior"))
-		fixtureOK(verifyRoundTriage(t.Context(), dir, a, nil, i))
-		selection := current.Entries[0]
-		if verifyRoundSelections(i.Groups, []continuationSelection{selection}) == nil {
-			t.Fatal("unchanged deferred concern was selectable")
-		}
-		current.Disposition, current.Triage = "blocker", &roundTriage{Priority: "P2"}
-		current.RepairPaths = []string{"evidence.txt"}
-		if verifyRoundTriage(t.Context(), dir, a, nil, i) == nil {
-			t.Fatal("new revision and report digest reopened a closed concern")
-		}
-		current.ID = "renamed-edge"
-		loc.Position = new("restated source position")
-		current.Entries[0].Location, report.Findings[0].Location = loc, loc
-		out.Reviews[0].Pass, current.Entries[0].Pass = "correctness", "correctness"
-		fixtureOK(verifyRoundGroups(out, i.Groups, "Inspect behavior"))
-		if err := verifyRoundTriage(t.Context(), dir, a, nil, i); err == nil || !strings.Contains(err.Error(), "original identity") {
-			t.Fatalf("relabeling the same exact evidence as a different blocker: %v", err)
-		}
-		loc.Reference = "unrelated.txt"
-		current.Entries[0].Location, report.Findings[0].Location = loc, loc
-		fixtureOK(verifyRoundGroups(out, i.Groups, "Inspect behavior"))
-		fixtureOK(verifyRoundTriage(t.Context(), dir, a, nil, i)) // A distinct anchor may be a new concern.
-		current.ID = closed.ID
-		withUnrelatedPath := closed
-		withUnrelatedPath.RepairPaths = []string{"unrelated.txt"}
-		a.reserved.Groups[0] = withUnrelatedPath
-		digest := continuationDigest(withUnrelatedPath)
-		entryAt := func(revision, path string) string {
-			return fixtureValue(implementationGitOutput(t.Context(), dir, "ls-tree", "-z", revision, "--", path))
-		}
-		current.Triage.Reopen = &roundReopen{PriorSHA256: digest, Evidence: &roundFixEvidence{
-			ID: closed.ID, GroupSHA256: digest, Disposition: "recurred", Path: "unrelated.txt",
-			BeforeEntry: entryAt(old, "unrelated.txt"), AfterEntry: entryAt(next, "unrelated.txt"),
-			BeforeCode: "old unrelated text", AfterCode: "new unrelated text", Behavior: "An inspected excerpt changed.",
-		}}
-		fixtureOK(verifyRoundFix(t.Context(), dir, old, next, *current.Triage.Reopen.Evidence))
-		if err := verifyRoundTriage(t.Context(), dir, a, nil, i); err == nil || !strings.Contains(err.Error(), "prior evidence path") {
-			t.Fatalf("an unrelated changed excerpt reopened a closed concern: %v", err)
-		}
-		a.reserved.Groups[0] = closed
-		digest = continuationDigest(closed)
-		entry := entryAt(next, "evidence.txt")
-		loc.Reference = "evidence.txt"
-		current.Entries[0].Location, report.Findings[0].Location = loc, loc
-		current.Triage.Reopen = &roundReopen{PriorSHA256: digest, Evidence: &roundFixEvidence{
-			ID: closed.ID, GroupSHA256: digest, Disposition: "new_source", Path: "evidence.txt",
-			BeforeEntry: entry, AfterEntry: entry, BeforeCode: "unseen assertion fails", AfterCode: "unseen assertion fails",
-			Behavior: "The newly inspected assertion demonstrates the previously deferred failure has material impact.",
-		}}
-		fixtureOK(verifyRoundGroups(out, i.Groups, "Inspect behavior"))
-		fixtureOK(verifyRoundTriage(t.Context(), dir, a, nil, i))
-		fixtureOK(verifyRoundSelections(i.Groups, current.Entries))
-		current.Triage.Reopen.PriorSHA256 = strings.Repeat("0", 64)
-		if verifyRoundTriage(t.Context(), dir, a, nil, i) == nil {
-			t.Fatal("stale closed disposition evidence reopened the concern")
-		}
-		current.Triage.Priority = "P3"
-		if verifyRoundGroups(out, i.Groups, "Inspect behavior") == nil {
-			t.Fatal("optional P3 was recorded as a blocker")
-		}
-
-		write(t, filepath.Join(dir, "observed.txt"), "changed observed behavior\n", 0600)
-		git("add", "--", "observed.txt")
-		fixtureValue((planningGit{dir: dir}).input("", identity.environment(), "commit", "-qm", "Behavior changes at the closed anchor"))
-		changed := strings.TrimSpace(git("rev-parse", "HEAD"))
-		loc.Reference, loc.Revision = "observed.txt", &changed
-		current.Entries[0].Location, report.Findings[0].Location = loc, loc
-		i.Candidate = changed
-		current.Triage = &roundTriage{Priority: "P2", Reopen: &roundReopen{PriorSHA256: digest, Evidence: &roundFixEvidence{
-			ID: closed.ID, GroupSHA256: digest, Disposition: "recurred", Path: "observed.txt",
-			BeforeEntry: entryAt(old, "observed.txt"), AfterEntry: entryAt(changed, "observed.txt"),
-			BeforeCode: "observed behavior", AfterCode: "changed observed behavior", Behavior: "The behavior at the closed anchor changed.",
-		}}}
-		fixtureOK(verifyRoundGroups(out, i.Groups, "Inspect behavior"))
-		fixtureOK(verifyRoundTriage(t.Context(), dir, a, nil, i))
-
-		git("rm", "--", "observed.txt")
-		fixtureValue((planningGit{dir: dir}).input("", identity.environment(), "commit", "-qm", "Remove the observed behavior"))
-		i.Predecessor, i.Candidate = changed, strings.TrimSpace(git("rev-parse", "HEAD"))
-		current.Triage.Reopen.Evidence.AfterEntry, current.Triage.Reopen.Evidence.AfterCode = "", ""
-		prior := []roundAttempt{{reserved: &roundReservation{
-			Groups: []roundFindingGroup{closed}, Decision: continuationDecision{Candidate: old},
-		}}}
-		a.reserved.Groups = []roundFindingGroup{{ID: "assigned", Triage: &roundTriage{Priority: "P2"}}}
-		fixtureOK(verifyRoundGroups(out, i.Groups, "Inspect behavior"))
-		fixtureOK(verifyRoundTriage(t.Context(), dir, a, prior, i))
-	})
-
+	t.Run("explicit Lead concern decisions", testLeadRoundConcernDecisions)
 	t.Run("targeted source revision", testTargetedSourceRevision)
 	t.Run("privacy payload", testLeadPrivacyPayload)
 	t.Run("standalone fallback trace", testLeadFallbackTriageTrace)
+}
+
+func testLeadRoundConcernDecisions(t *testing.T) {
+	store := t.TempDir()
+	git(t, store, "init", "-q", "--template=")
+	const specPath = "approved.md"
+	const requirement = "Inspect approved behavior."
+	const additionalRequirement = "Every invalid input also needs an explicit diagnostic."
+	write(t, filepath.Join(store, specPath), requirement+"\n"+additionalRequirement+"\n", 0600)
+	commitPlanningFixture(t, store, "Seal fixture requirement", specPath)
+	spec := strings.TrimSpace(git(t, store, "rev-parse", "HEAD"))
+
+	const source = "dispatch.txt"
+	const original = "observe: failure is deferred\ncleanup: old cleanup behavior\n"
+	const unrelatedEdit = "observe: failure is deferred\ncleanup: new cleanup behavior\n"
+	const relevantEdit = "observe: failure blocks every dispatch\ncleanup: new cleanup behavior\n"
+	write(t, filepath.Join(store, source), original, 0600)
+	commitPlanningFixture(t, store, "Review the original behavior", source)
+	base := strings.TrimSpace(git(t, store, "rev-parse", "HEAD"))
+	write(t, filepath.Join(store, source), unrelatedEdit, 0600)
+	commitPlanningFixture(t, store, "Edit another function", source)
+	next := strings.TrimSpace(git(t, store, "rev-parse", "HEAD"))
+	write(t, filepath.Join(store, source), relevantEdit, 0600)
+	commitPlanningFixture(t, store, "Change the observed behavior", source)
+	changed := strings.TrimSpace(git(t, store, "rev-parse", "HEAD"))
+	git(t, store, "rm", "--", source)
+	git(t, store, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Remove the dispatch behavior")
+	removed := strings.TrimSpace(git(t, store, "rev-parse", "HEAD"))
+
+	verified := func(t *testing.T, predecessor, candidate string, loc reviewLocation) (jobOutcome, continuationSelection) {
+		t.Helper()
+		req := jobRequest{
+			jobBinding: jobBinding{Start: predecessor, ReviewBaseline: base, ReviewTriage: "{}", Commit: spec, SpecPath: specPath},
+			Review: &reviewDispatch{reviewIdentity: reviewIdentity{Pass: "correctness", Candidate: candidate},
+				Protocol: reviewProtocol{Version: managedReviewVersion, Ordinal: 1}},
+		}
+		report := reviewResult{Pass: req.Review.Pass, Candidate: candidate, Coverage: "complete", Scope: "fixture behavior", Gaps: []reviewGap{},
+			Findings: []reviewFinding{{Location: loc, Observation: "Verified fixture observation", Impact: "Fixture impact", Suggestion: "Consider this evidence"}}}
+		raw := fixtureValue(json.Marshal(report))
+		review := fixtureValue(validateReviewResult(t.Context(), raw, store, req, nil))
+		evidence := digestBytes(raw)
+		return jobOutcome{Candidate: candidate, Reviews: []reviewSummary{{Pass: report.Pass, EvidenceSHA256: evidence, Report: &review}}},
+			continuationSelection{report.Pass, evidence, 0, loc}
+	}
+	p := approvedPlan{preparedPlan: preparedPlan{SpecPath: specPath}, CommitID: spec}
+	sourceAt := func(revision, position string) reviewLocation {
+		return reviewLocation{Kind: "source", Revision: new(revision), Reference: source, Position: new(position)}
+	}
+	requirementAt := func(position string) reviewLocation {
+		return reviewLocation{Kind: "requirement", Revision: new(spec), Reference: specPath, Position: new(position)}
+	}
+	group := func(id, relation, disposition, reason string, entry continuationSelection) roundFindingGroup {
+		g := roundFindingGroup{ID: id, Requirement: requirement, Disposition: disposition, Evidence: reason,
+			Entries: []continuationSelection{entry}, Triage: &roundTriage{Priority: "P2", Relation: relation}}
+		if g.blocks() {
+			g.RepairPaths = []string{source}
+		}
+		return g
+	}
+	closedAt := func(t *testing.T, loc reviewLocation) roundFindingGroup {
+		_, entry := verified(t, base, base, loc)
+		return group("observe", roundConcernNew, "deferred", "The observed effect is confined to fixture diagnostics.", entry)
+	}
+	inspect := func(t *testing.T, old roundFindingGroup, predecessor string, out jobOutcome, current roundFindingGroup, later ...roundFindingGroup) error {
+		t.Helper()
+		groups := []roundFindingGroup{current}
+		if err := verifyRoundGroups(out, groups, requirement+"\n"+additionalRequirement); err != nil {
+			return err
+		}
+		// An intervening report omitted the closed concern. The active chain
+		// still carries its latest recorded disposition.
+		prior := []roundAttempt{{reserved: &roundReservation{Groups: []roundFindingGroup{old}}}}
+		for _, decision := range later {
+			prior = append(prior, roundAttempt{reserved: &roundReservation{Groups: []roundFindingGroup{decision}}})
+		}
+		attempt := roundAttempt{reserved: &roundReservation{Groups: []roundFindingGroup{{ID: "assigned", Triage: &roundTriage{Priority: "P2", Relation: roundConcernNew}}}}}
+		return verifyRoundTriage(t.Context(), store, p, attempt, prior, roundInspection{Predecessor: predecessor, Candidate: out.Candidate, Groups: groups})
+	}
+
+	t.Run("initial triage records new concerns", func(t *testing.T) {
+		current := closedAt(t, sourceAt(base, "observe"))
+		fixtureOK(verifyInitialRoundTriage([]roundFindingGroup{current}))
+		current.Triage.Relation = ""
+		if verifyInitialRoundTriage([]roundFindingGroup{current}) == nil {
+			t.Fatal("initial typed triage omitted its relation")
+		}
+		current.Triage, current.Disposition = nil, "nonblocking"
+		fixtureOK(verifyInitialRoundTriage([]roundFindingGroup{current})) // Recorded untyped reservations still replay.
+	})
+
+	t.Run("paraphrased requirement stays deferred", func(t *testing.T) {
+		closed := closedAt(t, requirementAt("approved behavior"))
+		out, entry := verified(t, base, next, requirementAt("restated approved-behavior locator"))
+		current := group(closed.ID, roundConcernSame, "deferred", "The locator was rephrased and the approved requirement is unchanged.", entry)
+		fixtureOK(inspect(t, closed, base, out, current))
+		if verifyRoundSelections([]roundFindingGroup{current}, current.Entries) == nil {
+			t.Fatal("the verified but still-deferred finding became selectable")
+		}
+
+		current = group(closed.ID, roundConcernReopened, "blocker", "Rephrased the locator.", entry)
+		current.Triage.Reopen = &roundReopen{PriorSHA256: continuationDigest(closed), Entry: entry, Reason: "The locator was restated."}
+		if err := inspect(t, closed, base, out, current); err == nil || !strings.Contains(err.Error(), "verbatim excerpt") {
+			t.Fatalf("a locator alone supplied reopening evidence: %v", err)
+		}
+	})
+
+	t.Run("other function changes do not reclassify the concern", func(t *testing.T) {
+		closed := closedAt(t, sourceAt(base, "observe"))
+		out, entry := verified(t, base, next, sourceAt(next, "cleanup"))
+		current := group(closed.ID, roundConcernSame, "deferred", "Cleanup changed; the behavior of observe did not.", entry)
+		fixtureOK(inspect(t, closed, base, out, current))
+		if verifyRoundSelections([]roundFindingGroup{current}, current.Entries) == nil {
+			t.Fatal("a change elsewhere in the file advanced the deferred concern")
+		}
+
+		// Git and the current review can verify the unrelated excerpt. It is
+		// the Lead's recorded decision that it does not reopen this concern.
+		current.Triage.Reopen = &roundReopen{PriorSHA256: continuationDigest(closed), Entry: entry,
+			Reason: "Cleanup changed.", Excerpt: "cleanup: new cleanup behavior"}
+		if err := inspect(t, closed, base, out, current); err == nil || !strings.Contains(err.Error(), "no reopening evidence") {
+			t.Fatalf("source churn overrode the recorded same-concern decision: %v", err)
+		}
+	})
+
+	t.Run("distinct blocker in the same file", func(t *testing.T) {
+		closed := closedAt(t, sourceAt(base, "observe"))
+		out, entry := verified(t, base, next, sourceAt(next, "cleanup"))
+		current := group("cleanup", roundConcernNew, "blocker", "Cleanup can now skip required teardown independently of observe.", entry)
+		fixtureOK(inspect(t, closed, base, out, current))
+		fixtureOK(verifyRoundSelections([]roundFindingGroup{current}, current.Entries))
+		current.ID = closed.ID
+		if err := inspect(t, closed, base, out, current); err == nil || !strings.Contains(err.Error(), "unused identity") {
+			t.Fatalf("the new designation reused an existing identity: %v", err)
+		}
+		current.ID, current.Triage.Relation = "cleanup", ""
+		if err := inspect(t, closed, base, out, current); err == nil || !strings.Contains(err.Error(), "explicitly relate") {
+			t.Fatalf("the CLI inferred a relation instead of requiring a decision: %v", err)
+		}
+	})
+
+	t.Run("reopening refers to the latest closed decision", func(t *testing.T) {
+		old := closedAt(t, sourceAt(base, "observe"))
+		_, priorEntry := verified(t, base, next, sourceAt(next, "observe"))
+		latest := group(old.ID, roundConcernSame, "deferred", "The next review verified that only cleanup changed.", priorEntry)
+		out, entry := verified(t, next, changed, sourceAt(changed, "observe"))
+		current := group(old.ID, roundConcernReopened, "blocker", "The observe failure is now required to block dispatch.", entry)
+		current.Triage.Reopen = &roundReopen{PriorSHA256: continuationDigest(old), Entry: entry,
+			Reason: "The behavior at observe changed.", Excerpt: "observe: failure blocks every dispatch"}
+		if err := inspect(t, old, next, out, current, latest); err == nil || !strings.Contains(err.Error(), "exact prior decision") {
+			t.Fatalf("reopening cited a superseded closed decision: %v", err)
+		}
+		current.Triage.Reopen.PriorSHA256 = continuationDigest(latest)
+		fixtureOK(inspect(t, old, next, out, current, latest))
+	})
+
+	t.Run("material evidence reopens the original identity", func(t *testing.T) {
+		closed := closedAt(t, sourceAt(base, "observe"))
+		for _, example := range []struct {
+			name, predecessor, candidate string
+			location                     reviewLocation
+			excerpt                      string
+		}{
+			{"current source", next, changed, sourceAt(changed, "observe"), "observe: failure blocks every dispatch"},
+			{"removed source at exact predecessor", changed, removed, sourceAt(changed, "observe"), "observe: failure blocks every dispatch"},
+			{"sealed requirement", base, next, requirementAt("invalid input diagnostics"), additionalRequirement},
+		} {
+			t.Run(example.name, func(t *testing.T) {
+				out, entry := verified(t, example.predecessor, example.candidate, example.location)
+				current := group(closed.ID, roundConcernReopened, "blocker", "The evidence now demonstrates a required behavior is absent.", entry)
+				current.Triage.Reopen = &roundReopen{PriorSHA256: continuationDigest(closed), Entry: entry,
+					Reason: "This evidence changes the assessed impact from an optional diagnostic to a required behavior.", Excerpt: example.excerpt}
+				fixtureOK(inspect(t, closed, example.predecessor, out, current))
+				fixtureOK(verifyRoundSelections([]roundFindingGroup{current}, current.Entries))
+				reopen := current.Triage.Reopen
+				for _, trial := range []struct {
+					name, message string
+					change        func(*roundReopen)
+				}{
+					{"stale decision", "exact prior decision", func(r *roundReopen) { r.PriorSHA256 = strings.Repeat("0", 64) }},
+					{"missing reason", "rationale", func(r *roundReopen) { r.Reason = "" }},
+					{"altered receipt", "exact verified entry", func(r *roundReopen) { r.Entry.ReportSHA256 = strings.Repeat("0", 64) }},
+					{"unverified quote", "does not match", func(r *roundReopen) { r.Excerpt = "absent from the exact blob" }},
+				} {
+					copy := *reopen
+					trial.change(&copy)
+					current.Triage.Reopen = &copy
+					if err := inspect(t, closed, example.predecessor, out, current); err == nil || !strings.Contains(err.Error(), trial.message) {
+						t.Fatalf("%s was not rejected: %v", trial.name, err)
+					}
+				}
+			})
+		}
+	})
 }
 
 func testTargetedSourceRevision(t *testing.T) {
