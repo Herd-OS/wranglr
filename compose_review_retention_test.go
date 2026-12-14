@@ -57,6 +57,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 		{name: "volume-disappears-after-container-removal", dirty: true, unresolved: true},
 		{name: "volume-mountpoint-changed-after-container-removal", dirty: true, unresolved: true},
 		{name: "owner-duplicate-retention-identity", dirty: true, unresolved: true},
+		{name: "owner-unicode-alias-executable-source", dirty: true, unresolved: true},
 		{name: "owner-replacement", dirty: true, unresolved: true},
 		{name: "ordinary-destroy"},
 	} {
@@ -107,11 +108,12 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 			var unverifiedContainer string
 			var unverifiedClaim composeClaim
 			var originalVolumeClaim composeClaim
-			var originalVolumeRoot, contradictoryJournal string
+			var originalVolumeRoot, contradictoryJournal, rejectedOwnerKey string
 			var inspectionEvidence *composeDockerObject
 			var reviewBytes map[string]retentionFixtureFile
 			containerOperations := filepath.Join(ownerDir, "fixture-retention-container-operations")
 			malformedID := scenario.name == "retention-container-malformed-id"
+			ownerKeyAlias := scenario.name == "owner-unicode-alias-executable-source"
 			unverifiedWriterAbsent := scenario.name == "retention-unverified-writer-absent"
 			retryAbsentWriter := scenario.name == "retention-retry-verified-writer-absent"
 			missingReviewProof := scenario.name == "review-proof-missing-container-gone"
@@ -486,25 +488,45 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 						volumeObject.Mountpoint += "-suspect"
 					}
 					write(t, filepath.Join(job, "fixture-review-fault"), scenario.name, 0600)
-				case "owner-duplicate-retention-identity":
+				case "owner-duplicate-retention-identity", "owner-unicode-alias-executable-source":
 					if owner.Container.Name != owner.Name+"-turn" || !dockerID.MatchString(owner.Container.ID) ||
 						owner.Container.RetentionIdentityVerified || owner.ReviewUncertain {
 						t.Fatalf("expected an unverified writer claim: %+v", owner.Container)
 					}
 					owner.RetentionVolumeRoot = volumeObject.Mountpoint
+					if ownerKeyAlias {
+						owner.Container.RetentionIdentityVerified = true
+					}
 					data, err := json.Marshal(owner)
 					fixtureOK(err)
-					contradictoryJournal = strings.Replace(string(data), `"Container":{`,
-						`"Container":{"RetentionIdentityVerified":false,"RetentionIdentityVerified":true,`, 1) + "\n"
-					owner.Container.RetentionIdentityVerified = true
 					var permissive composeOwner
-					fixtureOK(json.Unmarshal([]byte(contradictoryJournal), &permissive))
+					if ownerKeyAlias {
+						source, err := json.Marshal(owner.Container.ExecutableSource)
+						fixtureOK(err)
+						contradictoryJournal = strings.Replace(string(data), `"ExecutableSource":`+string(source),
+							`"ExecutableSource":"","Executable\u017fource":`+string(source), 1) + "\n"
+						rejectedOwnerKey = "Executable\u017fource"
+						// The ordinary job decoder accepts the alias and binds it to the canonical field.
+						fixtureOK(decodeJobJSON([]byte(contradictoryJournal), &permissive))
+						if contradictoryJournal == string(data)+"\n" {
+							t.Fatal("fixture did not insert the conflicting executable source")
+						}
+					} else {
+						contradictoryJournal = strings.Replace(string(data), `"Container":{`,
+							`"Container":{"RetentionIdentityVerified":false,"RetentionIdentityVerified":true,`, 1) + "\n"
+						rejectedOwnerKey = "RetentionIdentityVerified"
+						owner.Container.RetentionIdentityVerified = true
+						fixtureOK(json.Unmarshal([]byte(contradictoryJournal), &permissive))
+					}
 					if !reflect.DeepEqual(permissive, owner) {
 						t.Fatal("fixture did not inject exactly the contradictory container proof")
 					}
 					write(t, filepath.Join(ownerDir, composeJournal), contradictoryJournal, 0600)
 					fixtureOK(os.Remove(filepath.Join(ownerDir, "container.json")))
-					resourceBytes = map[string]string{"network.json": contents(t, filepath.Join(ownerDir, "network.json"))}
+					resourceBytes = map[string]string{
+						"network.json": contents(t, filepath.Join(ownerDir, "network.json")),
+						"volume.json":  contents(t, filepath.Join(ownerDir, "volume.json")),
+					}
 				case "retention-retry-writer-removal", "retention-retry-verified-writer-absent":
 					unverifiedClaim, originalVolumeClaim = owner.Container, owner.Volume
 					if unverifiedClaim.RetentionIdentityVerified || !dockerID.MatchString(unverifiedClaim.ID) ||
@@ -579,13 +601,40 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 
 			switch scenario.name {
 			case "owner-replacement":
-			case "owner-duplicate-retention-identity":
-				if contents(t, filepath.Join(ownerDir, composeJournal)) != contradictoryJournal ||
-					!strings.Contains(contents(t, filepath.Join(stopPath, "stderr")), `duplicate JSON key "RetentionIdentityVerified"`) ||
-					contents(t, filepath.Join(ownerDir, "network.json")) != resourceBytes["network.json"] {
-					t.Fatal("the duplicate owner proof was normalized or used for cleanup")
+			case "owner-duplicate-retention-identity", "owner-unicode-alias-executable-source":
+				assertRejection := func(attemptDir string) {
+					artifacts, invocation, err := verifyImplementationInvocation(attemptDir, "stop", req)
+					if err != nil || !invocation.Started || invocation.Exit == nil || *invocation.Exit <= 0 ||
+						invocation.TimedOut || invocation.Interrupted {
+						t.Fatalf("expected a started stop to reject the owner journal: %+v %v", invocation, err)
+					}
+					want := `duplicate JSON key "` + rejectedOwnerKey + `"`
+					if contents(t, filepath.Join(ownerDir, composeJournal)) != contradictoryJournal ||
+						!strings.Contains(contents(t, filepath.Join(artifacts, "stderr")), want) {
+						t.Fatal("the duplicate owner key was normalized or accepted")
+					}
+					for file, original := range resourceBytes {
+						if contents(t, filepath.Join(ownerDir, file)) != original {
+							t.Fatalf("retention changed fixture resource %s", file)
+						}
+					}
+					if !reflect.DeepEqual(before, snapshotRetentionCheckout(checkout)) {
+						t.Fatal("retention changed the checkout or Git bytes")
+					}
+					assertAbsent(t, filepath.Join(ownerDir, "container.json"))
+					assertAbsent(t, filepath.Join(attemptDir, "receipt.json"))
+					assertAbsent(t, filepath.Join(artifacts, "stopped.json"))
 				}
-				assertAbsent(t, filepath.Join(ownerDir, "container.json"))
+				assertRejection(out.Preservation.EvidenceDir)
+				if ownerKeyAlias {
+					retry := runReviewRetentionCLI(t, 1, "stop", approved.JobID, "--preserve")
+					second := filepath.Join(evidence, jobPreservationDir, "attempt-2")
+					if retry.Preservation == nil || retry.Preservation.EvidenceDir != second || retry.Preservation.State != "unresolved" ||
+						retry.BoundaryState != "unknown" || !retry.CleanupPending {
+						t.Fatalf("the second stop qualified the boundary: %+v", retry)
+					}
+					assertRejection(second)
+				}
 			case "retention-retry-writer-removal", "retention-retry-verified-writer-absent":
 				var owner composeOwner
 				fixtureOK(readJSON(ownerDir, composeJournal, &owner))

@@ -171,7 +171,7 @@ func lockComposeOwner(evidence, id string, s composeSettings, strict bool) (comp
 	var owner composeOwner
 	var readErr error
 	if strict {
-		readErr = readJobJSON(dir, composeJournal, &owner)
+		readErr = readReviewRetentionOwner(dir, &owner)
 		if readErr != nil && !(mkdir == nil && errors.Is(readErr, os.ErrNotExist)) {
 			closeOwner()
 			return composeEngine{}, nil, readErr

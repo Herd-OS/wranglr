@@ -83,6 +83,17 @@ func checkComposeOwnerReplacement(dir string) error {
 	return nil
 }
 
+func readReviewRetentionOwner(dir string, owner *composeOwner) error {
+	data, err := readBoundedJobFile(dir, composeJournal, true)
+	if err != nil {
+		return err
+	}
+	if err := decodeJobJSONWithKeyFold(data, owner, false, foldJSONFieldName); err != nil {
+		return fmt.Errorf("invalid %s: %w", composeJournal, err)
+	}
+	return nil
+}
+
 // The caller holds the owner lock and has persisted the permanent fence.
 func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context, retainedVolumeRoot func() (string, error)) error {
 	claim := &e.owner.Container
@@ -169,7 +180,7 @@ func (e *composeEngine) reapReviewRetentionBridge(ctx context.Context) error {
 		return err
 	}
 	var saved composeOwner
-	if err := readJobJSON(e.dir, composeJournal, &saved); err != nil {
+	if err := readReviewRetentionOwner(e.dir, &saved); err != nil {
 		return err
 	}
 	if !saved.Permanent || !reflect.DeepEqual(saved, e.owner) {

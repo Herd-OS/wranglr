@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -70,20 +69,7 @@ func readStopSummaryAPI(ctx context.Context, host, path string, result any) erro
 	if err := checkStopSummaryJSONText(raw); err != nil {
 		return err
 	}
-	// Match encoding/json's case-insensitive struct field lookup, including
-	// Unicode aliases of ASCII field names.
-	foldKey := func(key string) string {
-		return strings.Map(func(r rune) rune {
-			for {
-				next := unicode.SimpleFold(r)
-				if next <= r {
-					return next
-				}
-				r = next
-			}
-		}, key)
-	}
-	if err := validateJSONKeys(json.NewDecoder(bytes.NewReader(raw)), false, foldKey); err != nil {
+	if err := validateJSONKeys(json.NewDecoder(bytes.NewReader(raw)), false, foldJSONFieldName); err != nil {
 		return err
 	}
 	return json.Unmarshal(raw, result)
