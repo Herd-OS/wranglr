@@ -105,7 +105,7 @@ func verifyRoundStop(ctx context.Context, dir, childDir string, original approve
 	}
 	binding = managedDraftStopBinding{
 		Original: v.journal.Effects[1].Intent, Publication: v.origin.Publication, Authority: v.origin.Grant,
-		Reservation: a.reservation, Closure: a.closed.Terminal, Reason: input.Reason, RoundTip: input.RoundTip,
+		Reservation: a.reservation, Closure: a.closed.Terminal, Reason: a.inspection.Reason, RoundTip: input.RoundTip,
 		EmptyChecks: v.out.Validation == "no_checks_required",
 		Refs:        v.journal.Effects[1].Disposition.After.Refs, created: v.journal.Effects[1].Disposition.After.Created,
 	}
