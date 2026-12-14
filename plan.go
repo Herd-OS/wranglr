@@ -96,9 +96,10 @@ type proposalBinding struct {
 }
 
 type reviewProposal struct {
-	Binding           proposalBinding `json:"binding"`
-	Copy              string          `json:"copy"`
-	DraftReviewSHA256 string          `json:"draft_review_sha256,omitempty"`
+	Binding           proposalBinding   `json:"binding"`
+	Copy              string            `json:"copy"`
+	DraftReviewSHA256 string            `json:"draft_review_sha256,omitempty"`
+	RoundPolicy       *draftRoundPolicy `json:"automatic_repair_policy,omitempty"`
 }
 
 type planningApproval struct {
@@ -425,6 +426,11 @@ func (p *preparedPlan) validatePreparedPlan(dir string) error {
 	if p.isContinuation() && (!p.Setup.hasBoundManagedRunner() || !revisionPattern.MatchString(p.RepairProof.Start) ||
 		len(p.RepairProof.Start) != len(p.BaseID) || p.RepairProof.Start == p.RepairProof.Appendix || p.RepairProof.Start == p.BaseID) {
 		return errors.New("invalid continuation start or Managed Compose setup")
+	}
+	if proof := p.RepairProof; proof != nil && proof.ReviewBaseline != "" &&
+		(!p.isContinuation() || !revisionPattern.MatchString(proof.ReviewBaseline) || len(proof.ReviewBaseline) != len(p.BaseID) ||
+			proof.ReviewBaseline == p.BaseID || proof.ReviewBaseline == proof.Appendix || *p.Limits.CorrectionsPerCategory != 0) {
+		return errors.New("invalid cumulative review baseline")
 	}
 	if p.RepairProof != nil && !p.isContinuation() && p.RepairProof.Start != "" {
 		return errors.New("only a reviewed continuation may bind an execution start")

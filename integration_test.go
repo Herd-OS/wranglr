@@ -74,6 +74,9 @@ func TestMain(m *testing.M) {
 		case "fixture-job-actor":
 			os.Exit(fakeCheckpointActor(os.Args[2:]))
 		case "fixture-cli":
+			if path := os.Getenv("WRANGLR_TEST_ROUND_REMOTE"); path != "" {
+				roundDispatchRemote = readFixtureRoundRemote(path)
+			}
 			os.Exit((cli{os.Stdin, os.Stdout, os.Stderr}).run(os.Args[2:]))
 		}
 	}

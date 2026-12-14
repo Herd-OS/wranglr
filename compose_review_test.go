@@ -94,6 +94,9 @@ func runManagedReviewFixture(args []string) int {
 	fixtureOK(trace.Close())
 	report := reviewResult{Pass: pass, Candidate: candidate, Coverage: "complete", Scope: "fixture candidate and checks",
 		Gaps: []reviewGap{}, Findings: []reviewFinding{}}
+	if strings.HasPrefix(fault, "rounds-") {
+		fixtureRoundReport(&report, fault, prompt, filepath.Dir(f.home))
+	}
 	switch fault {
 	case "timeout":
 		time.Sleep(30 * time.Second)

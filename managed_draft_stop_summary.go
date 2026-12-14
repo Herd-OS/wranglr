@@ -25,6 +25,7 @@ const (
 )
 
 type managedDraftStopInput struct {
+	RoundTip    string                `json:"round_tip_sha256,omitempty"`
 	OriginalJob string                `json:"original_job"`
 	RepairJob   string                `json:"repair_job"`
 	Reservation string                `json:"reservation"`
@@ -35,6 +36,8 @@ type managedDraftStopInput struct {
 }
 
 type managedDraftStopBinding struct {
+	RoundTip    string                  `json:"round_tip_sha256,omitempty"`
+	EmptyChecks bool                    `json:"sealed_empty_checks,omitempty"`
 	Original    publicationIntent       `json:"original_creation"`
 	Publication string                  `json:"publication_sha256"`
 	Authority   string                  `json:"authority_sha256"`
@@ -162,6 +165,9 @@ func verifyManagedDraftStop(ctx context.Context, dir, repairDir string, input ma
 	if err != nil {
 		return binding, "", "", err
 	}
+	if input.RoundTip != "" {
+		return verifyRoundStop(ctx, dir, repairDir, p, input)
+	}
 	if err := modernDraftGrant(dir, p, draftStopSummary); err != nil {
 		return binding, "", "", err
 	}
@@ -169,8 +175,8 @@ func verifyManagedDraftStop(ctx context.Context, dir, repairDir string, input ma
 	if err != nil {
 		return binding, "", "", err
 	}
-	var r continuationReservation
-	if err := readJobJSON(dir, continuationFile, &r); err != nil {
+	r, err := readLegacyContinuation(dir)
+	if err != nil {
 		return binding, "", "", err
 	}
 	if input.Reason != managedDraftStopReason || !r.Decision.AutomaticReviewRepair ||
@@ -205,19 +211,27 @@ func verifyManagedDraftStop(ctx context.Context, dir, repairDir string, input ma
 	if err := journal.checkDelivery(ctx, collected, entry); err != nil {
 		return binding, "", "", err
 	}
-	created := journal.Effects[1].Intent
+	binding = managedDraftStopBinding{
+		Original: journal.Effects[1].Intent, Publication: pubSHA, Authority: continuationDigest(p.draftDecisionEvidence()),
+		Reservation: r.digest(), Closure: *r.Closed, Reason: input.Reason, Refs: r.Observed,
+		created: journal.Effects[1].Disposition.After.Created,
+	}
+	if err := verifyManagedDraftStopClosure(ctx, repairDir, p, r, input); err != nil {
+		return binding, "", "", err
+	}
+	return bindManagedDraftStopBody(ctx, p, out, store.dir, input, binding)
+}
+
+func bindManagedDraftStopBody(ctx context.Context, p approvedPlan, out jobOutcome, store string,
+	input managedDraftStopInput, binding managedDraftStopBinding) (managedDraftStopBinding, string, string, error) {
+	created := binding.Original
 	if input.Draft.Outgoing != *created.Outgoing || input.Draft.Title != created.Create.Title ||
 		input.Draft.Creator != created.Create.Creator {
 		return binding, "", "", errors.New("original inspected request does not match the recorded creation")
 	}
-	body, err := input.Draft.inspectedBody(ctx, p, out, store.dir)
+	body, err := input.Draft.inspectedBody(ctx, p, out, store)
 	if err != nil || digestBytes([]byte(body)) != created.Create.BodySHA256 {
 		return binding, "", "", errors.Join(err, errors.New("original inspected body does not match the confirmed creation"))
-	}
-	binding = managedDraftStopBinding{
-		Original: created, Publication: pubSHA, Authority: continuationDigest(p.draftDecisionEvidence()),
-		Reservation: r.digest(), Closure: *r.Closed, Reason: input.Reason, Refs: r.Observed,
-		created: journal.Effects[1].Disposition.After.Created,
 	}
 	// The exact created body's generated range runs from its heading to EOF.
 	_, findingsSection, ok := strings.Cut(body, "\n\n"+draftFindingsHeading+"\n\n")
@@ -227,7 +241,7 @@ func verifyManagedDraftStop(ctx context.Context, dir, repairDir string, input ma
 	}
 	owned := draftFindingsHeading + "\n\n" + findingsSection
 	binding.OwnedSHA256 = digestBytes([]byte(owned))
-	return binding, owned, bullets, verifyManagedDraftStopClosure(ctx, repairDir, p, r, input)
+	return binding, owned, bullets, nil
 }
 
 func verifyManagedDraftStopClosure(ctx context.Context, dir string, original approvedPlan, r continuationReservation, input managedDraftStopInput) error {
@@ -538,6 +552,14 @@ func refreshManagedDraftStopSummary(ctx context.Context, input managedDraftStopI
 
 func performManagedDraftStopSummary(ctx context.Context, input managedDraftStopInput) (publicationDisposition, error) {
 	var result publicationDisposition
+	if input.OriginalJob == input.RepairJob {
+		return result, errors.New("stop summary requires a distinct linked job")
+	}
+	repairDir, release, err := lockJob(input.RepairJob)
+	if err != nil {
+		return result, err
+	}
+	defer release()
 	dir, unlock, err := lockJob(input.OriginalJob)
 	if err != nil {
 		return result, err
@@ -546,16 +568,14 @@ func performManagedDraftStopSummary(ctx context.Context, input managedDraftStopI
 	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, repairRecordFile)); err != nil {
 		return result, err
 	}
-	repairDir, release, err := lockJob(input.RepairJob)
-	if err != nil {
-		return result, err
-	}
-	defer release()
 	binding, original, bullets, err := verifyManagedDraftStop(ctx, dir, repairDir, input)
 	if err != nil {
 		return result, err
 	}
 	replacement := managedDraftSummaryRange(binding.Original.New, bullets)
+	if binding.EmptyChecks {
+		replacement = strings.Replace(replacement, ": required checks passed.", ": the approval specified no required checks.", 1)
+	}
 	// The appendix locator is the exact line generated by inspectedBody.
 	link := approvedDraftLink(binding.Original.Destination, binding.Original.SpecCommit, binding.Original.SpecPath)
 	var recorded managedDraftStopRecord

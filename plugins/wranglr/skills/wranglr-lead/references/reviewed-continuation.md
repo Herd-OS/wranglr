@@ -2,7 +2,7 @@
 
 For automatic repair, use the [Lead triage procedure](delivery.md#automatic-lead-directed-review-repair).
 
-Use this path once for an already approved personal Managed Compose v2
+The one-off path applies to an already approved personal Managed Compose v2
 delivery with a confirmed open draft and its spec still tracked. Keep the
 original approved base `B`, spec-only commit `S`, and verified implementation
 `C0` pinned. The continuation starts in a fresh job at `C0` and produces
@@ -64,7 +64,7 @@ repair and scope rationale in the writer-visible `assignment`, with distinct
 `Approved requirement:`, `Bounded repair:` and `Scope rationale:` labels.
 Also keep `requirement` and `scope_reason` as separate fields in the private
 decision; the writer receives only the `assignment` text from that record.
-Specify one to three selected
+For a one-off start at `C0`, specify one to three selected
 `findings` with `pass`, verified `report_sha256`, zero-based `finding`
 index and exact `location` from the report. For independent acceptance
 evidence, provide its raw `acceptance_sha256` instead of review selections.
@@ -156,3 +156,101 @@ or an ambiguous post-effect read, preserve the journal and withhold further
 effects. Reconcile the actual observed state using the original grant.
 Leave competing updates in place. An unresolved effect permits neither a
 retry nor a replacement PR.
+
+
+## Automatic repair rounds
+
+Use this section when the original review returned
+`automatic_repair_policy` version 2 and the exact unrestricted draft
+response is sealed. Pin `B`, `S`, the numbered draft, `C0`, the verified
+original collection and all original limits. Use the existing
+`plan prepare --managed-reviewed-continuation` route with
+`automatic_review_repair: true` and a `rounds` object.
+
+- For the first attempt use `rounds.ordinal: 1`, `candidate: C0`, and
+  `rounds.initial_groups`. Give each group a stable `id`, approved
+  `requirement`, `disposition` and evidence-backed `evidence`. Its
+  `entries` lists every exact pass, report SHA-256, index and location
+  for that defect. For actionable groups, list the approved source or
+  assertion paths in `repair_evidence_paths`. Include proposed new
+  assertion paths when they are part of the bounded repair. Use `actionable`, `nonblocking`, `out_of_scope`
+  or `uncertain`. Preserve revised wording and duplicate reports in full.
+  Keep one representative per actionable group in `findings`.
+- For a later attempt use the next ordinal, the exact
+  `rounds.previous_sha256` from the verified advance closure, the
+  latest checked private candidate as `candidate` and its exact
+  `next_selections` as `findings`. Include each selected group's exact
+  approved requirement text in `requirement` and the writer assignment. Preserve each unresolved defect's
+  identity, including when report wording changes. Record the bounded
+  assignment, approved requirement and scope rationale exactly as
+  recorded in `next_assignment`. Pass zero new planning seconds when
+  preparing that exact assignment.
+
+Run review, seal and dispatch on the linked job. Seal with its exact
+carried consumption and the original approval decision. Charge initial
+Lead planning in the first preparation. Complete the next assignment and
+charge its planning before recording an advance. Prepare and seal it with
+the recorded evidence and carried consumption.
+Use status, then `wranglr job close-reviewed-continuation NEW_JOB_ID` to
+close reconciled evidence. The writer starts at the preceding checked
+candidate. All three reviewers compare to `C0` and use requirements
+at `S`. A rejected report ends the attempt.
+
+Inspect the private store reported by closure. Verify each commit and the
+net deltas from the predecessor, `C0` and `B`. Use the reported patch
+digests for these exact ranges. Check scope, exposure and preservation
+of approved checks. Record the inspection with
+`wranglr job close-reviewed-continuation NEW_JOB_ID --inspect < round.json`.
+Record the following fields.
+
+- `ordinal`, `claim_sha256`, `closure_sha256`, `predecessor`,
+  `candidate`, `patches` and measured `planning_seconds` bind the
+  exact closed candidate, three patch digests and remaining allowance.
+- `scope_verified`, `exposure_verified` and `checks_preserved` record
+  the three inspection gates. For every failed gate include a `gate_evidence`
+  entry with its `gate`, exact `path`, raw `before_entry` at `C0`, raw
+  `after_entry` at the candidate and `evidence` explaining the failure.
+  Retain all current finding groups in
+  `groups` with the same fields as the original groups.
+- `fixes` covers every assigned defect and every previously verified
+  fix. Each row needs the group `id` and its exact `group_sha256` from
+  closure, a `disposition`, the repository-relative evidence `path`,
+  the raw NUL-terminated `before_entry` and `after_entry` from
+  `git ls-tree -z`, and the exact `before_code` and `after_code`
+  excerpts supporting the stated `behavior`. Use empty entries and
+  excerpts for absent paths. Bind a recurrence through a changed
+  causal path to the same preceding finding group. Compare with the immediate predecessor for `fixed`,
+  `partial` and `unresolved`. For `holds` or `recurred`, compare
+  against the previous revision that verified the fix. A new object ID,
+  a passing check alone or review silence cannot prove a fix.
+- Record `decision` as `advance`, `accept` or `stop`. Advance requires
+  direct progress for assigned defects, persistence of preceding fixes,
+  no repeated tree, exact representatives in `next_selections`, and
+  `next_assignment` with the exact `decision`, `requirement`,
+  `assignment` and `scope_reason`.
+  Use the same group identity for a reintroduced defect, including a
+  different symptom or tree. With uncertain equivalence or progress,
+  record the applicable uncertain finding or unresolved disposition.
+  For a stop use the evidence-supported `reason` and leave next
+  selections empty. Reasons include `unchanged_tree`, `earlier_tree`,
+  `recurrence`, `inspection_gate`, `nonprogress`, `finding_free_gate`,
+  `finding_scope`, `selection_limit`, `attempt_limit` and
+  `active_limit`. For a known failed or ineligible terminal use
+  `ineligible_terminal`, its exact closure and candidate when present,
+  and leave patch, finding and fix evidence empty.
+
+A finding-bearing result remains private. Its seed receipt is bound to the
+verified closure, bundles, reports and exact private refs. An incomplete
+reservation, claim, closure or effect fences further dispatch and
+publication. Preserve the evidence and use the
+[recovery procedure](recovery.md#recover-automatic-review-rounds).
+
+Collect the first verified finding-free accepted candidate with the
+ordinary collection command. For `job update-reviewed-draft`, include
+`round_tip_sha256`, original and final job IDs, `old` at `C0`, `new`
+at the final candidate, the predecessor and outgoing patch digests, and
+the recorded scope, exposure and check gates. The host binds the
+cumulative dispositions from closure and uses one explicit lease for
+`C0` on the original topic. Restore ordinary acceptance only after
+confirmed Git and PR observations. For a safe no-push stop follow the
+[Managed Draft Stop Summary](delivery.md#managed-draft-stop-summary).

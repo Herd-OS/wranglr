@@ -24,6 +24,7 @@ type continuationSelection struct {
 }
 
 type continuationDecision struct {
+	Rounds                *roundPrepareInput      `json:"rounds,omitempty"`
 	AutomaticReviewRepair bool                    `json:"automatic_review_repair,omitempty"`
 	OriginalJob           string                  `json:"original_job"`
 	Candidate             string                  `json:"candidate"`
@@ -66,6 +67,15 @@ type continuationReservation struct {
 func (r continuationReservation) digest() string {
 	r.Job, r.Prepared, r.Claim, r.Closed = "", "", "", nil
 	return continuationDigest(r)
+}
+
+func readLegacyContinuation(dir string) (continuationReservation, error) {
+	var r continuationReservation
+	if err := checkRoundEventPins(dir, nil); err != nil {
+		return r, err
+	}
+	err := readJobJSON(dir, continuationFile, &r)
+	return r, err
 }
 
 func continuationDigest(v any) string {
@@ -114,18 +124,24 @@ func checkContinuationTemps(dir string) error {
 }
 
 func prepareContinuation(ctx context.Context, decision continuationDecision, remote continuationRemote) (preparedPlan, error) {
+	if decision.Rounds != nil {
+		return prepareContinuationRound(ctx, decision, remote)
+	}
 	dir, unlock, err := lockJob(decision.OriginalJob)
 	if err != nil {
 		return preparedPlan{}, err
 	}
 	defer unlock()
 	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, continuationFile),
-		requireAbsent(dir, repairRecordFile), requireAbsent(dir, managedDraftStopSummaryFile)); err != nil {
+		requireAbsent(dir, repairRecordFile), requireAbsent(dir, managedDraftStopSummaryFile), checkRoundEventPins(dir, nil)); err != nil {
 		return preparedPlan{}, fmt.Errorf("one continuation slot requires a fresh reservation: %w", err)
 	}
 	original, err := readSealedJob(dir)
 	if err != nil {
 		return preparedPlan{}, err
+	}
+	if decision.AutomaticReviewRepair && original.hasDraftRounds() {
+		return preparedPlan{}, errors.New("new automatic repair authority requires an exact round reservation")
 	}
 	journal, draft, journalSHA, err := readOriginalDraft(dir, original, decision.Candidate)
 	if err != nil {
@@ -199,9 +215,20 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 	if err != nil {
 		return preparedPlan{}, err
 	}
+	job, err := createContinuationPlan(dir, original, book, seed, format, reservation.ID, reservation.digest(),
+		entry, decision, reservation.Carried, "")
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	reservation.Job, reservation.Prepared = job.JobID, preparedDigest(job)
+	return job, replaceJSON(dir, continuationFile, ".continuation-", reservation, true)
+}
+
+func createContinuationPlan(dir string, original approvedPlan, book cookbook, seed planningGit, format, id, reservation,
+	entry string, decision continuationDecision, carried planningConsumption, baseline string) (preparedPlan, error) {
 	brief := original.planningBrief
 	brief.PublicationAuthorized, brief.DraftIntent = false, nil
-	brief.Repair = &repairInput{OriginalJob: original.JobID, Reservation: reservation.ID, GitDir: seed.dir,
+	brief.Repair = &repairInput{OriginalJob: original.JobID, Reservation: id, GitDir: seed.dir,
 		Ref: original.branchRef(), Diagnostic: decision.Assignment, ReviewedContinuation: true}
 	if err := errors.Join(brief.validate(), book.Config.checkManagedPlan(brief)); err != nil {
 		return preparedPlan{}, err
@@ -212,15 +239,10 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 		return preparedPlan{}, err
 	}
 	mode, _, _ := strings.Cut(entry, " ")
-	proof := &repairProof{IntentSHA256: reservation.digest(), SpecPath: original.SpecPath,
-		SpecSHA256: reservation.SpecSHA256, SpecMode: mode, Appendix: original.CommitID,
-		Decision: original.Approval.Decision, Carried: reservation.Carried, Start: decision.Candidate}
-	job, err := createPlan(jobs, brief, original.Setup, book, seed, format, proof)
-	if err != nil {
-		return preparedPlan{}, err
-	}
-	reservation.Job, reservation.Prepared = job.JobID, preparedDigest(job)
-	return job, replaceJSON(dir, continuationFile, ".continuation-", reservation, true)
+	proof := &repairProof{IntentSHA256: reservation, SpecPath: original.SpecPath,
+		SpecSHA256: original.Approval.Binding.SHA256, SpecMode: mode, Appendix: original.CommitID,
+		Decision: original.Approval.Decision, Carried: carried, Start: decision.Candidate, ReviewBaseline: baseline}
+	return createPlan(filepath.Dir(dir), brief, original.Setup, book, seed, format, proof)
 }
 
 func verifiedContinuationTerminal(ctx context.Context, dir string, p approvedPlan, candidate string) (jobOutcome, error) {
@@ -229,23 +251,30 @@ func verifiedContinuationTerminal(ctx context.Context, dir string, p approvedPla
 		return jobOutcome{}, errors.New("reviewed continuation requires an exact Managed Compose candidate with zero runtime corrections")
 	}
 	out, err := verifiedRepairUsage(ctx, dir, p.JobID)
+	if err != nil {
+		return out, err
+	}
+	return out, checkContinuationTerminal(p, out, candidate)
+}
+
+func checkContinuationTerminal(p approvedPlan, out jobOutcome, candidate string) error {
 	wantValidation := "passed"
 	if len(p.RequiredChecks) == 0 {
 		wantValidation = "no_checks_required"
 	}
-	if err != nil || out.Candidate != candidate || out.BoundaryState != "removed" ||
+	if out.Candidate != candidate || out.BoundaryState != "removed" ||
 		out.Validation != wantValidation || (out.Outcome != ownerFindingsOutcome && out.Outcome != "reviews_complete_no_findings") ||
 		*out.ValidationCorrections != 0 || out.Resolution != nil || len(out.Reviews) != len(reviewPasses) {
-		return out, errors.Join(err, errors.New("continuation requires exact validated and completely reviewed candidate, reconciled usage and confirmed removal"))
+		return errors.New("continuation requires exact validated and completely reviewed candidate, reconciled usage and confirmed removal")
 	}
 	for i, pass := range reviewPasses {
 		r := out.Reviews[i]
 		if r.Pass != pass || r.Report == nil || r.Report.Pass != pass || r.Report.Candidate != candidate ||
 			r.Report.Coverage != "complete" || len(r.Report.Gaps) != 0 || !proposalDigest.MatchString(r.EvidenceSHA256) {
-			return out, errors.New("continuation review evidence is incomplete or changed")
+			return errors.New("continuation review evidence is incomplete or changed")
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func (d continuationDecision) verifyFinding(ctx context.Context, dir string, p approvedPlan, out jobOutcome) error {
@@ -332,6 +361,11 @@ func createContinuationSeed(source planningGit, path, format, ref, head string) 
 }
 
 func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
+	if p.RepairProof.ReviewBaseline != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+		defer cancel()
+		return p.verifyRoundBinding(ctx, dispatch, roundDispatchRemote)
+	}
 	dir, unlock, err := lockJob(p.Repair.OriginalJob)
 	if err != nil {
 		return err
@@ -344,8 +378,8 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, repairRecordFile)); err != nil {
 		return err
 	}
-	var r continuationReservation
-	if err := readJobJSON(dir, continuationFile, &r); err != nil {
+	r, err := readLegacyContinuation(dir)
+	if err != nil {
 		return err
 	}
 	if r.Version != 1 || r.ID != p.Repair.Reservation || r.Job != p.JobID || r.Prepared != preparedDigest(p.preparedPlan) ||
@@ -400,6 +434,7 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 }
 
 type continuationClosure struct {
+	Round                 *roundClosureView   `json:"round,omitempty"`
 	HandoffSHA256         string              `json:"handoff_sha256"`
 	TerminalSHA256        string              `json:"terminal_sha256"`
 	Outcome               string              `json:"outcome"`
@@ -411,8 +446,20 @@ type continuationClosure struct {
 
 func (p approvedPlan) verifyRecordedContinuationClaim() error {
 	dir := filepath.Join(filepath.Dir(p.directory()), p.Repair.OriginalJob)
-	var r continuationReservation
-	if err := readJobJSON(dir, continuationFile, &r); err != nil {
+	if p.RepairProof.ReviewBaseline != "" {
+		c, attempts, err := readContinuationRounds(dir)
+		if err != nil {
+			return err
+		}
+		for _, a := range attempts {
+			if a.claim != "" && a.binds(p, c.Origin) {
+				return nil
+			}
+		}
+		return errors.New("automatic repair lacks its exact durable claim")
+	}
+	r, err := readLegacyContinuation(dir)
+	if err != nil {
 		return err
 	}
 	if r.Version != 1 || r.ID != p.Repair.Reservation || r.Job != p.JobID ||
@@ -445,6 +492,10 @@ func continuationClosureForOutcome(p approvedPlan, out jobOutcome) (continuation
 }
 
 func closeContinuation(ctx context.Context, id string) (continuationClosure, error) {
+	return closeContinuationWithInspection(ctx, id, nil)
+}
+
+func closeContinuationWithInspection(ctx context.Context, id string, inspection *roundInspection) (continuationClosure, error) {
 	dir, unlock, err := lockJob(id)
 	if err != nil {
 		return continuationClosure{}, err
@@ -468,12 +519,18 @@ func closeContinuation(ctx context.Context, id string) (continuationClosure, err
 	if err := p.verifyRecordedContinuationClaim(); err != nil {
 		return continuationClosure{}, err
 	}
+	if p.RepairProof.ReviewBaseline != "" {
+		return closeContinuationRound(ctx, originalDir, p, inspection)
+	}
+	if inspection != nil {
+		return continuationClosure{}, errors.New("inspection requires a version 2 automatic repair round")
+	}
 	closed, err := continuationClosedOutcome(ctx, dir, p)
 	if err != nil {
 		return closed, err
 	}
-	var r continuationReservation
-	if err := readJobJSON(originalDir, continuationFile, &r); err != nil {
+	r, err := readLegacyContinuation(originalDir)
+	if err != nil {
 		return closed, err
 	}
 	if r.Closed != nil {

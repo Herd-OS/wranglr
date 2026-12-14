@@ -334,6 +334,14 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 		ordinal++
 	}
 
+	if current.binding().ReviewBaseline != "" {
+		probeCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+		err := current.verifyRoundAdmission(probeCtx, false, true, roundDispatchRemote)
+		cancel()
+		if err != nil {
+			return "turn", "blocked", err
+		}
+	}
 	attempt := &r.Implementation.Attempts[ordinal-1]
 	req := r.implementationRequest(ordinal)
 	req.Seconds, req.Integrity = seconds, integrity

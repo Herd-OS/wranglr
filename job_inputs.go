@@ -23,14 +23,22 @@ const jobAgreement = 2
 var jobPackage embed.FS
 
 type jobBinding struct {
-	JobID      string `json:"job_id"`
-	Branch     string `json:"branch"`
-	Commit     string `json:"commit"`
-	Parent     string `json:"parent"`
-	SpecPath   string `json:"spec_path"`
-	SpecSHA256 string `json:"spec_sha256"`
-	Start      string `json:"start,omitempty"`
-	Assignment string `json:"continuation_assignment,omitempty"`
+	JobID          string `json:"job_id"`
+	Branch         string `json:"branch"`
+	Commit         string `json:"commit"`
+	Parent         string `json:"parent"`
+	SpecPath       string `json:"spec_path"`
+	SpecSHA256     string `json:"spec_sha256"`
+	Start          string `json:"start,omitempty"`
+	Assignment     string `json:"continuation_assignment,omitempty"`
+	ReviewBaseline string `json:"review_baseline,omitempty"`
+}
+
+func (b jobBinding) reviewBaseline() string {
+	if b.ReviewBaseline != "" {
+		return b.ReviewBaseline
+	}
+	return b.Start
 }
 
 func (b jobBinding) executionStart() string {
@@ -45,6 +53,7 @@ func (p approvedPlan) binding() jobBinding {
 		SpecPath: p.SpecPath, SpecSHA256: p.Approval.Binding.SHA256}
 	if p.isContinuation() {
 		b.Start, b.Assignment = p.RepairProof.Start, p.Repair.Diagnostic
+		b.ReviewBaseline = p.RepairProof.ReviewBaseline
 	}
 	return b
 }

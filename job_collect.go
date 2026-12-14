@@ -110,6 +110,15 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if err != nil {
 		return deliveryResult{}, err
 	}
+	approved, inputs, err := record.recordedImplementationInputs(dir, identify)
+	if err != nil {
+		return deliveryResult{}, err
+	}
+	if approved.RepairProof != nil && approved.RepairProof.ReviewBaseline != "" {
+		if err := verifyRoundCollection(ctx, approved, options); err != nil {
+			return deliveryResult{}, err
+		}
+	}
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return deliveryResult{}, err
@@ -126,10 +135,6 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	defer os.RemoveAll(scratch)
 	delivery := deliveryImport{scratch: scratch, approvalBundle: filepath.Join(scratch, "approved.bundle")}
 	if err := snapshotDeliveryBundle(ctx, evidence, delivery.approvalBundle, record.BundleSHA256); err != nil {
-		return deliveryResult{}, err
-	}
-	approved, inputs, err := record.recordedImplementationInputs(dir, identify)
-	if err != nil {
 		return deliveryResult{}, err
 	}
 	if _, authorized := approved.draftAuthority(); options.forDraft && !authorized {

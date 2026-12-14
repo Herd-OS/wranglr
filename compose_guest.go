@@ -323,6 +323,10 @@ func validateComposeBinding(binding jobBinding) error {
 		binding.Start == "" && binding.Assignment != "" {
 		return errors.New("invalid managed continuation binding")
 	}
+	if binding.ReviewBaseline != "" && (binding.Start == "" || !revisionPattern.MatchString(binding.ReviewBaseline) ||
+		len(binding.ReviewBaseline) != len(binding.Commit) || binding.ReviewBaseline == binding.Commit || binding.ReviewBaseline == binding.Parent) {
+		return errors.New("invalid managed cumulative review baseline")
+	}
 	if !strings.HasPrefix(binding.JobID, "plan-") || !revisionPattern.MatchString(binding.Commit) ||
 		!revisionPattern.MatchString(binding.Parent) || len(binding.Commit) != len(binding.Parent) ||
 		!proposalDigest.MatchString(binding.SpecSHA256) || filepath.Clean(binding.SpecPath) != binding.SpecPath ||
@@ -364,6 +368,11 @@ func (g *composeGuestRun) importBundle(ctx context.Context, binding jobBinding, 
 			get := func(args ...string) (string, error) { return composeGitOutput(ctx, dir, args...) }
 			if err := verifyContinuationSpecHistory(get, binding.Commit, binding.Start, binding.SpecPath, entry); err != nil {
 				return err
+			}
+			if binding.ReviewBaseline != "" {
+				if _, err := get("merge-base", "--is-ancestor", binding.ReviewBaseline, binding.Start); err != nil {
+					return errors.New("cumulative review baseline is outside writer start history")
+				}
 			}
 		}
 	} else {
@@ -625,7 +634,7 @@ func (g composeGuestRun) verifyCandidate(ctx context.Context, candidate string) 
 		}
 		parent = fields[0]
 	}
-	if req.Start != "" {
+	if req.Start != "" && req.ReviewBaseline == "" {
 		headTree, err := composeGitOutput(ctx, g.checkout(), "rev-parse", candidate+"^{tree}")
 		baseTree, baseErr := composeGitOutput(ctx, g.checkout(), "rev-parse", req.Start+"^{tree}")
 		if err != nil || baseErr != nil || headTree == baseTree {

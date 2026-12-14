@@ -49,14 +49,15 @@ func (r repairInput) validate(publication bool) error {
 }
 
 type repairProof struct {
-	IntentSHA256 string              `json:"intent_sha256"`
-	SpecPath     string              `json:"spec_path"`
-	SpecSHA256   string              `json:"spec_sha256"`
-	SpecMode     string              `json:"spec_mode"`
-	Appendix     string              `json:"appendix"`
-	Decision     string              `json:"decision"`
-	Carried      planningConsumption `json:"carried"`
-	Start        string              `json:"start,omitempty"`
+	IntentSHA256   string              `json:"intent_sha256"`
+	SpecPath       string              `json:"spec_path"`
+	SpecSHA256     string              `json:"spec_sha256"`
+	SpecMode       string              `json:"spec_mode"`
+	Appendix       string              `json:"appendix"`
+	Decision       string              `json:"decision"`
+	Carried        planningConsumption `json:"carried"`
+	Start          string              `json:"start,omitempty"`
+	ReviewBaseline string              `json:"review_baseline,omitempty"`
 }
 
 func (p repairProof) valid(path string) bool {
@@ -197,7 +198,7 @@ func withRepairRecord(id string, use func(string, approvedPlan, repairRecord) er
 		return err
 	}
 	defer unlock()
-	if err := requireAbsent(dir, continuationFile); err != nil {
+	if err := errors.Join(requireAbsent(dir, continuationFile), checkRoundEventPins(dir, nil)); err != nil {
 		return errors.New("an existing Managed Compose continuation requires its own reconciliation")
 	}
 	original, err := readSealedJob(dir)
@@ -244,7 +245,7 @@ func prepareRepair(dir string, original approvedPlan, record repairRecord, brief
 		book.Config.Version != jobAgreement || !book.Config.implementationEnabled() || !book.Config.ImplementationReviews {
 		return planningGit{}, nil, errors.New("repair brief or verified setup differs from the original approval and remaining allowance")
 	}
-	proof := &repairProof{record.intentDigest(index), original.SpecPath, a.SpecSHA256, a.SpecMode, a.Appendix, a.Decision, a.Carried, ""}
+	proof := &repairProof{record.intentDigest(index), original.SpecPath, a.SpecSHA256, a.SpecMode, a.Appendix, a.Decision, a.Carried, "", ""}
 	seed := planningGit{dir: brief.Repair.GitDir, bare: true}
 	if err := seed.checkRepairSnapshot(dir, brief, a.Head, format); err != nil {
 		return planningGit{}, nil, err

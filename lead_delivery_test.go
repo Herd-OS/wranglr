@@ -312,6 +312,14 @@ func checkLeadRepairGuidance(t *testing.T) {
 // These controls verify mechanics, not what the host Lead decides to do.
 func TestLeadAutomaticReviewRepair(t *testing.T) {
 	checkLeadRepairGuidance(t)
+	continuation := contents(t, filepath.Join(leadDraftReferences(), "reviewed-continuation.md"))
+	assertLeadPlanningContract(t, continuation, []string{
+		"`rounds.previous_sha256` from the verified advance closure",
+		"the latest checked private candidate as `candidate`",
+		"all three reviewers compare to `c0`",
+		"a rejected report ends the attempt",
+		"for a safe no-push stop follow the",
+	})
 	assignRepair := func(d *continuationDecision, requirement, repair, scopeReason string) {
 		d.Requirement, d.ScopeReason = requirement, scopeReason
 		d.Assignment = fmt.Sprintf("Approved requirement: %s\nBounded repair: %s\nScope rationale: %s",

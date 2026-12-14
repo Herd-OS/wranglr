@@ -192,10 +192,10 @@ resets the results.
 
 The draft would go to `github.example.invalid/team/project`, targeting the
 release branch. This covers pushing the scoped changes, opening the draft PR
-and ordinary in-scope updates to its branch and description. If the single
-automatic repair stops with a new review finding after passing its checks,
-this choice also authorizes one update to the draft description that explains
-the stop and summarizes verification of the published revision.
+and ordinary in-scope updates to its branch and description. Under this approval,
+up to three total automatic repair attempts may address in-scope review
+findings privately. This covers one final fast-forward of the same draft
+and one body-only update on a safe stop to summarize the published revision.
 
 What would you like to do?
 
@@ -203,6 +203,13 @@ What would you like to do?
 2. Run the job locally without pushing
 3. Cancel
 ```
+
+Include the three-attempt disclosure only when the exact review returns
+`automatic_repair_policy` version 2. Retain that policy with the original
+draft review digest and owner response. For an older review, disclose its
+recorded effects and attempt limit. A seal that predates this policy keeps
+its original authority. If its automatic repair stops with a new review finding,
+disclose the original body-only summary authority when that effect is covered.
 
 Without reviewed draft intent, offer no draft action. With the same title,
 summary and exact-copy link, ask explicitly for the applicable approval:
