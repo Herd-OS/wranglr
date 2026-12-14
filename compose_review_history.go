@@ -97,6 +97,9 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 	if claim.ID == "" {
 		return errors.Join(errors.New("cannot reconcile unacknowledged container creation"), e.markReviewUncertain())
 	}
+	if !dockerID.MatchString(claim.ID) {
+		return errors.Join(errors.New("cannot reconcile malformed acknowledged container ID"), e.markReviewUncertain())
+	}
 	present, err := e.registeredPresent(ctx, "container", *claim)
 	if err != nil {
 		return errors.Join(err, e.markReviewUncertain())
@@ -204,12 +207,55 @@ func (e *composeEngine) classifyRetainedContainer(r composeResource) error {
 		switch action {
 		case "prepare", "turn", "collect", "check", composeReadOnlyProbe, composeReadOnlyTurn, "proof-validate", "proof-collect":
 			name := strings.TrimPrefix(r.Name, "/")
-			if name == e.owner.Container.Name && name == e.owner.Name+"-"+action {
+			if name == e.owner.Container.Name && name == e.owner.Name+"-"+action &&
+				e.hasNonReviewStorage(r, action) {
 				return nil
 			}
 		}
 	}
 	return e.markReviewUncertain()
+}
+
+func (e composeEngine) hasNonReviewStorage(r composeResource, action string) bool {
+	review := filepath.Base(composeReviewView)
+	var checkoutConfigured, runnerConfigured bool
+	for _, mount := range r.HostConfig.Mounts {
+		subpath := filepath.Clean(mount.VolumeOptions.Subpath)
+		if filepath.Clean(mount.Target) == composeReviewView || subpath == review || strings.HasPrefix(subpath, review+"/") {
+			return false
+		}
+		if mount.Type == "volume" && mount.Source == e.owner.Volume.Name {
+			checkoutConfigured = checkoutConfigured || mount.Target == composeWork+"/checkout" && subpath == "checkout" && mount.ReadOnly
+			runnerConfigured = runnerConfigured || mount.Target == composeWork+"/.runner" && subpath == ".runner" && !mount.ReadOnly
+		}
+	}
+	var work, checkout, runner bool
+	for _, mount := range r.Mounts {
+		target := filepath.Clean(mount.Destination)
+		if target == composeReviewView {
+			return false
+		}
+		if mount.Type != "volume" || mount.Name != e.owner.Volume.Name {
+			continue
+		}
+		if filepath.Base(mount.Source) == review {
+			return false
+		}
+		switch target {
+		case composeWork:
+			work = mount.RW
+		case composeWork + "/checkout":
+			checkout = !mount.RW
+		case composeWork + "/.runner":
+			runner = mount.RW
+		}
+	}
+	if composeReadOnlyAction(action) {
+		return checkout && checkoutConfigured && runner && runnerConfigured
+	}
+	// The whole-volume launch is verified from the actual mount. The
+	// configured subpath specifications are required for split mounts.
+	return work
 }
 
 func (e *composeEngine) markReviewUncertain() error {
