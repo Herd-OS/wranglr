@@ -111,10 +111,17 @@ func testStagedWriterRole(t *testing.T) {
 			if _, _, err := verifyImplementationInvocation(dir, operation, expected); err != nil {
 				t.Fatalf("recorded role failed exact dispatch replay: %v", err)
 			}
-			expected.Implementation = &implementationDispatch{Role: role}
+			dispatch := *expected.Implementation
+			dispatch.Role.SHA256 = role.SHA256
+			expected.Implementation = &dispatch
 			if _, _, err := verifyImplementationInvocation(dir, operation, expected); err == nil {
 				t.Fatal("replay accepted a different role")
 			}
+			fixtureOK(os.Chmod(path, 0644))
+			if _, _, err := record.recordedImplementationInputs(job, identify); err == nil {
+				t.Fatal("historical job accepted the archived role with the wrong file mode")
+			}
+			fixtureOK(os.Chmod(path, 0600))
 			write(t, path, prior+"\n", 0600)
 			if _, _, err := record.recordedImplementationInputs(job, identify); err == nil {
 				t.Fatal("historical job accepted altered archived role bytes")
@@ -122,6 +129,88 @@ func testStagedWriterRole(t *testing.T) {
 			if raw, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, []byte(prior+"\n")) {
 				t.Fatalf("verification changed archived bytes: %v", err)
 			}
+			t.Run("exact-root continuation", func(t *testing.T) {
+				testArchivedRoleContinuation(t, selection.resolution, role, frozen, prior)
+			})
 		})
+	}
+}
+
+func testArchivedRoleContinuation(t *testing.T, resolution bool, current, archived fileDigest, prior string) {
+	t.Helper()
+	var f fixture
+	var brief planningBrief
+	want := "ready"
+	operations := []string{"implementation-2/turn"}
+	if resolution {
+		config := strings.Replace(resolutionFixtureConfig, "final) exit 0", "final|corrected) exit 0", 1)
+		f, brief = sandboxFixture(t, "2", "success", config)
+		brief.RequiredChecks = []string{"inspect value", "literal arguments"}
+		want = resolutionDone
+		operations = append(operations, "implementation-2/resolution/resolution-assess")
+	} else {
+		f, brief = implementationFixture(t)
+	}
+	a := approveImplementation(t, brief, 600, 2)
+	initial := requireJobState(t, f, a.JobID, "run", 0, "repair_pending", "quiescent_retained", "--implement")
+	record := readExecution(t, a)
+	if record.Implementation.Role != current || initial.NativeSessionID != fixtureID {
+		t.Fatal("fresh dispatch did not use the current role and establish the fixture root")
+	}
+
+	// Recreate a historical job from the disposable fixture's real initial
+	// attempt. Only the role and the evidence hashes that bind it differ.
+	path := filepath.Join(initial.EvidenceDir, "implementation-role.toml")
+	write(t, path, prior, 0600)
+	boundaryRole := filepath.Join(f.base, "separate boundary", a.JobID, "private Codex", "agents", filepath.Base(implementerFile))
+	write(t, boundaryRole, prior, 0600)
+	body := record.Implementation
+	body.Role, body.Prepared.Context.Role = archived, archived
+	parent := record.implementationAttemptDir(1)
+	for _, artifact := range []string{
+		"prepare/invocation.json", "prepare/prepared.json",
+		"turn/invocation.json", "turn/turn.json",
+		"collect/invocation.json", "collect/collected.json",
+		"retain/invocation.json", "retain/stopped.json",
+	} {
+		file := filepath.Join(parent, artifact)
+		before := contents(t, file)
+		after := strings.ReplaceAll(before, current.SHA256, archived.SHA256)
+		if after == before {
+			t.Fatalf("fixture artifact %s did not bind the current role", artifact)
+		}
+		write(t, file, after, 0600)
+	}
+
+	ctx := t.Context()
+	prepare := filepath.Join(parent, "prepare")
+	body.PrepareSHA256 = fixtureValue(implementationEvidenceDigest(ctx, prepare, "prepared.json", "exit.json", "invocation.json"))
+	var req jobRequest
+	var status jobProcessStatus
+	turn := filepath.Join(parent, "turn")
+	fixtureOK(readImplementationJSON(turn, "invocation.json", &req))
+	fixtureOK(readImplementationJSON(turn, "exit.json", &status))
+	report := fixtureValue(record.readImplementationTurn(ctx, turn, req, status))
+	attempt := &body.Attempts[0]
+	attempt.TurnSHA256 = report.Digest
+	collect := filepath.Join(parent, "collect")
+	collection := fixtureValue(readCollectionReceipt(collect))
+	attempt.CollectionSHA256 = fixtureValue(collection.digest(ctx, collect))
+	retain := filepath.Join(parent, "retain")
+	attempt.RetainSHA256 = fixtureValue(implementationEvidenceDigest(ctx, retain, "invocation.json", "exit.json", "stopped.json"))
+	writeJobRecord(t, a.directory(), jobRecordFile, record)
+
+	requireJobState(t, f, a.JobID, "status", 0, "repair_pending", "quiescent_retained")
+	requireJobState(t, f, a.JobID, "resume", 0, want, "removed")
+	for _, operation := range operations {
+		var dispatched jobRequest
+		fixtureOK(readImplementationJSON(filepath.Join(initial.EvidenceDir, operation), "invocation.json", &dispatched))
+		if dispatched.SessionID != initial.NativeSessionID || dispatched.Implementation == nil || dispatched.Implementation.Role != archived ||
+			dispatched.Implementation.Context == nil || dispatched.Implementation.Context.Role != archived {
+			t.Fatalf("%s did not bind the original root and archived role: %+v", operation, dispatched)
+		}
+	}
+	if got := contents(t, path); got != prior {
+		t.Fatal("continuation changed the originally staged role bytes")
 	}
 }

@@ -989,33 +989,58 @@ func TestManagedComposeWriterGitIdentity(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("host runtime fixture exercises Linux amd64 only")
 	}
-	for _, key := range []string{"author.name", "author.email", "committer.name", "committer.email"} {
-		for _, fault := range []string{"missing", "mismatched"} {
-			t.Run(fault+"/"+key, func(t *testing.T) {
-				_, brief := managedPlanningFixture(t)
-				a := approveImplementation(t, brief, 600, 0)
-				write(t, filepath.Join(a.directory(), "fixture-writer-identity-fault"), fault+" "+key, 0600)
-				out, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
-				var result jobOutcome
-				if err := json.Unmarshal([]byte(out), &result); err != nil || code == 0 ||
-					result.Candidate != "" || !strings.Contains(out, "approved writer Git identity could not be verified") ||
-					strings.Contains(out+stderr, "fixture-private-identity") {
-					t.Fatalf("unexpected identity refusal: %d %s %s %v", code, out, stderr, err)
+	run := func(fault, key string) {
+		t.Run(fault+"/"+key, func(t *testing.T) {
+			_, brief := managedPlanningFixture(t)
+			a := approveImplementation(t, brief, 600, 0)
+			write(t, filepath.Join(a.directory(), "fixture-writer-identity-fault"), fault+" "+key, 0600)
+			out, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+			const reason = "approved writer Git identity could not be verified"
+			var result jobOutcome
+			if err := json.Unmarshal([]byte(out), &result); err != nil || code == 0 ||
+				result.Outcome != "blocked" || result.FailedStep != "turn" || result.Candidate != "" ||
+				!strings.HasPrefix(result.Reason, "isolation: "+reason) || strings.Contains(out+stderr, "fixture-private-identity") {
+				t.Fatalf("unexpected identity refusal: %d %s %s %v", code, out, stderr, err)
+			}
+			owner := filepath.Join(a.directory(), "compose-owner")
+			trace := contents(t, filepath.Join(owner, "docker-trace"))
+			if !strings.Contains(trace, "launch turn\npreflight turn\n") {
+				t.Fatalf("turn did not reach preflight: %s", trace)
+			}
+			if strings.HasPrefix(fault, "effective-") && !strings.Contains(trace, "identity probe "+key+" "+fault+"\n") {
+				t.Fatalf("turn did not reach the injected Git var result: %s", trace)
+			}
+			for _, step := range []string{"copy auth", "native turn", "launch collect", "launch check"} {
+				if strings.Contains(trace, step) {
+					t.Fatalf("identity refusal reached %s: %s", step, trace)
 				}
-				owner := filepath.Join(a.directory(), "compose-owner")
-				trace := contents(t, filepath.Join(owner, "docker-trace"))
-				if !strings.Contains(trace, "launch turn\npreflight turn\n") {
-					t.Fatalf("turn did not reach preflight: %s", trace)
-				}
-				for _, step := range []string{"copy auth", "native turn", "launch collect", "launch check"} {
-					if strings.Contains(trace, step) {
-						t.Fatalf("identity refusal reached %s: %s", step, trace)
-					}
-				}
-				assertAbsent(t, filepath.Join(result.EvidenceDir, "implementation-1", "collect"))
-			})
-		}
+			}
+			attempt := filepath.Join(result.EvidenceDir, "implementation-1")
+			turn := filepath.Join(attempt, "turn")
+			var refusal struct {
+				Kind          string `json:"kind"`
+				Reason        string `json:"reason"`
+				NoWorkStarted bool   `json:"no_work_started"`
+			}
+			if err := readJSON(turn, "blocked.json", &refusal); err != nil ||
+				refusal.Kind != "isolation" || refusal.Reason != reason || !refusal.NoWorkStarted {
+				t.Fatalf("unexpected pre-launch refusal receipt: %+v %v", refusal, err)
+			}
+			if diagnostic := contents(t, filepath.Join(turn, "stderr")); diagnostic != "" {
+				t.Fatalf("identity probe exposed a diagnostic: %q", diagnostic)
+			}
+			assertAbsent(t, filepath.Join(attempt, "collect"))
+		})
 	}
+	for _, key := range []string{"author.name", "author.email", "committer.name", "committer.email"} {
+		run("missing", key)
+		run("mismatched", key)
+	}
+	for _, variable := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
+		run("effective-mismatched", variable)
+		run("effective-unresolvable", variable)
+	}
+
 	testStagedWriterRole(t)
 }
 
@@ -1612,15 +1637,7 @@ func (f composeDockerFixture) createContainer(args []string) error {
 	return nil
 }
 
-func (f composeDockerFixture) writerIdentityFault(dir string) error {
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-writer-identity-fault"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	fault, key, _ := strings.Cut(string(raw), " ")
+func (f composeDockerFixture) writerIdentityFault(dir, fault, key string) error {
 	checkout := filepath.Join(dir, "checkout")
 	args := []string{"config", "--local", "--unset-all", key}
 	if fault == "mismatched" {
@@ -1719,9 +1736,17 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			}
 		}
 	}
+	var identityFault, identityTarget string
 	if action == "turn" {
-		if err := f.writerIdentityFault(dir); err != nil {
+		raw, err := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-writer-identity-fault"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		identityFault, identityTarget, _ = strings.Cut(string(raw), " ")
+		if identityFault == "missing" || identityFault == "mismatched" {
+			if err := f.writerIdentityFault(dir, identityFault, identityTarget); err != nil {
+				return err
+			}
 		}
 	}
 	g := composeGuestRun{dir: dir, action: action, codex: exe, nativeDir: filepath.Join(f.home, "fake-tmpfs"),
@@ -1789,6 +1814,23 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 		g.chown, g.protect = composeChownTree, protectComposeNative
 	} else {
 		g.identityProbe = func(cmd *exec.Cmd) error {
+			if slices.Equal(cmd.Args[1:], []string{"var", identityTarget}) {
+				trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
+				if err != nil {
+					return err
+				}
+				_, err = fmt.Fprintln(trace, "identity probe", identityTarget, identityFault)
+				if err := errors.Join(err, trace.Close()); err != nil {
+					return err
+				}
+				switch identityFault {
+				case "effective-mismatched":
+					_, err := fmt.Fprintln(cmd.Stdout, "fixture-private-identity <fixture@example.test> 123 +0000")
+					return err
+				case "effective-unresolvable":
+					return errors.New("fixture-private-identity cannot be resolved")
+				}
+			}
 			// Portable coverage can use the current user. The privileged
 			// positive fixture exercises the original credential transition.
 			cmd.SysProcAttr.Credential = nil
