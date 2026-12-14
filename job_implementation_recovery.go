@@ -352,7 +352,7 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 		return approved, inputs, err
 	}
 	return approved, inputs, errors.Join(inputs.verifyPackageWith(r.EvidenceDir, identify),
-		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, identify),
+		verifyStagedImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, true, identify),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, r.Implementation.Checks))
 }
 

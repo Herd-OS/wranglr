@@ -285,7 +285,7 @@ func (r *jobExecution) verifyResolutionGate(ctx context.Context, dir, store, mod
 		return errors.New("sealed approval changed during resolution")
 	}
 	if err := errors.Join(checkRecordTemps(dir), requireAbsent(dir, jobCleanupFile), inputs.verify(r.EvidenceDir),
-		verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, identifyFile), r.checkReviewOrphans(),
+		verifyStagedImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, inputs.Book.Config.Runner != composeRunner, identifyFile), r.checkReviewOrphans(),
 		r.verifyReviewInputs(ctx, ordinal, collection)); err != nil {
 		return err
 	}

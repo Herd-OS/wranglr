@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -194,6 +195,9 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 			return errors.New("exact setup session state could not be restored")
 		}
 	}
+	if req.Implementation != nil && !g.verifyWriterGitIdentity(control, p) {
+		return g.refuseTurn("isolation", "approved writer Git identity could not be verified")
+	}
 	authDigest, err := copyComposeAuth(g.authSource, p.home, g.chown, g.authOwner)
 	if err != nil {
 		return g.refuseTurn("authentication", "approved isolated native login file is unavailable or unsafe")
@@ -315,6 +319,54 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		}
 	}
 	return saveJSON(g.out, "turn.json", turn)
+}
+
+var composeGitIdentityRecord = regexp.MustCompile(`^([^<>\r\n\x00]+ <[^<>\r\n\x00]+>) [0-9]+ [+-][0-9]{4}\n$`)
+
+func (g composeGuestRun) verifyWriterGitIdentity(control context.Context, p composeDiscovery) bool {
+	id := g.state.Identity
+	if id == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(control, nativeTimeout)
+	defer cancel()
+	env := composeWriterShellEnvironment(p.dir)
+	probe := func(args ...string) (string, bool) {
+		// Use the same credentials and checkout as the native launch. Git
+		// resolves the repository through ownership without a safe.directory override.
+		cmd := p.command(ctx, "/usr/bin/git", args...)
+		cmd.Env = make([]string, 0, len(env))
+		for key, value := range env {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+		var stdout bytes.Buffer
+		capture := &composeLimitedWriter{w: &stdout, left: smallFileLimit}
+		cmd.Stdout = capture
+		run := g.identityProbe
+		if run == nil {
+			run = (*exec.Cmd).Run
+		}
+		err := run(cmd)
+		return stdout.String(), err == nil && !capture.failed && ctx.Err() == nil
+	}
+	for _, check := range []struct{ key, value string }{
+		{"author.name", id.AuthorName}, {"author.email", id.AuthorEmail},
+		{"committer.name", id.CommitterName}, {"committer.email", id.CommitterEmail},
+	} {
+		val, ok := probe("config", "--local", "--no-includes", "--null", "--get-all", check.key)
+		if !ok || val != check.value+"\x00" {
+			return false
+		}
+	}
+	identities := id.identities()
+	for i, variable := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
+		val, ok := probe("var", variable)
+		match := composeGitIdentityRecord.FindStringSubmatch(val)
+		if !ok || match == nil || match[1] != identities[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (g composeGuestRun) admitLastMessage(path string) error {

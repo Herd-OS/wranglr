@@ -48,6 +48,7 @@ type composeGuestRun struct {
 	process       func(context.Context, *exec.Cmd, string, string, string) (composeNativeStatus, error)
 	codex         string
 	preflight     func(context.Context, composeDiscovery) error
+	identityProbe func(*exec.Cmd) error
 	readOnly      func(context.Context, composeDiscovery, string) error
 	protect       func(composeDiscovery) error
 	reap          func() error

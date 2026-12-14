@@ -985,19 +985,87 @@ func installManagedDockerStub(t *testing.T, bin string) {
 	}
 }
 
+func TestManagedComposeWriterGitIdentity(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("host runtime fixture exercises Linux amd64 only")
+	}
+	for _, key := range []string{"author.name", "author.email", "committer.name", "committer.email"} {
+		for _, fault := range []string{"missing", "mismatched"} {
+			t.Run(fault+"/"+key, func(t *testing.T) {
+				_, brief := managedPlanningFixture(t)
+				a := approveImplementation(t, brief, 600, 0)
+				write(t, filepath.Join(a.directory(), "fixture-writer-identity-fault"), fault+" "+key, 0600)
+				out, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
+				var result jobOutcome
+				if err := json.Unmarshal([]byte(out), &result); err != nil || code == 0 ||
+					result.Candidate != "" || !strings.Contains(out, "approved writer Git identity could not be verified") ||
+					strings.Contains(out+stderr, "fixture-private-identity") {
+					t.Fatalf("unexpected identity refusal: %d %s %s %v", code, out, stderr, err)
+				}
+				owner := filepath.Join(a.directory(), "compose-owner")
+				trace := contents(t, filepath.Join(owner, "docker-trace"))
+				if !strings.Contains(trace, "launch turn\npreflight turn\n") {
+					t.Fatalf("turn did not reach preflight: %s", trace)
+				}
+				for _, step := range []string{"copy auth", "native turn", "launch collect", "launch check"} {
+					if strings.Contains(trace, step) {
+						t.Fatalf("identity refusal reached %s: %s", step, trace)
+					}
+				}
+				assertAbsent(t, filepath.Join(result.EvidenceDir, "implementation-1", "collect"))
+			})
+		}
+	}
+	testStagedWriterRole(t)
+}
+
 func TestManagedComposeRealHostPipeline(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("host runtime fixture exercises Linux amd64 only")
 	}
 	for _, tc := range []struct{ name, value, expected string }{{"passing", "final", "ready"}, {"failure", "intermediate", "validation_failed"}, {"infrastructure", "other", "blocked"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, brief := managedPlanningFixture(t)
+			f, brief := managedPlanningFixture(t)
+			realCredentials := tc.name == "passing" && os.Geteuid() == 0
+			if realCredentials {
+				// Only this disposable fixture exposes traversal to the worker
+				// and checker. Keep their source and private evidence inaccessible.
+				for _, dir := range []string{filepath.Dir(f.base), f.base} {
+					if err := os.Chmod(dir, 0711); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			var corrections int64
 			if tc.name == "failure" {
 				corrections = 1
 			}
 			a := approveImplementationWithPlanningCount(t, brief, 600, 0, corrections)
 			write(t, filepath.Join(a.directory(), "fixture-candidate"), tc.value, 0600)
+			if tc.name == "passing" {
+				write(t, filepath.Join(a.directory(), "fixture-writer-shell"), "", 0444)
+			}
+			if realCredentials {
+				for dir := a.directory(); dir != f.base; dir = filepath.Dir(dir) {
+					if !strings.HasPrefix(dir, f.base+string(os.PathSeparator)) {
+						t.Fatalf("fixture job directory is outside scratch: %s", dir)
+					}
+					if err := os.Chmod(dir, 0711); err != nil {
+						t.Fatal(err)
+					}
+				}
+				native := filepath.Join(a.directory(), "fixture-native")
+				executable, err := os.ReadFile(f.tool)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(native, executable, 0555); err != nil {
+					t.Fatal(err)
+				}
+				if err := errors.Join(os.Chmod(native, 0555), os.Chmod(filepath.Join(a.directory(), "fixture-candidate"), 0644)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			stdout, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
 			var result jobOutcome
 			if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != tc.expected {
@@ -1040,9 +1108,26 @@ func TestManagedComposeRealHostPipeline(t *testing.T) {
 			count := 1
 			if tc.expected == "ready" {
 				count = 2
-				log, err := os.ReadFile(filepath.Join(a.directory(), "execution", "implementation-1", "collect", "check-0002.stdout"))
-				if err != nil || string(log) != "literal ; $argument with spaces" {
-					t.Fatalf("literal argv evidence: %q %v", log, err)
+				collect := filepath.Join(result.EvidenceDir, "implementation-1", "collect")
+				receipt, err := readCollectionReceipt(collect)
+				if err != nil || receipt.Candidate != result.Candidate || len(receipt.Checks) != 2 {
+					t.Fatalf("wrong candidate collection: %+v %v", receipt, err)
+				}
+				for i, name := range []string{"verify", "literal"} {
+					check := receipt.Checks[i]
+					if exit, err := check.normalExit(); err != nil || exit == nil || *exit != 0 ||
+						check.Status != "exit" || check.Name != name || check.Revision != result.Candidate || !check.InputsVerified {
+						t.Fatalf("wrong ordered check evidence: %+v %v", check, err)
+					}
+					if realCredentials && !strings.Contains(contents(t, filepath.Join(collect, implementationLog(i, "stderr"))), "checker uid=65533 gid=65533\n") {
+						t.Fatal("check did not report its actual UID/GID")
+					}
+				}
+				if realCredentials && !strings.Contains(contents(t, filepath.Join(result.EvidenceDir, "implementation-1", "turn", "stderr")), "writer uid=65534 gid=65534\n") {
+					t.Fatal("writer did not report its actual UID/GID")
+				}
+				if log := contents(t, filepath.Join(collect, "check-0002.stdout")); log != "literal ; $argument with spaces" {
+					t.Fatalf("literal argv evidence: %q", log)
 				}
 			}
 			if strings.Count(string(trace), "launch turn\n") != 1 || strings.Count(string(trace), "launch check\n") != count {
@@ -1527,6 +1612,49 @@ func (f composeDockerFixture) createContainer(args []string) error {
 	return nil
 }
 
+func (f composeDockerFixture) writerIdentityFault(dir string) error {
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-writer-identity-fault"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fault, key, _ := strings.Cut(string(raw), " ")
+	checkout := filepath.Join(dir, "checkout")
+	args := []string{"config", "--local", "--unset-all", key}
+	if fault == "mismatched" {
+		args = []string{"config", "--local", key, "fixture-private-identity"}
+	}
+	if _, err := composeGitOutput(context.Background(), checkout, args...); err != nil {
+		return err
+	}
+	// Reach the behavioral gate with otherwise matching prepared metadata.
+	private := filepath.Join(dir, ".runner")
+	var state composeGuestState
+	if err := readJSON(private, "state.json", &state); err != nil {
+		return err
+	}
+	if fault == "missing" {
+		id := state.Identity
+		name, email := id.AuthorName, id.AuthorEmail
+		if strings.HasPrefix(key, "committer.") {
+			name, email = id.CommitterName, id.CommitterEmail
+		}
+		for k, v := range map[string]string{"user.name": name, "user.email": email} {
+			if _, err := composeGitOutput(context.Background(), checkout, "config", "--local", k, v); err != nil {
+				return err
+			}
+		}
+	}
+	config, err := os.ReadFile(filepath.Join(checkout, ".git", "config"))
+	if err != nil {
+		return err
+	}
+	state.GitConfig = digestBytes(config)
+	return replaceJSON(private, "state.json", ".fixture-", state, false)
+}
+
 func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	action := obj.Action
 	var source string
@@ -1579,6 +1707,22 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	fixtureNative := filepath.Join(filepath.Dir(f.home), "fixture-native")
+	_, nativeErr := os.Stat(fixtureNative)
+	realCredentials := nativeErr == nil
+	if realCredentials {
+		exe = fixtureNative
+		for _, path := range []string{f.home, dir} {
+			if err := os.Chmod(path, 0711); err != nil {
+				return err
+			}
+		}
+	}
+	if action == "turn" {
+		if err := f.writerIdentityFault(dir); err != nil {
+			return err
+		}
 	}
 	g := composeGuestRun{dir: dir, action: action, codex: exe, nativeDir: filepath.Join(f.home, "fake-tmpfs"),
 		reviewViewDir: filepath.Join(dir, filepath.Base(composeReviewView)),
@@ -1641,8 +1785,40 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 		},
 		reap: func() error { return nil },
 	}
+	if realCredentials {
+		g.chown, g.protect = composeChownTree, protectComposeNative
+	} else {
+		g.identityProbe = func(cmd *exec.Cmd) error {
+			// Portable coverage can use the current user. The privileged
+			// positive fixture exercises the original credential transition.
+			cmd.SysProcAttr.Credential = nil
+			return cmd.Run()
+		}
+	}
+	chown := g.chown
+	g.chown = func(path string, uid int) error {
+		if filepath.Base(path) == composeNativeAuthName {
+			trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(trace, "copy auth")
+			if err := errors.Join(err, trace.Close()); err != nil {
+				return err
+			}
+		}
+		return chown(path, uid)
+	}
 	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
-		cmd.SysProcAttr.Credential = nil
+		if !realCredentials {
+			cmd.SysProcAttr.Credential = nil
+		} else if action == "check" {
+			// Report real checker credentials from inside the child, then
+			// preserve the original argument vector for the fixture check.
+			cmd.Args = append([]string{"/bin/sh", "-c",
+				`printf 'checker uid=%s gid=%s\n' "$(id -u)" "$(id -g)" >&2; exec "$@"`, "credential-observer", cmd.Path}, cmd.Args[1:]...)
+			cmd.Path = "/bin/sh"
+		}
 		if action == "proof-validate" {
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-check-supervision")); err == nil {
 				return composeNativeStatus{}, errors.New("private fixture diagnostic")
@@ -1877,6 +2053,44 @@ func runManagedNativeFixture() int {
 	case implementationResultSchema:
 		if !slices.Equal(args[7:], []string{"-"}) || !strings.HasPrefix(prompt, "$wranglr-execution") {
 			panic("implementation prompt is not the fixed host prompt")
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(home), "fixture-writer-shell")); err == nil {
+			fmt.Fprintf(os.Stderr, "writer uid=%d gid=%d\n", os.Getuid(), os.Getgid())
+			// Commit using the writer shell policy without the launcher's
+			// injected identity. The host subsequently validates the commit.
+			cfg := fixtureValue(os.ReadFile(filepath.Join(codexHome, "config.toml")))
+			var policy struct {
+				Shell struct {
+					Inherit string
+					Set     map[string]string
+				} `toml:"shell_environment_policy"`
+			}
+			fixtureOK(toml.Unmarshal(cfg, &policy))
+			if policy.Shell.Inherit != "none" {
+				panic("writer shell inherits the launch environment")
+			}
+			ctx := context.Background()
+			run := func(args ...string) string {
+				cmd := boundedCommand(ctx, dir, "/usr/bin/git", args...)
+				cmd.Env = make([]string, 0, len(policy.Shell.Set))
+				for key, value := range policy.Shell.Set {
+					cmd.Env = append(cmd.Env, key+"="+value)
+				}
+				return string(fixtureValue(cmd.Output()))
+			}
+			author := os.Getenv("GIT_AUTHOR_NAME") + " <" + os.Getenv("GIT_AUTHOR_EMAIL") + ">"
+			committer := os.Getenv("GIT_COMMITTER_NAME") + " <" + os.Getenv("GIT_COMMITTER_EMAIL") + ">"
+			if author == committer || !strings.HasPrefix(run("var", "GIT_AUTHOR_IDENT"), author+" ") ||
+				!strings.HasPrefix(run("var", "GIT_COMMITTER_IDENT"), committer+" ") {
+				panic("writer shell failed to resolve its distinct approved identities")
+			}
+			value := fixtureValue(os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-candidate")))
+			fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), value, 0600))
+			run("add", "--", "application.txt")
+			run("commit", "-qm", "fixture candidate")
+			head := strings.TrimSpace(run("rev-parse", "--verify", "HEAD"))
+			result = implementationResult{Candidate: &head}
+			break
 		}
 		value := fixtureValue(os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-candidate")))
 		fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), value, 0600))

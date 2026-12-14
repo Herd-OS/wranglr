@@ -292,7 +292,10 @@ func readImplementationRefusal(ctx context.Context, dir string, req jobRequest, 
 }
 
 func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string, approved approvedPlan, inputs jobInputs, integrity string) (string, string, error) {
-	if err := errors.Join(inputs.verify(r.EvidenceDir), verifyImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, identifyFile),
+	// A retained custom-cookbook correction uses the originally staged role.
+	// Fresh dispatches have no retained integrity binding.
+	allowPrior := integrity != "" && inputs.Book.Config.Runner != composeRunner
+	if err := errors.Join(inputs.verify(r.EvidenceDir), verifyStagedImplementationRole(r.EvidenceDir, r.Implementation.Role, r.Implementation.ResolutionEnabled, allowPrior, identifyFile),
 		checkImplementationPlan(inputs.Book.Config, approved.RequiredChecks, r.Implementation.Checks), ctx.Err()); err != nil {
 		return "turn", "blocked", err
 	}
