@@ -322,9 +322,17 @@ func (e composeEngine) inspectResource(ctx context.Context, kind string, claim c
 }
 
 func (e composeEngine) verifyContainer(r composeResource, action string) error {
+	return e.verifyContainerLaunch(r, action, false)
+}
+
+func (e composeEngine) verifyContainerLaunch(r composeResource, action string, retaining bool) error {
 	network := "none"
 	if composeModelTurn(action) {
 		network = e.owner.Network.Name
+		if retaining && network == "" {
+			// A previous retention stop may have reaped the detached bridge.
+			network = e.owner.Name + "-network"
+		}
 	}
 	if r.Path != composeGuestBinary || !slices.Equal(r.Args, []string{composeRunner, "guest", action}) ||
 		r.Config.User != "0:0" || r.Config.Tty || !r.Config.OpenStdin ||
@@ -333,7 +341,7 @@ func (e composeEngine) verifyContainer(r composeResource, action string) error {
 		len(r.HostConfig.Tmpfs) != 1 || r.HostConfig.Tmpfs["/tmp"] != composeTmpfsOptions {
 		return errors.New("Compose container differs from the approved isolated launch shape")
 	}
-	return e.verifyContainerMounts(r, action, false)
+	return e.verifyContainerMounts(r, action, retaining)
 }
 
 func (e composeEngine) verifyContainerMounts(r composeResource, action string, retaining bool) error {
@@ -357,7 +365,8 @@ func (e composeEngine) verifyContainerMounts(r composeResource, action string, r
 		if seen, exists := want[m.Destination]; !exists || seen {
 			return errors.New("unexpected Compose mount")
 		}
-		if retaining && m.Type == "volume" && filepath.Base(m.Source) == filepath.Base(composeReviewView) {
+		if retaining && m.Type == "volume" && m.Destination != composeReviewView &&
+			filepath.Base(m.Source) == filepath.Base(composeReviewView) {
 			return errors.New("unexpected Compose review storage source")
 		}
 		switch m.Destination {

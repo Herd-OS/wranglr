@@ -214,15 +214,14 @@ func composeNonReviewAction(action string) bool {
 // no reviewer view was prepared by this container.
 func (e *composeEngine) classifyRetainedContainer(r composeResource) error {
 	action, named := strings.CutPrefix(e.owner.Container.Name, e.owner.Name+"-")
-	if named && r.Path == composeGuestBinary && len(r.Args) == 3 && r.Args[0] == composeRunner &&
-		r.Args[1] == "guest" && r.Args[2] == action && strings.TrimPrefix(r.Name, "/") == e.owner.Container.Name {
-		if composeNonReviewAction(action) && e.verifyContainerMounts(r, action, true) == nil && r.verifyRetentionMountConfiguration() {
+	nonReview := composeNonReviewAction(action)
+	reviewer := composeReviewViewAction(action) || action == composeReviewPrepare || action == composeReviewClear
+	if named && (nonReview || reviewer) && strings.TrimPrefix(r.Name, "/") == e.owner.Container.Name &&
+		e.verifyContainerLaunch(r, action, true) == nil && r.verifyRetentionMountConfiguration() {
+		if nonReview {
 			return nil
 		}
-		switch action {
-		case composeReviewPrepare, composeReviewProbe, composeReviewTurn, composeReviewClear:
-			return e.markReviewUncertain()
-		}
+		return e.markReviewUncertain()
 	}
 	if e.owner.Container.ReviewInspectionConflict {
 		return nil
