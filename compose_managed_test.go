@@ -1351,6 +1351,14 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		}
 		if composeModelTurn(obj.Action) {
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-lost-after-turn")); err == nil {
+				if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-retention-dirty")); err == nil {
+					// Model transport loss that leaves the container's tmpfs alive
+					// after the guest has refreshed the private copy.
+					home := filepath.Join(f.home, "fake-tmpfs", "codex")
+					fixtureOK(os.MkdirAll(home, 0700))
+					fixtureOK(os.WriteFile(filepath.Join(home, composeNativeAuthName), []byte("synthetic rotated login"), 0600))
+					fixtureOK(os.WriteFile(filepath.Join(home, "refresh-sidecar"), []byte("synthetic refresh sidecar"), 0600))
+				}
 				return errors.New("fixture lost acknowledgement after native execution")
 			}
 		}
@@ -1369,8 +1377,16 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		if _, err := os.Stat(filepath.Join(f.home, "fixture-deny-remove")); err == nil {
 			return errors.New("fixture cleanup refused")
 		}
+		if kind == "container" && obj.Action == composeReviewTurn && f.reviewFault() == "retention-review-reap" {
+			return errors.New("fixture interrupted before review container removal")
+		}
 		if kind == "volume" {
 			if err := os.RemoveAll(filepath.Join(f.home, "fake-volume")); err != nil {
+				return err
+			}
+		}
+		if kind == "container" {
+			if err := os.RemoveAll(filepath.Join(f.home, "fake-tmpfs")); err != nil {
 				return err
 			}
 		}
@@ -1878,6 +1894,17 @@ func runManagedNativeFixture() int {
 			fmt.Println("native command exit")
 			fmt.Fprintln(os.Stderr, "original diagnostic")
 			return 8
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(home), "fixture-retention-dirty")); err == nil {
+			fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("staged\x00bytes\n"), 0600))
+			git("add", "--", "application.txt")
+			fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("unstaged\x00bytes\n"), 0600))
+			fixtureOK(os.WriteFile(filepath.Join(dir, "retained-untracked"), []byte("untracked\x00bytes"), 0600))
+			fixtureOK(os.WriteFile(filepath.Join(dir, "retained.ignored"), []byte("ignored\x00bytes"), 0600))
+			fixtureOK(saveJSON(home, "fixture-retention-snapshot.json", snapshotRetentionCheckout(dir)))
+			var volume composeDockerObject
+			fixtureOK(readJSON(home, "volume.json", &volume))
+			fixtureOK(saveJSON(home, "fixture-retention-volume.json", volume))
 		}
 		result = implementationResult{Candidate: &head}
 	default:

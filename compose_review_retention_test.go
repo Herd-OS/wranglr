@@ -1,0 +1,350 @@
+package main
+
+import (
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestManagedComposeReviewEnabledRetention(t *testing.T) {
+	requireLinuxAMD64ReviewFixture(t)
+	for _, scenario := range []struct {
+		name, reviewFault string
+		dirty, unresolved bool
+	}{
+		{name: "automatic-pre-collection", dirty: true},
+		{name: "explicit-pre-collection", dirty: true},
+		{name: "collect-claimed-no-review", dirty: true},
+		{name: "completed-review"},
+		{name: "review-proof-missing", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "review-proof-missing-container-gone", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "review-proof-corrupt", unresolved: true},
+		{name: "volume-missing", dirty: true, unresolved: true},
+		{name: "volume-wrong-owner", dirty: true, unresolved: true},
+		{name: "owner-replacement", dirty: true, unresolved: true},
+		{name: "ordinary-destroy"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f, approved := newManagedReviewFixture(t, scenario.reviewFault, "final", 60)
+			job := approved.directory()
+			ownerDir, evidence := filepath.Join(job, "compose-owner"), filepath.Join(job, jobAttemptDir)
+			volume := filepath.Join(ownerDir, "fake-volume")
+			checkout := filepath.Join(volume, "checkout")
+			view := filepath.Join(volume, filepath.Base(composeReviewView))
+			login := filepath.Join(f.base, "isolated-native-login.json")
+			if scenario.dirty {
+				for _, marker := range []string{"fixture-retention-dirty", "fixture-refresh-auth", "fixture-lost-after-turn"} {
+					write(t, filepath.Join(job, marker), "", 0600)
+				}
+			}
+
+			if scenario.name == "ordinary-destroy" {
+				out := runReviewRetentionCLI(t, 0, "run", approved.JobID, "--implement")
+				if out.Outcome != "reviews_complete_no_findings" || out.BoundaryState != "removed" || out.CleanupPending {
+					t.Fatalf("ordinary review destroy: %+v", out)
+				}
+				var cleanup jobCleanup
+				fixtureOK(readJobJSON(job, jobCleanupFile, &cleanup))
+				var receipt implementationDestroyed
+				fixtureOK(readJSON(filepath.Join(evidence, cleanup.Receipt), "stopped.json", &receipt))
+				if !cleanup.Confirmed || receipt != (implementationDestroyed{
+					jobStopped: jobStopped{approved.JobID, true, true}, Mode: "implementation_destroy", Fenced: true, ReviewsRemoved: true,
+				}) {
+					t.Fatalf("invalid destroy receipt: %+v", receipt)
+				}
+				assertAbsent(t, volume)
+				assertAbsent(t, filepath.Join(ownerDir, "volume.json"))
+				assertReviewRetentionReaped(t, ownerDir)
+				return
+			}
+
+			automatic := scenario.name == "automatic-pre-collection"
+			var record jobExecution
+			var out jobOutcome
+			var before map[string]retentionFixtureFile
+			attempt := filepath.Join(evidence, "implementation-1")
+			stopPath := filepath.Join(attempt, "terminal-retain")
+			name := reviewOperation(reviewPasses[0])
+			var volumeObject composeDockerObject
+			if automatic {
+				out = runReviewRetentionCLI(t, 1, "run", approved.JobID, "--implement")
+				fixtureOK(readJobJSON(job, jobRecordFile, &record))
+				fixtureOK(readJSON(ownerDir, "fixture-retention-volume.json", &volumeObject))
+			} else {
+				record = seedReviewRetentionBoundary(t, approved, scenario.dirty, scenario.reviewFault)
+				assertAbsent(t, filepath.Join(job, jobCleanupFile))
+				assertAbsent(t, stopPath)
+				var owner composeOwner
+				fixtureOK(readJSON(ownerDir, composeJournal, &owner))
+				if owner.Permanent {
+					t.Fatal("seeded boundary was already fenced")
+				}
+				fixtureOK(readJSON(ownerDir, "volume.json", &volumeObject))
+				before = snapshotRetentionCheckout(checkout)
+				if scenario.reviewFault != "" {
+					// Restore ordinary Docker responses before issuing the
+					// independent preserve request.
+					fixtureOK(os.Remove(filepath.Join(job, "fixture-review-fault")))
+				}
+				switch scenario.name {
+				case "collect-claimed-no-review":
+					owner.Claims["collect"] = true
+					fixtureOK(saveJSON(ownerDir, composeJournal, owner))
+				case "review-proof-missing-container-gone":
+					if !owner.Claims[name] || owner.Claims[name+"-complete"] {
+						t.Fatalf("expected a pending review claim: %+v", owner)
+					}
+					fixtureOK(os.Remove(filepath.Join(ownerDir, "container.json")))
+				case "review-proof-corrupt":
+					if !owner.Claims[name+"-complete"] {
+						t.Fatal("review did not record its cleanup")
+					}
+					write(t, filepath.Join(attempt, name, managedReviewCleanupFile), "corrupt", 0600)
+				case "volume-missing":
+					fixtureOK(os.RemoveAll(volume))
+					fixtureOK(os.Remove(filepath.Join(ownerDir, "volume.json")))
+				case "volume-wrong-owner":
+					foreign := volumeObject
+					foreign.Labels = map[string]string{composeOwnerLabel: "foreign"}
+					fixtureOK(saveJSON(ownerDir, "volume.json", foreign))
+					volumeObject = foreign
+				case "owner-replacement":
+					write(t, filepath.Join(ownerDir, ".owner-pending"), "uncertain", 0600)
+				}
+				trace := contents(t, filepath.Join(ownerDir, "docker-trace"))
+				wantCode := 0
+				if scenario.unresolved {
+					wantCode = 1
+				}
+				out = runReviewRetentionCLI(t, wantCode, "stop", approved.JobID, "--preserve")
+				preserved := runReviewRetentionCLI(t, wantCode, "status", approved.JobID)
+				if out.Preservation == nil || preserved.Preservation == nil ||
+					out.Preservation.State != preserved.Preservation.State ||
+					!scenario.unresolved && !reflect.DeepEqual(out.Preservation, preserved.Preservation) ||
+					out.BoundaryState != preserved.BoundaryState || out.CleanupPending != preserved.CleanupPending {
+					t.Fatalf("status does not re-read preservation: stop=%+v status=%+v", out, preserved)
+				}
+				stopPath = filepath.Join(out.Preservation.EvidenceDir, "stop")
+				receipt := filepath.Join(out.Preservation.EvidenceDir, "receipt.json")
+				if scenario.unresolved {
+					if out.Preservation.State != "unresolved" {
+						t.Fatalf("preservation was unexpectedly verified: %+v", out.Preservation)
+					}
+					assertAbsent(t, receipt)
+				} else {
+					if out.Preservation.State != "verified" || !out.Preservation.PermanentFence {
+						t.Fatalf("preservation was not verified: %+v", out.Preservation)
+					}
+					var publication jobPreservationReceipt
+					fixtureOK(readJSON(out.Preservation.EvidenceDir, "receipt.json", &publication))
+				}
+				if contents(t, filepath.Join(ownerDir, "docker-trace")) != trace {
+					t.Fatal("preservation launched a guest")
+				}
+			}
+
+			req := jobRequest{}
+			fixtureOK(readJSON(stopPath, "invocation.json", &req))
+			if !req.ReviewFence || req.Attempt != 1 || req.SessionID != "" || req.Implementation == nil ||
+				(automatic && req.Implementation.Head != approved.CommitID) || (!automatic && *req.Implementation != (implementationDispatch{})) {
+				t.Fatalf("wrong retention invocation: %+v, implementation %+v", req, req.Implementation)
+			}
+			if scenario.unresolved {
+				if out.BoundaryState != "unknown" || !out.CleanupPending {
+					t.Fatalf("unresolved retention qualified the boundary: %+v", out)
+				}
+				assertAbsent(t, filepath.Join(stopPath, "stopped.json"))
+			} else {
+				if out.BoundaryState != "quiescent_retained" || out.CleanupPending {
+					t.Fatalf("retention did not confirm the boundary: %+v", out)
+				}
+				var receipt implementationRetained
+				fixtureOK(readJSON(stopPath, "stopped.json", &receipt))
+				want := implementationRetained{
+					JobID: approved.JobID, Mode: "implementation_retain", Attempt: 1, ClosedThrough: 1,
+					PermanentlyFenced: new(true), Quiescent: true, ServicesGone: true, AuthGone: true,
+					Removed: new(false), SandboxWork: new(true), ReviewsRemoved: true,
+				}
+				if !reflect.DeepEqual(receipt, want) {
+					t.Fatalf("wrong retention receipt: %+v", receipt)
+				}
+			}
+
+			if scenario.name != "owner-replacement" {
+				assertReviewRetentionReaped(t, ownerDir)
+			}
+			if contents(t, login) != composeFixtureAuth {
+				t.Fatal("retention changed the owner-provisioned login")
+			}
+			if scenario.name == "volume-missing" {
+				assertAbsent(t, volume)
+				assertAbsent(t, filepath.Join(ownerDir, "volume.json"))
+			} else {
+				var surviving composeDockerObject
+				fixtureOK(readJSON(ownerDir, "volume.json", &surviving))
+				if !reflect.DeepEqual(volumeObject, surviving) {
+					t.Fatal("retention replaced or changed the volume")
+				}
+				if scenario.dirty {
+					fixtureOK(readJSON(ownerDir, "fixture-retention-snapshot.json", &before))
+				}
+				if !reflect.DeepEqual(before, snapshotRetentionCheckout(checkout)) {
+					t.Fatal("retention changed the checkout or Git bytes")
+				}
+			}
+			if scenario.dirty && scenario.name != "volume-missing" {
+				if got := git(t, checkout, "show", ":application.txt"); got != "staged\x00bytes\n" {
+					t.Fatalf("wrong staged bytes: %q", got)
+				}
+				for file, want := range map[string]string{
+					"application.txt": "unstaged\x00bytes\n", "retained-untracked": "untracked\x00bytes", "retained.ignored": "ignored\x00bytes",
+				} {
+					if got := contents(t, filepath.Join(checkout, file)); got != want {
+						t.Fatalf("%s = %q, want %q", file, got, want)
+					}
+				}
+				git(t, checkout, "check-ignore", "--", "retained.ignored")
+				trace := contents(t, filepath.Join(ownerDir, "docker-trace"))
+				if strings.Count(trace, "native turn\n") != 1 || strings.Contains(trace, "launch collect") ||
+					strings.Contains(trace, "launch check") || strings.Contains(trace, "launch review-") {
+					t.Fatalf("pre-collection fixture dispatched extra work: %s", trace)
+				}
+			}
+			if scenario.reviewFault != "" {
+				if _, err := os.Stat(view); err != nil {
+					t.Fatalf("unresolved review did not leave a disposable view: %v", err)
+				}
+				assertAbsent(t, filepath.Join(attempt, name, managedReviewCleanupFile))
+			} else {
+				assertAbsent(t, view)
+			}
+			if !automatic && !scenario.unresolved {
+				assertReviewRetentionLaunchesFenced(t, record, ownerDir, name)
+			}
+		})
+	}
+}
+
+// Run the real wrapper stages up to the controller's terminal action. The
+// persisted job and boundary are then available to a separate stop command.
+func seedReviewRetentionBoundary(t *testing.T, a approvedPlan, dirty bool, reviewFault string) jobExecution {
+	t.Helper()
+	ctx, job := t.Context(), a.directory()
+	evidence := filepath.Join(job, jobAttemptDir)
+	_, book, err := admitJob(job)
+	fixtureOK(err)
+	checks, err := book.Config.resolveImplementationChecks(a.RequiredChecks)
+	fixtureOK(err)
+	fixtureOK(os.Mkdir(evidence, 0700))
+	inputs, role, err := stageImplementationInputs(ctx, job, evidence, a, book, checks)
+	fixtureOK(err)
+	gitVersion, err := checkGit()
+	fixtureOK(err)
+	record := newJobExecution(jobOutcome{jobRecordedOutcome: jobRecordedOutcome{JobID: a.JobID, EvidenceDir: evidence}}, a, inputs, gitVersion)
+	record.Version, record.Outcome, record.Stage, record.CleanupPending = implementationRecordVersion, "pending", "prepare", true
+	record.Implementation = &implementationExecution{
+		ReviewsEnabled: true, HandoffSHA256: handoffDigest(a), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
+	}
+	fixtureOK(record.claimImplementationAttempt(1))
+	fixtureOK(record.save(job))
+	_, _, err = record.prepareImplementation(ctx, a, inputs)
+	fixtureOK(err)
+	step, outcome, err := record.runImplementationAttempt(ctx, job, a, inputs, "")
+	switch {
+	case dirty:
+		if step != "turn" || err == nil {
+			t.Fatalf("expected interrupted writer, got %s %s %v", step, outcome, err)
+		}
+	case reviewFault != "":
+		if step != "review" || err == nil {
+			t.Fatalf("expected interrupted review, got %s %s %v", step, outcome, err)
+		}
+	default:
+		if outcome != "reviews_complete_no_findings" || err != nil {
+			t.Fatalf("expected completed reviews, got %s %s %v", step, outcome, err)
+		}
+	}
+	fixtureOK(readJobJSON(job, jobRecordFile, &record))
+	return record
+}
+
+func assertReviewRetentionReaped(t *testing.T, dir string) {
+	t.Helper()
+	var owner composeOwner
+	fixtureOK(readJSON(dir, composeJournal, &owner))
+	if !owner.Permanent || owner.Container != (composeClaim{}) || owner.Network != (composeClaim{}) {
+		t.Fatalf("owner was not permanently fenced and reaped: %+v", owner)
+	}
+	for _, name := range []string{"container.json", "network.json", "fake-tmpfs", "fake-volume/codex"} {
+		assertAbsent(t, filepath.Join(dir, name))
+	}
+	homes, err := filepath.Glob(filepath.Join(dir, "fake-tmpfs-*"))
+	fixtureOK(err)
+	if len(homes) != 0 {
+		t.Fatalf("review private homes survived: %v", homes)
+	}
+}
+
+func assertReviewRetentionLaunchesFenced(t *testing.T, record jobExecution, ownerDir, review string) {
+	t.Helper()
+	book, err := record.frozenCookbook(true)
+	fixtureOK(err)
+	trace := contents(t, filepath.Join(ownerDir, "docker-trace"))
+	for _, phase := range []string{"turn", review} {
+		var req jobRequest
+		if err := readJSON(filepath.Join(record.implementationAttemptDir(1), phase), "invocation.json", &req); err != nil {
+			if phase == review && os.IsNotExist(err) {
+				continue // No valid reviewer request exists before collection.
+			}
+			t.Fatal(err)
+		}
+		dir, status, err := book.invokeJobOperation(t.Context(), recipeOperation{"turn", book.Config.Turn}, operationTimeout,
+			req, filepath.Join(record.EvidenceDir, "delayed-"+phase))
+		want := "managed Compose launch is closed"
+		if phase == review {
+			want = "managed review does not match the owned writer attempt"
+		}
+		if err == nil || !status.Started || !strings.Contains(contents(t, filepath.Join(dir, "stderr")), want) {
+			t.Fatalf("delayed %s did not reach the ownership fence: %v", phase, err)
+		}
+	}
+	if contents(t, filepath.Join(ownerDir, "docker-trace")) != trace {
+		t.Fatal("delayed request launched a guest")
+	}
+}
+
+func runReviewRetentionCLI(t *testing.T, wantCode int, args ...string) jobOutcome {
+	t.Helper()
+	out, stderr, code := callManagedCLI(append([]string{"job"}, args...)...)
+	var result jobOutcome
+	if err := json.Unmarshal([]byte(out), &result); err != nil || code != wantCode {
+		t.Fatalf("%v: wanted exit %d, got %d: %s %s (%v)", args, wantCode, code, out, stderr, err)
+	}
+	return result
+}
+
+type retentionFixtureFile struct {
+	Mode fs.FileMode
+	Hash string
+}
+
+func snapshotRetentionCheckout(checkout string) map[string]retentionFixtureFile {
+	files := make(map[string]retentionFixtureFile)
+	fixtureOK(filepath.WalkDir(checkout, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := fixtureValue(filepath.Rel(checkout, path))
+		file := retentionFixtureFile{Mode: fixtureValue(entry.Info()).Mode()}
+		if !entry.IsDir() {
+			file.Hash = digestBytes(fixtureValue(os.ReadFile(path)))
+		}
+		files[name] = file
+		return nil
+	}))
+	return files
+}

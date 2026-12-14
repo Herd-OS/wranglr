@@ -64,6 +64,7 @@ type composeOwner struct {
 	Nonce, Daemon              string
 	Image                      string
 	Permanent                  bool
+	ReviewUncertain            bool `json:"ReviewUncertain,omitempty"`
 	Claims                     map[string]bool
 	Volume, Network, Container composeClaim
 }
@@ -489,7 +490,12 @@ func (e *composeEngine) stop(ctx context.Context, retain bool) error {
 		}
 	}
 	if retain {
-		return nil
+		volume := e.owner.Volume
+		if volume.Name != e.owner.Name+"-volume" || volume.ID != volume.Name {
+			return errors.New("retained Compose volume lacks an acknowledged owner claim")
+		}
+		_, err := e.inspectResource(ctx, "volume", volume)
+		return err
 	}
 	if err := e.remove(ctx, "volume", &e.owner.Volume, true); err != nil {
 		return err

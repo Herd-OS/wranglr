@@ -263,7 +263,7 @@ func (c composeRecipe) managedProof(ctx context.Context, op string, settings com
 
 func (c composeRecipe) managedJob(ctx context.Context, op string, settings composeSettings, req jobRequest) error {
 	if req.Resolution != nil || req.Context != nil || req.Integrity != "" ||
-		req.ReviewFence && (!settings.Reviews || op != "stop" || req.Mode != "implementation_destroy") {
+		req.ReviewFence && (!settings.Reviews || op != "stop" || req.Mode != "implementation_destroy" && req.Mode != "implementation_retain") {
 		return errors.New("managed Compose does not enable checkpoints, review or resumed implementation")
 	}
 	if err := checkComposeArtifactDir(req.EvidenceDir, req.ArtifactDir); err != nil {
@@ -293,13 +293,29 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		return err
 	}
 	defer close()
+	retain := op == "stop" && req.Mode == "implementation_retain"
+	reviewRetain := retain && req.ReviewFence
+	if reviewRetain {
+		if err := checkComposeOwnerReplacement(e.dir); err != nil {
+			return err
+		}
+	}
 	if err := e.bindDaemon(ctx); err != nil {
 		return err
 	}
 	if op == "stop" {
-		retain := req.Mode == "implementation_retain"
+		if reviewRetain && strings.HasPrefix(e.owner.Container.Name, e.owner.Name+"-review-") {
+			// Keep contradictory ownership evidence even after stop reaps the
+			// registered container. A later preserve must not forget it.
+			e.owner.ReviewUncertain = true
+		}
 		if err := e.stop(ctx, retain); err != nil {
 			return err
+		}
+		if reviewRetain {
+			if err := verifyRetainedManagedReviews(req.EvidenceDir, e.owner); err != nil {
+				return err
+			}
 		}
 		stopped := jobStopped{req.JobID, true, !retain}
 		switch req.Mode {
@@ -309,7 +325,7 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 			no, yes := false, true
 			return saveJSON(req.ArtifactDir, "stopped.json", implementationRetained{
 				JobID: req.JobID, Mode: req.Mode, Attempt: 1, ClosedThrough: 1, Quiescent: true, Removed: &no,
-				ServicesGone: true, AuthGone: true, PermanentlyFenced: &yes, SandboxWork: &yes,
+				ServicesGone: true, AuthGone: true, PermanentlyFenced: &yes, SandboxWork: &yes, ReviewsRemoved: req.ReviewFence,
 			})
 		default:
 			return saveJSON(req.ArtifactDir, "stopped.json", stopped)

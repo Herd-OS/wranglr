@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -56,14 +57,8 @@ func readManagedReviewOwner(evidence, id, boundary string) (composeOwner, error)
 	if err != nil {
 		return owner, err
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if err := checkComposeOwnerReplacement(dir); err != nil {
 		return owner, err
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".owner-") {
-			return owner, errors.New("managed review owner has an unresolved record replacement")
-		}
 	}
 	if err := readJobJSON(dir, composeJournal, &owner); err != nil {
 		return owner, err
@@ -73,6 +68,67 @@ func readManagedReviewOwner(evidence, id, boundary string) (composeOwner, error)
 		return owner, errors.New("managed review owner or validated collection claim changed")
 	}
 	return owner, nil
+}
+
+func checkComposeOwnerReplacement(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".owner-") {
+			return errors.New("managed review owner has an unresolved record replacement")
+		}
+	}
+	return nil
+}
+
+func verifyRetainedManagedReviews(evidence string, owner composeOwner) error {
+	if owner.ReviewUncertain {
+		return errors.New("managed review container survived without confirmed cleanup")
+	}
+	// Review preparation can only follow a durable launch claim. Without
+	// one, no review artifacts or host ledger are needed to prove absence.
+	run := jobExecution{EvidenceDir: evidence}
+	for claim, present := range owner.Claims {
+		if !strings.HasPrefix(claim, "review-") {
+			continue
+		}
+		operation := strings.TrimSuffix(claim, "-complete")
+		if !present || !owner.Claims["collect"] || !validManagedReviewOperation(operation) ||
+			!owner.Claims[operation] || !owner.Claims[operation+"-complete"] {
+			return fmt.Errorf("unresolved retained managed review claim %q", claim)
+		}
+		if claim != operation {
+			continue
+		}
+		parent, err := run.openImplementationAttempt(1)
+		if err != nil {
+			return err
+		}
+		dir, err := jobEvidenceDirectory(parent, operation)
+		if err != nil {
+			return err
+		}
+		if err := verifyManagedReviewPhase(dir, owner, operation); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validManagedReviewOperation(operation string) bool {
+	pass, suffix, retry := strings.Cut(operation, "-retry-")
+	for _, name := range reviewPasses {
+		if pass == reviewOperation(name) {
+			if !retry {
+				return true
+			}
+			ordinal, err := strconv.Atoi(suffix)
+			return err == nil && ordinal > 1 && operation == reviewAttemptOperation(name, ordinal)
+		}
+	}
+	return false
 }
 
 func verifyManagedReviewCleanup(dir string, req jobRequest, receipt reviewReceipt) error {
