@@ -1839,7 +1839,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	}
 	chown := g.chown
 	g.chown = func(path string, uid int) error {
-		if filepath.Base(path) == composeNativeAuthName {
+		if action == "turn" && filepath.Base(path) == composeNativeAuthName {
 			trace, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
 			if err != nil {
 				return err
