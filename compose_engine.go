@@ -55,9 +55,10 @@ func composeTurnAction(req composeGuestRequest) string {
 var dockerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type composeClaim struct {
-	Name, ID            string
-	ExecutableSource    string `json:",omitempty"`
-	ReviewMountConflict bool   `json:",omitempty"`
+	Name, ID         string
+	ExecutableSource string `json:",omitempty"`
+	// Retain the original journal key so earlier mount conflicts stay fenced.
+	ReviewInspectionConflict bool `json:"ReviewMountConflict,omitempty"`
 }
 
 type composeOwner struct {

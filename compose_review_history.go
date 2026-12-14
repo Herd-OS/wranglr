@@ -90,7 +90,7 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 		return nil
 	}
 	action, named := strings.CutPrefix(claim.Name, e.owner.Name+"-")
-	if !named || !composeNonReviewAction(action) || claim.ReviewMountConflict || !filepath.IsAbs(claim.ExecutableSource) {
+	if !named || !composeNonReviewAction(action) || claim.ReviewInspectionConflict || !filepath.IsAbs(claim.ExecutableSource) {
 		if err := e.markReviewUncertain(); err != nil {
 			return err
 		}
@@ -127,8 +127,8 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 			return err
 		}
 	}
-	if claim.ReviewMountConflict {
-		return errors.New("managed review container mount evidence remains unresolved")
+	if claim.ReviewInspectionConflict {
+		return errors.New("managed review container inspection evidence remains unresolved")
 	}
 	if err := e.removeObservedResource(ctx, "container", *claim); err != nil {
 		return errors.Join(err, e.markReviewUncertain())
@@ -214,22 +214,23 @@ func composeNonReviewAction(action string) bool {
 // no reviewer view was prepared by this container.
 func (e *composeEngine) classifyRetainedContainer(r composeResource) error {
 	action, named := strings.CutPrefix(e.owner.Container.Name, e.owner.Name+"-")
-	if named && composeNonReviewAction(action) {
-		if e.verifyContainerMounts(r, action, true) != nil || !r.verifyRetentionMountConfiguration() {
-			if !e.owner.Container.ReviewMountConflict {
-				// Keep the stopped container's inspectable mount evidence.
-				e.owner.Container.ReviewMountConflict = true
-				e.owner.ReviewUncertain = true
-				return e.save()
-			}
+	if named && r.Path == composeGuestBinary && len(r.Args) == 3 && r.Args[0] == composeRunner &&
+		r.Args[1] == "guest" && r.Args[2] == action && strings.TrimPrefix(r.Name, "/") == e.owner.Container.Name {
+		if composeNonReviewAction(action) && e.verifyContainerMounts(r, action, true) == nil && r.verifyRetentionMountConfiguration() {
 			return nil
 		}
-		if r.Path == composeGuestBinary && len(r.Args) == 3 && r.Args[0] == composeRunner &&
-			r.Args[1] == "guest" && r.Args[2] == action && strings.TrimPrefix(r.Name, "/") == e.owner.Container.Name {
-			return nil
+		switch action {
+		case composeReviewPrepare, composeReviewProbe, composeReviewTurn, composeReviewClear:
+			return e.markReviewUncertain()
 		}
 	}
-	return e.markReviewUncertain()
+	if e.owner.Container.ReviewInspectionConflict {
+		return nil
+	}
+	// Keep the stopped container's observed command, name and mounts inspectable.
+	e.owner.Container.ReviewInspectionConflict = true
+	e.owner.ReviewUncertain = true
+	return e.save()
 }
 
 func (r composeResource) verifyRetentionMountConfiguration() bool {
