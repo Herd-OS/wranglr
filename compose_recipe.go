@@ -299,17 +299,16 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		if err := checkComposeOwnerReplacement(e.dir); err != nil {
 			return err
 		}
+		if e.owner.Daemon == "" && (e.owner.Volume != (composeClaim{}) ||
+			e.owner.Network != (composeClaim{}) || e.owner.Container != (composeClaim{})) {
+			return errors.New("managed Compose resource claims lack a registered Docker daemon")
+		}
 	}
 	if err := e.bindDaemon(ctx); err != nil {
 		return err
 	}
 	if op == "stop" {
-		if reviewRetain && strings.HasPrefix(e.owner.Container.Name, e.owner.Name+"-review-") {
-			// Keep contradictory ownership evidence even after stop reaps the
-			// registered container. A later preserve must not forget it.
-			e.owner.ReviewUncertain = true
-		}
-		if err := e.stop(ctx, retain); err != nil {
+		if err := e.stopBoundary(ctx, retain, reviewRetain); err != nil {
 			return err
 		}
 		if reviewRetain {

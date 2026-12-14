@@ -83,6 +83,24 @@ func checkComposeOwnerReplacement(dir string) error {
 	return nil
 }
 
+// Observe the same inspection used for removal. A matching resource ID can
+// still name a different action than the journal, so keep this observation
+// durable before reaping clears the container claim.
+func (e *composeEngine) observeRetainedReviewContainer(r composeResource) error {
+	if e.owner.ReviewUncertain || r.Config.Labels[composeOwnerLabel] != e.owner.Name {
+		return nil
+	}
+	claim := e.owner.Container
+	name := strings.TrimPrefix(r.Name, "/")
+	if name == claim.Name && (claim.ID == "" || claim.ID == r.ID) &&
+		r.Path == composeGuestBinary && len(r.Args) == 3 && r.Args[0] == composeRunner && r.Args[1] == "guest" &&
+		name == e.owner.Name+"-"+r.Args[2] && !strings.HasPrefix(r.Args[2], "review-") {
+		return nil
+	}
+	e.owner.ReviewUncertain = true
+	return e.save()
+}
+
 func verifyRetainedManagedReviews(evidence string, owner composeOwner) error {
 	if owner.ReviewUncertain {
 		return errors.New("managed review container survived without confirmed cleanup")

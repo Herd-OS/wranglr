@@ -423,6 +423,10 @@ func (e *composeEngine) allocate(ctx context.Context, kind string, claim *compos
 }
 
 func (e *composeEngine) remove(ctx context.Context, kind string, claim *composeClaim, stop bool) error {
+	return e.reapResource(ctx, kind, claim, stop, nil)
+}
+
+func (e *composeEngine) reapResource(ctx context.Context, kind string, claim *composeClaim, stop bool, observe func(composeResource) error) error {
 	if claim.Name == "" {
 		return nil
 	}
@@ -434,10 +438,23 @@ func (e *composeEngine) remove(ctx context.Context, kind string, claim *composeC
 		if claim.ID == "" {
 			return fmt.Errorf("absence cannot reconcile unacknowledged %s creation", kind)
 		}
+		if observe != nil {
+			present, err := e.exists(ctx, kind, claim.Name)
+			if err != nil {
+				return err
+			}
+			if present {
+				r, err := e.inspectResource(ctx, kind, composeClaim{Name: claim.Name})
+				return errors.Join(err, observe(r), errors.New("registered container name survived without its acknowledged identity"))
+			}
+		}
 		*claim = composeClaim{}
 		return e.save()
 	}
 	r, err := e.inspectResource(ctx, kind, *claim)
+	if observe != nil {
+		err = errors.Join(err, observe(r))
+	}
 	if err != nil {
 		return err
 	}
@@ -454,6 +471,11 @@ func (e *composeEngine) remove(ctx context.Context, kind string, claim *composeC
 				return err
 			}
 			after, err := e.inspectResource(ctx, kind, *claim)
+			if observe != nil {
+				if observeErr := observe(after); observeErr != nil {
+					return observeErr
+				}
+			}
 			if err != nil || after.State.Pid != 0 || after.State.Status != "exited" {
 				return errors.New("Compose process did not reach an observed exited state")
 			}
@@ -471,11 +493,22 @@ func (e *composeEngine) remove(ctx context.Context, kind string, claim *composeC
 }
 
 func (e *composeEngine) stop(ctx context.Context, retain bool) error {
+	return e.stopBoundary(ctx, retain, false)
+}
+
+func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain bool) error {
 	e.owner.Permanent = true
+	var observeContainer func(composeResource) error
+	if reviewRetain {
+		if strings.HasPrefix(e.owner.Container.Name, e.owner.Name+"-review-") {
+			e.owner.ReviewUncertain = true
+		}
+		observeContainer = e.observeRetainedReviewContainer
+	}
 	if err := e.save(); err != nil {
 		return err
 	}
-	if err := e.remove(ctx, "container", &e.owner.Container, true); err != nil {
+	if err := e.reapResource(ctx, "container", &e.owner.Container, true, observeContainer); err != nil {
 		return err
 	}
 	if err := e.remove(ctx, "network", &e.owner.Network, true); err != nil {

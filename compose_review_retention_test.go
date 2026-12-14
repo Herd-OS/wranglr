@@ -23,6 +23,9 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 		{name: "review-proof-missing", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "review-proof-missing-container-gone", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "review-proof-corrupt", unresolved: true},
+		{name: "review-container-name-mismatch", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "review-container-action-mismatch", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "daemon-binding-lost", dirty: true, unresolved: true},
 		{name: "volume-missing", dirty: true, unresolved: true},
 		{name: "volume-wrong-owner", dirty: true, unresolved: true},
 		{name: "owner-replacement", dirty: true, unresolved: true},
@@ -70,6 +73,9 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 			stopPath := filepath.Join(attempt, "terminal-retain")
 			name := reviewOperation(reviewPasses[0])
 			var volumeObject composeDockerObject
+			var unboundOwner composeOwner
+			var resourceBytes map[string]string
+			var reviewBytes map[string]retentionFixtureFile
 			if automatic {
 				out = runReviewRetentionCLI(t, 1, "run", approved.JobID, "--implement")
 				fixtureOK(readJobJSON(job, jobRecordFile, &record))
@@ -104,6 +110,31 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 						t.Fatal("review did not record its cleanup")
 					}
 					write(t, filepath.Join(attempt, name, managedReviewCleanupFile), "corrupt", 0600)
+				case "review-container-name-mismatch", "review-container-action-mismatch":
+					if !owner.Claims[name] || owner.Claims[name+"-complete"] || owner.Container.ID == "" {
+						t.Fatalf("expected an acknowledged container and pending review: %+v", owner)
+					}
+					delete(owner.Claims, name)
+					owner.Container.Name = owner.Name + "-turn"
+					fixtureOK(saveJSON(ownerDir, composeJournal, owner))
+					if scenario.name == "review-container-action-mismatch" {
+						var obj composeDockerObject
+						fixtureOK(readJSON(ownerDir, "container.json", &obj))
+						obj.Name = "/" + owner.Container.Name
+						fixtureOK(saveJSON(ownerDir, "container.json", obj))
+					}
+					reviewBytes = snapshotRetentionCheckout(view)
+				case "daemon-binding-lost":
+					if owner.Daemon == "" || owner.Volume.ID == "" || owner.Network.ID == "" || owner.Container.ID == "" {
+						t.Fatalf("expected a daemon and acknowledged resources: %+v", owner)
+					}
+					owner.Daemon = ""
+					fixtureOK(saveJSON(ownerDir, composeJournal, owner))
+					unboundOwner = owner
+					resourceBytes = make(map[string]string)
+					for _, file := range []string{"container.json", "network.json"} {
+						resourceBytes[file] = contents(t, filepath.Join(ownerDir, file))
+					}
 				case "volume-missing":
 					fixtureOK(os.RemoveAll(volume))
 					fixtureOK(os.Remove(filepath.Join(ownerDir, "volume.json")))
@@ -174,8 +205,42 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 				}
 			}
 
-			if scenario.name != "owner-replacement" {
+			switch scenario.name {
+			case "owner-replacement":
+			case "daemon-binding-lost":
+				var owner composeOwner
+				fixtureOK(readJSON(ownerDir, composeJournal, &owner))
+				if !reflect.DeepEqual(owner, unboundOwner) {
+					t.Fatalf("retention changed the unbound owner: %+v", owner)
+				}
+				for file, original := range resourceBytes {
+					if contents(t, filepath.Join(ownerDir, file)) != original {
+						t.Fatalf("retention changed unbound resource %s", file)
+					}
+				}
+			default:
 				assertReviewRetentionReaped(t, ownerDir)
+			}
+			if reviewBytes != nil {
+				var owner composeOwner
+				fixtureOK(readJSON(ownerDir, composeJournal, &owner))
+				if !owner.ReviewUncertain {
+					t.Fatal("reaping discarded contradictory review identity")
+				}
+				retry := runReviewRetentionCLI(t, 1, "stop", approved.JobID, "--preserve")
+				status := runReviewRetentionCLI(t, 1, "status", approved.JobID)
+				for _, result := range []jobOutcome{retry, status} {
+					if result.Preservation == nil || result.Preservation.State != "unresolved" ||
+						result.BoundaryState != "unknown" || !result.CleanupPending {
+						t.Fatalf("contradictory ownership was forgotten: %+v", result)
+					}
+					assertAbsent(t, filepath.Join(result.Preservation.EvidenceDir, "receipt.json"))
+					assertAbsent(t, filepath.Join(result.Preservation.EvidenceDir, "stop", "stopped.json"))
+				}
+				assertReviewRetentionReaped(t, ownerDir)
+				if !reflect.DeepEqual(reviewBytes, snapshotRetentionCheckout(view)) {
+					t.Fatal("preservation changed the surviving review view")
+				}
 			}
 			if contents(t, login) != composeFixtureAuth {
 				t.Fatal("retention changed the owner-provisioned login")
@@ -222,8 +287,11 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 			} else {
 				assertAbsent(t, view)
 			}
-			if !automatic && !scenario.unresolved {
-				assertReviewRetentionLaunchesFenced(t, record, ownerDir, name)
+			switch scenario.name {
+			case "explicit-pre-collection":
+				assertReviewRetentionLaunchFenced(t, record, ownerDir, "turn")
+			case "review-proof-missing":
+				assertReviewRetentionLaunchFenced(t, record, ownerDir, name)
 			}
 		})
 	}
@@ -289,31 +357,65 @@ func assertReviewRetentionReaped(t *testing.T, dir string) {
 	}
 }
 
-func assertReviewRetentionLaunchesFenced(t *testing.T, record jobExecution, ownerDir, review string) {
+func assertReviewRetentionLaunchFenced(t *testing.T, record jobExecution, ownerDir, phase string) {
 	t.Helper()
-	book, err := record.frozenCookbook(true)
-	fixtureOK(err)
-	trace := contents(t, filepath.Join(ownerDir, "docker-trace"))
-	for _, phase := range []string{"turn", review} {
-		var req jobRequest
-		if err := readJSON(filepath.Join(record.implementationAttemptDir(1), phase), "invocation.json", &req); err != nil {
-			if phase == review && os.IsNotExist(err) {
-				continue // No valid reviewer request exists before collection.
-			}
-			t.Fatal(err)
-		}
-		dir, status, err := book.invokeJobOperation(t.Context(), recipeOperation{"turn", book.Config.Turn}, operationTimeout,
-			req, filepath.Join(record.EvidenceDir, "delayed-"+phase))
-		want := "managed Compose launch is closed"
-		if phase == review {
-			want = "managed review does not match the owned writer attempt"
-		}
-		if err == nil || !status.Started || !strings.Contains(contents(t, filepath.Join(dir, "stderr")), want) {
-			t.Fatalf("delayed %s did not reach the ownership fence: %v", phase, err)
-		}
+	book := fixtureValue(record.frozenCookbook(true))
+	capture := filepath.Join(record.implementationAttemptDir(1), phase)
+	var req jobRequest
+	fixtureOK(readJSON(capture, "invocation.json", &req))
+	var owner composeOwner
+	fixtureOK(readJSON(ownerDir, composeJournal, &owner))
+	if !owner.Permanent || owner.Container != (composeClaim{}) {
+		t.Fatalf("expected a permanently closed owner without a container: %+v", owner)
 	}
-	if contents(t, filepath.Join(ownerDir, "docker-trace")) != trace {
+	// Restore the disposable attempt to its pre-launch reservation. Use the
+	// canonical capture path and vary only the permanent fence in the owner.
+	delete(owner.Claims, phase)
+	delete(owner.Claims, phase+"-complete")
+	owner.ReviewUncertain = false
+	fixtureOK(saveJSON(ownerDir, composeJournal, owner))
+	fixtureOK(os.RemoveAll(capture))
+	if phase == "turn" {
+		fixtureOK(os.Remove(filepath.Join(filepath.Dir(ownerDir), "fixture-lost-after-turn")))
+		volume := filepath.Join(ownerDir, "fake-volume")
+		fixtureOK(os.RemoveAll(filepath.Join(volume, ".runner", "captured", "writer")))
+		checkout := filepath.Join(volume, "checkout")
+		git(t, checkout, "reset", "--hard", req.executionStart())
+		for _, file := range []string{"retained-untracked", "retained.ignored"} {
+			fixtureOK(os.Remove(filepath.Join(checkout, file)))
+		}
+	} else {
+		fixtureOK(os.RemoveAll(filepath.Join(ownerDir, "fake-volume", filepath.Base(composeReviewView))))
+	}
+	tracePath := filepath.Join(ownerDir, "docker-trace")
+	trace := contents(t, tracePath)
+	invoke := func() (string, jobProcessStatus, error) {
+		return book.invokeJobOperation(t.Context(), recipeOperation{"turn", book.Config.Turn}, operationTimeout, req, capture)
+	}
+	want := "managed Compose launch is closed"
+	if phase != "turn" {
+		want = "managed review does not match the owned writer attempt"
+	}
+	dir, status, err := invoke()
+	if err == nil || !status.Started || !strings.Contains(contents(t, filepath.Join(dir, "stderr")), want) {
+		t.Fatalf("delayed %s did not reach the ownership fence: %v", phase, err)
+	}
+	if contents(t, tracePath) != trace {
 		t.Fatal("delayed request launched a guest")
+	}
+	fixtureOK(os.RemoveAll(capture))
+	owner.Permanent = false
+	fixtureOK(saveJSON(ownerDir, composeJournal, owner))
+	dir, status, err = invoke()
+	launched := "launch " + phase + "\n"
+	if phase != "turn" {
+		launched = "launch " + composeReviewTurn + "\n"
+	}
+	if !status.Started || !strings.Contains(strings.TrimPrefix(contents(t, tracePath), trace), launched) {
+		t.Fatalf("unfenced %s control did not admit the launch: %v %s", phase, err, contents(t, filepath.Join(dir, "stderr")))
+	}
+	if err != nil {
+		t.Fatalf("unfenced %s could not complete: %v %s\n%s", phase, err, contents(t, filepath.Join(dir, "stderr")), contents(t, tracePath))
 	}
 }
 
