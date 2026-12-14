@@ -40,6 +40,10 @@ func composeReviewViewAction(action string) bool {
 	return action == composeReviewTurn || action == composeReviewProbe
 }
 
+func composeReviewerAction(action string) bool {
+	return composeReviewViewAction(action) || action == composeReviewPrepare || action == composeReviewClear
+}
+
 func (r jobExecution) managedDirectReview() bool {
 	return r.Setup.Runner == composeRunner && r.Implementation != nil &&
 		r.Implementation.ReviewsEnabled && !r.Implementation.ResolutionEnabled

@@ -57,6 +57,7 @@ var dockerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 type composeClaim struct {
 	Name, ID         string
 	ExecutableSource string `json:",omitempty"`
+	ReviewOperation  string `json:",omitempty"`
 	// Retain the original journal key so earlier mount conflicts stay fenced.
 	ReviewInspectionConflict bool `json:"ReviewMountConflict,omitempty"`
 }
@@ -77,6 +78,7 @@ type composeEngine struct {
 	settings            composeSettings
 	owner               composeOwner
 	authOwner           composeAuthOwner
+	reviewOperation     string
 }
 
 func newComposeEngine(dir string, s composeSettings) (composeEngine, error) {
@@ -252,6 +254,7 @@ type composeResource struct {
 	Image      string
 	Labels     map[string]string
 	Driver     string
+	Mountpoint string
 	Containers map[string]json.RawMessage
 	Path       string
 	Args       []string
@@ -322,10 +325,10 @@ func (e composeEngine) inspectResource(ctx context.Context, kind string, claim c
 }
 
 func (e composeEngine) verifyContainer(r composeResource, action string) error {
-	return e.verifyContainerLaunch(r, action, false)
+	return e.verifyContainerLaunch(r, action, false, "")
 }
 
-func (e composeEngine) verifyContainerLaunch(r composeResource, action string, retaining bool) error {
+func (e composeEngine) verifyContainerLaunch(r composeResource, action string, retaining bool, volumeRoot string) error {
 	network := "none"
 	if composeModelTurn(action) {
 		network = e.owner.Network.Name
@@ -341,10 +344,10 @@ func (e composeEngine) verifyContainerLaunch(r composeResource, action string, r
 		len(r.HostConfig.Tmpfs) != 1 || r.HostConfig.Tmpfs["/tmp"] != composeTmpfsOptions {
 		return errors.New("Compose container differs from the approved isolated launch shape")
 	}
-	return e.verifyContainerMounts(r, action, retaining)
+	return e.verifyContainerMounts(r, action, retaining, volumeRoot)
 }
 
-func (e composeEngine) verifyContainerMounts(r composeResource, action string, retaining bool) error {
+func (e composeEngine) verifyContainerMounts(r composeResource, action string, retaining bool, volumeRoot string) error {
 	want := map[string]bool{composeGuestBinary: false}
 	if composeReviewViewAction(action) {
 		want[composeReviewView] = false
@@ -365,9 +368,8 @@ func (e composeEngine) verifyContainerMounts(r composeResource, action string, r
 		if seen, exists := want[m.Destination]; !exists || seen {
 			return errors.New("unexpected Compose mount")
 		}
-		if retaining && m.Type == "volume" && m.Destination != composeReviewView &&
-			filepath.Base(m.Source) == filepath.Base(composeReviewView) {
-			return errors.New("unexpected Compose review storage source")
+		if retaining && m.Type == "volume" && (volumeRoot == "" || m.Source != volumeRoot) {
+			return errors.New("Compose volume mount differs from the inspected owned volume mountpoint")
 		}
 		switch m.Destination {
 		case composeWork:
@@ -524,8 +526,13 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 		return err
 	}
 	var containerErr error
+	var earlyVolumeRoot string
 	if reviewRetain {
-		containerErr = e.reapReviewRetentionContainer(ctx)
+		containerErr = e.reapReviewRetentionContainer(ctx, func() (string, error) {
+			root, err := e.inspectRetainedVolumeRoot(ctx)
+			earlyVolumeRoot = root
+			return root, err
+		})
 		if containerErr == nil {
 			containerErr = e.verifyReviewRetentionContainerAbsence(ctx)
 		}
@@ -560,11 +567,18 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 		}
 	}
 	if retain {
-		volume := e.owner.Volume
-		if volume.Name != e.owner.Name+"-volume" || volume.ID != volume.Name {
-			return errors.New("retained Compose volume lacks an acknowledged owner claim")
+		if reviewRetain {
+			// Reaping the last attached container can expose the volume to external cleanup.
+			root, err := e.inspectRetainedVolumeRoot(ctx)
+			if err != nil {
+				return err
+			}
+			if earlyVolumeRoot != "" && root != earlyVolumeRoot {
+				return errors.New("retained Compose volume mountpoint changed during reaping")
+			}
+			return nil
 		}
-		_, err := e.inspectResource(ctx, "volume", volume)
+		_, err := e.inspectRetainedVolume(ctx)
 		return err
 	}
 	if err := e.remove(ctx, "volume", &e.owner.Volume, true); err != nil {
@@ -574,6 +588,26 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 		return err
 	}
 	return e.verifyNoProjectResources(ctx, "volume")
+}
+
+func (e composeEngine) inspectRetainedVolume(ctx context.Context) (composeResource, error) {
+	claim := e.owner.Volume
+	if claim.Name != e.owner.Name+"-volume" || claim.ID != claim.Name {
+		return composeResource{}, errors.New("retained Compose volume lacks an acknowledged owner claim")
+	}
+	return e.inspectResource(ctx, "volume", claim)
+}
+
+func (e composeEngine) inspectRetainedVolumeRoot(ctx context.Context) (string, error) {
+	volume, err := e.inspectRetainedVolume(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(volume.Mountpoint) || filepath.Clean(volume.Mountpoint) != volume.Mountpoint ||
+		strings.ContainsRune(volume.Mountpoint, 0) {
+		return "", errors.New("retained Compose volume lacks a canonical absolute mountpoint")
+	}
+	return volume.Mountpoint, nil
 }
 
 func (e composeEngine) verifyNoProjectResources(ctx context.Context, kind string) error {
@@ -689,6 +723,9 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 		return err
 	}
 	e.owner.Container = composeClaim{Name: name, ExecutableSource: e.binary}
+	if composeReviewerAction(action) {
+		e.owner.Container.ReviewOperation = e.reviewOperation
+	}
 	if err := e.save(); err != nil {
 		return err
 	}

@@ -1324,7 +1324,8 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		}
 		obj.Labels = map[string]string{composeOwnerLabel: strings.TrimPrefix(args[2], composeOwnerLabel+"=")}
 		if kind == "volume" {
-			if err := os.Mkdir(filepath.Join(f.home, "fake-volume"), 0700); err != nil {
+			obj.Mountpoint = filepath.Join(f.home, "fake-volume")
+			if err := os.Mkdir(obj.Mountpoint, 0700); err != nil {
 				return err
 			}
 		}
@@ -1425,7 +1426,12 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 				return err
 			}
 		}
-		return os.Remove(filepath.Join(f.home, path))
+		if err := os.Remove(filepath.Join(f.home, path)); err != nil {
+			return err
+		}
+		if kind == "container" && f.reviewFault() == "volume-disappears-after-container-removal" {
+			return errors.Join(os.Remove(filepath.Join(f.home, "volume.json")), os.RemoveAll(filepath.Join(f.home, "fake-volume")))
+		}
 	default:
 		return fmt.Errorf("unexpected fixture resource command %s %v", kind, args)
 	}
@@ -1477,6 +1483,10 @@ func (f composeDockerFixture) createContainer(args []string) error {
 	obj.Path, obj.Args = composeGuestBinary, s.Command
 	obj.Action = s.Command[2]
 	obj.State.Status = "created"
+	var volume composeDockerObject
+	if err := readJSON(f.home, "volume.json", &volume); err != nil {
+		return err
+	}
 	for _, m := range s.Volumes {
 		item := struct {
 			Type, Name, Source, Destination string
@@ -1485,6 +1495,7 @@ func (f composeDockerFixture) createContainer(args []string) error {
 		mount := composeVolumeMount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.RO}
 		if m.Type == "volume" {
 			item.Name = model.Volumes[m.Source].Name
+			item.Source = volume.Mountpoint
 			mount.Source = item.Name
 			mount.VolumeOptions.Subpath = m.Volume.Subpath
 			if obj.Action == composeReviewProbe && f.reviewFault() == "mount-alias" {

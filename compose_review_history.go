@@ -84,13 +84,14 @@ func checkComposeOwnerReplacement(dir string) error {
 }
 
 // The caller holds the owner lock and has persisted the permanent fence.
-func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error {
+func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context, retainedVolumeRoot func() (string, error)) error {
 	claim := &e.owner.Container
 	if *claim == (composeClaim{}) {
 		return nil
 	}
 	action, named := strings.CutPrefix(claim.Name, e.owner.Name+"-")
-	if !named || !composeNonReviewAction(action) || claim.ReviewInspectionConflict || !filepath.IsAbs(claim.ExecutableSource) {
+	if !named || !composeNonReviewAction(action) || claim.ReviewOperation != "" ||
+		claim.ReviewInspectionConflict || !filepath.IsAbs(claim.ExecutableSource) {
 		if err := e.markReviewUncertain(); err != nil {
 			return err
 		}
@@ -115,7 +116,8 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 	if err != nil {
 		return errors.Join(err, e.markReviewUncertain())
 	}
-	if err := e.classifyRetainedContainer(r); err != nil {
+	volumeRoot, volumeErr := retainedVolumeRoot()
+	if err := e.classifyRetainedContainer(r, volumeRoot); err != nil {
 		return err
 	}
 	if !composeContainerQuiescent(r) {
@@ -123,12 +125,12 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 		if err != nil {
 			return errors.Join(err, e.markReviewUncertain())
 		}
-		if err := e.classifyRetainedContainer(after); err != nil {
+		if err := e.classifyRetainedContainer(after, volumeRoot); err != nil {
 			return err
 		}
 	}
 	if claim.ReviewInspectionConflict {
-		return errors.New("managed review container inspection evidence remains unresolved")
+		return errors.Join(errors.New("managed review container inspection evidence remains unresolved"), volumeErr)
 	}
 	if err := e.removeObservedResource(ctx, "container", *claim); err != nil {
 		return errors.Join(err, e.markReviewUncertain())
@@ -212,24 +214,30 @@ func composeNonReviewAction(action string) bool {
 // Ownership inspection establishes whether the container can be reaped.
 // Only a recognized non-review launch can support the separate claim that
 // no reviewer view was prepared by this container.
-func (e *composeEngine) classifyRetainedContainer(r composeResource) error {
-	action, named := strings.CutPrefix(e.owner.Container.Name, e.owner.Name+"-")
-	nonReview := composeNonReviewAction(action)
-	reviewer := composeReviewViewAction(action) || action == composeReviewPrepare || action == composeReviewClear
-	if named && (nonReview || reviewer) && strings.TrimPrefix(r.Name, "/") == e.owner.Container.Name &&
-		e.verifyContainerLaunch(r, action, true) == nil && r.verifyRetentionMountConfiguration() {
+func (e *composeEngine) classifyRetainedContainer(r composeResource, volumeRoot string) error {
+	claim := &e.owner.Container
+	action, named := strings.CutPrefix(claim.Name, e.owner.Name+"-")
+	nonReview := composeNonReviewAction(action) && claim.ReviewOperation == ""
+	reviewer := composeReviewerAction(action) && e.hasActiveReviewClaim(claim.ReviewOperation)
+	if named && (nonReview || reviewer) && strings.TrimPrefix(r.Name, "/") == claim.Name &&
+		e.verifyContainerLaunch(r, action, true, volumeRoot) == nil && r.verifyRetentionMountConfiguration() {
 		if nonReview {
 			return nil
 		}
 		return e.markReviewUncertain()
 	}
-	if e.owner.Container.ReviewInspectionConflict {
+	if claim.ReviewInspectionConflict {
 		return nil
 	}
 	// Keep the stopped container's observed command, name and mounts inspectable.
-	e.owner.Container.ReviewInspectionConflict = true
+	claim.ReviewInspectionConflict = true
 	e.owner.ReviewUncertain = true
 	return e.save()
+}
+
+func (e composeEngine) hasActiveReviewClaim(operation string) bool {
+	return validManagedReviewOperation(operation) && e.owner.Claims["collect"] &&
+		e.owner.Claims[operation] && !e.owner.Claims[operation+"-complete"]
 }
 
 func (r composeResource) verifyRetentionMountConfiguration() bool {
@@ -501,5 +509,9 @@ func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) 
 	if err != nil {
 		return err
 	}
-	return e.claim(name)
+	if err := e.claim(name); err != nil {
+		return err
+	}
+	e.reviewOperation = name
+	return nil
 }
