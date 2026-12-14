@@ -72,6 +72,15 @@ func (f fakeBoundary) implementationFacts() implementationPrepared {
 	return implementationPrepared{prepared, f.req.Mode, f.req.Attempt, context}
 }
 
+func (f fakeBoundary) verifyContinuationRole() {
+	role := f.req.Implementation.Role
+	staged := fixtureValue(os.ReadFile(filepath.Join(f.req.EvidenceDir, "implementation-role.toml")))
+	native := fixtureValue(os.ReadFile(filepath.Join(f.dir, "private Codex", "agents", filepath.Base(implementerFile))))
+	if role.Path != implementerFile || role.SHA256 != digestBytes(staged) || string(native) != string(staged) {
+		panic("continuation did not use the originally staged implementer role")
+	}
+}
+
 func (f fakeBoundary) implementationHead() string {
 	return strings.TrimSpace(fixtureValue((planningGit{dir: f.checkout}).output("rev-parse", "HEAD")))
 }
@@ -132,6 +141,7 @@ func (f fakeBoundary) implementationTurn() int {
 		fixtureOK(writeSyncedFile(rootPath, []byte(fixtureID)))
 		fixtureOK(writeSyncedFile(filepath.Join(f.dir, "original-child"), []byte("fixture child")))
 	} else {
+		f.verifyContinuationRole()
 		if req.Mode != "repair" || req.SessionID != fixtureID || req.Integrity != f.implementationIntegrity(head) ||
 			!strings.Contains(req.Prompt, "check-0001") || !f.implementationFenced("retain-fence", req.Attempt-1) ||
 			requireAbsent(f.dir, "isolated-auth-placeholder") != nil {

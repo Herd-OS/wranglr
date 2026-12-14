@@ -54,6 +54,7 @@ func (f fakeBoundary) assessReviewFindings() int {
 		requireAbsent(f.dir, "original-child") == nil || !f.implementationFenced("retain-fence", req.Attempt) {
 		panic("assessment did not use the one reserved assignment in the original context")
 	}
+	f.verifyContinuationRole()
 	f.log("native-assess", head)
 	result := head
 	if f.fault() != "resolution-unchanged" {

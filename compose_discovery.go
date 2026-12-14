@@ -72,13 +72,17 @@ func composeNativeConfigFor(dir string, implementation bool) map[string]any {
 		config["agents"] = map[string]any{"enabled": false}
 		config["features"] = map[string]any{"multi_agent_v2": false}
 	}
-	config["shell_environment_policy"] = map[string]any{"inherit": "none", "set": map[string]string{
+	config["shell_environment_policy"] = map[string]any{"inherit": "none", "set": composeWriterShellEnvironment(dir)}
+	config["cli_auth_credentials_store"] = "file"
+	return config
+}
+
+func composeWriterShellEnvironment(dir string) map[string]string {
+	return map[string]string{
 		"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": filepath.Join(dir, "home"),
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
 		"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
-	}}
-	config["cli_auth_credentials_store"] = "file"
-	return config
+	}
 }
 
 func (p composeDiscovery) stageFiles() error {
