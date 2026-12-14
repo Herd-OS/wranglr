@@ -83,18 +83,89 @@ func checkComposeOwnerReplacement(dir string) error {
 	return nil
 }
 
-// Observe the same inspection used for removal. A matching resource ID can
-// still name a different action than the journal, so keep this observation
-// durable before reaping clears the container claim.
-func (e *composeEngine) observeRetainedReviewContainer(r composeResource) error {
-	if e.owner.ReviewUncertain || r.Config.Labels[composeOwnerLabel] != e.owner.Name {
+// The caller holds the owner lock and has persisted the permanent fence.
+func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error {
+	claim := &e.owner.Container
+	if *claim == (composeClaim{}) {
 		return nil
 	}
-	claim := e.owner.Container
-	name := strings.TrimPrefix(r.Name, "/")
-	if name == claim.Name && (claim.ID == "" || claim.ID == r.ID) &&
-		r.Path == composeGuestBinary && len(r.Args) == 3 && r.Args[0] == composeRunner && r.Args[1] == "guest" &&
-		name == e.owner.Name+"-"+r.Args[2] && !strings.HasPrefix(r.Args[2], "review-") {
+	if claim.Name == "" || strings.HasPrefix(claim.Name, e.owner.Name+"-review-") {
+		if err := e.markReviewUncertain(); err != nil {
+			return err
+		}
+	}
+	present, err := e.registeredPresent(ctx, "container", *claim)
+	if err != nil {
+		return errors.Join(err, e.markReviewUncertain())
+	}
+	if !present {
+		if claim.ID == "" {
+			return errors.Join(errors.New("absence cannot reconcile unacknowledged container creation"), e.markReviewUncertain())
+		}
+		return e.clearRetainedContainer(ctx)
+	}
+	if claim.Name == "" {
+		return errors.New("registered container ID has no acknowledged name")
+	}
+	r, err := e.inspectResource(ctx, "container", *claim)
+	if err != nil {
+		return errors.Join(err, e.markReviewUncertain())
+	}
+	if err := e.classifyRetainedContainer(r); err != nil {
+		return err
+	}
+	claim.ID = r.ID
+	if err := e.save(); err != nil {
+		return err
+	}
+	if !composeContainerQuiescent(r) {
+		after, err := e.stopContainer(ctx, *claim)
+		if err != nil {
+			return errors.Join(err, e.markReviewUncertain())
+		}
+		if err := e.classifyRetainedContainer(after); err != nil {
+			return err
+		}
+	}
+	if err := e.removeObservedResource(ctx, "container", *claim); err != nil {
+		return err
+	}
+	return e.clearRetainedContainer(ctx)
+}
+
+func (e *composeEngine) clearRetainedContainer(ctx context.Context) error {
+	if name := e.owner.Container.Name; name != "" {
+		present, err := e.exists(ctx, "container", name)
+		if err != nil {
+			return errors.Join(err, e.markReviewUncertain())
+		}
+		if present {
+			return errors.Join(errors.New("registered container name survived without its acknowledged identity"), e.markReviewUncertain())
+		}
+	}
+	e.owner.Container = composeClaim{}
+	return e.save()
+}
+
+// Ownership inspection establishes whether the container can be reaped.
+// Only a recognized non-review launch can support the separate claim that
+// no reviewer view was prepared by this container.
+func (e *composeEngine) classifyRetainedContainer(r composeResource) error {
+	if r.Path == composeGuestBinary && len(r.Args) == 3 && r.Args[0] == composeRunner && r.Args[1] == "guest" {
+		action := r.Args[2]
+		switch action {
+		case "prepare", "turn", "collect", "check", composeReadOnlyProbe, composeReadOnlyTurn, "proof-validate", "proof-collect":
+			name := strings.TrimPrefix(r.Name, "/")
+			if name == e.owner.Container.Name && name == e.owner.Name+"-"+action {
+				return nil
+			}
+		}
+	}
+	return e.markReviewUncertain()
+}
+
+func (e *composeEngine) markReviewUncertain() error {
+	if e.owner.ReviewUncertain {
 		return nil
 	}
 	e.owner.ReviewUncertain = true
@@ -103,7 +174,7 @@ func (e *composeEngine) observeRetainedReviewContainer(r composeResource) error 
 
 func verifyRetainedManagedReviews(evidence string, owner composeOwner) error {
 	if owner.ReviewUncertain {
-		return errors.New("managed review container survived without confirmed cleanup")
+		return errors.New("managed review container identity or cleanup remains unresolved")
 	}
 	// Review preparation can only follow a durable launch claim. Without
 	// one, no review artifacts or host ledger are needed to prove absence.

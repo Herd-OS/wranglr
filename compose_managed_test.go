@@ -1316,6 +1316,15 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		if read != nil || (last != obj.Name && last != obj.ID && last != strings.TrimPrefix(obj.Name, "/")) {
 			return errors.New("exact resource absent")
 		}
+		if kind == "container" {
+			switch f.reviewFault() {
+			case "retention-container-inspect-fails":
+				return errors.New("fixture cannot inspect listed container")
+			case "retention-container-inspect-malformed":
+				_, err := fmt.Fprintln(os.Stdout, "{")
+				return err
+			}
+		}
 		return json.NewEncoder(os.Stdout).Encode(obj)
 	case "start":
 		if read != nil || obj.ID != last {

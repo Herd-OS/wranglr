@@ -423,10 +423,6 @@ func (e *composeEngine) allocate(ctx context.Context, kind string, claim *compos
 }
 
 func (e *composeEngine) remove(ctx context.Context, kind string, claim *composeClaim, stop bool) error {
-	return e.reapResource(ctx, kind, claim, stop, nil)
-}
-
-func (e *composeEngine) reapResource(ctx context.Context, kind string, claim *composeClaim, stop bool, observe func(composeResource) error) error {
 	if claim.Name == "" {
 		return nil
 	}
@@ -438,23 +434,10 @@ func (e *composeEngine) reapResource(ctx context.Context, kind string, claim *co
 		if claim.ID == "" {
 			return fmt.Errorf("absence cannot reconcile unacknowledged %s creation", kind)
 		}
-		if observe != nil {
-			present, err := e.exists(ctx, kind, claim.Name)
-			if err != nil {
-				return err
-			}
-			if present {
-				r, err := e.inspectResource(ctx, kind, composeClaim{Name: claim.Name})
-				return errors.Join(err, observe(r), errors.New("registered container name survived without its acknowledged identity"))
-			}
-		}
 		*claim = composeClaim{}
 		return e.save()
 	}
 	r, err := e.inspectResource(ctx, kind, *claim)
-	if observe != nil {
-		err = errors.Join(err, observe(r))
-	}
 	if err != nil {
 		return err
 	}
@@ -462,34 +445,45 @@ func (e *composeEngine) reapResource(ctx context.Context, kind string, claim *co
 	if err := e.save(); err != nil {
 		return err
 	}
-	if kind == "container" {
-		if r.State.Pid != 0 || (r.State.Status != "exited" && r.State.Status != "created") {
-			if !stop {
-				return errors.New("Compose process quiescence is unconfirmed")
-			}
-			if _, err := e.dockerOutput(ctx, "container", "stop", "--time", "2", r.ID); err != nil {
-				return err
-			}
-			after, err := e.inspectResource(ctx, kind, *claim)
-			if observe != nil {
-				if observeErr := observe(after); observeErr != nil {
-					return observeErr
-				}
-			}
-			if err != nil || after.State.Pid != 0 || after.State.Status != "exited" {
-				return errors.New("Compose process did not reach an observed exited state")
-			}
+	if kind == "container" && !composeContainerQuiescent(r) {
+		if !stop {
+			return errors.New("Compose process quiescence is unconfirmed")
+		}
+		if _, err := e.stopContainer(ctx, *claim); err != nil {
+			return err
 		}
 	}
-	if _, err := e.dockerOutput(ctx, kind, "rm", r.ID); err != nil {
+	if err := e.removeObservedResource(ctx, kind, *claim); err != nil {
 		return err
-	}
-	exists, err = e.registeredPresent(ctx, kind, *claim)
-	if err != nil || exists {
-		return fmt.Errorf("%s removal could not be confirmed", kind)
 	}
 	*claim = composeClaim{}
 	return e.save()
+}
+
+func composeContainerQuiescent(r composeResource) bool {
+	return r.State.Pid == 0 && (r.State.Status == "exited" || r.State.Status == "created")
+}
+
+func (e composeEngine) stopContainer(ctx context.Context, claim composeClaim) (composeResource, error) {
+	if _, err := e.dockerOutput(ctx, "container", "stop", "--time", "2", claim.ID); err != nil {
+		return composeResource{}, err
+	}
+	after, err := e.inspectResource(ctx, "container", claim)
+	if err != nil || after.State.Pid != 0 || after.State.Status != "exited" {
+		return after, errors.New("Compose process did not reach an observed exited state")
+	}
+	return after, nil
+}
+
+func (e composeEngine) removeObservedResource(ctx context.Context, kind string, claim composeClaim) error {
+	if _, err := e.dockerOutput(ctx, kind, "rm", claim.ID); err != nil {
+		return err
+	}
+	exists, err := e.registeredPresent(ctx, kind, claim)
+	if err != nil || exists {
+		return fmt.Errorf("%s removal could not be confirmed", kind)
+	}
+	return nil
 }
 
 func (e *composeEngine) stop(ctx context.Context, retain bool) error {
@@ -498,18 +492,17 @@ func (e *composeEngine) stop(ctx context.Context, retain bool) error {
 
 func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain bool) error {
 	e.owner.Permanent = true
-	var observeContainer func(composeResource) error
-	if reviewRetain {
-		if strings.HasPrefix(e.owner.Container.Name, e.owner.Name+"-review-") {
-			e.owner.ReviewUncertain = true
-		}
-		observeContainer = e.observeRetainedReviewContainer
-	}
 	if err := e.save(); err != nil {
 		return err
 	}
-	if err := e.reapResource(ctx, "container", &e.owner.Container, true, observeContainer); err != nil {
-		return err
+	var containerErr error
+	if reviewRetain {
+		containerErr = e.reapReviewRetentionContainer(ctx)
+	} else {
+		containerErr = e.remove(ctx, "container", &e.owner.Container, true)
+	}
+	if containerErr != nil {
+		return containerErr
 	}
 	if err := e.remove(ctx, "network", &e.owner.Network, true); err != nil {
 		return err

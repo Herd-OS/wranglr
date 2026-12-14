@@ -25,6 +25,10 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 		{name: "review-proof-corrupt", unresolved: true},
 		{name: "review-container-name-mismatch", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "review-container-action-mismatch", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "retention-container-inspect-fails", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "retention-container-inspect-malformed", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "retention-container-id-only", reviewFault: "retention-review-reap", unresolved: true},
+		{name: "retention-container-name-occupied", reviewFault: "retention-review-reap", unresolved: true},
 		{name: "daemon-binding-lost", dirty: true, unresolved: true},
 		{name: "volume-missing", dirty: true, unresolved: true},
 		{name: "volume-wrong-owner", dirty: true, unresolved: true},
@@ -75,6 +79,8 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 			var volumeObject composeDockerObject
 			var unboundOwner composeOwner
 			var resourceBytes map[string]string
+			var unverifiedContainer string
+			var unverifiedClaim composeClaim
 			var reviewBytes map[string]retentionFixtureFile
 			if automatic {
 				out = runReviewRetentionCLI(t, 1, "run", approved.JobID, "--implement")
@@ -124,6 +130,32 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 						fixtureOK(saveJSON(ownerDir, "container.json", obj))
 					}
 					reviewBytes = snapshotRetentionCheckout(view)
+				case "retention-container-inspect-fails", "retention-container-inspect-malformed",
+					"retention-container-id-only", "retention-container-name-occupied":
+					if !owner.Claims[name] || owner.Claims[name+"-complete"] || owner.Container.ID == "" {
+						t.Fatalf("expected pending review with an acknowledged container: %+v", owner)
+					}
+					// Keep the reviewer view but remove the ordinary journal evidence
+					// so the retry depends on the uncertainty persisted by the first stop.
+					delete(owner.Claims, name)
+					owner.Container.Name = owner.Name + "-turn"
+					switch scenario.name {
+					case "retention-container-id-only":
+						owner.Container.Name = ""
+					case "retention-container-name-occupied":
+						var obj composeDockerObject
+						fixtureOK(readJSON(ownerDir, "container.json", &obj))
+						obj.Name = "/" + owner.Container.Name
+						obj.ID = digestBytes([]byte("unacknowledged container"))
+						obj.Config.Labels = nil
+						fixtureOK(saveJSON(ownerDir, "container.json", obj))
+					default:
+						write(t, filepath.Join(job, "fixture-review-fault"), scenario.name, 0600)
+					}
+					fixtureOK(saveJSON(ownerDir, composeJournal, owner))
+					unverifiedContainer = contents(t, filepath.Join(ownerDir, "container.json"))
+					unverifiedClaim = owner.Container
+					reviewBytes = snapshotRetentionCheckout(view)
 				case "daemon-binding-lost":
 					if owner.Daemon == "" || owner.Volume.ID == "" || owner.Network.ID == "" || owner.Container.ID == "" {
 						t.Fatalf("expected a daemon and acknowledged resources: %+v", owner)
@@ -155,6 +187,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 				preserved := runReviewRetentionCLI(t, wantCode, "status", approved.JobID)
 				if out.Preservation == nil || preserved.Preservation == nil ||
 					out.Preservation.State != preserved.Preservation.State ||
+					out.Preservation.EvidenceDir != preserved.Preservation.EvidenceDir ||
 					!scenario.unresolved && !reflect.DeepEqual(out.Preservation, preserved.Preservation) ||
 					out.BoundaryState != preserved.BoundaryState || out.CleanupPending != preserved.CleanupPending {
 					t.Fatalf("status does not re-read preservation: stop=%+v status=%+v", out, preserved)
@@ -218,6 +251,20 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 						t.Fatalf("retention changed unbound resource %s", file)
 					}
 				}
+			case "retention-container-inspect-fails", "retention-container-inspect-malformed",
+				"retention-container-id-only", "retention-container-name-occupied":
+				var owner composeOwner
+				fixtureOK(readJSON(ownerDir, composeJournal, &owner))
+				if !owner.Permanent || !owner.ReviewUncertain || owner.Container != unverifiedClaim {
+					t.Fatalf("unverified container identity was lost: %+v", owner)
+				}
+				if got := contents(t, filepath.Join(ownerDir, "container.json")); got != unverifiedContainer {
+					t.Fatal("preserve changed or removed the unverified container")
+				}
+				// Simulate independent container disappearance while leaving the
+				// review view intact. A fresh stop must remember the uncertainty.
+				fixtureOK(os.Remove(filepath.Join(ownerDir, "container.json")))
+				fixtureOK(os.RemoveAll(filepath.Join(ownerDir, "fake-tmpfs")))
 			default:
 				assertReviewRetentionReaped(t, ownerDir)
 			}
@@ -227,15 +274,27 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 				if !owner.ReviewUncertain {
 					t.Fatal("reaping discarded contradictory review identity")
 				}
+				root := filepath.Join(evidence, jobPreservationDir)
+				first, second := filepath.Join(root, "attempt-1"), filepath.Join(root, "attempt-2")
 				retry := runReviewRetentionCLI(t, 1, "stop", approved.JobID, "--preserve")
 				status := runReviewRetentionCLI(t, 1, "status", approved.JobID)
-				for _, result := range []jobOutcome{retry, status} {
-					if result.Preservation == nil || result.Preservation.State != "unresolved" ||
-						result.BoundaryState != "unknown" || !result.CleanupPending {
-						t.Fatalf("contradictory ownership was forgotten: %+v", result)
+				for i, result := range []jobOutcome{out, retry, status} {
+					wantPath := second
+					if i == 0 {
+						wantPath = first
 					}
-					assertAbsent(t, filepath.Join(result.Preservation.EvidenceDir, "receipt.json"))
-					assertAbsent(t, filepath.Join(result.Preservation.EvidenceDir, "stop", "stopped.json"))
+					if result.Preservation == nil || result.Preservation.State != "unresolved" ||
+						result.Preservation.EvidenceDir != wantPath || result.BoundaryState != "unknown" || !result.CleanupPending {
+						t.Fatalf("preservation did not report the unresolved attempt %s: %+v", wantPath, result)
+					}
+				}
+				for _, attemptDir := range []string{first, second} {
+					assertAbsent(t, filepath.Join(attemptDir, "receipt.json"))
+					assertAbsent(t, filepath.Join(attemptDir, "stop", "stopped.json"))
+					_, invocation, err := verifyImplementationInvocation(attemptDir, "stop", req)
+					if err != nil || invocation.successful() {
+						t.Fatalf("expected a completed, unsuccessful stop invocation in %s: %+v %v", attemptDir, invocation, err)
+					}
 				}
 				assertReviewRetentionReaped(t, ownerDir)
 				if !reflect.DeepEqual(reviewBytes, snapshotRetentionCheckout(view)) {
