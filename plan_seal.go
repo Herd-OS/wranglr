@@ -453,7 +453,7 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 	}
 	if approval.DraftOwnerResponse != "" {
 		evidence := result.draftDecisionEvidence()
-		if err := replaceJSON(dir, draftDecisionFile, ".draft-decision-", evidence, true); err != nil {
+		if err := replaceJSON(dir, draftDecisionFile, draftDecisionTemp, evidence, true); err != nil {
 			return approvedPlan{}, err
 		}
 	}

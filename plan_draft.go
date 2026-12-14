@@ -190,6 +190,7 @@ func (p approvedPlan) draftAuthority() (*draftIntent, bool) {
 }
 
 const draftDecisionFile = "draft-decision.json"
+const draftDecisionTemp = ".draft-decision-"
 
 type draftEffect string
 

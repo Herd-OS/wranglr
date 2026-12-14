@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 )
 
 const (
@@ -98,27 +100,24 @@ func (r continuationReservation) closurePin() string {
 	return continuationDigest([]any{r.Closed, r.Local.Candidate})
 }
 
-func (r continuationReservation) verifyLocalPins(dir string) error {
-	for _, pin := range []struct {
-		name, digest string
-		present      bool
-	}{
-		{localReservationPin, r.digest(), true},
-		{localPreparedPin, r.preparedPin(), true},
-		{localClaimPin, r.Claim, r.Claim != ""},
-		{localClosurePin, r.closurePin(), r.Closed != nil},
-		{localInspectionPin, continuationDigest(r.Local.Inspection), r.Local.Inspection != nil},
-	} {
-		if !pin.present {
-			if err := requireAbsent(dir, pin.name); err != nil {
-				return err
-			}
-			continue
-		}
-		var saved string
-		if err := readJobJSON(dir, pin.name, &saved); err != nil || saved != pin.digest {
-			return errors.Join(err, errors.New("local repair transition differs from its durable pin"))
-		}
+func verifyLocalPin(dir, name, digest string, present bool) error {
+	if !present {
+		return requireAbsent(dir, name)
+	}
+	var saved string
+	if err := readJobJSON(dir, name, &saved); err != nil || saved != digest {
+		return errors.Join(err, fmt.Errorf("local repair transition differs from its durable pin %s", name))
+	}
+	return nil
+}
+
+var errLocalRepairJournalConflict = errors.New("local repair journal conflict")
+
+func (r continuationReservation) verifyLocalJournal(dir string) error {
+	if err := errors.Join(checkContinuationTemps(dir),
+		verifyLocalPin(dir, localClosurePin, r.closurePin(), r.Closed != nil),
+		verifyLocalPin(dir, localInspectionPin, continuationDigest(r.Local.Inspection), r.Local.Inspection != nil)); err != nil {
+		return fmt.Errorf("%w: %w", errLocalRepairJournalConflict, err)
 	}
 	return nil
 }
@@ -127,6 +126,15 @@ func (p preparedPlan) readOneOffClaim(dir string) (continuationReservation, erro
 	if !p.isLocalReviewRepair() {
 		return readLegacyContinuation(dir)
 	}
+	r, err := p.readLocalClaim(dir)
+	if err != nil {
+		return r, err
+	}
+	return r, r.verifyLocalJournal(dir)
+}
+
+// The reservation and claim pins bind the child independently of later writes.
+func (p preparedPlan) readLocalClaim(dir string) (continuationReservation, error) {
 	r, err := readOneOffContinuation(dir)
 	if err != nil {
 		return r, err
@@ -135,7 +143,24 @@ func (p preparedPlan) readOneOffClaim(dir string) (continuationReservation, erro
 		r.Job != p.JobID || r.Prepared != preparedDigest(p) || r.digest() != p.RepairProof.IntentSHA256 {
 		return r, errors.New("local repair differs from its permanently bound reservation")
 	}
-	return r, r.verifyLocalPins(dir)
+	return r, errors.Join(verifyLocalPin(dir, localReservationPin, r.digest(), true),
+		verifyLocalPin(dir, localPreparedPin, r.preparedPin(), true),
+		verifyLocalPin(dir, localClaimPin, r.Claim, r.Claim != ""))
+}
+
+func (r jobExecution) verifyLocalStopClaim(dir string) error {
+	prepared, _ := readJobPreparation(dir)
+	if !prepared.isLocalReviewRepair() && (r.Implementation == nil || !r.Implementation.LocalReviewRepair) {
+		return nil
+	}
+	approved, err := readSealedJob(dir)
+	if err != nil {
+		return err
+	}
+	if !approved.isLocalReviewRepair() || r.Implementation != nil && r.Implementation.HandoffSHA256 != handoffDigest(approved) {
+		return errors.New("local repair stop lacks its exact sealed handoff")
+	}
+	return approved.verifyRecordedContinuationClaim()
 }
 
 func (p preparedPlan) localReviewDigest(b proposalBinding) string {
@@ -161,8 +186,22 @@ func (p preparedPlan) localReview(b proposalBinding) (*localContinuationReview, 
 
 func requireLocalOrigin(dir string) error {
 	return errors.Join(checkContinuationTemps(dir), requireAbsent(dir, publicationFile),
+		requireAbsent(dir, publicationBlockerFile), requireAbsent(dir, draftDecisionFile), checkDraftDecisionTemps(dir),
 		requireAbsent(dir, repairRecordFile), requireAbsent(dir, managedDraftStopSummaryFile),
 		requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)), checkRoundEventPins(dir, nil))
+}
+
+func checkDraftDecisionTemps(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), draftDecisionTemp) {
+			return fmt.Errorf("unresolved draft decision write %s", entry.Name())
+		}
+	}
+	return nil
 }
 
 func readLocalCandidateEvidence(dir string, out jobOutcome, imported inspectedDelivery, approvalBundle string) (localCandidateEvidence, error) {

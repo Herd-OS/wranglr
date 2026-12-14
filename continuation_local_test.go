@@ -15,7 +15,9 @@ import (
 )
 
 func TestManagedLocalReviewRepair(t *testing.T) {
-	for _, scenario := range []string{"delivery", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal", "incomplete-origin", "missing-removal", "scope-changed", "claim-interruption", "rejected-review", "incomplete-followup", "nonmaterial"} {
+	for _, scenario := range []string{"delivery", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
+		"incomplete-origin", "missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal",
+		"claim-interruption", "torn-closure", "torn-inspection", "rejected-review", "incomplete-followup", "nonmaterial"} {
 		t.Run(scenario, func(t *testing.T) { testLocalReviewRepair(t, scenario) })
 	}
 }
@@ -78,6 +80,14 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		assertAbsent(t, filepath.Join(dir, continuationFile))
 		return
 	}
+	if scenario == "draft-authority-before-prepare" {
+		withLocalDraftConflicts(t, dir, func(t *testing.T, name string) {
+			planFails(t, d, name, "prepare", "--managed-local-review-repair")
+			assertAbsent(t, filepath.Join(dir, continuationFile))
+			assertAbsent(t, filepath.Join(dir, localReservationPin))
+		})
+		return
+	}
 
 	var child preparedPlan
 	planSuccess(t, d, &child, "prepare", "--managed-local-review-repair")
@@ -106,6 +116,17 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	var sealed approvedPlan
 	planSuccess(t, ca, &sealed, "seal", child.JobID)
 	planSuccess(t, ca, &sealed, "seal", child.JobID)
+	if scenario == "draft-authority-after-seal" {
+		withLocalDraftConflicts(t, dir, func(t *testing.T, name string) {
+			if _, code, diag := runSandboxCLI(t, f, child.JobID, "run", "--implement"); code != 1 || !strings.Contains(diag, name) {
+				t.Fatalf("dispatch under conflicting authority exited %d: %s", code, diag)
+			}
+			assertAbsent(t, filepath.Join(dir, localClaimPin))
+			assertAbsent(t, filepath.Join(child.directory(), jobRecordFile))
+			assertAbsent(t, filepath.Join(child.directory(), jobAttemptDir))
+		})
+		return
+	}
 	if scenario == "bundle-after-seal" || scenario == "report-after-seal" {
 		path := bundle
 		if scenario == "report-after-seal" {
@@ -151,6 +172,14 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	if _, _, code := runCollectCLI(t, f, child.JobID); code == 0 {
 		t.Fatal("child was collected before closure and inspection")
 	}
+	if scenario == "torn-closure" {
+		r := fixtureValue(sealed.readOneOffClaim(dir))
+		closed, evidence, err := localClosure(ctx, sealed, r, func(jobOutcome, string) error { return nil })
+		fixtureOK(err)
+		r.Closed, r.Local.Candidate = &closed, evidence
+		assertLocalTornTransition(t, f, dir, child, out, localClosurePin, r.closurePin(), nil)
+		return
+	}
 	var closed, replayed continuationClosure
 	fixtureOK(localFixtureCLI(f, nil, &closed, "close-reviewed-continuation", child.JobID))
 	fixtureOK(localFixtureCLI(f, nil, &replayed, "close-reviewed-continuation", child.JobID))
@@ -178,6 +207,10 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		return
 	}
 	fixtureOK(localFixtureFix(ctx, sealed, r, out, &inspection, scenario != "nonmaterial"))
+	if scenario == "torn-inspection" {
+		assertLocalTornTransition(t, f, dir, child, out, localInspectionPin, continuationDigest(inspection), &inspection)
+		return
+	}
 	if scenario == "nonmaterial" {
 		wasAccepted := inspection
 		wasAccepted.Decision, wasAccepted.Reason = roundAccept, ""
@@ -206,6 +239,63 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		t.Fatal("original terminal evidence changed")
 	}
 	assertAbsent(t, filepath.Join(dir, "delivery.git"))
+}
+
+func withLocalDraftConflicts(t *testing.T, dir string, check func(*testing.T, string)) {
+	t.Helper()
+	for _, name := range []string{publicationBlockerFile, draftDecisionFile, draftDecisionTemp + "fixture"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name)
+			write(t, path, "{}", 0600)
+			t.Cleanup(func() { fixtureOK(os.Remove(path)) })
+			check(t, name)
+		})
+	}
+}
+
+func assertLocalTornTransition(t *testing.T, f fixture, dir string, child preparedPlan, want jobOutcome, pin, digest string, inspection *roundInspection) {
+	t.Helper()
+	paths := []string{filepath.Join(dir, continuationFile), filepath.Join(dir, localClaimPin),
+		filepath.Join(child.directory(), jobRecordFile), filepath.Join(child.directory(), jobCleanupFile)}
+	before := make(map[string]string)
+	for _, path := range paths {
+		before[path] = contents(t, path)
+	}
+	// Reproduce the first durable write of writeLocalContinuation.
+	fixtureOK(replaceJSON(dir, pin, ".continuation-", digest, true))
+	before[filepath.Join(dir, pin)] = contents(t, filepath.Join(dir, pin))
+
+	got, code, diag := runSandboxCLI(t, f, child.JobID, "status")
+	if code != 1 || !strings.Contains(got.Reason, errLocalRepairJournalConflict.Error()) || !strings.Contains(diag, pin) {
+		t.Fatalf("status missed the torn transition: %+v, exit %d, stderr %q", got, code, diag)
+	}
+	got.Reason, got.NextAction = want.Reason, want.NextAction
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("status changed the verified child evidence\ngot  %+v\nwant %+v", got, want)
+	}
+	args := []string{"close-reviewed-continuation", child.JobID}
+	if inspection != nil {
+		args = append(args, "--inspect")
+	}
+	if err := localFixtureCLI(f, inspection, nil, args...); err == nil || !strings.Contains(err.Error(), pin) {
+		t.Fatalf("registration should refuse the torn transition: %v", err)
+	}
+	if _, diag, code := runCollectCLI(t, f, child.JobID); code != 1 || !strings.Contains(diag, pin) {
+		t.Fatalf("collection should refuse the torn transition, exit %d: %s", code, diag)
+	}
+	for _, command := range [][]string{{"resume"}, {"stop"}, {"stop", "--preserve"}} {
+		if _, code, diag := runSandboxCLI(t, f, child.JobID, command[0], command[1:]...); code != 1 || !strings.Contains(diag, pin) {
+			t.Fatalf("%v should refuse the torn transition, exit %d: %s", command, code, diag)
+		}
+	}
+	assertLocalRunRefused(t, f, child.JobID)
+	assertAbsent(t, filepath.Join(child.directory(), "delivery.git"))
+	assertAbsent(t, filepath.Join(child.directory(), jobAttemptDir, jobPreservationDir))
+	for path, want := range before {
+		if contents(t, path) != want {
+			t.Fatalf("read-only status or refused operation changed %s", path)
+		}
+	}
 }
 
 func assertLocalRunRefused(t *testing.T, f fixture, id string) {

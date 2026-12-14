@@ -460,6 +460,16 @@ type continuationClosure struct {
 
 func (p approvedPlan) verifyRecordedContinuationClaim() error {
 	dir := filepath.Join(filepath.Dir(p.directory()), p.Repair.OriginalJob)
+	if p.isLocalReviewRepair() {
+		r, err := p.readLocalClaim(dir)
+		if err != nil {
+			return err
+		}
+		if r.Claim != handoffDigest(p) {
+			return errors.New("local repair lacks its exact durable claim")
+		}
+		return r.verifyLocalJournal(dir)
+	}
 	if p.RepairProof.ReviewBaseline != "" {
 		c, attempts, err := readContinuationRounds(dir)
 		if err != nil {
