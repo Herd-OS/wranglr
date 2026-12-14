@@ -55,6 +55,8 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 		{name: "volume-missing", dirty: true, unresolved: true},
 		{name: "volume-wrong-owner", dirty: true, unresolved: true},
 		{name: "volume-disappears-after-container-removal", dirty: true, unresolved: true},
+		{name: "volume-mountpoint-changed-after-container-removal", dirty: true, unresolved: true},
+		{name: "owner-duplicate-retention-identity", dirty: true, unresolved: true},
 		{name: "owner-replacement", dirty: true, unresolved: true},
 		{name: "ordinary-destroy"},
 	} {
@@ -105,6 +107,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 			var unverifiedContainer string
 			var unverifiedClaim composeClaim
 			var originalVolumeClaim composeClaim
+			var originalVolumeRoot, contradictoryJournal string
 			var inspectionEvidence *composeDockerObject
 			var reviewBytes map[string]retentionFixtureFile
 			containerOperations := filepath.Join(ownerDir, "fixture-retention-container-operations")
@@ -113,6 +116,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 			retryAbsentWriter := scenario.name == "retention-retry-verified-writer-absent"
 			missingReviewProof := scenario.name == "review-proof-missing-container-gone"
 			volumeAbsent := scenario.name == "volume-missing" || scenario.name == "volume-disappears-after-container-removal"
+			mountpointChanged := scenario.name == "volume-mountpoint-changed-after-container-removal"
 			reviewerMountConflict := scenario.name == "review-turn-conflicting-executable-bind" || scenario.name == "review-probe-writable-view"
 			missingReviewerClaim := scenario.name == "reviewer-without-launch-claim"
 			workSourceConflict := scenario.name == "retention-container-work-review-source"
@@ -166,6 +170,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 						owner.Container.Name = owner.Name + "-turn"
 						owner.Container.ReviewOperation = ""
 						owner.Container.RetentionIdentityVerified = true
+						owner.RetentionVolumeRoot = volumeObject.Mountpoint
 						fixtureOK(saveJSON(ownerDir, composeJournal, owner))
 						fixtureOK(os.Remove(filepath.Join(ownerDir, "container.json")))
 						reviewBytes = snapshotRetentionCheckout(view)
@@ -421,6 +426,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 						} else {
 							// A qualified absent writer isolates the unexpected label.
 							owner.Container.RetentionIdentityVerified = true
+							owner.RetentionVolumeRoot = volumeObject.Mountpoint
 							obj.Name = "/" + owner.Name + "-other"
 							obj.ID = digestBytes([]byte("differently named project container"))
 							delete(obj.Config.Labels, composeOwnerLabel)
@@ -468,14 +474,37 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 						fixtureOK(saveJSON(ownerDir, "volume.json", foreign))
 						volumeObject = foreign
 					}
-				case "volume-disappears-after-container-removal":
+				case "volume-disappears-after-container-removal", "volume-mountpoint-changed-after-container-removal":
 					unverifiedClaim, originalVolumeClaim = owner.Container, owner.Volume
 					if !dockerID.MatchString(unverifiedClaim.ID) || originalVolumeClaim.Name != volumeObject.Name ||
 						originalVolumeClaim.ID != volumeObject.Name {
 						t.Fatalf("expected acknowledged writer and volume claims: %+v", owner)
 					}
 					unverifiedClaim.RetentionIdentityVerified = true
+					if mountpointChanged {
+						originalVolumeRoot = volumeObject.Mountpoint
+						volumeObject.Mountpoint += "-suspect"
+					}
 					write(t, filepath.Join(job, "fixture-review-fault"), scenario.name, 0600)
+				case "owner-duplicate-retention-identity":
+					if owner.Container.Name != owner.Name+"-turn" || !dockerID.MatchString(owner.Container.ID) ||
+						owner.Container.RetentionIdentityVerified || owner.ReviewUncertain {
+						t.Fatalf("expected an unverified writer claim: %+v", owner.Container)
+					}
+					owner.RetentionVolumeRoot = volumeObject.Mountpoint
+					data, err := json.Marshal(owner)
+					fixtureOK(err)
+					contradictoryJournal = strings.Replace(string(data), `"Container":{`,
+						`"Container":{"RetentionIdentityVerified":false,"RetentionIdentityVerified":true,`, 1) + "\n"
+					owner.Container.RetentionIdentityVerified = true
+					var permissive composeOwner
+					fixtureOK(json.Unmarshal([]byte(contradictoryJournal), &permissive))
+					if !reflect.DeepEqual(permissive, owner) {
+						t.Fatal("fixture did not inject exactly the contradictory container proof")
+					}
+					write(t, filepath.Join(ownerDir, composeJournal), contradictoryJournal, 0600)
+					fixtureOK(os.Remove(filepath.Join(ownerDir, "container.json")))
+					resourceBytes = map[string]string{"network.json": contents(t, filepath.Join(ownerDir, "network.json"))}
 				case "retention-retry-writer-removal", "retention-retry-verified-writer-absent":
 					unverifiedClaim, originalVolumeClaim = owner.Container, owner.Volume
 					if unverifiedClaim.RetentionIdentityVerified || !dockerID.MatchString(unverifiedClaim.ID) ||
@@ -550,6 +579,13 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 
 			switch scenario.name {
 			case "owner-replacement":
+			case "owner-duplicate-retention-identity":
+				if contents(t, filepath.Join(ownerDir, composeJournal)) != contradictoryJournal ||
+					!strings.Contains(contents(t, filepath.Join(stopPath, "stderr")), `duplicate JSON key "RetentionIdentityVerified"`) ||
+					contents(t, filepath.Join(ownerDir, "network.json")) != resourceBytes["network.json"] {
+					t.Fatal("the duplicate owner proof was normalized or used for cleanup")
+				}
+				assertAbsent(t, filepath.Join(ownerDir, "container.json"))
 			case "retention-retry-writer-removal", "retention-retry-verified-writer-absent":
 				var owner composeOwner
 				fixtureOK(readJSON(ownerDir, composeJournal, &owner))
@@ -604,12 +640,19 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 				if owner.ReviewUncertain || owner.Volume != originalVolumeClaim {
 					t.Fatalf("retry changed the verified volume claim or introduced uncertainty: %+v", owner)
 				}
-			case "volume-disappears-after-container-removal":
+			case "volume-disappears-after-container-removal", "volume-mountpoint-changed-after-container-removal":
 				assertReviewRetentionReaped(t, ownerDir, unverifiedClaim)
 				var owner composeOwner
 				fixtureOK(readJSON(ownerDir, composeJournal, &owner))
+				want := "Docker volume failed"
+				if mountpointChanged {
+					want = "retained Compose volume mountpoint differs from its verified root"
+					if owner.RetentionVolumeRoot != originalVolumeRoot {
+						t.Fatalf("expected the original mountpoint pin after reaping: %+v", owner)
+					}
+				}
 				if owner.ReviewUncertain || owner.Volume != originalVolumeClaim ||
-					!strings.Contains(contents(t, filepath.Join(stopPath, "stderr")), "Docker volume failed") {
+					!strings.Contains(contents(t, filepath.Join(stopPath, "stderr")), want) {
 					t.Fatalf("expected the final volume inspection to fail after reaping: %+v", owner)
 				}
 			case "volume-missing", "volume-wrong-owner":
@@ -672,13 +715,13 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 			default:
 				assertReviewRetentionCleanup(t, ownerDir, unverifiedClaim, inspectionEvidence)
 			}
-			if reviewBytes != nil {
+			if reviewBytes != nil || mountpointChanged {
 				var owner composeOwner
 				fixtureOK(readJSON(ownerDir, composeJournal, &owner))
-				if wantUncertain := !missingReviewProof; owner.ReviewUncertain != wantUncertain {
+				if wantUncertain := !missingReviewProof && !mountpointChanged; owner.ReviewUncertain != wantUncertain {
 					t.Fatalf("unexpected container uncertainty for %s: %+v", scenario.name, owner)
 				}
-				if !reflect.DeepEqual(reviewBytes, snapshotRetentionCheckout(view)) ||
+				if reviewBytes != nil && !reflect.DeepEqual(reviewBytes, snapshotRetentionCheckout(view)) ||
 					!reflect.DeepEqual(before, snapshotRetentionCheckout(checkout)) {
 					t.Fatal("the first stop changed the review view or authoritative checkout and Git bytes")
 				}
@@ -714,8 +757,10 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 					refusal = "managed review container inspection evidence remains unresolved"
 				} else if missingReviewProof {
 					refusal = "unresolved retained managed review claim"
+				} else if mountpointChanged {
+					refusal = "retained Compose volume mountpoint differs from its verified root"
 				}
-				if malformedID || inspectionEvidence != nil || missingReviewProof || unverifiedWriterAbsent {
+				if malformedID || inspectionEvidence != nil || missingReviewProof || unverifiedWriterAbsent || mountpointChanged {
 					for _, attemptDir := range []string{first, second} {
 						if !strings.Contains(contents(t, filepath.Join(attemptDir, "stop", "stderr")), refusal) {
 							t.Fatalf("stop did not reach the expected refusal in %s", attemptDir)
@@ -737,8 +782,19 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 					contents(t, containerOperations) != "" {
 					t.Fatalf("preserve attempted to stop or remove an unacknowledged container: %s", contents(t, containerOperations))
 				}
-				if !reflect.DeepEqual(reviewBytes, snapshotRetentionCheckout(view)) {
+				if reviewBytes != nil && !reflect.DeepEqual(reviewBytes, snapshotRetentionCheckout(view)) {
 					t.Fatal("preservation changed the surviving review view")
+				}
+				if mountpointChanged {
+					fixtureOK(readJSON(ownerDir, composeJournal, &owner))
+					if owner.RetentionVolumeRoot != originalVolumeRoot || owner.Volume != originalVolumeClaim || owner.ReviewUncertain {
+						t.Fatalf("the retry changed the original mountpoint pin or volume claim: %+v", owner)
+					}
+				} else if unverifiedWriterAbsent {
+					fixtureOK(readJSON(ownerDir, composeJournal, &owner))
+					if owner.RetentionVolumeRoot != "" {
+						t.Fatal("absence of an unverified writer was used to establish a volume mountpoint pin")
+					}
 				}
 			}
 			if contents(t, login) != composeFixtureAuth {

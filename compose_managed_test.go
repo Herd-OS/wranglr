@@ -1432,8 +1432,18 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		if err := os.Remove(filepath.Join(f.home, path)); err != nil {
 			return err
 		}
-		if kind == "container" && f.reviewFault() == "volume-disappears-after-container-removal" {
-			return errors.Join(os.Remove(filepath.Join(f.home, "volume.json")), os.RemoveAll(filepath.Join(f.home, "fake-volume")))
+		if kind == "container" {
+			switch f.reviewFault() {
+			case "volume-disappears-after-container-removal":
+				return errors.Join(os.Remove(filepath.Join(f.home, "volume.json")), os.RemoveAll(filepath.Join(f.home, "fake-volume")))
+			case "volume-mountpoint-changed-after-container-removal":
+				var volume composeDockerObject
+				if err := readJSON(f.home, "volume.json", &volume); err != nil {
+					return err
+				}
+				volume.Mountpoint += "-suspect"
+				return saveJSON(f.home, "volume.json", volume)
+			}
 		}
 	default:
 		return fmt.Errorf("unexpected fixture resource command %s %v", kind, args)
@@ -1744,11 +1754,11 @@ func TestManagedComposeReconcilesTransportAndFencesDelayedWork(t *testing.T) {
 			dir := filepath.Join(base, "setup-transport", "evidence")
 			mkdir(t, dir)
 			settings := managedTestSettings(filepath.Join(base, "auth"))
-			e, close, err := lockComposeOwner(dir, "setup-transport", settings)
+			e, close, err := lockComposeOwner(dir, "setup-transport", settings, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := lockComposeOwner(dir, "setup-transport", settings); err == nil {
+			if _, _, err := lockComposeOwner(dir, "setup-transport", settings, false); err == nil {
 				t.Fatal("duplicate owner lock accepted")
 			}
 			if err := e.bindDaemon(t.Context()); err != nil {
@@ -1775,7 +1785,7 @@ func TestManagedComposeReconcilesTransportAndFencesDelayedWork(t *testing.T) {
 				t.Fatal("delayed duplicate launch accepted")
 			}
 			close()
-			e, close, err = lockComposeOwner(dir, "setup-transport", settings)
+			e, close, err = lockComposeOwner(dir, "setup-transport", settings, false)
 			if err != nil {
 				t.Fatal(err)
 			}

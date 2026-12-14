@@ -47,8 +47,8 @@ type composeRecipe struct {
 	authOwner composeAuthOwner
 }
 
-func (c composeRecipe) lockOwner(evidence, id string, settings composeSettings) (composeEngine, func(), error) {
-	e, close, err := lockComposeOwner(evidence, id, settings)
+func (c composeRecipe) lockOwner(evidence, id string, settings composeSettings, strict bool) (composeEngine, func(), error) {
+	e, close, err := lockComposeOwner(evidence, id, settings, strict)
 	e.authOwner = c.authOwner
 	return e, close, err
 }
@@ -178,7 +178,7 @@ func (c composeRecipe) managedProof(ctx context.Context, op string, settings com
 	if err := checkComposeArtifactDir(req.EvidenceDir, req.ArtifactDir); err != nil {
 		return err
 	}
-	e, close, err := c.lockOwner(req.EvidenceDir, req.ProofID, settings)
+	e, close, err := c.lockOwner(req.EvidenceDir, req.ProofID, settings, false)
 	if err != nil {
 		return err
 	}
@@ -288,13 +288,13 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 	if !valid {
 		return errors.New("managed Compose only admits ordinary readiness and the initial implementation turn")
 	}
-	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings)
+	retain := op == "stop" && req.Mode == "implementation_retain"
+	reviewRetain := retain && req.ReviewFence
+	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings, reviewRetain)
 	if err != nil {
 		return err
 	}
 	defer close()
-	retain := op == "stop" && req.Mode == "implementation_retain"
-	reviewRetain := retain && req.ReviewFence
 	if reviewRetain {
 		if err := checkComposeOwnerReplacement(e.dir); err != nil {
 			return err

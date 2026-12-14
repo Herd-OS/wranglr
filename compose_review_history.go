@@ -107,7 +107,7 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context, retain
 		return errors.Join(err, e.markReviewUncertain())
 	}
 	if !present {
-		if !claim.RetentionIdentityVerified {
+		if !claim.RetentionIdentityVerified || e.owner.RetentionVolumeRoot == "" {
 			if err := e.markReviewUncertain(); err != nil {
 				return err
 			}
@@ -169,7 +169,7 @@ func (e *composeEngine) reapReviewRetentionBridge(ctx context.Context) error {
 		return err
 	}
 	var saved composeOwner
-	if err := readJSON(e.dir, composeJournal, &saved); err != nil {
+	if err := readJobJSON(e.dir, composeJournal, &saved); err != nil {
 		return err
 	}
 	if !saved.Permanent || !reflect.DeepEqual(saved, e.owner) {
@@ -234,6 +234,13 @@ func (e *composeEngine) classifyRetainedContainer(r composeResource, volumeRoot 
 	reviewer := composeReviewerAction(action) && e.hasActiveReviewClaim(claim.ReviewOperation)
 	if named && (nonReview || reviewer) && strings.TrimPrefix(r.Name, "/") == claim.Name &&
 		e.verifyContainerLaunch(r, action, true, volumeRoot) == nil && r.verifyRetentionMountConfiguration() {
+		// Bind the corroborated root before stopping or removing this container.
+		if !claim.ReviewInspectionConflict && e.owner.RetentionVolumeRoot == "" {
+			e.owner.RetentionVolumeRoot = volumeRoot
+			if err := e.save(); err != nil {
+				return err
+			}
+		}
 		if nonReview {
 			return nil
 		}

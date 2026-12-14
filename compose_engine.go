@@ -69,7 +69,8 @@ type composeOwner struct {
 	Nonce, Daemon              string
 	Image                      string
 	Permanent                  bool
-	ReviewUncertain            bool `json:"ReviewUncertain,omitempty"`
+	ReviewUncertain            bool   `json:"ReviewUncertain,omitempty"`
+	RetentionVolumeRoot        string `json:",omitempty"`
 	Claims                     map[string]bool
 	Volume, Network, Container composeClaim
 }
@@ -140,7 +141,7 @@ func (e composeEngine) readiness(ctx context.Context) error {
 	return nil
 }
 
-func lockComposeOwner(evidence, id string, s composeSettings) (composeEngine, func(), error) {
+func lockComposeOwner(evidence, id string, s composeSettings, strict bool) (composeEngine, func(), error) {
 	if !filepath.IsAbs(evidence) || filepath.Clean(evidence) != evidence ||
 		!filepath.IsLocal(id) || filepath.Base(id) != id || filepath.Base(filepath.Dir(evidence)) != id {
 		return composeEngine{}, nil, errors.New("managed Compose requires a canonical job or proof state path")
@@ -167,9 +168,22 @@ func lockComposeOwner(evidence, id string, s composeSettings) (composeEngine, fu
 		closeOwner()
 		return composeEngine{}, nil, errors.New("managed Compose boundary has an active claim")
 	}
+	var owner composeOwner
+	var readErr error
+	if strict {
+		readErr = readJobJSON(dir, composeJournal, &owner)
+		if readErr != nil && !(mkdir == nil && errors.Is(readErr, os.ErrNotExist)) {
+			closeOwner()
+			return composeEngine{}, nil, readErr
+		}
+	}
 	e, err := newComposeEngine(dir, s)
 	if err == nil {
-		err = readJSON(dir, composeJournal, &e.owner)
+		if strict {
+			e.owner, err = owner, readErr
+		} else {
+			err = readJSON(dir, composeJournal, &e.owner)
+		}
 		if mkdir == nil && errors.Is(err, os.ErrNotExist) {
 			nonce := rand.Text()
 			e.owner = composeOwner{Binding: id, Nonce: nonce, Name: composeOwnerName(evidence, nonce), Image: s.Image, Claims: map[string]bool{}}
@@ -527,12 +541,9 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 		return err
 	}
 	var containerErr error
-	var earlyVolumeRoot string
 	if reviewRetain {
 		containerErr = e.reapReviewRetentionContainer(ctx, func() (string, error) {
-			root, err := e.inspectRetainedVolumeRoot(ctx)
-			earlyVolumeRoot = root
-			return root, err
+			return e.inspectRetainedVolumeRoot(ctx)
 		})
 		if containerErr == nil {
 			containerErr = e.verifyReviewRetentionContainerAbsence(ctx)
@@ -570,14 +581,8 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 	if retain {
 		if reviewRetain {
 			// Reaping the last attached container can expose the volume to external cleanup.
-			root, err := e.inspectRetainedVolumeRoot(ctx)
-			if err != nil {
-				return err
-			}
-			if earlyVolumeRoot != "" && root != earlyVolumeRoot {
-				return errors.New("retained Compose volume mountpoint changed during reaping")
-			}
-			return nil
+			_, err := e.inspectRetainedVolumeRoot(ctx)
+			return err
 		}
 		_, err := e.inspectRetainedVolume(ctx)
 		return err
@@ -607,6 +612,9 @@ func (e composeEngine) inspectRetainedVolumeRoot(ctx context.Context) (string, e
 	if !filepath.IsAbs(volume.Mountpoint) || filepath.Clean(volume.Mountpoint) != volume.Mountpoint ||
 		strings.ContainsRune(volume.Mountpoint, 0) {
 		return "", errors.New("retained Compose volume lacks a canonical absolute mountpoint")
+	}
+	if root := e.owner.RetentionVolumeRoot; root != "" && volume.Mountpoint != root {
+		return "", errors.New("retained Compose volume mountpoint differs from its verified root")
 	}
 	return volume.Mountpoint, nil
 }
