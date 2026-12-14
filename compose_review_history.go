@@ -94,14 +94,14 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 			return err
 		}
 	}
+	if claim.ID == "" {
+		return errors.Join(errors.New("cannot reconcile unacknowledged container creation"), e.markReviewUncertain())
+	}
 	present, err := e.registeredPresent(ctx, "container", *claim)
 	if err != nil {
 		return errors.Join(err, e.markReviewUncertain())
 	}
 	if !present {
-		if claim.ID == "" {
-			return errors.Join(errors.New("absence cannot reconcile unacknowledged container creation"), e.markReviewUncertain())
-		}
 		return e.clearRetainedContainer(ctx)
 	}
 	if claim.Name == "" {
@@ -114,10 +114,6 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 	if err := e.classifyRetainedContainer(r); err != nil {
 		return err
 	}
-	claim.ID = r.ID
-	if err := e.save(); err != nil {
-		return err
-	}
 	if !composeContainerQuiescent(r) {
 		after, err := e.stopContainer(ctx, *claim)
 		if err != nil {
@@ -128,9 +124,61 @@ func (e *composeEngine) reapReviewRetentionContainer(ctx context.Context) error 
 		}
 	}
 	if err := e.removeObservedResource(ctx, "container", *claim); err != nil {
-		return err
+		return errors.Join(err, e.markReviewUncertain())
 	}
 	return e.clearRetainedContainer(ctx)
+}
+
+func (e *composeEngine) verifyReviewRetentionContainerAbsence(ctx context.Context) error {
+	survivor, err := e.scanProjectResources(ctx, "container")
+	if survivor != "" {
+		err = fmt.Errorf("observed surviving %s containers after reaping", survivor)
+	}
+	if err != nil {
+		return errors.Join(err, e.markReviewUncertain())
+	}
+	return nil
+}
+
+// Container uncertainty does not prevent reaping an independently verified
+// detached bridge, provided the journal still records the permanent fence.
+func (e *composeEngine) reapReviewRetentionBridge(ctx context.Context) error {
+	if err := checkComposeOwnerReplacement(e.dir); err != nil {
+		return err
+	}
+	var saved composeOwner
+	if err := readJSON(e.dir, composeJournal, &saved); err != nil {
+		return err
+	}
+	if !saved.Permanent || !reflect.DeepEqual(saved, e.owner) {
+		return errors.New("cannot verify the persisted owner fence and cleanup journal")
+	}
+	if err := e.bindDaemon(ctx); err != nil {
+		return err
+	}
+	claim := e.owner.Network
+	if claim == (composeClaim{}) {
+		return nil
+	}
+	if claim.Name != e.owner.Name+"-network" || !dockerID.MatchString(claim.ID) {
+		return errors.New("cannot verify an acknowledged owner bridge claim")
+	}
+	present, err := e.registeredPresent(ctx, "network", claim)
+	if err != nil || !present {
+		return err
+	}
+	bridge, err := e.inspectResource(ctx, "network", claim)
+	if err != nil {
+		return err
+	}
+	if bridge.Name != claim.Name || bridge.Containers == nil || len(bridge.Containers) != 0 {
+		return errors.New("cannot verify an exact detached owner bridge")
+	}
+	if err := e.removeObservedResource(ctx, "network", claim); err != nil {
+		return err
+	}
+	e.owner.Network = composeClaim{}
+	return e.save()
 }
 
 func (e *composeEngine) clearRetainedContainer(ctx context.Context) error {

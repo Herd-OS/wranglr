@@ -1279,9 +1279,31 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 	var obj composeDockerObject
 	read := readJSON(f.home, path, &obj)
 	last := args[len(args)-1]
+	if kind == "container" && (args[0] == "stop" || args[0] == "rm") {
+		path := filepath.Join(f.home, "fixture-retention-container-operations")
+		trace, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+		if err == nil {
+			_, err := fmt.Fprintf(trace, "%s %s\n", args[0], last)
+			if err := errors.Join(err, trace.Close()); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	switch args[0] {
 	case "ls":
 		if read == nil {
+			if filter := slices.Index(args, "--filter"); filter >= 0 {
+				key, value, _ := strings.Cut(strings.TrimPrefix(args[filter+1], "label="), "=")
+				labels := obj.Labels
+				if kind == "container" {
+					labels = obj.Config.Labels
+				}
+				if labels[key] != value {
+					return nil
+				}
+			}
 			if slices.Contains(args, "{{.ID}}") {
 				fmt.Println(obj.ID)
 			} else {
@@ -1298,6 +1320,7 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		obj.Driver = "local"
 		if kind == "network" {
 			obj.Driver = "bridge"
+			obj.Containers = make(map[string]json.RawMessage)
 		}
 		obj.Labels = map[string]string{composeOwnerLabel: strings.TrimPrefix(args[2], composeOwnerLabel+"=")}
 		if kind == "volume" {
@@ -1385,6 +1408,9 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		}
 		if _, err := os.Stat(filepath.Join(f.home, "fixture-deny-remove")); err == nil {
 			return errors.New("fixture cleanup refused")
+		}
+		if kind == "network" && (len(args) != 2 || len(obj.Containers) != 0) {
+			return errors.New("fixture bridge removal requires a non-forced request and no attached endpoints")
 		}
 		if kind == "container" && obj.Action == composeReviewTurn && f.reviewFault() == "retention-review-reap" {
 			return errors.New("fixture interrupted before review container removal")

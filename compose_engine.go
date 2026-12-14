@@ -244,14 +244,15 @@ func (e composeEngine) registeredPresent(ctx context.Context, kind string, claim
 }
 
 type composeResource struct {
-	ID     string `json:"Id"`
-	Name   string
-	Image  string
-	Labels map[string]string
-	Driver string
-	Path   string
-	Args   []string
-	Mounts []struct {
+	ID         string `json:"Id"`
+	Name       string
+	Image      string
+	Labels     map[string]string
+	Driver     string
+	Containers map[string]json.RawMessage
+	Path       string
+	Args       []string
+	Mounts     []struct {
 		Type, Name, Source, Destination string
 		RW                              bool
 	}
@@ -498,10 +499,16 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 	var containerErr error
 	if reviewRetain {
 		containerErr = e.reapReviewRetentionContainer(ctx)
+		if containerErr == nil {
+			containerErr = e.verifyReviewRetentionContainerAbsence(ctx)
+		}
 	} else {
 		containerErr = e.remove(ctx, "container", &e.owner.Container, true)
 	}
 	if containerErr != nil {
+		if reviewRetain {
+			return errors.Join(containerErr, e.reapReviewRetentionBridge(ctx))
+		}
 		return containerErr
 	}
 	if err := e.remove(ctx, "network", &e.owner.Network, true); err != nil {
@@ -511,6 +518,12 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 		return err
 	}
 	for _, kind := range []string{"container", "network"} {
+		if reviewRetain && kind == "container" {
+			if err := e.verifyReviewRetentionContainerAbsence(ctx); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := e.verifyNoProjectResources(ctx, kind); err != nil {
 			return err
 		}
@@ -533,24 +546,41 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 }
 
 func (e composeEngine) verifyNoProjectResources(ctx context.Context, kind string) error {
+	survivor, err := e.scanProjectResources(ctx, kind)
+	if err != nil {
+		return err
+	}
+	if survivor != "" {
+		return fmt.Errorf("cannot verify the absence of %s %s resources", survivor, kind)
+	}
+	return nil
+}
+
+func (e composeEngine) scanProjectResources(ctx context.Context, kind string) (string, error) {
 	args := []string{kind, "ls", "--filter", "label=" + composeOwnerLabel + "=" + e.owner.Name, "--format", "{{.Name}}"}
 	if kind == "container" {
 		args = append(args, "--all")
 		args[5] = "{{.Names}}"
 	}
 	out, err := e.dockerOutput(ctx, args...)
-	if err != nil || out != "" {
-		return fmt.Errorf("cannot verify the absence of owned %s resources", kind)
+	if err != nil {
+		return "", fmt.Errorf("cannot verify the absence of owned %s resources", kind)
+	}
+	if out != "" {
+		return "owned", nil
 	}
 	if kind == "volume" {
-		return nil
+		return "", nil
 	}
 	args[3] = "label=com.docker.compose.project=" + e.owner.Name
 	out, err = e.dockerOutput(ctx, args...)
-	if err != nil || out != "" {
-		return fmt.Errorf("cannot verify the absence of Compose project %s resources", kind)
+	if err != nil {
+		return "", fmt.Errorf("cannot verify the absence of Compose project %s resources", kind)
 	}
-	return nil
+	if out != "" {
+		return "Compose project", nil
+	}
+	return "", nil
 }
 
 func composeBind(host, guest string) map[string]any {
