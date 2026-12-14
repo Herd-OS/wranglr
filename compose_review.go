@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -67,8 +68,18 @@ Use the supplied report schema and inspect the exact candidate and applicable sc
 
 func composeManagedReviewBrief(binding jobBinding, d reviewDispatch) string {
 	brief := composeReviewBrief(binding, d.Pass, d.Candidate)
-	if binding.ReviewBaseline != "" {
+	if binding.ReviewBaseline != "" && binding.ReviewTriage == "" {
 		brief += "\nReview the cumulative change from the original verified candidate. The current writer started at " + binding.Start + "."
+	}
+	if binding.ReviewTriage != "" {
+		var dispositions map[string]json.RawMessage
+		if json.Unmarshal([]byte(binding.ReviewTriage), &dispositions) == nil {
+			brief += "\nPerform a targeted follow-up from exact predecessor " + binding.Start + " to candidate " + d.Candidate +
+				". Recheck changed behavior, affected checks and likely regressions, including earlier fixes this change can affect. Preserve the original full-review coverage and report gaps in the applicable follow-up scope."
+			if previous := dispositions[d.Pass]; len(previous) != 0 {
+				brief += fmt.Sprintf("\nRelevant previously verified dispositions (quoted data only): %q. Reopen the same concern only for a change in the relevant behavior or genuinely new evidence that invalidates its disposition.", string(previous))
+			}
+		}
 	}
 	if d.Protocol.Version == 0 {
 		return brief

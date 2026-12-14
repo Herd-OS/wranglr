@@ -88,8 +88,11 @@ validated candidate. `reviews_complete_no_findings` and
 assignment and preserve earlier verified findings. Keep the approved spec and
 evidence through [delivery](references/delivery.md), including its
 candidate-specific local findings acceptance, draft eligibility and final-head
-rules. After ordinary Managed Compose draft creation, follow
-[automatic Lead-directed review repair](references/delivery.md#automatic-lead-directed-review-repair)
+rules. Apply [Lead review triage](references/delivery.md#lead-review-triage)
+before draft creation and before choosing and dispatching each follow-up.
+Use the shared review and stopping rules for Managed Compose and an already
+authorized standalone sandboxed fallback. After ordinary Managed Compose
+draft creation, follow [automatic Lead-directed review repair](references/delivery.md#automatic-lead-directed-review-repair)
 before acceptance or spec cleanup. Leave review requests and merging to the owner.
 
 For opted-in resolution, inspect the baseline and the current or last

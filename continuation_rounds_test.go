@@ -27,9 +27,9 @@ func readFixtureRoundRemote(path string) continuationRemote {
 func fixtureRoundWriter(fault, dir string, git func(...string) string) {
 	fix := ""
 	switch fault {
-	case "rounds-one", "rounds-final-first":
+	case "rounds-one", "rounds-one-with-note", "rounds-final-first", "rounds-partial":
 		fix = "case-1"
-	case "rounds-two", "rounds-final-second", "rounds-oscillate":
+	case "rounds-two", "rounds-two-with-note", "rounds-final-second", "rounds-oscillate":
 		fix = "case-2"
 	case "rounds-three":
 		fix = "case-3"
@@ -72,14 +72,28 @@ func fixtureRoundReport(report *reviewResult, fault, prompt, dir string) {
 	}
 	defect := ""
 	switch fault {
-	case "rounds-original", "rounds-nonprogress", "rounds-oscillate", "rounds-unchanged-tree", "rounds-earlier-tree":
+	case "rounds-original", "rounds-nonprogress", "rounds-partial", "rounds-oscillate", "rounds-unchanged-tree", "rounds-earlier-tree":
 		defect = "case-1"
-	case "rounds-one":
+	case "rounds-one", "rounds-one-with-note":
 		defect = "case-2"
 	case "rounds-two":
 		defect = "case-3"
 	case "rounds-three":
 		defect = "case-4"
+	}
+	if fault == "rounds-two-with-note" {
+		want := report.Pass == "complexity"
+		if strings.Contains(prompt, "Private optional note sentinel") != want ||
+			!strings.Contains(prompt, "targeted follow-up from exact predecessor") {
+			panic("only the relevant follow-up reviewer should receive the preceding optional disposition")
+		}
+	}
+	if (fault == "rounds-one-with-note" || fault == "rounds-two-with-note") && report.Pass == "complexity" {
+		report.Findings = []reviewFinding{{
+			Location:    reviewLocation{Kind: "source", Revision: &report.Candidate, Reference: "application.txt", Position: new("1")},
+			Observation: "Optional simplification", Impact: "A small readability improvement.", Suggestion: "Consider a clearer name.",
+		}}
+		return
 	}
 	if defect == "" || report.Pass != "tests" && report.Pass != "correctness" {
 		return
@@ -150,7 +164,7 @@ func fixtureRoundFix(t *testing.T, view continuationClosure, id, status, from, p
 }
 
 func TestManagedDraftReviewRepairRounds(t *testing.T) {
-	for _, scenario := range []string{"second-round", "first-round", "nonprogress", "oscillation", "exhaustion", "rejected-review", "unchanged-tree", "earlier-tree", "active-limit", "dangling-claim"} {
+	for _, scenario := range []string{"second-round", "first-round", "nonprogress", "oscillation", "exhaustion", "rejected-review", "unchanged-tree", "earlier-tree", "active-limit", "optional-only", "deferred-follow-up", "partial-only", "dangling-claim"} {
 		t.Run(scenario, func(t *testing.T) {
 			testManagedDraftRoundScenario(t, scenario)
 		})
@@ -177,8 +191,18 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 	d.Requirement = "Verify each approved application input."
 	d.Assignment = "Verify each approved application input. Add the bounded missing assertion."
 	groups := fixtureRoundGroups(prior, "case-1")
+	groups[0].Disposition, groups[0].Triage = "blocker", &roundTriage{Priority: "P2"}
 	d.Rounds = &roundPrepareInput{Ordinal: 1, InitialGroups: groups}
 	d.Findings = []continuationSelection{groups[0].Entries[0]}
+	legacyGroup := groups[0]
+	legacyGroup.Disposition, legacyGroup.Triage = "actionable", nil
+	legacyRequest := d
+	legacyRequest.Rounds = &roundPrepareInput{Ordinal: 1, InitialGroups: []roundFindingGroup{legacyGroup}}
+	probes := remote.probes
+	if _, err := prepareContinuation(ctx, legacyRequest, remote); err == nil ||
+		!strings.Contains(err.Error(), "fresh automatic reservation requires typed Lead triage") || remote.probes != probes {
+		t.Fatal("fresh untyped reservation advanced or reached publication")
+	}
 	if scenario == "dangling-claim" {
 		assertDanglingRoundClaim(t, original, d, remote)
 		return
@@ -188,7 +212,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 	revisions := make(map[string]string)
 	max := 1
 	switch scenario {
-	case "second-round", "oscillation", "earlier-tree":
+	case "second-round", "oscillation", "earlier-tree", "deferred-follow-up":
 		max = 2
 	case "exhaustion":
 		max = 3
@@ -218,6 +242,14 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 			fault, decision, reason, next = "rounds-earlier-tree", roundStop, "earlier_tree", "case-1"
 		case scenario == "oscillation" && n == 2:
 			fault, decision, reason, next = "rounds-oscillate", roundStop, "recurrence", "case-1"
+		case scenario == "deferred-follow-up" && n == 1:
+			fault = "rounds-one-with-note"
+		case scenario == "deferred-follow-up" && n == 2:
+			fault, decision, reason, next = "rounds-two-with-note", roundStop, "finding_free_gate", "optional"
+		case scenario == "partial-only":
+			fault, decision, reason, next = "rounds-partial", roundStop, "nonprogress", "case-1"
+		case scenario == "optional-only":
+			decision, reason = roundStop, "finding_free_gate"
 		case scenario == "active-limit":
 			decision, reason = roundStop, "active_limit"
 		case scenario == "exhaustion" && n == 3:
@@ -285,16 +317,42 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 			}
 		case fault == "rounds-nonprogress" || fault == "rounds-unchanged-tree" || fault == "rounds-earlier-tree":
 			fixes = append(fixes, fixtureRoundFix(t, view, id, "unresolved", d.Candidate, "application.txt"))
+		case fault == "rounds-partial":
+			fixes = append(fixes, fixtureRoundFix(t, view, id, "partial", d.Candidate, id+".txt"))
 		default:
 			fixes = append(fixes, fixtureRoundFix(t, view, id, "fixed", d.Candidate, id+".txt"))
 			fixed, revisions[id] = append(fixed, id), out.Candidate
 		}
 		i := fixtureRoundInspection(t, sealed, a, view, out, decision, reason, next, fixes...)
+		if len(i.Groups) > 0 {
+			i.Groups[0].Disposition, i.Groups[0].Triage = "blocker", &roundTriage{Priority: "P2"}
+		}
+		if scenario == "deferred-follow-up" && n == 1 {
+			blocker := &i.Groups[0]
+			optional := roundFindingGroup{ID: "optional", Requirement: blocker.Requirement, Disposition: "deferred",
+				Triage: &roundTriage{Priority: "P3"}, Evidence: "Private optional note sentinel"}
+			for _, entry := range blocker.Entries {
+				if entry.Pass == "complexity" {
+					optional.Entries = append(optional.Entries, entry)
+				}
+			}
+			blocker.Entries = slices.DeleteFunc(blocker.Entries, func(entry continuationSelection) bool { return entry.Pass == "complexity" })
+			i.Selections = []continuationSelection{blocker.Entries[0]}
+			i.Groups = append(i.Groups, optional)
+		}
+		if reason == "finding_free_gate" {
+			i.Groups[0].Disposition = "deferred"
+			i.Groups[0].Triage.Priority = "P3"
+			i.Groups[0].Evidence = "Private optional note sentinel"
+			if p.RepairProof.ReviewTriage == "" || verifyRoundSelections(i.Groups, []continuationSelection{i.Groups[0].Entries[0]}) == nil {
+				t.Fatal("typed review context missing or optional note could select a repair")
+			}
+		}
 		if scenario == "active-limit" {
 			i.PlanningSeconds = new(*original.Limits.ActiveSeconds - *out.Consumption.ActiveSeconds)
 		}
 		advance := i
-		if decision == roundStop && len(i.Groups) != 0 {
+		if decision == roundStop && len(i.Groups) != 0 && reason != "finding_free_gate" {
 			advance.Decision, advance.Reason = roundAdvance, ""
 			entry := slices.IndexFunc(i.Groups[0].Entries, func(f continuationSelection) bool {
 				return f.Location.Revision != nil && *f.Location.Revision == out.Candidate
@@ -307,7 +365,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 			fixtureOK(verifyRoundSelections(i.Groups, advance.Selections))
 			fixtureOK(verifyNextRoundAssignment(ctx, sealed, out, advance))
 		}
-		if scenario == "nonprogress" {
+		if scenario == "nonprogress" || scenario == "partial-only" {
 			ledger := filepath.Join(dir, continuationFile)
 			before, probes := contents(t, ledger), remote.probes
 			if _, err := closeContinuationWithInspection(ctx, p.JobID, &advance); err == nil ||
@@ -317,6 +375,8 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 			if contents(t, ledger) != before || remote.probes != probes {
 				t.Fatal("rejected advance changed the ledger or probed the draft")
 			}
+		}
+		if scenario == "nonprogress" {
 			falseProof := fixtureRoundFix(t, view, id, "fixed", d.Candidate, "repair-evidence.txt")
 			falseProof.BeforeCode, falseProof.AfterCode = "stable assertion one", "stable assertion two"
 			stale := i
@@ -467,6 +527,8 @@ func assertFixtureRoundStop(t *testing.T, dir string, p approvedPlan, view conti
 		wantReason = "Automatic repair stopped because the active-time limit was reached."
 	case "attempt_limit":
 		wantReason = "Automatic repair stopped because the attempt limit was reached."
+	case "finding_free_gate":
+		wantReason = "Automatic repair stopped because it could not safely continue."
 	case "ineligible_terminal":
 		wantReason = "Automatic repair stopped because it could not complete."
 	default:
@@ -517,7 +579,8 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 			patches++
 			var fields map[string]string
 			fixtureOK(json.NewDecoder(r.Body).Decode(&fields))
-			if len(fields) != 1 || fields["body"] != wantBody {
+			if len(fields) != 1 || fields["body"] != wantBody ||
+				strings.Contains(fields["body"], "Private optional note sentinel") {
 				t.Error("body PATCH did not match the exact expected bytes")
 			}
 			var pending managedDraftStopRecord

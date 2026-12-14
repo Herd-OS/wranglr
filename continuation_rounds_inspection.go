@@ -42,6 +42,7 @@ type roundFindingGroup struct {
 	Evidence    string                  `json:"evidence"`
 	Entries     []continuationSelection `json:"entries"`
 	RepairPaths []string                `json:"repair_evidence_paths,omitempty"`
+	Triage      *roundTriage            `json:"triage,omitempty"`
 }
 
 type roundPatchDigests struct {
@@ -100,10 +101,10 @@ func verifyRoundGroups(out jobOutcome, groups []roundFindingGroup, requirements 
 	ids := make(map[string]bool)
 	for _, group := range groups {
 		if !nonblank(group.ID) || ids[group.ID] || !nonblank(group.Requirement) || !strings.Contains(requirements, group.Requirement) || !nonblank(group.Evidence) || len(group.Entries) == 0 ||
-			!slices.Contains([]string{"actionable", "nonblocking", "out_of_scope", "uncertain"}, group.Disposition) {
+			!group.validDisposition() {
 			return errors.New("each finding group needs a unique identity, verified entries, requirement and reasoned scope disposition")
 		}
-		if group.Disposition == "actionable" && len(group.RepairPaths) == 0 {
+		if group.blocks() && len(group.RepairPaths) == 0 {
 			return errors.New("actionable finding group needs exact source or assertion paths for direct repair evidence")
 		}
 		for _, path := range group.RepairPaths {
@@ -139,8 +140,8 @@ func verifyRoundSelections(groups []roundFindingGroup, selections []continuation
 				count++
 			}
 		}
-		if group.Disposition == "actionable" && count != 1 || group.Disposition == "nonblocking" && count != 0 ||
-			(group.Disposition != "actionable" && group.Disposition != "nonblocking") {
+		if group.blocks() && count != 1 || group.nonblocking() && count != 0 ||
+			(!group.blocks() && !group.nonblocking()) {
 			return errors.New("selections must cover every actionable group within the original scope")
 		}
 		selected += count
@@ -247,7 +248,7 @@ func (s *roundExcerpt) Write(data []byte) (int, error) {
 func checkRoundFixes(ctx context.Context, store string, a roundAttempt, prior []roundAttempt, i roundInspection) (bool, bool, error) {
 	assigned := make(map[string]roundFindingGroup)
 	for _, group := range a.reserved.Groups {
-		if group.Disposition == "actionable" {
+		if group.blocks() {
 			assigned[group.ID] = group
 		}
 	}
@@ -261,6 +262,7 @@ func checkRoundFixes(ctx context.Context, store string, a roundAttempt, prior []
 		}
 	}
 	recurrence, progressing := false, true
+	resolved := false
 	for _, f := range i.Fixes {
 		old := i.Predecessor
 		if earlier, ok := fixed[f.ID]; ok {
@@ -281,24 +283,25 @@ func checkRoundFixes(ctx context.Context, store string, a roundAttempt, prior []
 				return false, false, errors.New("fix evidence does not match an assigned or previously verified defect")
 			}
 			progressing = progressing && f.Disposition != "unresolved"
+			resolved = resolved || f.Disposition == "fixed"
 			delete(assigned, f.ID)
 		}
 		if err := verifyRoundFix(ctx, store, old, i.Candidate, f); err != nil {
 			return false, false, err
 		}
 		current := slices.IndexFunc(i.Groups, func(g roundFindingGroup) bool { return g.ID == f.ID })
-		if current >= 0 && i.Groups[current].Disposition != "nonblocking" &&
+		if current >= 0 && !i.Groups[current].nonblocking() &&
 			(f.Disposition == "fixed" || f.Disposition == "holds") {
 			return false, false, errors.New("current substantive findings contradict the recorded fix")
 		}
-		if f.Disposition == "partial" && (current < 0 || i.Groups[current].Disposition != "actionable") {
+		if f.Disposition == "partial" && (current < 0 || !i.Groups[current].blocks()) {
 			progressing = false
 		}
 	}
 	if len(assigned) != 0 || len(fixed) != 0 {
 		return false, false, errors.New("inspection lacks evidence for assigned or previously fixed defects")
 	}
-	return progressing, recurrence, nil
+	return progressing && (!usesRoundTriage(a.reserved.Groups) || resolved), recurrence, nil
 }
 
 func verifyRoundGates(ctx context.Context, store string, published string, i roundInspection) error {
@@ -347,6 +350,9 @@ func verifyRoundInspection(ctx context.Context, store string, p approvedPlan, v 
 	if err := verifyRoundGroups(out, i.Groups, v.requirements); err != nil {
 		return err
 	}
+	if err := verifyRoundTriage(ctx, store, a, prior, i); err != nil {
+		return err
+	}
 	progressing, recurrence, err := checkRoundFixes(ctx, store, a, prior, i)
 	if err != nil {
 		return err
@@ -381,9 +387,9 @@ func verifyRoundInspection(ctx context.Context, store string, p approvedPlan, v 
 		reason = "nonprogress"
 	case len(i.Groups) == 0:
 		want = roundAccept
-	case !slices.ContainsFunc(i.Groups, func(g roundFindingGroup) bool { return g.Disposition != "nonblocking" }):
+	case !slices.ContainsFunc(i.Groups, func(g roundFindingGroup) bool { return !g.nonblocking() }):
 		reason = "finding_free_gate"
-	case slices.ContainsFunc(i.Groups, func(g roundFindingGroup) bool { return g.Disposition != "nonblocking" && g.Disposition != "actionable" }):
+	case slices.ContainsFunc(i.Groups, func(g roundFindingGroup) bool { return !g.nonblocking() && !g.blocks() }):
 		reason = "finding_scope"
 	case a.ordinal == automaticRepairLimit:
 		reason = "attempt_limit"
@@ -392,7 +398,7 @@ func verifyRoundInspection(ctx context.Context, store string, p approvedPlan, v 
 	default:
 		blockers := 0
 		for _, g := range i.Groups {
-			if g.Disposition == "actionable" {
+			if g.blocks() {
 				blockers++
 			}
 		}
