@@ -173,9 +173,15 @@ original collection and all original limits. Use the existing
   `entries` lists every exact pass, report SHA-256, index and location
   for that defect. For actionable groups, list the approved source or
   assertion paths in `repair_evidence_paths`. Include proposed new
-  assertion paths when they are part of the bounded repair. Use `actionable`, `nonblocking`, `out_of_scope`
-  or `uncertain`. Preserve revised wording and duplicate reports in full.
-  Keep one representative per actionable group in `findings`.
+  assertion paths when they are part of the bounded repair. For the initial
+  groups of a fresh automatic reservation, set `triage.relation` to `new`
+  and omit reopening evidence. Record `triage.priority` as `P1`, `P2` or
+  `P3`, and use `blocker`, `deferred`,
+  `dismissed`, `out_of_scope` or `uncertain` as the disposition. Explain
+  the verified material effect, reachability and scope in `evidence`.
+  Preserve revised wording and duplicate reports in full. Keep one
+  representative per blocker group in `findings`. Older reservations
+  replay their original disposition format.
 - For a later attempt use the next ordinal, the exact
   `rounds.previous_sha256` from the verified advance closure, the
   latest checked private candidate as `candidate` and its exact
@@ -193,8 +199,15 @@ charge its planning before recording an advance. Prepare and seal it with
 the recorded evidence and carried consumption.
 Use status, then `wranglr job close-reviewed-continuation NEW_JOB_ID` to
 close reconciled evidence. The writer starts at the preceding checked
-candidate. All three reviewers compare to `C0` and use requirements
-at `S`. A rejected report ends the attempt.
+candidate. Triage-based rounds bind the original full-review baseline,
+the exact predecessor and candidate, the bounded assignment and approved
+requirements at `S`. Each independent reviewer performs a targeted
+follow-up and receives only the previously verified dispositions relevant to
+its pass as quoted data. Carry earlier closed concerns when the assignment
+affects their evidence paths, even if the latest reports omitted them.
+A targeted source finding may cite a tracked blob at the exact immediate
+predecessor, original review baseline or candidate. A rejected report ends
+the attempt.
 
 Inspect the private store reported by closure. Verify each commit and the
 net deltas from the predecessor, `C0` and `B`. Use the reported patch
@@ -211,7 +224,25 @@ Record the following fields.
   entry with its `gate`, exact `path`, raw `before_entry` at `C0`, raw
   `after_entry` at the candidate and `evidence` explaining the failure.
   Retain all current finding groups in
-  `groups` with the same fields as the original groups.
+  `groups` with the same fields as the original groups. The Lead records
+  `triage.relation` as `new` for a distinct behavior with an unused ID,
+  `same` for an already recorded behavior, or `reopened` for a change to a
+  prior closed disposition. Keep the original ID for `same` and `reopened`,
+  including when earlier reports omitted the concern. An unchanged deferred
+  or dismissed concern keeps its disposition even if the locator is
+  paraphrased or another function in the same file changed. A verified
+  distinct concern can use its own ID in that file.
+  For `reopened`, set `triage.reopen.prior_group_sha256` to the exact latest
+  closed group digest and `triage.reopen.reason` to the rationale explaining
+  what materially changes the earlier decision. Set `triage.reopen.entry`
+  to an exact current verified report entry in that group. Include
+  `triage.reopen.excerpt` for source or requirement evidence, quoting the
+  blob at the cited candidate, immediate predecessor, or sealed spec.
+  Check evidence cites the verified check at the exact candidate and omits
+  the excerpt. The CLI verifies the recorded relation against the existing
+  identities and dispositions, the entry against the verified report, and
+  the excerpt against Git. The Lead determines which behavior it describes
+  and whether it warrants reopening.
 - `fixes` covers every assigned defect and every previously verified
   fix. Each row needs the group `id` and its exact `group_sha256` from
   closure, a `disposition`, the repository-relative evidence `path`,
@@ -224,7 +255,7 @@ Record the following fields.
   against the previous revision that verified the fix. A new object ID,
   a passing check alone or review silence cannot prove a fix.
 - Record `decision` as `advance`, `accept` or `stop`. Advance requires
-  direct progress for assigned defects, persistence of preceding fixes,
+  material resolution of an assigned blocker, persistence of preceding fixes,
   no repeated tree, exact representatives in `next_selections`, and
   `next_assignment` with the exact `decision`, `requirement`,
   `assignment` and `scope_reason`.

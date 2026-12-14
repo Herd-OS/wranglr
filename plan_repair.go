@@ -58,6 +58,7 @@ type repairProof struct {
 	Carried        planningConsumption `json:"carried"`
 	Start          string              `json:"start,omitempty"`
 	ReviewBaseline string              `json:"review_baseline,omitempty"`
+	ReviewTriage   string              `json:"review_triage,omitempty"`
 }
 
 func (p repairProof) valid(path string) bool {
@@ -245,7 +246,7 @@ func prepareRepair(dir string, original approvedPlan, record repairRecord, brief
 		book.Config.Version != jobAgreement || !book.Config.implementationEnabled() || !book.Config.ImplementationReviews {
 		return planningGit{}, nil, errors.New("repair brief or verified setup differs from the original approval and remaining allowance")
 	}
-	proof := &repairProof{record.intentDigest(index), original.SpecPath, a.SpecSHA256, a.SpecMode, a.Appendix, a.Decision, a.Carried, "", ""}
+	proof := &repairProof{record.intentDigest(index), original.SpecPath, a.SpecSHA256, a.SpecMode, a.Appendix, a.Decision, a.Carried, "", "", ""}
 	seed := planningGit{dir: brief.Repair.GitDir, bare: true}
 	if err := seed.checkRepairSnapshot(dir, brief, a.Head, format); err != nil {
 		return planningGit{}, nil, err

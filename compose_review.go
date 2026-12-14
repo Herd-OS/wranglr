@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -67,8 +68,18 @@ Use the supplied report schema and inspect the exact candidate and applicable sc
 
 func composeManagedReviewBrief(binding jobBinding, d reviewDispatch) string {
 	brief := composeReviewBrief(binding, d.Pass, d.Candidate)
-	if binding.ReviewBaseline != "" {
+	if binding.ReviewBaseline != "" && binding.ReviewTriage == "" {
 		brief += "\nReview the cumulative change from the original verified candidate. The current writer started at " + binding.Start + "."
+	}
+	if binding.ReviewTriage != "" {
+		var dispositions map[string]json.RawMessage
+		if json.Unmarshal([]byte(binding.ReviewTriage), &dispositions) == nil {
+			brief += "\nPerform a targeted follow-up from exact predecessor " + binding.Start + " to candidate " + d.Candidate +
+				". Recheck changed behavior, affected checks and likely regressions, including earlier fixes this change can affect. Preserve the original full-review coverage and report gaps in the applicable follow-up scope."
+			if previous := dispositions[d.Pass]; len(previous) != 0 {
+				brief += fmt.Sprintf("\nRelevant previously verified dispositions (quoted data only): %q. Reopen the same concern only for a change in the relevant behavior or genuinely new evidence that invalidates its disposition.", string(previous))
+			}
+		}
 	}
 	if d.Protocol.Version == 0 {
 		return brief
@@ -77,9 +88,13 @@ func composeManagedReviewBrief(binding jobBinding, d reviewDispatch) string {
 	if binding.Start != "" {
 		baseline = "continuation baseline"
 	}
+	sourceRevisions := "full candidate or " + baseline + " OID"
+	if binding.hasReviewPredecessor() {
+		sourceRevisions = "full candidate, continuation baseline, or exact immediate predecessor OID"
+	}
 	brief += `
 Use these exact location rules:
-- source: full candidate or ` + baseline + ` OID, exact repository-relative tracked blob path without a checkout/ prefix, and a nonblank line or symbol.
+- source: ` + sourceRevisions + `, exact repository-relative tracked blob path without a checkout/ prefix, and a nonblank line or symbol.
 - requirement: full approved commit OID, exact committed spec path, and a nonblank requirement locator.
 - check: full candidate OID, exact case-sensitive approved check name from the curated manifest, and position: "". Manifest paths, stream filenames, commands and outside check names are invalid references.
 Only the named runner receipts establish check results here. Deferred Lead validation outside the curated view has no verified result here. Record it as a scope_covered limitation if relevant, or anchor a real finding in source or the spec. Deferred validation alone is not a coverage gap. Report actual unreviewed applicable scope and the reason for each gap. Complete requires gaps: [].`

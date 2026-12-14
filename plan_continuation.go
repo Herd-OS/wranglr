@@ -216,7 +216,7 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 		return preparedPlan{}, err
 	}
 	job, err := createContinuationPlan(dir, original, book, seed, format, reservation.ID, reservation.digest(),
-		entry, decision, reservation.Carried, "")
+		entry, decision, reservation.Carried, "", "")
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -225,7 +225,7 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 }
 
 func createContinuationPlan(dir string, original approvedPlan, book cookbook, seed planningGit, format, id, reservation,
-	entry string, decision continuationDecision, carried planningConsumption, baseline string) (preparedPlan, error) {
+	entry string, decision continuationDecision, carried planningConsumption, baseline, triage string) (preparedPlan, error) {
 	brief := original.planningBrief
 	brief.PublicationAuthorized, brief.DraftIntent = false, nil
 	brief.Repair = &repairInput{OriginalJob: original.JobID, Reservation: id, GitDir: seed.dir,
@@ -241,7 +241,7 @@ func createContinuationPlan(dir string, original approvedPlan, book cookbook, se
 	mode, _, _ := strings.Cut(entry, " ")
 	proof := &repairProof{IntentSHA256: reservation, SpecPath: original.SpecPath,
 		SpecSHA256: original.Approval.Binding.SHA256, SpecMode: mode, Appendix: original.CommitID,
-		Decision: original.Approval.Decision, Carried: carried, Start: decision.Candidate, ReviewBaseline: baseline}
+		Decision: original.Approval.Decision, Carried: carried, Start: decision.Candidate, ReviewBaseline: baseline, ReviewTriage: triage}
 	return createPlan(filepath.Dir(dir), brief, original.Setup, book, seed, format, proof)
 }
 

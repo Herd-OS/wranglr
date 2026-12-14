@@ -97,6 +97,11 @@ func verifyRoundReservation(ctx context.Context, dir string, v verifiedRoundOrig
 	if err := verifyRoundGroups(out, r.Groups, v.requirements); err != nil {
 		return err
 	}
+	if len(prior) == 0 {
+		if err := verifyInitialRoundTriage(r.Groups); err != nil {
+			return err
+		}
+	}
 	if err := verifyRoundSelections(r.Groups, d.Findings); err != nil {
 		return err
 	}
@@ -140,7 +145,7 @@ func verifyRoundReservation(ctx context.Context, dir string, v verifiedRoundOrig
 
 func verifyRoundAssignmentRequirements(d continuationDecision, groups []roundFindingGroup) error {
 	for _, group := range groups {
-		if group.Disposition == "actionable" && (!strings.Contains(d.Requirement, group.Requirement) ||
+		if group.blocks() && (!strings.Contains(d.Requirement, group.Requirement) ||
 			!strings.Contains(d.Assignment, group.Requirement)) {
 			return errors.New("writer assignment must carry every selected group's approved requirement")
 		}
@@ -148,7 +153,7 @@ func verifyRoundAssignmentRequirements(d continuationDecision, groups []roundFin
 	return nil
 }
 
-func (a roundAttempt) verifyChild(p approvedPlan, v verifiedRoundOrigin) error {
+func (a roundAttempt) verifyChild(p approvedPlan, v verifiedRoundOrigin, prior []roundAttempt) error {
 	brief := v.p.planningBrief
 	brief.DraftIntent, brief.PublicationAuthorized, brief.Repair = nil, false, p.Repair
 	if !a.binds(p, v.origin) || !p.isContinuation() || !reflect.DeepEqual(brief, p.planningBrief) ||
@@ -156,6 +161,7 @@ func (a roundAttempt) verifyChild(p approvedPlan, v verifiedRoundOrigin) error {
 		p.SpecPath != v.p.SpecPath || p.RepairProof.Appendix != v.p.CommitID ||
 		p.RepairProof.SpecSHA256 != v.p.Approval.Binding.SHA256 ||
 		p.Approval.Binding.SHA256 != v.p.Approval.Binding.SHA256 || p.Approval.Decision != v.p.Approval.Decision ||
+		p.RepairProof.ReviewTriage != roundReviewTriage(a.reserved.Groups, prior) ||
 		!reflect.DeepEqual(a.reserved.Carried, p.RepairProof.Carried) || !reflect.DeepEqual(a.reserved.Carried, p.Approval.Consumption) {
 		return errors.New("automatic child changed its original scope, setup, approval or allowance")
 	}
@@ -181,7 +187,7 @@ func (v verifiedRoundOrigin) replay(ctx context.Context, dir string, c continuat
 		if err != nil {
 			return out, err
 		}
-		if err := a.verifyChild(p, v); err != nil {
+		if err := a.verifyChild(p, v, attempts[:n]); err != nil {
 			return out, err
 		}
 		out, err = verifyRoundClosure(ctx, p, v.origin, a)
@@ -256,10 +262,13 @@ func prepareContinuationRound(ctx context.Context, d continuationDecision, remot
 				requireAbsent(dir, roundPrepareMarker(tip.ordinal)) != nil {
 				return preparedPlan{}, errors.New("the reserved preparation must be reconciled without replacement")
 			}
-			return stageReservedRound(ctx, dir, &c, v, book, tip, remote)
+			return stageReservedRound(ctx, dir, &c, v, book, tip, attempts[:len(attempts)-1], remote)
 		}
 	}
 	ordinal := len(attempts) + 1
+	if ordinal == 1 && !usesRoundTriage(d.Rounds.InitialGroups) {
+		return preparedPlan{}, errors.New("a fresh automatic reservation requires typed Lead triage for all initial groups")
+	}
 	if d.Rounds.Ordinal != ordinal || ordinal > automaticRepairLimit || ordinal > 1 && len(d.Rounds.InitialGroups) != 0 {
 		return preparedPlan{}, errors.New("automatic repair requires the next unspent ordinal within the original ceiling")
 	}
@@ -299,7 +308,7 @@ func prepareContinuationRound(ctx context.Context, d continuationDecision, remot
 		return preparedPlan{}, err
 	}
 	a.reservation = c.tip()
-	return stageReservedRound(ctx, dir, &c, v, book, a, nil)
+	return stageReservedRound(ctx, dir, &c, v, book, a, attempts, nil)
 }
 
 func roundPrepareMarker(ordinal int) string {
@@ -307,7 +316,7 @@ func roundPrepareMarker(ordinal int) string {
 }
 
 func stageReservedRound(ctx context.Context, dir string, c *continuationRounds, v verifiedRoundOrigin, book cookbook,
-	a roundAttempt, resumeRemote continuationRemote) (preparedPlan, error) {
+	a roundAttempt, prior []roundAttempt, resumeRemote continuationRemote) (preparedPlan, error) {
 	if resumeRemote != nil {
 		if err := observeRoundDraft(ctx, dir, v, resumeRemote); err != nil {
 			return preparedPlan{}, err
@@ -331,7 +340,7 @@ func stageReservedRound(ctx context.Context, dir string, c *continuationRounds, 
 		}
 	}
 	child, err := createContinuationPlan(dir, v.p, book, seed, format, r.ID, a.reservation, v.origin.SpecEntry,
-		d, r.Carried, v.origin.Published)
+		d, r.Carried, v.origin.Published, roundReviewTriage(r.Groups, prior))
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -377,7 +386,7 @@ func (p approvedPlan) verifyRoundAdmission(ctx context.Context, dispatch, spent 
 	if err != nil {
 		return err
 	}
-	if err := a.verifyChild(p, v); err != nil {
+	if err := a.verifyChild(p, v, attempts[:len(attempts)-1]); err != nil {
 		return err
 	}
 	if _, err := v.replay(ctx, dir, c, attempts); err != nil {
@@ -555,7 +564,7 @@ func closeContinuationRound(ctx context.Context, dir string, p approvedPlan, ins
 	if err != nil {
 		return result, err
 	}
-	if err := a.verifyChild(p, v); err != nil {
+	if err := a.verifyChild(p, v, attempts[:len(attempts)-1]); err != nil {
 		return result, err
 	}
 	out, err := v.replay(ctx, dir, c, attempts)
@@ -619,7 +628,7 @@ func closeContinuationRound(ctx context.Context, dir string, p approvedPlan, ins
 		}
 	}
 	for _, group := range a.reserved.Groups {
-		if group.Disposition == "actionable" {
+		if group.blocks() {
 			result.Round.GroupDigests[group.ID] = continuationDigest(group)
 		}
 	}

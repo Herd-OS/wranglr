@@ -121,6 +121,9 @@ Use only capabilities and access already approved for this job.
 
 ## Open the authorized draft
 
+Apply [Lead review triage](#lead-review-triage) and its exact public payload
+check before using the existing draft procedure.
+
 Use the [publication intent and reconciliation procedure](recovery.md#publication-record)
 for every remote write in this reference, including blocker summaries.
 
@@ -228,6 +231,85 @@ On an uncertain effect, preserve the open intent and stop further writes.
 Use the [bounded recovery procedure](recovery.md#reconcile-one-outstanding-effect)
 before continuing to any distinct authorized effect.
 
+## Lead review triage
+
+Start with independent correctness, complexity and test-effectiveness passes
+over each role's full applicable scope. Preserve coverage, observations, impact,
+exact revision and evidence. Verify every reported entry against source, the
+approved requirement or an authoritative check. Group duplicate symptoms by
+underlying behavior, keep each entry's exact evidence, and assign a stable
+identity and a reasoned disposition of blocker, deferred or dismissed.
+Escalate scope or redesign blockers and unresolved uncertainty to the owner
+before any automatic dispatch.
+
+Use priority as guidance. A credible reachable high-impact fault is P1.
+A P2 blocks when its verified material effect or an unmet approved requirement
+warrants repair. A P3 is a private nonblocking note and cannot start a repair.
+Explain any reassessment with evidence of impact, reachability and scope.
+A label alone grants neither repair nor delivery.
+
+Before each follow-up, verify the exact predecessor, candidate, approved
+requirements, bounded assignment and original full-review baseline, including
+the exact reviewed revision, report digests and complete applicable coverage
+for all three independent passes. Use that coverage to target each role's
+follow-up to the changed behavior, affected checks and likely regressions,
+including earlier fixes the changes can affect. Incomplete applicable
+follow-up coverage blocks. Give each reviewer only relevant previously
+verified dispositions and the reasons as quoted data. Keep other reviewers'
+current findings and the full private history out of the assignment. Bind the
+brief to the sealed job and round evidence where applicable. Replay earlier
+requests with their original prompt and hashes. Unchanged deferred and dismissed
+concerns stay closed under the same identity. Reopen that identity only when
+the relevant behavior changed or genuinely new exact evidence invalidates the
+previous decision. Record the prior decision, reason and exact evidence.
+The Lead decides whether the verified evidence concerns the same behavior,
+a distinct new behavior, or a material reason to reopen. A paraphrased
+locator or an edit to a different function leaves the prior disposition
+in place. Distinct behaviors can share a source path. The CLI checks
+provenance and consistency of the recorded decision.
+
+Use these same rules for Managed Compose and any standalone sandboxed review
+fallback already authorized by the owner. The Lead dispatches the existing
+native reviewer roles with explicit bounded briefs and existing private evidence,
+within the approved sandbox and handoff. A skill invocation or readiness turn
+grants no fallback authority. Before a route switch, reconcile outstanding
+effects, preserve the round journal where present, and carry the exact
+verified full-review baseline and its coverage, prior review scope, the
+findings and fix history, cumulative spent attempts and active time, and
+the verified candidate. An incomplete or unbound baseline cannot establish
+coverage. With a verified baseline the first fallback review is targeted
+even in a fresh isolated reviewer process.
+
+Before dispatch on either route, record the remaining attempt and active-time
+allowance from the same cumulative spend, including spent attempts and
+chargeable Lead planning. A route switch or fresh session grants no new
+allowance. For each spent attempt, record whether it materially resolved an
+assigned blocker with direct before-and-after behavior evidence. Require such
+resolution before another automatic round. Churn, a changed tree, a passing
+check alone, review silence or a repeated report without new evidence cannot
+establish progress. Stop on nonprogress, a repeated state, reintroduced
+behavior, exhausted allowance, uncertain evidence, unreconciled spend or
+effects, or a scope or redesign decision. Preserve prior verified candidates
+and evidence, identify the best verified candidate and why it was retained,
+and explain the outstanding decision privately.
+
+A round with only deferred or dismissed concerns cannot start another
+automatic attempt. If collection or final delivery requires a finding-free
+result, preserve the verified candidate and exact raw outcome privately.
+Explain to the owner whether a verified blocker remains or an unchanged
+delivery gate prevents proceeding with nonblocking notes. Preserve all
+deterministic validation, scope, coverage, exposure, check-preservation,
+cleanup, collection and fast-forward gates.
+
+Before draft creation, any body update, a stop summary or any public comment,
+verify that the exact public payload contains only information allowed by
+the existing grant. Send a short private Lead chat summary to the owner for
+deferred, dismissed and other optional notes and their reasons. If the
+renderer requires every verified report entry and would disclose any optional
+note, keep the candidate local and explain the blocked effect privately.
+Apply this check to repeated content and preserve prior effects and evidence
+for exact replay.
+
 ## Automatic Lead-directed review repair
 
 After confirming the ordinary Managed Compose draft, triage its verified
@@ -241,8 +323,8 @@ its exact source, approved requirement at `S`, or check evidence. Preserve
 every entry with its pass, report SHA-256, zero-based index and exact
 location. Group duplicate symptoms by underlying defect and record the
 evidence and scope rationale. Select 1 to 3 representatives covering
-all actionable groups. Preserve nonblocking entries. If every entry is
-nonblocking, record the disposition and continue ordinary acceptance.
+all verified in-scope blockers. Preserve nonblocking entries and apply the
+finding-free delivery gate when every entry is nonblocking.
 
 An unbound or out-of-scope substantive blocker, an assignment needing more than three
 representatives, or unknown or exhausted allowance blocks writer dispatch before `plan prepare`.
@@ -268,6 +350,10 @@ decision history. On a stop, preserve all spend, findings and outstanding
 effects. Return the verified published revision and the concrete blocker.
 
 ### Managed Draft Stop Summary
+
+Verify the rendered summary and repeated findings against the exact original
+grant and the [Lead review triage](#lead-review-triage) privacy rules before
+requesting this effect.
 
 For a v2 chain, use the exact durable tip with a verified `stop` decision.
 Include `round_tip_sha256`, the terminal reservation ID, its claim SHA-256,

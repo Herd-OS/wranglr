@@ -32,6 +32,7 @@ type jobBinding struct {
 	Start          string `json:"start,omitempty"`
 	Assignment     string `json:"continuation_assignment,omitempty"`
 	ReviewBaseline string `json:"review_baseline,omitempty"`
+	ReviewTriage   string `json:"review_triage,omitempty"`
 }
 
 func (b jobBinding) reviewBaseline() string {
@@ -39,6 +40,10 @@ func (b jobBinding) reviewBaseline() string {
 		return b.ReviewBaseline
 	}
 	return b.Start
+}
+
+func (b jobBinding) hasReviewPredecessor() bool {
+	return b.Start != "" && b.ReviewBaseline != "" && b.ReviewTriage != ""
 }
 
 func (b jobBinding) executionStart() string {
@@ -53,7 +58,7 @@ func (p approvedPlan) binding() jobBinding {
 		SpecPath: p.SpecPath, SpecSHA256: p.Approval.Binding.SHA256}
 	if p.isContinuation() {
 		b.Start, b.Assignment = p.RepairProof.Start, p.Repair.Diagnostic
-		b.ReviewBaseline = p.RepairProof.ReviewBaseline
+		b.ReviewBaseline, b.ReviewTriage = p.RepairProof.ReviewBaseline, p.RepairProof.ReviewTriage
 	}
 	return b
 }

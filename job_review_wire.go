@@ -343,6 +343,9 @@ func (location reviewLocation) check(ctx context.Context, store string, req jobR
 			baseline = req.reviewBaseline()
 		}
 		revisions = []string{req.Review.Candidate, baseline}
+		if req.hasReviewPredecessor() {
+			revisions = append(revisions, req.Start)
+		}
 	default:
 		return reviewKind.diagnostic(index)
 	}
