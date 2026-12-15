@@ -185,13 +185,16 @@ func (p preparedPlan) localReview(b proposalBinding) (*localContinuationReview, 
 }
 
 func requireLocalOrigin(dir string) error {
-	return errors.Join(checkContinuationTemps(dir), requireAbsent(dir, publicationFile),
-		requireAbsent(dir, publicationBlockerFile), requireAbsent(dir, draftDecisionFile), checkDraftDecisionTemps(dir),
-		requireAbsent(dir, repairRecordFile), requireAbsent(dir, managedDraftStopSummaryFile),
+	return errors.Join(checkContinuationTemps(dir), requireLocalDraftAuthority(dir), requireAbsent(dir, repairRecordFile),
 		requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)), checkRoundEventPins(dir, nil))
 }
 
-func checkDraftDecisionTemps(dir string) error {
+func requireLocalDraftAuthority(dir string) error {
+	return errors.Join(requireAbsent(dir, publicationFile), requireAbsent(dir, publicationBlockerFile),
+		requireAbsent(dir, draftDecisionFile), requireAbsent(dir, managedDraftStopSummaryFile), checkLocalDraftTemps(dir))
+}
+
+func checkLocalDraftTemps(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -199,6 +202,9 @@ func checkDraftDecisionTemps(dir string) error {
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), draftDecisionTemp) {
 			return fmt.Errorf("unresolved draft decision write %s", entry.Name())
+		}
+		if strings.HasPrefix(entry.Name(), ".publication-") {
+			return fmt.Errorf("unresolved publication write %s", entry.Name())
 		}
 	}
 	return nil
@@ -437,6 +443,11 @@ func (p approvedPlan) verifyLocalContinuation(dispatch, claimed bool) error {
 	defer cancel()
 	if err := p.verifyLocalOriginBinding(ctx, dir, r); err != nil {
 		return err
+	}
+	if dispatch || claimed {
+		if err := requireLocalDraftAuthority(p.directory()); err != nil {
+			return err
+		}
 	}
 	if !dispatch {
 		return nil

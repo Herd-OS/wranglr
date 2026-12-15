@@ -16,7 +16,7 @@ import (
 
 func TestManagedLocalReviewRepair(t *testing.T) {
 	for _, scenario := range []string{"delivery", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
-		"incomplete-origin", "missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal",
+		"incomplete-origin", "missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal", "child-draft-authority-after-seal",
 		"claim-interruption", "torn-closure", "torn-inspection", "rejected-review", "incomplete-followup", "nonmaterial"} {
 		t.Run(scenario, func(t *testing.T) { testLocalReviewRepair(t, scenario) })
 	}
@@ -116,14 +116,24 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	var sealed approvedPlan
 	planSuccess(t, ca, &sealed, "seal", child.JobID)
 	planSuccess(t, ca, &sealed, "seal", child.JobID)
-	if scenario == "draft-authority-after-seal" {
-		withLocalDraftConflicts(t, dir, func(t *testing.T, name string) {
+	if scenario == "draft-authority-after-seal" || scenario == "child-draft-authority-after-seal" {
+		conflictDir := dir
+		if scenario == "child-draft-authority-after-seal" {
+			conflictDir = child.directory()
+		}
+		reservation := filepath.Join(dir, continuationFile)
+		before := contents(t, reservation)
+		withLocalDraftConflicts(t, conflictDir, func(t *testing.T, name string) {
 			if _, code, diag := runSandboxCLI(t, f, child.JobID, "run", "--implement"); code != 1 || !strings.Contains(diag, name) {
 				t.Fatalf("dispatch under conflicting authority exited %d: %s", code, diag)
 			}
 			assertAbsent(t, filepath.Join(dir, localClaimPin))
+			if contents(t, reservation) != before {
+				t.Fatal("refused dispatch changed the reservation")
+			}
 			assertAbsent(t, filepath.Join(child.directory(), jobRecordFile))
 			assertAbsent(t, filepath.Join(child.directory(), jobAttemptDir))
+			assertAbsent(t, filepath.Join(child.directory(), "compose-owner"))
 		})
 		return
 	}
@@ -243,7 +253,7 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 
 func withLocalDraftConflicts(t *testing.T, dir string, check func(*testing.T, string)) {
 	t.Helper()
-	for _, name := range []string{publicationBlockerFile, draftDecisionFile, draftDecisionTemp + "fixture"} {
+	for _, name := range []string{publicationFile, publicationBlockerFile, draftDecisionFile, draftDecisionTemp + "fixture", ".publication-fixture"} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(dir, name)
 			write(t, path, "{}", 0600)
