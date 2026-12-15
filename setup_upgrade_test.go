@@ -37,7 +37,7 @@ func verifiedOldManagedKit(t *testing.T, explicitFalse bool) (fixture, string, s
 	binary, err := identifyComposeExecutable(t.Context(), oldRoot, filepath.Base(old))
 	fixtureOK(err)
 	auth := filepath.Join(f.base, "isolated proof login.json")
-	write(t, auth, composeFixtureAuth, 0600)
+	f.provisionComposeLogin(t, auth)
 	settings := managedTestSettings(auth)
 	specDir := "project specs"
 	settings.SpecDir = &specDir
@@ -201,7 +201,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 					fixtureOK(os.Symlink("alternate specs", link))
 				}
 			}
-			code := (cli{strings.NewReader(test.answer), out, out}).run([]string{"setup"})
+			code := (cli{in: strings.NewReader(test.answer), out: out, err: out, setupAuthOwner: fixtureSetupAuthOwner()}).run([]string{"setup"})
 			transcript := out.String()
 			if code != test.code || !strings.Contains(transcript, test.result) || strings.Contains(transcript, "/exit") || strings.Contains(transcript, composeFixtureAuth) {
 				t.Fatalf("setup exit %d, want %d and %q\n%s", code, test.code, test.result, transcript)

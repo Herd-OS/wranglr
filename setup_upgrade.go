@@ -97,7 +97,7 @@ func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, 
 	if err != nil {
 		return err
 	}
-	review, files, err := stageReviewedCompose(stageCtx, p, dir, attempt, upgrade.raw, launcher, binary, false, &upgrade)
+	review, files, err := c.stageReviewedCompose(stageCtx, p, dir, attempt, upgrade.raw, launcher, binary, false, &upgrade)
 	launcher.Close()
 	if err != nil {
 		return err
@@ -126,7 +126,7 @@ func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, 
 	if err != nil {
 		return err
 	}
-	if _, err := p.runSetupProof(ctx, dir, attempt, "personal", []string{review.ID, review.Revision}); err != nil {
+	if _, err := p.runSetupProof(ctx, dir, attempt, "personal", []string{review.ID, review.Revision}, c.setupAuthOwner); err != nil {
 		return err
 	}
 	if err := checkPendingCleanup(filepath.Join(dir, "evidence")); err != nil {

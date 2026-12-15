@@ -85,7 +85,7 @@ func planCall(t *testing.T, input, result any, args ...string) (int, string) {
 			t.Fatal(err)
 		}
 	}
-	status := (cli{&stdin, &stdout, &stderr}).run(append([]string{"plan"}, args...))
+	status := (cli{in: &stdin, out: &stdout, err: &stderr}).run(append([]string{"plan"}, args...))
 	if status != 0 {
 		if stdout.Len() != 0 || stderr.Len() == 0 {
 			t.Fatalf("expected diagnostics on stderr only; stdout %q stderr %q", &stdout, &stderr)

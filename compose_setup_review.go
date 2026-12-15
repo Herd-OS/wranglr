@@ -86,7 +86,7 @@ func inspectVerifiedCompose(ctx context.Context, root *os.Root, book cookbook, a
 	return directory, files, nil
 }
 
-func stageReviewedCompose(ctx context.Context, project project, dir string, attempt setupAttempt, settings []byte, launcher *os.Root, binary fileIdentity, restage bool, upgrade *managedUpgrade) (composeSetupReview, []fileIdentity, error) {
+func (c cli) stageReviewedCompose(ctx context.Context, project project, dir string, attempt setupAttempt, settings []byte, launcher *os.Root, binary fileIdentity, restage bool, upgrade *managedUpgrade) (composeSetupReview, []fileIdentity, error) {
 	revision, err := setupSourceRevision(project.root)
 	if err != nil {
 		return composeSetupReview{}, nil, err
@@ -111,7 +111,7 @@ func stageReviewedCompose(ctx context.Context, project project, dir string, atte
 			return composeSetupReview{}, nil, fmt.Errorf("managed backup path %q must be vacant: %w", review.Backup, err)
 		}
 	}
-	if err := checkComposeAuth(attempt.ManagedAuth, project.root); err != nil {
+	if err := checkComposeAuthWithOwner(attempt.ManagedAuth, project.root, c.setupAuthOwner); err != nil {
 		return composeSetupReview{}, nil, err
 	}
 	files, stage, err := stageComposePreview(ctx, dir, settings, launcher, binary, attempt.ManagedAuth)
@@ -182,7 +182,7 @@ func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, 
 	if err := review.checkRevision(p.root); err != nil {
 		return err
 	}
-	if err := checkComposeAuth(attempt.ManagedAuth, p.root); err != nil {
+	if err := checkComposeAuthWithOwner(attempt.ManagedAuth, p.root, c.setupAuthOwner); err != nil {
 		return err
 	}
 	settings, err := readBoundComposeSettings(preview, files)
@@ -215,7 +215,7 @@ func (c cli) installReviewedCompose(ctx context.Context, p project, dir string, 
 	if err := review.checkRevision(p.root); err != nil {
 		return err
 	}
-	if err := checkComposeAuth(attempt.ManagedAuth, p.root); err != nil {
+	if err := checkComposeAuthWithOwner(attempt.ManagedAuth, p.root, c.setupAuthOwner); err != nil {
 		return err
 	}
 	if err := p.checkComposeSetupScope(attempt); err != nil {

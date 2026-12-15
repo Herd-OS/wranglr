@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 					os.Exit(1)
 				}
 			}
-			c := cli{os.Stdin, os.Stdout, os.Stderr}
+			c := cli{in: os.Stdin, out: os.Stdout, err: os.Stderr}
 			args := os.Args[1:]
 			if len(args) == 2 && args[1] == "turn" {
 				authOwner, err := stagedComposeFixtureAuthOwner()
@@ -77,7 +77,7 @@ func TestMain(m *testing.M) {
 			if path := os.Getenv("WRANGLR_TEST_ROUND_REMOTE"); path != "" {
 				roundDispatchRemote = readFixtureRoundRemote(path)
 			}
-			os.Exit((cli{os.Stdin, os.Stdout, os.Stderr}).run(os.Args[2:]))
+			os.Exit((cli{in: os.Stdin, out: os.Stdout, err: os.Stderr, setupAuthOwner: fixtureSetupAuthOwner()}).run(os.Args[2:]))
 		}
 	}
 	os.Exit(m.Run())
@@ -183,7 +183,7 @@ func fakeCodex(args []string) int {
 			if _, err := fmt.Sscanf(context, "%q", &attempt); err != nil {
 				panic(err)
 			}
-			status := (cli{os.Stdin, os.Stdout, os.Stderr}).run([]string{"setup-proof", attempt, os.Getenv("WRANGLR_SELECTION"), "--owner-confirmed"})
+			status := (cli{in: os.Stdin, out: os.Stdout, err: os.Stderr, setupAuthOwner: fixtureSetupAuthOwner()}).run([]string{"setup-proof", attempt, os.Getenv("WRANGLR_SELECTION"), "--owner-confirmed"})
 			if status == 0 && os.Getenv("WRANGLR_EXPECT_PENDING_VERIFICATION") != "" {
 				if _, err := os.Lstat(filepath.Join(filepath.Dir(attempt), "verified.json")); !errors.Is(err, os.ErrNotExist) {
 					panic("managed proof wrote verification before the setup session exited")
@@ -498,7 +498,7 @@ func (f fixture) writeCookbook(t *testing.T, dir, behavior, extra string) {
 
 func invoke(input string, args ...string) (int, string) {
 	var out bytes.Buffer
-	status := (cli{strings.NewReader(input), &out, &out}).run(args)
+	status := (cli{in: strings.NewReader(input), out: &out, err: &out, setupAuthOwner: fixtureSetupAuthOwner()}).run(args)
 	return status, out.String()
 }
 
@@ -543,7 +543,12 @@ func TestProjectDiscoveryAndPaths(t *testing.T) {
 	})
 	other := filepath.Join(f.base, "other", filepath.Base(f.root))
 	mkdir(t, filepath.Dir(other))
-	git(t, f.base, "clone", "-q", f.root, other)
+	clone := exec.Command("git", "clone", "-q", "--", f.root, other)
+	clone.Dir = f.base
+	clone.Env = append(clone.Environ(), "GIT_ALLOW_PROTOCOL=file")
+	if output, err := clone.CombinedOutput(); err != nil {
+		t.Fatalf("clone fixture: %v: %s", err, output)
+	}
 	p, err := projectAt(other)
 	if err != nil || p.personal == f.p.personal || p.state == f.p.state {
 		t.Fatalf("same-name clone shares binding: %+v %v", p, err)
@@ -628,6 +633,13 @@ func (f fixture) checkCalls(t *testing.T, args []string, input string, status in
 	t.Helper()
 	recipeLog := filepath.Join(f.base, "recipe.log")
 	codexBefore, recipeBefore := len(fixtureCalls(t, f.codexLog)), len(fixtureCalls(t, recipeLog))
+	if slices.Contains(native, "login") {
+		// Reserve an inode for fakeSetupLogin to populate and move into place.
+		pending := filepath.Join(f.base, pendingFixtureLogin)
+		file := newPinnedLogin(t, pending)
+		defer os.Remove(pending)
+		fixtureOK(saveJSON(f.base, pendingFixtureLogin+".json", composeLoginIdentity(pending, file)))
+	}
 	code, out := invoke(input, args...)
 	if code != status || !strings.Contains(out, message) {
 		t.Fatalf("wranglr %q: status %d output %q, want %d and %q", args, code, out, status, message)

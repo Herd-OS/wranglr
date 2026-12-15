@@ -414,7 +414,7 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 	reject("no such file", "install", "--owner-confirmed", strings.Repeat("a", 64))
 	reject("isolated native login file is missing", "stage", settings)
 	mkdir(t, filepath.Dir(auth))
-	write(t, auth, composeFixtureAuth, 0600)
+	f.provisionComposeLogin(t, auth)
 	reject("private direct file", "stage", auth)
 	authLink := filepath.Join(dir, "auth-hardlink.toml")
 	fixtureOK(os.Link(auth, authLink))
@@ -541,7 +541,7 @@ func TestManagedComposePreviewCLI(t *testing.T) {
 	fixtureOK(os.Symlink(filepath.Join(f.root, "not-an-auth-file"), auth))
 	reject("canonical isolated credential path", "install", "--owner-confirmed", current)
 	fixtureOK(os.Remove(auth))
-	write(t, auth, composeFixtureAuth, 0600)
+	f.provisionComposeLogin(t, auth)
 
 	moved := filepath.Join(dir, "moved-preview")
 	fixtureOK(os.Rename(preview, moved))
@@ -885,9 +885,7 @@ func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []stri
 		t.Fatal(err)
 	}
 	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
-	if err := os.WriteFile(settings.AuthFile, []byte(composeFixtureAuth), 0600); err != nil {
-		t.Fatal(err)
-	}
+	f.provisionComposeLogin(t, settings.AuthFile)
 	raw, err := toml.Marshal(settings)
 	if err != nil {
 		t.Fatal(err)
@@ -923,24 +921,54 @@ func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []stri
 	if err := saveJSON(p.state, "verified.json", verified); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Lstat(settings.AuthFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stat := info.Sys().(*syscall.Stat_t)
-	login := composeFixtureLogin{Path: settings.AuthFile, Device: uint64(stat.Dev), Inode: uint64(stat.Ino)}
-	if err := saveJSON(f.base, composeFixtureLoginFile, login); err != nil {
-		t.Fatal(err)
-	}
 	installManagedDockerStub(t, filepath.Join(f.base, "bin"))
 	return f, brief
 }
 
+const composeFixtureBaseEnv = "WRANGLR_TEST_COMPOSE_BASE"
 const composeFixtureLoginFile = "compose-fixture-login.json"
 
 type composeFixtureLogin struct {
 	Path          string
 	Device, Inode uint64
+}
+
+// Keep the inode allocated even if the test unlinks and recreates the path.
+// The pin lives in the test process, including across fixture subprocess exits.
+func newPinnedLogin(t *testing.T, path string) *os.File {
+	t.Helper()
+	file := fixtureValue(os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600))
+	t.Cleanup(func() { fixtureOK(file.Close()) })
+	return file
+}
+
+func composeLoginIdentity(path string, file *os.File) composeFixtureLogin {
+	stat := fixtureValue(file.Stat()).Sys().(*syscall.Stat_t)
+	return composeFixtureLogin{Path: path, Device: uint64(stat.Dev), Inode: uint64(stat.Ino)}
+}
+
+func (f fixture) provisionComposeLogin(t *testing.T, path string) {
+	t.Helper()
+	t.Setenv(composeFixtureBaseEnv, f.base)
+	file := newPinnedLogin(t, path)
+	fixtureValue(file.WriteString(composeFixtureAuth))
+	fixtureOK(saveJSON(f.base, composeFixtureLoginFile, composeLoginIdentity(path, file)))
+}
+
+// Fake sign-in may publish a new identity between the probe and inspection.
+// Only the fixture that wrote the record can supply a synthetic observation.
+func fixtureSetupAuthOwner() composeAuthOwner {
+	base := os.Getenv(composeFixtureBaseEnv)
+	if base == "" {
+		return nil
+	}
+	return func(path string, stat syscall.Stat_t) uint32 {
+		owner := fixtureValue(readComposeFixtureAuthOwner(base))
+		if owner == nil {
+			return stat.Uid
+		}
+		return owner(path, stat)
+	}
 }
 
 func (login composeFixtureLogin) owner(path string, stat syscall.Stat_t) uint32 {
@@ -979,7 +1007,7 @@ func installManagedDockerStub(t *testing.T, bin string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shim := "#!/bin/sh\nexec " + shellArg(exe) + " fixture-compose-docker \"$@\"\n"
+	shim := "#!/bin/sh\nexport " + composeFixtureBaseEnv + "=" + shellArg(filepath.Dir(bin)) + "\nexec " + shellArg(exe) + " fixture-compose-docker \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(shim), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -1200,7 +1228,7 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 	fixtureOK(saveJSON(dir, "attempt.json", attempt))
 
 	expect(t, 1, "isolated native login file is missing", args...)
-	write(t, auth, composeFixtureAuth, 0600)
+	f.provisionComposeLogin(t, auth)
 	fixtureOK(os.Chmod(auth, 0644))
 	expect(t, 1, "isolated native login file is unsafe", args...)
 	for _, path := range []string{dockerCalled, filepath.Join(dir, "evidence"), filepath.Join(dir, "handoff.json")} {
@@ -1223,7 +1251,7 @@ func TestManagedComposeLegacyProofAndOrdinaryReadiness(t *testing.T) {
 	}
 	fixtureOK(os.Remove(auth))
 	expect(t, 0, "Recipe readiness: passed", "doctor")
-	write(t, auth, composeFixtureAuth, 0600)
+	f.provisionComposeLogin(t, auth)
 	a := approveImplementationWithPlanningCount(t, brief, 600, 0, 1)
 	stdout, stderr, code := callManagedCLI("job", "run", a.JobID)
 	var result jobOutcome
@@ -1689,7 +1717,12 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	var authOwner composeAuthOwner
 	if composeModelTurn(action) {
 		var err error
-		authOwner, err = readComposeFixtureAuthOwner(filepath.Dir(source))
+		base := os.Getenv(composeFixtureBaseEnv)
+		if base == "" {
+			// Custom fault shims use the source at the fixture root.
+			base = filepath.Dir(source)
+		}
+		authOwner, err = readComposeFixtureAuthOwner(base)
 		if err != nil {
 			return err
 		}
@@ -1904,7 +1937,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	if truncate {
 		output = &truncated
 	}
-	err = (cli{os.Stdin, output, os.Stderr}).runComposeGuest(g)
+	err = (cli{in: os.Stdin, out: output, err: os.Stderr}).runComposeGuest(g)
 	if truncate && err == nil {
 		if truncated.Len() < 1024 {
 			return errors.New("fixture did not capture a complete review transfer")
@@ -2489,9 +2522,11 @@ func TestManagedComposeCopiesOnlyApprovedNativeLogin(t *testing.T) {
 	dir := t.TempDir()
 	source, home := filepath.Join(dir, "source"), filepath.Join(dir, "codex")
 	mkdir(t, home)
-	write(t, source, composeFixtureAuth, 0600)
+	file := newPinnedLogin(t, source)
+	fixtureValue(file.WriteString(composeFixtureAuth))
+	owner := composeLoginIdentity(source, file).owner
 	noChown := func(string, int) error { return nil }
-	digest, err := copyComposeAuth(source, home, noChown, nil)
+	digest, err := copyComposeAuth(source, home, noChown, owner)
 	if err != nil || fmt.Sprintf("%x", digest) != digestBytes([]byte(composeFixtureAuth)) {
 		t.Fatal("approved synthetic login was not copied", err)
 	}
@@ -2505,7 +2540,7 @@ func TestManagedComposeCopiesOnlyApprovedNativeLogin(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			write(t, source, data, 0600)
-			if _, err := copyComposeAuth(source, home, noChown, nil); err == nil {
+			if _, err := copyComposeAuth(source, home, noChown, owner); err == nil {
 				t.Fatal("unsupported login admitted")
 			}
 			assertAbsent(t, installed)
@@ -2514,7 +2549,7 @@ func TestManagedComposeCopiesOnlyApprovedNativeLogin(t *testing.T) {
 	write(t, source, composeFixtureAuth, 0600)
 	link := filepath.Join(dir, "linked-login")
 	fixtureOK(os.Symlink(source, link))
-	if _, err := copyComposeAuth(link, home, noChown, nil); err == nil {
+	if _, err := copyComposeAuth(link, home, noChown, owner); err == nil {
 		t.Fatal("linked login admitted")
 	}
 	assertAbsent(t, installed)
