@@ -1,0 +1,59 @@
+#!/bin/sh
+# Run from the repository root in the pinned offline checker. As in the
+# full check, the guest lifecycle removes the adapter's private Go caches.
+set -eu
+
+fail() {
+  printf 'test-check-cli-offline: %s\n' "$1" >&2
+  exit 1
+}
+
+[ "$(id -u)" = 65533 ] && [ "$(id -g)" = 65533 ] || fail 'expected checker 65533:65533'
+[ "${GIT_ALLOW_PROTOCOL-unset}" = '' ] || fail 'expected an empty Git protocol allowlist'
+
+umask 077
+scratch=$(mktemp -d /tmp/wranglr-preflight.XXXXXXXX)
+trap 'rm -rf "$scratch"' EXIT
+
+# Give the negative case every PATH prerequisite except mv.
+mkdir "$scratch/bin"
+for tool in id git mktemp mkdir cp chmod rm env cmp grep; do
+  ln -s "$(command -v "$tool")" "$scratch/bin/$tool"
+done
+
+check_case() {
+  fixture="$scratch/$1"
+  mkdir -p "$fixture/scripts"
+  cp go.mod go.sum "$fixture/"
+  cp scripts/check-cli-offline "$fixture/scripts/"
+  cat > "$fixture/scripts/check-cli" <<SUITE
+#!/bin/sh
+echo invoked > ../$1.invoked
+exit $2
+SUITE
+  chmod +x "$fixture/scripts/check-cli"
+  (
+    cd "$fixture"
+    git init -q
+    git add go.mod go.sum scripts
+    git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
+  )
+
+  status=0
+  (cd "$fixture" && PATH="$3" ./scripts/check-cli-offline) 2>"$fixture.stderr" || status=$?
+  if [ "$status" != "$4" ]; then
+    cat "$fixture.stderr" >&2
+    fail "$1 expected exit $4, got $status"
+  fi
+  if [ "$4" = 2 ]; then
+    grep -Fxq 'check-cli-offline: missing mv' "$fixture.stderr" || fail 'missing mv diagnostic absent'
+    [ ! -e "$fixture.invoked" ] || fail 'suite ran without mv'
+  else
+    [ -s "$fixture.invoked" ] || fail "$1 did not invoke the suite"
+  fi
+}
+
+# Case name, synthetic suite exit, adapter PATH, expected adapter exit.
+check_case missing-mv 0 "$scratch/bin" 2
+check_case success 0 "$PATH" 0
+check_case failure 1 "$PATH" 1

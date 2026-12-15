@@ -13,10 +13,11 @@ export GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOENV=off GOWORK=off
 export GOFLAGS=-mod=readonly CGO_ENABLED=0
 unset GOOS GOARCH
 
-for tool in id git mktemp mkdir cp chmod rm env cmp grep; do
+for tool in id git mktemp mkdir cp chmod rm env cmp grep mv; do
   command -v "$tool" >/dev/null || fail "missing $tool"
 done
-for file in ./scripts/check-cli "$GOROOT/bin/go" "$GOROOT/bin/gofmt" \
+for file in ./scripts/check-cli /bin/sleep "$GOROOT/bin/go" "$GOROOT/bin/gofmt" \
+  "$GOROOT"/pkg/tool/linux_amd64/asm \
   "$GOROOT"/pkg/tool/linux_amd64/compile "$GOROOT"/pkg/tool/linux_amd64/link \
   "$GOROOT"/pkg/tool/linux_amd64/vet; do
   [ -f "$file" ] && [ -x "$file" ] || fail "missing executable $file"
