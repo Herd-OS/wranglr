@@ -43,38 +43,46 @@ type continuationAcceptance struct {
 }
 
 type continuationReservation struct {
-	Version           int                     `json:"version"`
-	ID                string                  `json:"id"`
-	OriginalHandoff   string                  `json:"original_handoff_sha256"`
-	PublicationSHA256 string                  `json:"publication_sha256"`
-	CollectionSHA256  string                  `json:"collection_sha256"`
-	Base              string                  `json:"base"`
-	SpecCommit        string                  `json:"spec_commit"`
-	SpecEntry         string                  `json:"spec_entry"`
-	SpecPath          string                  `json:"spec_path"`
-	SpecSHA256        string                  `json:"spec_sha256"`
-	Decision          continuationDecision    `json:"lead_decision"`
-	Observed          continuationObservation `json:"draft_observation"`
-	TerminalSHA256    string                  `json:"terminal_sha256"`
-	Carried           planningConsumption     `json:"carried"`
-	Seed              string                  `json:"seed"`
-	Job               string                  `json:"job,omitempty"`
-	Prepared          string                  `json:"prepared_sha256,omitempty"`
-	Claim             string                  `json:"claim_sha256,omitempty"`
-	Closed            *continuationClosure    `json:"closed,omitempty"`
+	Local             *localContinuationRecord `json:"local,omitempty"`
+	Version           int                      `json:"version"`
+	ID                string                   `json:"id"`
+	OriginalHandoff   string                   `json:"original_handoff_sha256"`
+	PublicationSHA256 string                   `json:"publication_sha256"`
+	CollectionSHA256  string                   `json:"collection_sha256"`
+	Base              string                   `json:"base"`
+	SpecCommit        string                   `json:"spec_commit"`
+	SpecEntry         string                   `json:"spec_entry"`
+	SpecPath          string                   `json:"spec_path"`
+	SpecSHA256        string                   `json:"spec_sha256"`
+	Decision          continuationDecision     `json:"lead_decision"`
+	Observed          continuationObservation  `json:"draft_observation"`
+	TerminalSHA256    string                   `json:"terminal_sha256"`
+	Carried           planningConsumption      `json:"carried"`
+	Seed              string                   `json:"seed"`
+	Job               string                   `json:"job,omitempty"`
+	Prepared          string                   `json:"prepared_sha256,omitempty"`
+	Claim             string                   `json:"claim_sha256,omitempty"`
+	Closed            *continuationClosure     `json:"closed,omitempty"`
 }
 
 func (r continuationReservation) digest() string {
 	r.Job, r.Prepared, r.Claim, r.Closed = "", "", "", nil
+	if r.Local != nil {
+		local := *r.Local
+		local.Candidate, local.Inspection = nil, nil
+		r.Local = &local
+	}
 	return continuationDigest(r)
 }
 
 func readLegacyContinuation(dir string) (continuationReservation, error) {
-	var r continuationReservation
-	if err := checkRoundEventPins(dir, nil); err != nil {
-		return r, err
+	if err := requireAbsent(dir, localReservationPin); err != nil {
+		return continuationReservation{}, err
 	}
-	err := readJobJSON(dir, continuationFile, &r)
+	r, err := readOneOffContinuation(dir)
+	if err == nil && (r.Version != 1 || r.Local != nil) {
+		err = errors.New("draft continuation requires a draft reservation")
+	}
 	return r, err
 }
 
@@ -216,7 +224,7 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 		return preparedPlan{}, err
 	}
 	job, err := createContinuationPlan(dir, original, book, seed, format, reservation.ID, reservation.digest(),
-		entry, decision, reservation.Carried, "", "")
+		entry, decision, reservation.Carried, "", "", false)
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -225,7 +233,7 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 }
 
 func createContinuationPlan(dir string, original approvedPlan, book cookbook, seed planningGit, format, id, reservation,
-	entry string, decision continuationDecision, carried planningConsumption, baseline, triage string) (preparedPlan, error) {
+	entry string, decision continuationDecision, carried planningConsumption, baseline, triage string, local bool) (preparedPlan, error) {
 	brief := original.planningBrief
 	brief.PublicationAuthorized, brief.DraftIntent = false, nil
 	brief.Repair = &repairInput{OriginalJob: original.JobID, Reservation: id, GitDir: seed.dir,
@@ -242,6 +250,7 @@ func createContinuationPlan(dir string, original approvedPlan, book cookbook, se
 	proof := &repairProof{IntentSHA256: reservation, SpecPath: original.SpecPath,
 		SpecSHA256: original.Approval.Binding.SHA256, SpecMode: mode, Appendix: original.CommitID,
 		Decision: original.Approval.Decision, Carried: carried, Start: decision.Candidate, ReviewBaseline: baseline, ReviewTriage: triage}
+	proof.LocalReviewRepair = local
 	return createPlan(filepath.Dir(dir), brief, original.Setup, book, seed, format, proof)
 }
 
@@ -361,6 +370,9 @@ func createContinuationSeed(source planningGit, path, format, ref, head string) 
 }
 
 func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
+	if p.isLocalReviewRepair() {
+		return p.verifyLocalContinuation(dispatch, false)
+	}
 	if p.RepairProof.ReviewBaseline != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 		defer cancel()
@@ -434,18 +446,30 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 }
 
 type continuationClosure struct {
-	Round                 *roundClosureView   `json:"round,omitempty"`
-	HandoffSHA256         string              `json:"handoff_sha256"`
-	TerminalSHA256        string              `json:"terminal_sha256"`
-	Outcome               string              `json:"outcome"`
-	Boundary              string              `json:"boundary"`
-	Consumption           planningConsumption `json:"consumption"`
-	ValidationCorrections int                 `json:"validation_corrections"`
-	ReviewCorrections     int64               `json:"review_corrections"`
+	Local                 *localContinuationClosureView `json:"local,omitempty"`
+	Revision              string                        `json:"candidate,omitempty"`
+	Round                 *roundClosureView             `json:"round,omitempty"`
+	HandoffSHA256         string                        `json:"handoff_sha256"`
+	TerminalSHA256        string                        `json:"terminal_sha256"`
+	Outcome               string                        `json:"outcome"`
+	Boundary              string                        `json:"boundary"`
+	Consumption           planningConsumption           `json:"consumption"`
+	ValidationCorrections int                           `json:"validation_corrections"`
+	ReviewCorrections     int64                         `json:"review_corrections"`
 }
 
 func (p approvedPlan) verifyRecordedContinuationClaim() error {
 	dir := filepath.Join(filepath.Dir(p.directory()), p.Repair.OriginalJob)
+	if p.isLocalReviewRepair() {
+		r, err := p.readLocalClaim(dir)
+		if err != nil {
+			return err
+		}
+		if r.Claim != handoffDigest(p) {
+			return errors.New("local repair lacks its exact durable claim")
+		}
+		return r.verifyLocalJournal(dir)
+	}
 	if p.RepairProof.ReviewBaseline != "" {
 		c, attempts, err := readContinuationRounds(dir)
 		if err != nil {
@@ -458,11 +482,11 @@ func (p approvedPlan) verifyRecordedContinuationClaim() error {
 		}
 		return errors.New("automatic repair lacks its exact durable claim")
 	}
-	r, err := readLegacyContinuation(dir)
+	r, err := p.readOneOffClaim(dir)
 	if err != nil {
 		return err
 	}
-	if r.Version != 1 || r.ID != p.Repair.Reservation || r.Job != p.JobID ||
+	if r.ID != p.Repair.Reservation || r.Job != p.JobID ||
 		r.Prepared != preparedDigest(p.preparedPlan) || r.digest() != p.RepairProof.IntentSHA256 ||
 		r.Claim != handoffDigest(p) {
 		return errors.New("continued implementation lacks its original exact durable claim")
@@ -521,6 +545,9 @@ func closeContinuationWithInspection(ctx context.Context, id string, inspection 
 	}
 	if p.RepairProof.ReviewBaseline != "" {
 		return closeContinuationRound(ctx, originalDir, p, inspection)
+	}
+	if p.isLocalReviewRepair() {
+		return closeLocalContinuation(ctx, originalDir, p, inspection)
 	}
 	if inspection != nil {
 		return continuationClosure{}, errors.New("inspection requires a version 2 automatic repair round")

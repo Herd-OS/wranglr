@@ -1,0 +1,405 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestManagedLocalReviewRepair(t *testing.T) {
+	for _, scenario := range []string{"delivery", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
+		"incomplete-origin", "missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal", "child-draft-authority-after-seal",
+		"claim-interruption", "torn-closure", "torn-inspection", "rejected-review", "incomplete-followup", "nonmaterial"} {
+		t.Run(scenario, func(t *testing.T) { testLocalReviewRepair(t, scenario) })
+	}
+}
+
+func testLocalReviewRepair(t *testing.T, scenario string) {
+	requireOwnerFixtureHost(t)
+	ctx := t.Context()
+	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+	installLocalRemoteTripwires(t, f)
+	brief.Limits = planningLimits{new(int64(0)), new(int64(14400))}
+	var prepared preparedPlan
+	planSuccess(t, brief, &prepared, "prepare")
+	writeDraft(t, prepared, "# Application behavior\n\nVerify each approved application input.\n")
+	approval := reviewDraft(t, prepared)
+	var original approvedPlan
+	planSuccess(t, approval, &original, "seal", prepared.JobID)
+	dir := original.directory()
+	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
+	if scenario == "incomplete-origin" {
+		write(t, filepath.Join(dir, "fixture-review-fault"), "coverage-gap", 0600)
+		out := requireJobState(t, f, original.JobID, "run", 1, "reviews_incomplete", "removed", "--implement")
+		d := localContinuationDecision{continuationDecision: continuationDecision{
+			OriginalJob: original.JobID, Candidate: out.Candidate, PlanningSeconds: new(int64(1)),
+		}}
+		planFails(t, d, "completely reviewed", "prepare", "--managed-local-review-repair")
+		assertAbsent(t, filepath.Join(dir, continuationFile))
+		return
+	}
+	write(t, filepath.Join(dir, "fixture-review-fault"), "rounds-original", 0600)
+	requireJobState(t, f, original.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
+	prior := requireJobState(t, f, original.JobID, "status", 0, ownerFindingsOutcome, "removed")
+	if _, _, code := runCollectCLI(t, f, original.JobID); code == 0 {
+		t.Fatal("finding-bearing original was collected")
+	}
+	assertAbsent(t, filepath.Join(dir, "delivery.git"))
+	groups := fixtureRoundGroups(prior, "case-1")
+	groups[0].Disposition, groups[0].Triage = "blocker", &roundTriage{Priority: "P2", Relation: roundConcernNew}
+	a := fixtureRoundAssignment("case-1")
+	d := localContinuationDecision{continuationDecision: continuationDecision{
+		OriginalJob: original.JobID, Candidate: prior.Candidate, Decision: a.Decision,
+		Requirement: a.Requirement, Assignment: a.Assignment, ScopeReason: a.ScopeReason,
+		PlanningSeconds: new(int64(3)), Findings: []continuationSelection{groups[0].Entries[0]},
+	}, Groups: groups}
+	bundle := filepath.Join(prior.EvidenceDir, "implementation-1", "collect", "candidate.bundle")
+	before := contents(t, bundle)
+	report := filepath.Join(prior.Reviews[1].Evidence, "result.json")
+	if scenario == "report-before-prepare" || scenario == "missing-removal" {
+		path := report
+		if scenario == "missing-removal" {
+			path = filepath.Join(dir, jobCleanupFile)
+		}
+		fixtureOK(os.Remove(path))
+		planFails(t, d, "verified findings", "prepare", "--managed-local-review-repair")
+		assertAbsent(t, filepath.Join(dir, continuationFile))
+		return
+	}
+	if scenario == "bundle-before-prepare" {
+		write(t, bundle, before+"changed", 0600)
+		planFails(t, d, "candidate", "prepare", "--managed-local-review-repair")
+		assertAbsent(t, filepath.Join(dir, continuationFile))
+		return
+	}
+	if scenario == "draft-authority-before-prepare" {
+		withLocalDraftConflicts(t, dir, func(t *testing.T, name string) {
+			planFails(t, d, name, "prepare", "--managed-local-review-repair")
+			assertAbsent(t, filepath.Join(dir, continuationFile))
+			assertAbsent(t, filepath.Join(dir, localReservationPin))
+		})
+		return
+	}
+
+	var child preparedPlan
+	planSuccess(t, d, &child, "prepare", "--managed-local-review-repair")
+	planFails(t, d, continuationFile, "prepare", "--managed-local-review-repair")
+	planFails(t, d.continuationDecision, continuationFile, "prepare", "--managed-reviewed-continuation")
+	if err := localFixtureCLI(f, draftPublicationInput{Candidate: prior.Candidate}, nil, "open-managed-draft", original.JobID); err == nil {
+		t.Fatal("draft entry accepted a local repair reservation")
+	}
+	var review reviewProposal
+	planSuccess(t, nil, &review, "review", child.JobID)
+	if review.LocalRepair == nil || review.LocalRepair.Start != prior.Candidate || review.LocalRepair.SpecCommit != original.CommitID ||
+		child.RepairProof.ReviewBaseline != "" || !review.LocalRepair.LocalOnly ||
+		*child.RepairProof.Carried.ActiveSeconds != *prior.Consumption.ActiveSeconds+3 {
+		t.Fatalf("unexpected local repair review: %+v", review.LocalRepair)
+	}
+	ca := planningApproval{Binding: review.Binding, Decision: "owner approved this exact private repair",
+		Consumption: planningConsumption{prior.Consumption.Corrections, new(*child.RepairProof.Carried.ActiveSeconds + 1)}}
+	planFails(t, ca, "distinct owner decision", "seal", child.JobID)
+	ca.LocalRepairSHA256 = review.LocalRepair.Digest
+	originalDecision := ca
+	originalDecision.Decision = original.Approval.Decision + " "
+	planFails(t, originalDecision, "distinct owner decision", "seal", child.JobID)
+	exhausted := ca
+	exhausted.Consumption.ActiveSeconds = child.Limits.ActiveSeconds
+	planFails(t, exhausted, "remaining active time", "seal", child.JobID)
+	var sealed approvedPlan
+	planSuccess(t, ca, &sealed, "seal", child.JobID)
+	planSuccess(t, ca, &sealed, "seal", child.JobID)
+	if scenario == "draft-authority-after-seal" || scenario == "child-draft-authority-after-seal" {
+		conflictDir := dir
+		if scenario == "child-draft-authority-after-seal" {
+			conflictDir = child.directory()
+		}
+		reservation := filepath.Join(dir, continuationFile)
+		before := contents(t, reservation)
+		withLocalDraftConflicts(t, conflictDir, func(t *testing.T, name string) {
+			wantDiagnostic := name
+			if scenario == "draft-authority-after-seal" && name == ".publication-fixture" {
+				wantDiagnostic = "local repair journal conflict: continuation requires reconciled publication, delivery and reservation records"
+			}
+			if _, code, diag := runSandboxCLI(t, f, child.JobID, "run", "--implement"); code != 1 || !strings.Contains(diag, wantDiagnostic) {
+				t.Fatalf("dispatch under conflicting authority exited %d: %s", code, diag)
+			}
+			assertAbsent(t, filepath.Join(dir, localClaimPin))
+			if contents(t, reservation) != before {
+				t.Fatal("refused dispatch changed the reservation")
+			}
+			assertAbsent(t, filepath.Join(child.directory(), jobRecordFile))
+			assertAbsent(t, filepath.Join(child.directory(), jobAttemptDir))
+			assertAbsent(t, filepath.Join(child.directory(), "compose-owner"))
+		})
+		return
+	}
+	if scenario == "bundle-after-seal" || scenario == "report-after-seal" {
+		path := bundle
+		if scenario == "report-after-seal" {
+			path = report
+		}
+		fixtureOK(os.Remove(path))
+		assertLocalRunRefused(t, f, child.JobID)
+		assertAbsent(t, filepath.Join(child.directory(), jobRecordFile))
+		return
+	}
+	if scenario == "scope-changed" {
+		sealed.PublicationAuthorized = true
+		fixtureOK(replaceJSON(child.directory(), handoffFile, ".test-", sealed, true))
+		assertLocalRunRefused(t, f, child.JobID)
+		assertAbsent(t, filepath.Join(child.directory(), jobRecordFile))
+		return
+	}
+	if scenario == "claim-interruption" {
+		fixtureOK(sealed.verifyContinuationBinding(true))
+		requireJobState(t, f, child.JobID, "status", 0, "spent_unresolved", "unknown")
+		requireJobState(t, f, child.JobID, "resume", 1, "spent_unresolved", "unknown")
+		requireJobState(t, f, child.JobID, "stop", 0, "spent_unresolved", "unknown")
+		assertLocalRunRefused(t, f, child.JobID)
+		assertAbsent(t, filepath.Join(child.directory(), jobRecordFile))
+		return
+	}
+	fault, outcome, exit := "rounds-local-final", "reviews_complete_no_findings", 0
+	switch scenario {
+	case "rejected-review":
+		fault, outcome, exit = "rounds-local-rejected", "blocked", 1
+	case "incomplete-followup":
+		fault, outcome, exit = "rounds-local-gap", "blocked", 1
+	case "nonmaterial":
+		fault = "rounds-local-nonprogress"
+	}
+	write(t, filepath.Join(child.directory(), "fixture-candidate"), "final", 0600)
+	write(t, filepath.Join(child.directory(), "fixture-review-fault"), fault, 0600)
+	write(t, filepath.Join(child.directory(), "fixture-expected-baseline"), prior.Candidate, 0600)
+	write(t, filepath.Join(child.directory(), "fixture-expected-start"), prior.Candidate, 0600)
+	write(t, filepath.Join(child.directory(), "fixture-expected-assignment"), d.writerAssignment(), 0600)
+	requireJobState(t, f, child.JobID, "run", exit, outcome, "removed", "--implement")
+	out := requireJobState(t, f, child.JobID, "status", 0, outcome, "removed")
+	if _, _, code := runCollectCLI(t, f, child.JobID); code == 0 {
+		t.Fatal("child was collected before closure and inspection")
+	}
+	if scenario == "torn-closure" {
+		r := fixtureValue(sealed.readOneOffClaim(dir))
+		closed, evidence, err := localClosure(ctx, sealed, r, func(jobOutcome, string) error { return nil })
+		fixtureOK(err)
+		r.Closed, r.Local.Candidate = &closed, evidence
+		assertLocalTornTransition(t, f, dir, child, out, localClosurePin, r.closurePin(), nil)
+		return
+	}
+	var closed, replayed continuationClosure
+	fixtureOK(localFixtureCLI(f, nil, &closed, "close-reviewed-continuation", child.JobID))
+	fixtureOK(localFixtureCLI(f, nil, &replayed, "close-reviewed-continuation", child.JobID))
+	requireJobState(t, f, child.JobID, "stop", 0, "stopped", "removed")
+	if !reflect.DeepEqual(closed, replayed) || closed.HandoffSHA256 != handoffDigest(sealed) || closed.Revision != out.Candidate || closed.Local == nil {
+		t.Fatal("closure is not bound to the exact child candidate and approval")
+	}
+	r := fixtureValue(sealed.readOneOffClaim(dir))
+	inspection := roundInspection{Ordinal: 1, Claim: r.Claim, Closure: closed.Local.Closure,
+		Predecessor: prior.Candidate, Candidate: out.Candidate, PlanningSeconds: new(int64(1))}
+	if exit != 0 {
+		for _, later := range out.Reviews[1:] {
+			if later.State != "not_run" {
+				t.Fatal("local repair review continued after the first rejected or incomplete report")
+			}
+		}
+		if scenario == "rejected-review" && len(out.Reviews[0].Rejected) != 1 {
+			t.Fatal("local repair did not retain exactly one rejected review attempt")
+		}
+		inspection.Decision, inspection.Reason = roundStop, "ineligible_terminal"
+		fixtureOK(localFixtureCLI(f, inspection, nil, "close-reviewed-continuation", child.JobID, "--inspect"))
+		if _, _, code := runCollectCLI(t, f, child.JobID); code == 0 {
+			t.Fatal("ineligible repair was collected")
+		}
+		return
+	}
+	fixtureOK(localFixtureFix(ctx, sealed, r, out, &inspection, scenario != "nonmaterial"))
+	if scenario == "torn-inspection" {
+		assertLocalTornTransition(t, f, dir, child, out, localInspectionPin, continuationDigest(inspection), &inspection)
+		return
+	}
+	if scenario == "nonmaterial" {
+		wasAccepted := inspection
+		wasAccepted.Decision, wasAccepted.Reason = roundAccept, ""
+		if _, err := closeContinuationWithInspection(ctx, child.JobID, &wasAccepted); err == nil {
+			t.Fatal("a finding-free report and changed tree substituted for material repair")
+		}
+		fixtureOK(localFixtureCLI(f, inspection, nil, "close-reviewed-continuation", child.JobID, "--inspect"))
+		if _, _, code := runCollectCLI(t, f, child.JobID); code == 0 {
+			t.Fatal("a stopped nonmaterial repair was collected")
+		}
+		return
+	}
+	bad := inspection
+	bad.Fixes = nil
+	if _, err := closeContinuationWithInspection(ctx, child.JobID, &bad); err == nil {
+		t.Fatal("inspection accepted without direct evidence of a material fix")
+	}
+	fixtureOK(localFixtureCLI(f, inspection, nil, "close-reviewed-continuation", child.JobID, "--inspect"))
+	fixtureOK(localFixtureCLI(f, inspection, nil, "close-reviewed-continuation", child.JobID, "--inspect"))
+	if _, diag, code := runCollectCLI(t, f, child.JobID); code != 0 {
+		t.Fatalf("private collection refused: %s", diag)
+	}
+	assertLocalRunRefused(t, f, child.JobID)
+	after := requireJobState(t, f, original.JobID, "status", 0, ownerFindingsOutcome, "removed")
+	if !reflect.DeepEqual(prior, after) || contents(t, bundle) != before {
+		t.Fatal("original terminal evidence changed")
+	}
+	assertAbsent(t, filepath.Join(dir, "delivery.git"))
+}
+
+func withLocalDraftConflicts(t *testing.T, dir string, check func(*testing.T, string)) {
+	t.Helper()
+	for _, name := range []string{publicationFile, publicationBlockerFile, draftDecisionFile, draftDecisionTemp + "fixture", ".publication-fixture"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name)
+			write(t, path, "{}", 0600)
+			t.Cleanup(func() { fixtureOK(os.Remove(path)) })
+			check(t, name)
+		})
+	}
+}
+
+func assertLocalTornTransition(t *testing.T, f fixture, dir string, child preparedPlan, want jobOutcome, pin, digest string, inspection *roundInspection) {
+	t.Helper()
+	paths := []string{filepath.Join(dir, continuationFile), filepath.Join(dir, localClaimPin),
+		filepath.Join(child.directory(), jobRecordFile), filepath.Join(child.directory(), jobCleanupFile)}
+	before := make(map[string]string)
+	for _, path := range paths {
+		before[path] = contents(t, path)
+	}
+	// Reproduce the first durable write of writeLocalContinuation.
+	fixtureOK(replaceJSON(dir, pin, ".continuation-", digest, true))
+	before[filepath.Join(dir, pin)] = contents(t, filepath.Join(dir, pin))
+
+	got, code, diag := runSandboxCLI(t, f, child.JobID, "status")
+	if code != 1 || !strings.Contains(got.Reason, errLocalRepairJournalConflict.Error()) || !strings.Contains(diag, pin) {
+		t.Fatalf("status missed the torn transition: %+v, exit %d, stderr %q", got, code, diag)
+	}
+	got.Reason, got.NextAction = want.Reason, want.NextAction
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("status changed the verified child evidence\ngot  %+v\nwant %+v", got, want)
+	}
+	args := []string{"close-reviewed-continuation", child.JobID}
+	if inspection != nil {
+		args = append(args, "--inspect")
+	}
+	if err := localFixtureCLI(f, inspection, nil, args...); err == nil || !strings.Contains(err.Error(), pin) {
+		t.Fatalf("registration should refuse the torn transition: %v", err)
+	}
+	if _, diag, code := runCollectCLI(t, f, child.JobID); code != 1 || !strings.Contains(diag, pin) {
+		t.Fatalf("collection should refuse the torn transition, exit %d: %s", code, diag)
+	}
+	for _, command := range [][]string{{"resume"}, {"stop"}, {"stop", "--preserve"}} {
+		if _, code, diag := runSandboxCLI(t, f, child.JobID, command[0], command[1:]...); code != 1 || !strings.Contains(diag, pin) {
+			t.Fatalf("%v should refuse the torn transition, exit %d: %s", command, code, diag)
+		}
+	}
+	assertLocalRunRefused(t, f, child.JobID)
+	assertAbsent(t, filepath.Join(child.directory(), "delivery.git"))
+	assertAbsent(t, filepath.Join(child.directory(), jobAttemptDir, jobPreservationDir))
+	for path, want := range before {
+		if contents(t, path) != want {
+			t.Fatalf("read-only status or refused operation changed %s", path)
+		}
+	}
+}
+
+func assertLocalRunRefused(t *testing.T, f fixture, id string) {
+	t.Helper()
+	if _, code, _ := runSandboxCLI(t, f, id, "run", "--implement"); code == 0 {
+		t.Fatal("spent or stale local repair launched a writer")
+	}
+}
+
+func localFixtureFix(ctx context.Context, p approvedPlan, r continuationReservation, out jobOutcome, i *roundInspection, material bool) error {
+	_, _, err := localClosure(ctx, p, r, func(_ jobOutcome, store string) error {
+		patches, err := roundPatches(ctx, store, p, i.Predecessor, i.Candidate)
+		if err != nil {
+			return err
+		}
+		path, disposition := "case-1.txt", "fixed"
+		if !material {
+			path, disposition = "repair-evidence.txt", "unresolved"
+		}
+		before, err := implementationGitOutput(ctx, store, "ls-tree", "-z", i.Predecessor, "--", path)
+		if err != nil {
+			return err
+		}
+		entry, err := implementationGitOutput(ctx, store, "ls-tree", "-z", i.Candidate, "--", path)
+		if err != nil {
+			return err
+		}
+		i.Patches, i.Scope, i.Exposure, i.Checks, i.Decision = &patches, true, true, true, roundAccept
+		i.Fixes = []roundFixEvidence{{GroupSHA256: continuationDigest(r.Local.Groups[0]), ID: "case-1",
+			Disposition: disposition, Path: path, BeforeEntry: before, AfterEntry: entry, AfterCode: "assert expected behavior for case-1",
+			Behavior: "The new assertion exercises the approved input that had no assertion in the predecessor."}}
+		if !material {
+			i.Decision, i.Reason = roundStop, "nonprogress"
+			i.Fixes[0].BeforeCode, i.Fixes[0].AfterCode = "stable assertion one", "stable assertion one"
+			i.Fixes[0].Behavior = "The assertion stayed unchanged while the writer changed an unrelated file."
+		}
+		if !strings.Contains(entry, path) || out.Outcome != "reviews_complete_no_findings" {
+			panic("fixture repair lacks the expected assertion or finding-free reports")
+		}
+		return nil
+	})
+	return err
+}
+
+func localFixtureCLI(f fixture, input, output any, args ...string) error {
+	cmd := exec.Command(f.tool, append([]string{"fixture-cli", "job"}, args...)...)
+	if input != nil {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		cmd.Stdin = bytes.NewReader(raw)
+	}
+	raw, err := cmd.Output()
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			return errors.Join(err, errors.New(string(exit.Stderr)))
+		}
+		return err
+	}
+	if output != nil {
+		return json.Unmarshal(raw, output)
+	}
+	return nil
+}
+
+func installLocalRemoteTripwires(t *testing.T, f fixture) {
+	t.Helper()
+	git := fixtureValue(exec.LookPath("git"))
+	bin := filepath.Join(f.base, "bin")
+	log := filepath.Join(f.base, "unexpected-remote-effects")
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+	write(t, filepath.Join(bin, "git"), fmt.Sprintf(`#!/bin/sh
+for arg do
+	case "$arg" in
+		ls-remote|push|fetch|https://*|http://*|ssh://*|git@*)
+			printf 'git %%s\n' "$arg" >> %s
+			exit 97
+			;;
+	esac
+done
+exec %s "$@"
+`, quote(log), quote(git)), 0700)
+	write(t, filepath.Join(bin, "gh"), fmt.Sprintf(`#!/bin/sh
+printf 'GitHub access\n' >> %s
+exit 97
+`, quote(log)), 0700)
+	t.Cleanup(func() {
+		if data, err := os.ReadFile(log); !os.IsNotExist(err) {
+			t.Errorf("expected zero GitHub and remote Git operations, got %q (%v)", data, err)
+		}
+	})
+}

@@ -264,7 +264,7 @@ func (r jobExecution) checkReviewSlots(a implementationAttempt, last bool, remai
 		if !r.managedDirectReview() {
 			return errors.New("managed review history requires an opted-in managed job")
 		}
-		if r.Binding.ReviewBaseline != "" {
+		if r.singleReviewAttempt() {
 			for _, slot := range a.Reviews {
 				if len(slot.Attempts) > 1 {
 					return errors.New("automatic repair forbids managed review redispatch")
@@ -302,8 +302,8 @@ func (r jobExecution) checkReviewSlots(a implementationAttempt, last bool, remai
 		tail := entries[len(entries)-1]
 		if tail.managed.Verdict.Rejection.valid() {
 			_, err := nextManagedReview(a.Reviews[tail.index].Attempts)
-			if (err != nil || r.Binding.ReviewBaseline != "") && r.Outcome != "blocked" && !(r.Outcome == "ambiguous" && r.CleanupPending) ||
-				err == nil && r.Binding.ReviewBaseline == "" && remaining == 0 && r.Outcome != "timeout" && !(r.Outcome == "ambiguous" && r.CleanupPending) {
+			if (err != nil || r.singleReviewAttempt()) && r.Outcome != "blocked" && !(r.Outcome == "ambiguous" && r.CleanupPending) ||
+				err == nil && !r.singleReviewAttempt() && remaining == 0 && r.Outcome != "timeout" && !(r.Outcome == "ambiguous" && r.CleanupPending) {
 				return errors.New("final outcome contradicts the terminal review rejection")
 			}
 		}
@@ -481,7 +481,7 @@ func (r *jobExecution) verifyReviewRecords(ctx context.Context, store, mode, par
 			return fmt.Errorf("review %s host verdict changed", pass)
 		}
 		r.recordReviewSummary(entry, run.Summary, run.Verdict)
-		if run.Outcome != "" && i+1 < len(entries) {
+		if (run.Outcome != "" || r.Implementation.LocalReviewRepair && run.Summary.State != "complete") && i+1 < len(entries) {
 			return errors.New("assignment followed a failed review dispatch")
 		}
 	}

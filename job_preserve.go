@@ -117,6 +117,11 @@ func recoveryPreservation(ctx context.Context, dir string, expected jobOutcome, 
 	if err != nil {
 		return blockedRecovery(expected, err)
 	}
+	if explicit {
+		if err := r.verifyLocalStopClaim(dir); err != nil {
+			return blockedRecovery(expected, err)
+		}
+	}
 
 	cleanup, cleanupErr := r.readCleanup(dir)
 	out, executionErr := r.recoverImplementationWithCleanup(ctx, dir, expected, "status", cleanup, cleanupErr)

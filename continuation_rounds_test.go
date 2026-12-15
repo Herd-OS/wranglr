@@ -27,13 +27,13 @@ func readFixtureRoundRemote(path string) continuationRemote {
 func fixtureRoundWriter(fault, dir string, git func(...string) string) {
 	fix := ""
 	switch fault {
-	case "rounds-one", "rounds-one-with-note", "rounds-final-first", "rounds-partial":
+	case "rounds-one", "rounds-one-with-note", "rounds-final-first", "rounds-partial", "rounds-local-final":
 		fix = "case-1"
 	case "rounds-two", "rounds-two-with-note", "rounds-final-second", "rounds-oscillate":
 		fix = "case-2"
 	case "rounds-three":
 		fix = "case-3"
-	case "rounds-nonprogress", "rounds-rejected":
+	case "rounds-nonprogress", "rounds-rejected", "rounds-local-rejected", "rounds-local-gap", "rounds-local-nonprogress":
 		fixtureOK(os.WriteFile(filepath.Join(dir, "fixture-note.txt"), []byte("Record a different tree.\n"), 0600))
 		git("add", "--", "fixture-note.txt")
 	}
@@ -62,11 +62,19 @@ func fixtureRoundReport(report *reviewResult, fault, prompt, dir string) {
 	baseline := report.Candidate
 	if fault != "rounds-original" {
 		baseline = string(fixtureValue(os.ReadFile(filepath.Join(dir, "fixture-expected-baseline"))))
-		if !strings.Contains(prompt, "against original verified candidate "+baseline+" on topic") {
+		if fault == "rounds-local-final" || fault == "rounds-local-rejected" || fault == "rounds-local-gap" || fault == "rounds-local-nonprogress" {
+			if !strings.Contains(prompt, "targeted follow-up from exact predecessor "+baseline) {
+				panic("local follow-up did not receive the exact predecessor")
+			}
+		} else if !strings.Contains(prompt, "against original verified candidate "+baseline+" on topic") {
 			panic("review did not receive the exact cumulative baseline")
 		}
 	}
-	if fault == "rounds-rejected" && report.Pass == "complexity" {
+	if fault == "rounds-local-gap" && report.Pass == "complexity" {
+		report.Coverage, report.Gaps = "incomplete", []reviewGap{{Scope: "changed behavior", Reason: "fixture gap"}}
+		return
+	}
+	if (fault == "rounds-rejected" || fault == "rounds-local-rejected") && report.Pass == "complexity" {
 		report.Candidate = strings.Repeat("a", len(report.Candidate))
 		return
 	}

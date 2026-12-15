@@ -13,6 +13,7 @@ import (
 const implementationRecordVersion = 3
 
 type implementationExecution struct {
+	LocalReviewRepair      bool                    `json:"local_review_repair,omitempty"`
 	ResolutionEnabled      bool                    `json:"review_resolution_enabled,omitempty"`
 	ReviewsEnabled         bool                    `json:"reviews_enabled,omitempty"`
 	BoundaryDisposition    string                  `json:"boundary_disposition,omitempty"`
@@ -78,7 +79,13 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 	record := newJobExecution(outcome, approved, inputs, gitVersion)
 	record.Version, record.Outcome, record.Stage, record.CleanupPending = implementationRecordVersion, "pending", "prepare", true
 	record.Implementation = &implementationExecution{
-		ReviewsEnabled: inputs.Book.Config.ImplementationReviews, ResolutionEnabled: inputs.Book.Config.ImplementationReviewResolution, HandoffSHA256: handoffDigest(approved), Role: role, Checks: checks, Attempts: []implementationAttempt{{}},
+		LocalReviewRepair: approved.isLocalReviewRepair(),
+		ReviewsEnabled:    inputs.Book.Config.ImplementationReviews,
+		ResolutionEnabled: inputs.Book.Config.ImplementationReviewResolution,
+		HandoffSHA256:     handoffDigest(approved),
+		Role:              role,
+		Checks:            checks,
+		Attempts:          []implementationAttempt{{}},
 	}
 	if approved.RepairProof != nil {
 		record.Implementation.RepairIntentSHA256 = approved.RepairProof.IntentSHA256
@@ -337,6 +344,11 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 		ordinal++
 	}
 
+	if current.isLocalReviewRepair() {
+		if err := current.verifyLocalContinuation(false, true); err != nil {
+			return "turn", "blocked", err
+		}
+	}
 	if current.binding().ReviewBaseline != "" {
 		probeCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 		err := current.verifyRoundAdmission(probeCtx, false, true, roundDispatchRemote)

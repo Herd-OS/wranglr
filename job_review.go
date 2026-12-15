@@ -253,6 +253,10 @@ func (r *jobExecution) runReviews(ctx context.Context, dir, store, mode string, 
 	return "review", outcome, err
 }
 
+func (r jobExecution) singleReviewAttempt() bool {
+	return r.Implementation.LocalReviewRepair || r.Binding.ReviewBaseline != ""
+}
+
 func (r *jobExecution) dispatchReviews(ctx context.Context, dir, store, mode string, book cookbook, ordinal int, collection implementationCollection, repair *repairInput) (string, error) {
 	a := &r.Implementation.Attempts[ordinal-1]
 	parent, err := r.openImplementationAttempt(ordinal)
@@ -273,9 +277,12 @@ func (r *jobExecution) dispatchReviews(ctx context.Context, dir, store, mode str
 				return outcome, err
 			}
 			if !run.Verdict.Rejection.valid() {
+				if r.Implementation.LocalReviewRepair && r.reviewSummaries[index].State != "complete" {
+					return "blocked", errors.New("local repair follow-up reported incomplete coverage")
+				}
 				break
 			}
-			if r.Binding.ReviewBaseline != "" {
+			if r.singleReviewAttempt() {
 				return "blocked", run.Verdict.Rejection
 			}
 			protocol, err = nextManagedReview(a.Reviews[index].Attempts)

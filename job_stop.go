@@ -38,6 +38,9 @@ func stopRecordedJob(dir string, outcome jobOutcome) (jobOutcome, error) {
 		return blockedRecovery(outcome, errors.Join(err, fmt.Errorf("invalid recorded stop authority; %s",
 			record.inspectBoundary("exact job ownership and stop inputs"))))
 	}
+	if err := record.verifyLocalStopClaim(dir); err != nil {
+		return blockedRecovery(outcome, err)
+	}
 	cleanup, err := record.readCleanup(dir)
 	if cleanup == nil && err != nil {
 		if record.Version != implementationRecordVersion {

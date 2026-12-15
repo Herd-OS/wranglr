@@ -29,6 +29,18 @@ type deliveryResult struct {
 
 type deliveryGitKey struct{}
 
+func pinDeliveryGit(ctx context.Context) (context.Context, error) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return ctx, err
+	}
+	git, err = filepath.EvalSymlinks(git)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, deliveryGitKey{}, git), nil
+}
+
 type deliveryImport struct {
 	scratch, approvalBundle string
 	selected                inspectedDelivery
@@ -83,6 +95,9 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if !record.Implementation.ReviewsEnabled {
 		return deliveryResult{}, errors.New("the recorded cookbook must support focused implementation reviews for delivery")
 	}
+	if record.Implementation.LocalReviewRepair && (options.forDraft || options.acceptanceFile != "") {
+		return deliveryResult{}, errors.New("local repair permits only ordinary private collection")
+	}
 	var acceptance *ownerAcceptance
 	switch {
 	case options.forDraft:
@@ -114,20 +129,20 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if err != nil {
 		return deliveryResult{}, err
 	}
+	if approved.isLocalReviewRepair() {
+		if err := verifyLocalContinuationCollection(ctx, approved, record.Implementation.Attempts[len(record.Implementation.Attempts)-1].Candidate, options); err != nil {
+			return deliveryResult{}, err
+		}
+	}
 	if approved.RepairProof != nil && approved.RepairProof.ReviewBaseline != "" {
 		if err := verifyRoundCollection(ctx, approved, options); err != nil {
 			return deliveryResult{}, err
 		}
 	}
-	git, err := exec.LookPath("git")
+	ctx, err = pinDeliveryGit(ctx)
 	if err != nil {
 		return deliveryResult{}, err
 	}
-	git, err = filepath.EvalSymlinks(git)
-	if err != nil {
-		return deliveryResult{}, err
-	}
-	ctx = context.WithValue(ctx, deliveryGitKey{}, git)
 	scratch, err := os.MkdirTemp(dir, ".delivery-")
 	if err != nil {
 		return deliveryResult{}, err

@@ -230,7 +230,7 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 	return r.recoverImplementationWithCleanup(ctx, dir, expected, command, cleanup, cleanupErr)
 }
 
-func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir string, expected jobOutcome, command string, cleanup *jobCleanup, cleanupErr error) (jobOutcome, error) {
+func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir string, expected jobOutcome, command string, cleanup *jobCleanup, cleanupErr error) (summary jobOutcome, recoveryErr error) {
 	if cleanupErr != nil {
 		if r.Implementation == nil || !r.Implementation.ReviewsEnabled {
 			return blockedRecovery(expected, cleanupErr)
@@ -253,7 +253,25 @@ func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir
 		return out, nil
 	}
 
-	approved, inputs, err := r.recordedImplementationInputs(dir, identifyFile)
+	var journalErr error
+	approved, inputs, err := r.recordedImplementationInputsWithClaim(dir, identifyFile, func(p approvedPlan) error {
+		err := p.verifyRecordedContinuationClaim()
+		if command == "status" && errors.Is(err, errLocalRepairJournalConflict) {
+			journalErr = err
+			return nil
+		}
+		return err
+	})
+	if journalErr != nil {
+		defer func() {
+			if summary.Reason != "" {
+				summary.Reason += "\n"
+			}
+			summary.Reason += journalErr.Error()
+			summary.NextAction = "inspect the local repair journal and verified job evidence"
+			recoveryErr = errors.Join(recoveryErr, journalErr)
+		}()
+	}
 	if err != nil {
 		return blockedRecovery(expected, err)
 	}
@@ -316,6 +334,10 @@ func (r *jobExecution) verifyImplementationEvidence(ctx context.Context, approve
 }
 
 func (r jobExecution) recordedImplementationInputs(dir string, identify inputIdentifier) (approvedPlan, jobInputs, error) {
+	return r.recordedImplementationInputsWithClaim(dir, identify, approvedPlan.verifyRecordedContinuationClaim)
+}
+
+func (r jobExecution) recordedImplementationInputsWithClaim(dir string, identify inputIdentifier, verifyClaim func(approvedPlan) error) (approvedPlan, jobInputs, error) {
 	approved, err := readSealedJob(dir)
 	var inputs jobInputs
 	if err != nil {
@@ -327,7 +349,7 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 		return approved, inputs, errors.New("sealed approval differs from the recorded implementation binding")
 	}
 	if approved.isContinuation() {
-		if err := approved.verifyRecordedContinuationClaim(); err != nil {
+		if err := verifyClaim(approved); err != nil {
 			return approved, inputs, err
 		}
 	}
@@ -335,7 +357,7 @@ func (r jobExecution) recordedImplementationInputs(dir string, identify inputIde
 	if approved.RepairProof != nil {
 		repairIntent = approved.RepairProof.IntentSHA256
 	}
-	if r.Implementation.RepairIntentSHA256 != repairIntent {
+	if r.Implementation.RepairIntentSHA256 != repairIntent || r.Implementation.LocalReviewRepair != approved.isLocalReviewRepair() {
 		return approved, inputs, errors.New("implementation lacks its sealed repair dispatch binding")
 	}
 	inputs.Book, err = r.verifyFrozenCookbook(false, identify)
