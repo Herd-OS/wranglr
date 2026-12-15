@@ -124,7 +124,11 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		reservation := filepath.Join(dir, continuationFile)
 		before := contents(t, reservation)
 		withLocalDraftConflicts(t, conflictDir, func(t *testing.T, name string) {
-			if _, code, diag := runSandboxCLI(t, f, child.JobID, "run", "--implement"); code != 1 || !strings.Contains(diag, name) {
+			wantDiagnostic := name
+			if scenario == "draft-authority-after-seal" && name == ".publication-fixture" {
+				wantDiagnostic = "local repair journal conflict: continuation requires reconciled publication, delivery and reservation records"
+			}
+			if _, code, diag := runSandboxCLI(t, f, child.JobID, "run", "--implement"); code != 1 || !strings.Contains(diag, wantDiagnostic) {
 				t.Fatalf("dispatch under conflicting authority exited %d: %s", code, diag)
 			}
 			assertAbsent(t, filepath.Join(dir, localClaimPin))
