@@ -18,6 +18,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
+const pendingFixtureLogin = "pending-fixture-login"
 const fakeSetupCredential = "fake managed ChatGPT credential"
 const fakeSetupArg0Dir = "tmp/arg0-linux/codex-arg0Ab09"
 const fakeCodexPathAliasWarning = `WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir "/tmp" (codex_home: "/tmp/wranglr-disposable/wranglr-isolated-codex")`
@@ -128,11 +129,24 @@ func fakeSetupLogin(base string, args []string) int {
 		panic("unsupported fake native login command")
 	}
 	fmt.Fprintln(os.Stderr, "Fake native login stream")
+	issue := func(payload string) {
+		pending := filepath.Join(base, pendingFixtureLogin)
+		file := fixtureValue(os.OpenFile(pending, os.O_WRONLY, 0))
+		defer file.Close()
+		var reserved composeFixtureLogin
+		fixtureOK(readJSON(base, pendingFixtureLogin+".json", &reserved))
+		if composeLoginIdentity(pending, file) != reserved {
+			panic("fake login staging file was replaced")
+		}
+		fixtureValue(file.WriteString(payload))
+		fixtureOK(os.Rename(pending, auth))
+		fixtureOK(saveJSON(base, composeFixtureLoginFile, composeLoginIdentity(auth, file)))
+	}
 	switch string(mode) {
 	case "missing":
 		return 0
 	case "unsafe":
-		fixtureOK(os.WriteFile(auth, []byte(fakeSetupCredential), 0600))
+		issue(fakeSetupCredential)
 		fixtureOK(os.Chmod(auth, 0644))
 	case "fail":
 		return 7
@@ -144,7 +158,7 @@ func fakeSetupLogin(base string, args []string) int {
 		fixtureOK(os.WriteFile(filepath.Join(base, "login-interrupted"), nil, 0600))
 		return 8
 	case "unrecognized":
-		fixtureOK(os.WriteFile(auth, []byte("unexpected credentials"), 0600))
+		issue("unexpected credentials")
 	case "success-with-aliases":
 		scratch := filepath.Join(dir, fakeSetupArg0Dir)
 		fixtureOK(os.MkdirAll(scratch, 0700))
@@ -156,7 +170,7 @@ func fakeSetupLogin(base string, args []string) int {
 		}
 		fallthrough
 	case "success":
-		fixtureOK(os.WriteFile(auth, []byte(fakeSetupCredential), 0600))
+		issue(fakeSetupCredential)
 	default:
 		panic("unknown fake login mode")
 	}
@@ -169,6 +183,7 @@ func setupLoginFixture(t *testing.T) (fixture, string) {
 		t.Skip("managed login is only offered on Linux amd64")
 	}
 	f := newFixture(t)
+	t.Setenv(composeFixtureBaseEnv, f.base)
 	home := filepath.Join(f.base, "host home")
 	data := filepath.Join(f.base, "data with spaces")
 	inherited := filepath.Join(f.base, "inherited codex")
@@ -292,6 +307,30 @@ func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 	write(t, mode, "success", 0600)
 	write(t, auth, "explicitly logged out", 0600)
 	f.checkCalls(t, []string{"setup"}, "1\n", 1, "Fake native login stream", nativeSetupCalls("login status", "login", "login status"), "")
+}
+
+func TestFixtureLoginRejectsStaleIdentity(t *testing.T) {
+	f, auth := setupLoginFixture(t)
+	f.expectSetupLoginBinding(t, auth)
+	f.checkCalls(t, []string{"setup"}, "1\n", 1, "cancelled or incomplete", nativeSetupCalls("login", "login status"), "")
+	owner := fixtureSetupAuthOwner()
+	// Exercise the fallback even when the developer UID is itself allowed.
+	stat := *fixtureValue(os.Lstat(auth)).Sys().(*syscall.Stat_t)
+	stat.Uid = composeCheckUID
+	if owner(auth, stat) != 65532 || owner(auth+".other", stat) != stat.Uid {
+		t.Fatal("fixture ownership was not confined to the sign-in path")
+	}
+	stat.Dev++
+	if owner(auth, stat) != stat.Uid {
+		t.Fatal("fixture ownership survived a device change")
+	}
+	fixtureOK(os.Remove(auth))
+	write(t, auth, fakeSetupCredential, 0600)
+	replacement := *fixtureValue(os.Lstat(auth)).Sys().(*syscall.Stat_t)
+	replacement.Uid = composeCheckUID
+	if owner(auth, replacement) != replacement.Uid {
+		t.Fatal("stale fixture ownership applied to a recreated credential")
+	}
 }
 
 func TestSetupSkipsManagedLoginForCustomAndAmbiguousState(t *testing.T) {
@@ -559,7 +598,7 @@ func TestInspectManagedLoginWithStaleHelperAlias(t *testing.T) {
 	fixtureOK(os.Symlink(filepath.Join(home, "missing-executable"), filepath.Join(scratch, "apply_patch")))
 	held, err := os.Lstat(home)
 	fixtureOK(err)
-	present, err := inspectManagedLogin(home, held)
+	present, err := inspectManagedLogin(home, held, nil)
 	if present || err != nil {
 		t.Fatalf("inspecting login with a stale helper alias and no credential: present %t, err %v", present, err)
 	}

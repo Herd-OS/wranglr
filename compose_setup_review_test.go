@@ -28,7 +28,7 @@ func fakeManagedSetupConversation(prompt, scenario string) int {
 	fixtureOK(err)
 	var attempt setupAttempt
 	fixtureOK(readJSON(dir, "attempt.json", &attempt))
-	c := cli{os.Stdin, os.Stdout, os.Stderr}
+	c := cli{in: os.Stdin, out: os.Stdout, err: os.Stderr, setupAuthOwner: fixtureSetupAuthOwner()}
 	settings := os.Getenv("WRANGLR_MANAGED_SETUP_SETTINGS")
 	input, err := os.ReadFile(settings)
 	fixtureOK(err)
@@ -143,7 +143,7 @@ func TestManagedSetupApprovalTranscripts(t *testing.T) {
 				f, auth = setupLoginFixture(t)
 				f.expectSetupLoginBinding(t, auth)
 				mkdir(t, filepath.Dir(auth))
-				write(t, auth, composeFixtureAuth, 0600)
+				f.provisionComposeLogin(t, auth)
 				choices = "1\n"
 			}
 			settings := managedTestSettings(auth)

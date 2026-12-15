@@ -223,7 +223,7 @@ func (c cli) prepareManagedLogin(home string, input *bufio.Reader, confirmed boo
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	// Lock the directory itself so a replaced lock file cannot split the lease.
-	loggedIn, err := probeManagedLogin(ctx, home, directory, held)
+	loggedIn, err := probeManagedLogin(ctx, home, directory, held, c.setupAuthOwner)
 	err = errors.Join(err, ctx.Err())
 	stop()
 	if err != nil || loggedIn {
@@ -249,7 +249,7 @@ func (c cli) prepareManagedLogin(home string, input *bufio.Reader, confirmed boo
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("Codex login ended: %w", errors.Join(err, ctx.Err()))
 	}
-	present, err := inspectManagedLogin(home, held)
+	present, err := inspectManagedLogin(home, held, c.setupAuthOwner)
 	if err != nil {
 		return err
 	}
@@ -266,11 +266,11 @@ func (c cli) prepareManagedLogin(home string, input *bufio.Reader, confirmed boo
 	return ctx.Err()
 }
 
-func probeManagedLogin(ctx context.Context, home string, directory *os.File, held os.FileInfo) (bool, error) {
+func probeManagedLogin(ctx context.Context, home string, directory *os.File, held os.FileInfo, authOwner composeAuthOwner) (bool, error) {
 	if err := lockManagedLogin(ctx, directory); err != nil {
 		return false, err
 	}
-	present, err := inspectManagedLogin(home, held)
+	present, err := inspectManagedLogin(home, held, authOwner)
 	if err != nil || !present {
 		return false, err
 	}
@@ -298,7 +298,7 @@ func ownedByUser(info os.FileInfo) bool {
 	return ok && stat.Uid == uint32(os.Geteuid())
 }
 
-func inspectManagedLogin(home string, held os.FileInfo) (bool, error) {
+func inspectManagedLogin(home string, held os.FileInfo, authOwner composeAuthOwner) (bool, error) {
 	info, err := os.Lstat(home)
 	if err != nil || !os.SameFile(info, held) || info.Mode().Perm() != 0700 || !ownedByUser(info) {
 		return false, errors.New("the managed login home changed during sign-in")
@@ -332,7 +332,7 @@ func inspectManagedLogin(home string, held os.FileInfo) (bool, error) {
 			return fmt.Errorf("unsafe existing file in managed login home: %q", path)
 		}
 		if path == auth {
-			if !validComposeAuthFile(info) {
+			if !validComposeAuthFileWithOwner(path, info, authOwner) {
 				return errors.New("the managed login file must be a private, regular 0600 credential file")
 			}
 			present = true

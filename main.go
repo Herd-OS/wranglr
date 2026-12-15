@@ -30,8 +30,9 @@ var cliVersion = "wranglr 0.0.0-dev"
 const forkUsage = "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n"
 
 type cli struct {
-	in       io.Reader
-	out, err io.Writer
+	in             io.Reader
+	out, err       io.Writer
+	setupAuthOwner composeAuthOwner
 }
 
 func (c cli) run(args []string) int {
@@ -92,5 +93,5 @@ func (c cli) report(err error) int {
 }
 
 func main() {
-	os.Exit(cli{os.Stdin, os.Stdout, os.Stderr}.run(os.Args[1:]))
+	os.Exit(cli{in: os.Stdin, out: os.Stdout, err: os.Stderr}.run(os.Args[1:]))
 }

@@ -53,7 +53,7 @@ func TestHelpListsSetupAndLaunchCommands(t *testing.T) {
 func TestPlanRejectsMalformedInput(t *testing.T) {
 	for _, input := range []string{`{"source":`, `{} {}`, `{"unknown_field": true}`} {
 		var stdout, stderr bytes.Buffer
-		status := (cli{strings.NewReader(input), &stdout, &stderr}).run([]string{"plan", "prepare"})
+		status := (cli{in: strings.NewReader(input), out: &stdout, err: &stderr}).run([]string{"plan", "prepare"})
 		if status != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "planning") {
 			t.Fatalf("plan prepare with %q = status %d, stdout %q, stderr %q", input, status, &stdout, &stderr)
 		}

@@ -286,7 +286,7 @@ func (c cli) setupCompose(args []string) error {
 	if err != nil {
 		return err
 	}
-	review, files, err := stageReviewedCompose(ctx, project, dir, attempt, settings, launcher, binary, action == "restage", nil)
+	review, files, err := c.stageReviewedCompose(ctx, project, dir, attempt, settings, launcher, binary, action == "restage", nil)
 	if err != nil {
 		return err
 	}
@@ -372,7 +372,7 @@ func checkComposeAuthScope(path, projectRoot string, directories ...string) erro
 	return checkHostCodexScope(path, projectRoot)
 }
 
-func (b cookbook) checkManagedAuth(auth, projectRoot string) error {
+func (b cookbook) checkManagedAuth(auth, projectRoot string, authOwner composeAuthOwner) error {
 	settings, err := b.boundComposeSettings()
 	if err != nil {
 		return err
@@ -380,7 +380,7 @@ func (b cookbook) checkManagedAuth(auth, projectRoot string) error {
 	if err := settings.checkAuthBinding(auth); err != nil {
 		return err
 	}
-	return checkComposeAuth(settings.AuthFile, projectRoot)
+	return checkComposeAuthWithOwner(settings.AuthFile, projectRoot, authOwner)
 }
 
 func (s composeSettings) checkAuthBinding(auth string) error {

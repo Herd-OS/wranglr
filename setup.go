@@ -340,7 +340,7 @@ func (c cli) prove(dir, selection string, pins []string) (err error) {
 	if attempt.ID != id || attempt.Root != root {
 		return errors.New("setup attempt does not belong to this project")
 	}
-	record, err := p.runSetupProof(context.Background(), dir, attempt, selection, pins)
+	record, err := p.runSetupProof(context.Background(), dir, attempt, selection, pins, c.setupAuthOwner)
 	if err != nil {
 		if install, readErr := readComposeSetupInstall(dir); readErr == nil {
 			return install.Review.failure(err)
@@ -355,7 +355,7 @@ func (c cli) prove(dir, selection string, pins []string) (err error) {
 	return nil
 }
 
-func (p project) runSetupProof(ctx context.Context, dir string, attempt setupAttempt, selection string, pins []string) (verification, error) {
+func (p project) runSetupProof(ctx context.Context, dir string, attempt setupAttempt, selection string, pins []string, authOwner composeAuthOwner) (verification, error) {
 	id, root := attempt.ID, attempt.Root
 	review, err := stagedComposeProof(dir, selection, pins)
 	if err != nil {
@@ -370,7 +370,7 @@ func (p project) runSetupProof(ctx context.Context, dir string, attempt setupAtt
 		if err := book.verifyManagedExecutable(); err != nil {
 			return verification{}, err
 		}
-		if err := book.checkManagedAuth(attempt.ManagedAuth, root); err != nil {
+		if err := book.checkManagedAuth(attempt.ManagedAuth, root, authOwner); err != nil {
 			return verification{}, err
 		}
 		if review == nil {
