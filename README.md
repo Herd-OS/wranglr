@@ -342,6 +342,26 @@ From the repository root, run the Go formatting, vet, test, and build checks.
 ./scripts/check-cli
 ```
 
+Managed Compose runs this same suite offline before focused review. In
+Wranglr’s separately approved project setup, keep `setup_check = "offline-go"`
+and register the full suite as follows.
+
+```toml
+[[checks]]
+name = "check-cli"
+argv = ["./scripts/check-cli-offline"]
+failure_exits = [1]
+```
+
+The implementation handoff runs `offline-go`, `status-collection`, then
+`check-cli`. The adapter expects the Linux amd64 checker (UID and GID
+65533), Go 1.27.4 and the image’s module seed. Managed Compose supplies a
+clean checkout with full history, an empty Git protocol allowlist, and
+no network or credentials. The adapter prepares private caches in guest
+scratch and runs `./scripts/check-cli` from the repository root. Exit 1
+reports a suite failure. Preflight failures exit 2 and block review as
+infrastructure failures.
+
 For the plugin check, use Node.js 26.13.1 and npm 11.20.0. Install the locked
 validator tools, including Codex CLI 0.172.0.
 
