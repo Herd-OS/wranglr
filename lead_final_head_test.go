@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -363,24 +364,64 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 		repair[3].Event != "postedit" || repair[4].Event != "handoff" {
 		t.Fatal("transcript missing repaired draft effect boundaries")
 	}
-	if !fixtureDraftAt(t, f, "T", "H", *repair[0].PR) || repair[0].PR.BodyAppendix != "P" {
-		t.Fatal("repair push lacks the adopted H/T draft binding")
+	publishRepair := func(t *testing.T, f leadDeliveryFixture) ([]string, string) {
+		t.Helper()
+		var effects []string
+		tip, parent := f.oid["Fr"], f.oid["Cr"]
+		edit := repair[2]
+		if edit.Revision != "Fr" || edit.Detail != "pr edit 17 --repo "+fixtureGitHubRepo+" --body-file repair-body" ||
+			!strings.Contains(edit.Body, "Final-head CI at {Fr} is pending") {
+			t.Fatal("missing proposed repair edit or pending CI status")
+		}
+		render := strings.NewReplacer("{Cr}", parent, "{Fr}", tip)
+		proposal, blocker := inspectLeadProposal(t, f, work.dir, tip, parent, render.Replace(edit.Body), render.Replace(edit.Link))
+		if blocker != "" {
+			return effects, blocker
+		}
+		if !fixtureDraftAt(t, f, "T", "H", *repair[0].PR) || repair[0].PR.BodyAppendix != "P" {
+			t.Fatal("repair push lacks the adopted H/T draft binding")
+		}
+		effects = append(effects, "push")
+		if !push(work, f.oid["H"], proposal.tip) {
+			t.Fatal("repair did not fast-forward the adopted head")
+		}
+		if proposal.tip != f.oid[edit.Revision] || !fixtureDraftAt(t, f, "T", "Fr", *repair[1].PR) || repair[1].PR.BodyAppendix != "P" {
+			t.Fatal("repair body edit used the wrong draft or occurred before confirmation of Fr")
+		}
+		remoteParent := strings.TrimSpace(leadFixtureGit(t, f.remote, "rev-parse", proposal.tip+"^"))
+		if remoteParent != proposal.appendix || remoteParent != f.oid["Cr"] {
+			t.Fatal("repair appendix parent differs from the checked repair")
+		}
+		assertFixturePermalink(t, f, proposal.link, remoteParent)
+		effects = append(effects, "edit "+proposal.body)
+		if !fixtureDraftAt(t, f, "T", "Fr", *repair[3].PR) || repair[3].PR.BodyAppendix != "Cr" {
+			t.Fatal("same draft did not confirm the revised appendix")
+		}
+		return effects, ""
 	}
-	if !push(work, f.oid["H"], f.oid["Fr"]) {
-		t.Fatal("repair did not fast-forward the adopted head")
-	}
-	if !fixtureDraftAt(t, f, "T", "Fr", *repair[1].PR) || repair[1].PR.BodyAppendix != "P" ||
-		repair[2].Detail != "pr edit 17 --repo "+fixtureGitHubRepo+" --body-file repair-body" {
-		t.Fatal("repair body edit used the wrong draft or occurred before confirmation of Fr")
-	}
-	link := strings.ReplaceAll(repair[2].Link, "{Cr}", f.oid["Cr"])
-	parent := strings.TrimSpace(leadFixtureGit(t, f.remote, "rev-parse", f.oid["Fr"]+"^"))
-	if parent != f.oid["Cr"] {
-		t.Fatal("repair appendix parent differs from the checked repair")
-	}
-	assertFixturePermalink(t, f, link, parent)
-	if !fixtureDraftAt(t, f, "T", "Fr", *repair[3].PR) || repair[3].PR.BodyAppendix != "Cr" {
-		t.Fatal("same draft did not confirm the revised appendix")
+	t.Run("removed private evidence after adopted draft", func(t *testing.T) {
+		fixtureValue(work.output("checkout", "--detach", f.oid["Sr"]))
+		commit("temporary", contents(t, f.sidecar)+"\n", "Record temporary repair notes")
+		parent := commit("restored", "base addition\nexternal addition\nfixed\n", "Repair the project check")
+		tip := fixtureRepairDeletion(t, work.dir, parent, deliverySpecPath, identity.environment())
+		assertLeadCleanTip(t, f, work.dir, tip)
+		if fixtureValue(work.output("diff", "--name-only", f.oid["Fr"], tip)) != "" {
+			t.Fatal("negative repair must have the same tree as the clean repair")
+		}
+		negative := f
+		negative.oid = maps.Clone(f.oid)
+		negative.oid["Fr"], negative.oid["Cr"] = tip, parent
+		effects, blocker := publishRepair(t, negative)
+		if blocker != "private outgoing history" || len(effects) != 0 || bareTopic(t, f.remote) != f.oid["H"] {
+			t.Fatalf("expected blocked repair at verified H, got %q and %v", blocker, effects)
+		}
+	})
+	fixtureValue(work.output("checkout", "topic"))
+	effects, blocker := publishRepair(t, f)
+	wantBody := strings.ReplaceAll(repair[2].Body, "{Fr}", f.oid["Fr"]) + "\n\n[Implementation spec](" +
+		strings.ReplaceAll(repair[2].Link, "{Cr}", f.oid["Cr"]) + ")"
+	if blocker != "" || !slices.Equal(effects, []string{"push", "edit " + wantBody}) {
+		t.Fatalf("unexpected repair publication: %q, %v", blocker, effects)
 	}
 	fixtureValue(g.input("", local, "fetch", "--no-tags", f.remote, f.oid["Fr"]))
 	fixtureValue(g.output("update-ref", "--no-deref", ref, f.oid["Fr"], f.oid["F"]))
