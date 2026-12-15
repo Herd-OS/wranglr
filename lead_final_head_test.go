@@ -162,7 +162,9 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 	fixtureOK(decodeJobJSON([]byte(contents(t, "testdata/lead-delivery-transcript.json")), &transcript))
 	f := newLeadDeliveryFixture(t, false)
 	published := transcript["published"]
-	replayLeadDeliveryTranscript(t, f, published, true)
+	if _, blocker := replayLeadDeliveryTranscript(t, f, published, true); blocker != "" {
+		t.Fatal(blocker)
+	}
 	before := *published[len(published)-2].PR
 	identity := planningIdentity{"Fixture Lead", "lead@fixture.invalid", "Fixture Lead", "lead@fixture.invalid"}
 	g := planningGit{dir: f.store}
@@ -372,7 +374,11 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 		t.Fatal("repair body edit used the wrong draft or occurred before confirmation of Fr")
 	}
 	link := strings.ReplaceAll(repair[2].Link, "{Cr}", f.oid["Cr"])
-	assertFixturePermalink(t, f, link, f.oid["Cr"])
+	parent := strings.TrimSpace(leadFixtureGit(t, f.remote, "rev-parse", f.oid["Fr"]+"^"))
+	if parent != f.oid["Cr"] {
+		t.Fatal("repair appendix parent differs from the checked repair")
+	}
+	assertFixturePermalink(t, f, link, parent)
 	if !fixtureDraftAt(t, f, "T", "Fr", *repair[3].PR) || repair[3].PR.BodyAppendix != "Cr" {
 		t.Fatal("same draft did not confirm the revised appendix")
 	}

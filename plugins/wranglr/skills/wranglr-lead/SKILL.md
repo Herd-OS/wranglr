@@ -46,7 +46,9 @@ missing prerequisites.
   before publication probes. Design approval, Lead approval and silence grant
   no spec approval.
 - If the implementer needs to depart from the spec, pause the affected work,
-  revise the spec, and obtain human approval of the exact amended contents.
+  revise the spec, and repeat the [publishability review](references/planning.md#review-revise-and-seal)
+  and private evidence binding. Obtain human approval of the exact amended
+  contents and verify the approved digest.
   Commit the amendment on the same topic branch before resuming.
 - During final acceptance, flag project milestone or phase IDs in implementation
   code, comments, diagnostics, shipped skills and user docs. Use feature names

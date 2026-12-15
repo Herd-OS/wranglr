@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	deliverySpecPath = "docs/specs/review #%.md"
-	deliveryPlanPath = "plans/affected.md"
+	deliverySpecPath        = "docs/specs/review #%.md"
+	deliveryPlanPath        = "plans/affected.md"
+	deliveryInitialContract = "# Approved fixture\r\nRaw bytes"
 )
 
 func leadFixtureGit(t *testing.T, dir string, args ...string) string {
@@ -29,13 +30,20 @@ func leadFixtureGit(t *testing.T, dir string, args ...string) string {
 }
 
 type leadDeliveryFixture struct {
-	store, remote string
-	oid           map[string]string
-	approvedBytes string
+	store, remote, sidecar string
+	oid                    map[string]string
+	approvedBytes          string
 }
 
 func newLeadDeliveryFixture(t *testing.T, amended bool) leadDeliveryFixture {
 	t.Helper()
+	return buildLeadDeliveryFixture(t, amended, false)
+}
+
+func buildLeadDeliveryFixture(t *testing.T, amended, exposeEvidence bool) leadDeliveryFixture {
+	t.Helper()
+	sidecar := filepath.Join(t.TempDir(), "evidence")
+	write(t, sidecar, "synthetic-private-evidence-marker", 0600)
 	source := t.TempDir()
 	store := t.TempDir()
 	remote := t.TempDir()
@@ -65,9 +73,13 @@ func newLeadDeliveryFixture(t *testing.T, amended bool) leadDeliveryFixture {
 		return strings.TrimSpace(leadFixtureGit(t, source, "rev-parse", "HEAD"))
 	}
 	oids := map[string]string{"B": commit("Base")}
-	approved := "# Approved fixture\r\nRaw bytes"
+	approved := deliveryInitialContract
 	write(t, filepath.Join(source, deliverySpecPath), approved, 0600)
 	oids["S"] = commit("Add approved spec")
+	if exposeEvidence {
+		write(t, filepath.Join(source, "application.txt"), contents(t, sidecar)+"\n", 0600)
+		commit("Include temporary evidence")
+	}
 	write(t, filepath.Join(source, "application.txt"), "fixture behavior\n", 0600)
 	oids["C"] = commit("Implement fixture")
 	if amended {
@@ -97,7 +109,7 @@ func newLeadDeliveryFixture(t *testing.T, amended bool) leadDeliveryFixture {
 		t.Fatal("fixture parent does not contain the approved raw bytes")
 	}
 	oids["F"] = fixtureRepairDeletion(t, store, oids["P"], deliverySpecPath, identityEnv)
-	return leadDeliveryFixture{store, remote, oids, approved}
+	return leadDeliveryFixture{store, remote, sidecar, oids, approved}
 }
 
 func TestLeadBareAppendix(t *testing.T) {
@@ -116,10 +128,14 @@ func TestLeadBareAppendix(t *testing.T) {
 			}
 			raw := leadFixtureGit(t, f.store, "cat-file", "blob", oids["F"]+"^:"+deliverySpecPath)
 			sealed := leadFixtureGit(t, f.store, "cat-file", "blob", oids["S"]+":"+deliverySpecPath)
-			if raw != f.approvedBytes || amended == (raw == sealed) {
+			if sealed != deliveryInitialContract || raw != f.approvedBytes || amended == (raw == sealed) {
 				t.Fatal("appendix did not select the exact approval at the cleanup parent")
 			}
+			leadFixtureGit(t, f.store, "merge-base", "--is-ancestor", oids["S"], oids["C"])
 			leadFixtureGit(t, f.store, "merge-base", "--is-ancestor", oids["C"], oids["F"])
+			if leadFixtureGit(t, f.store, "ls-tree", oids["F"], "--", deliverySpecPath) != "" {
+				t.Fatal("final tree retains the spec")
+			}
 			got := leadFixtureGit(t, f.store, "diff-tree", "-r", "--no-renames", "--no-commit-id", "--name-only", "-z", oids["C"], oids["F"])
 			if got != deliverySpecPath+"\x00"+deliveryPlanPath+"\x00" {
 				t.Fatalf("changed unrelated paths: %q", got)
@@ -182,10 +198,24 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	if !strings.Contains(skill, "(references/delivery.md)") || strings.Contains(skill, "gh pr create") {
 		t.Fatal("Lead skill must delegate the delivery workflow to its reference")
 	}
+	planner := contents(t, "plugins/wranglr/skills/wranglr-lead/templates/planner.md")
+	assertLeadPlanningContract(t, planner, []string{
+		"write the complete public implementation contract, even for local work",
+		"use portable repository-relative paths and commands",
+		"exclude them from the tracked spec, commit messages and pr description",
+	})
 	reference := strings.Join(strings.Fields(contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")), " ")
 	for _, step := range []string{
 		"wranglr job collect JOB_ID", "git diff --no-ext-diff --no-textconv B C",
 		"every introduced commit's patch and message",
+		"For each proposed tip and destination, repeat the outgoing object inspection",
+		"first spec addition through the proposed tip, including content later deleted or reverted",
+		"Before any remote effect, inspect the exact rendered public payload",
+		"renderer cannot exclude private findings, keep publication blocked",
+		"If a sealed spec contains private material, stop before publication",
+		"Preserve the original seal, bytes and history intact",
+		"Ask the owner whether to replace it with a separately reviewed publishable contract and publish only history free of the old private material",
+		"Await that specific decision without amending or rebasing",
 		"sealed authority and owner decision", "skip all publication-side Git operations",
 		"approved endpoint", "URL rewrites", "topic ref is absent", "no existing PR",
 		`--force-with-lease="$topic_ref:"`, "gh pr create --repo HOST/OWNER/REPO --draft --base BASE --head TOPIC",
@@ -212,6 +242,22 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	}
 	var transcript map[string][]leadTranscriptEvent
 	fixtureOK(decodeJobJSON([]byte(contents(t, "testdata/lead-delivery-transcript.json")), &transcript))
+	t.Run("removed private evidence", func(t *testing.T) {
+		f := buildLeadDeliveryFixture(t, false, true)
+		marker := contents(t, f.sidecar)
+		for _, tip := range []string{"C", "F"} {
+			paths := leadFixtureGit(t, f.store, "ls-tree", "-r", "-z", "--name-only", f.oid[tip])
+			for _, name := range strings.Split(strings.TrimSuffix(paths, "\x00"), "\x00") {
+				if strings.Contains(leadFixtureGit(t, f.store, "cat-file", "blob", f.oid[tip]+":"+name), marker) {
+					t.Fatal("private evidence remains in the proposed tree")
+				}
+			}
+		}
+		effects, blocker := replayLeadDeliveryTranscript(t, f, transcript["published"], true)
+		if blocker != "private outgoing history" || len(effects) != 0 || bareTopic(t, f.remote) != "" {
+			t.Fatalf("expected history blocker before discovery, got %q and %v", blocker, effects)
+		}
+	})
 	for _, tc := range []struct {
 		name, remote, effects, terminal string
 	}{
@@ -229,7 +275,10 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 			if len(events) == 0 || events[len(events)-1].Event != tc.terminal {
 				t.Fatal("transcript has the wrong handoff or blocker")
 			}
-			effects := replayLeadDeliveryTranscript(t, f, events, tc.name != "unpublished")
+			effects, blocker := replayLeadDeliveryTranscript(t, f, events, tc.name != "unpublished")
+			if blocker != "" {
+				t.Fatal(blocker)
+			}
 			if strings.Join(effects, ",") != tc.effects {
 				t.Fatalf("unexpected publication calls %v", effects)
 			}
@@ -533,15 +582,16 @@ func bareTopic(t *testing.T, repository string) string {
 	return strings.TrimSpace(got)
 }
 
-// Replay only the pre-recorded calls. The fixture never makes a publication
-// decision or invokes gh, credentials or network transports.
-func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []leadTranscriptEvent, expectAuthorization bool) []string {
+// Simulate the Lead's exposure check using only the fixture marker.
+// Replay recorded calls against local Git without invoking gh or the network.
+func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []leadTranscriptEvent, expectAuthorization bool) ([]string, string) {
 	t.Helper()
 	var effects []string
 	var lastView *leadTranscriptPR
 	var inspected, decided, authorized, accepted, preauthorized bool
 	var draftCollected bool
-	var bodyAppendix, bodyLink string
+	var bodyAppendix, bodyLink, publishedAppendix string
+	marker := contents(t, f.sidecar)
 	for _, row := range events {
 		revision := f.oid[row.Revision]
 		if slices.Contains([]string{"preflight", "push", "gh", "draft-body"}, row.Event) && !authorized {
@@ -579,6 +629,9 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 				t.Fatalf("transcript authorization differs from the simulated owner decision: %+v", got)
 			}
 		case "preflight":
+			if (!accepted && bodyAppendix != "S") || (accepted && bodyAppendix != "P") {
+				t.Fatal("discovery before inspecting the proposed body")
+			}
 			got := fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"},
 				"ls-remote", "--refs", f.remote, "refs/heads/main", "refs/heads/topic"))
 			want := f.oid["B"] + "\trefs/heads/main\n"
@@ -590,8 +643,8 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 			}
 			effects = append(effects, "discover")
 		case "push":
-			if preauthorized && row.Revision == "C" && bodyAppendix != "S" {
-				t.Fatal("draft body must be composed before the first push")
+			if (row.Revision == "C" && bodyAppendix != "S") || (row.Revision == "F" && bodyAppendix != "P") {
+				t.Fatal("draft body must be inspected before each push")
 			}
 			if (row.Revision != "C" || accepted || row.Lease != "") &&
 				(row.Revision != "F" || !accepted || row.Lease != "C") {
@@ -617,16 +670,15 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 					!strings.Contains(row.Detail, "--title \"Ship fixture changes\" --body-file draft-body") {
 					t.Fatalf("invalid initial draft call: %+v", row)
 				}
-				if preauthorized {
-					assertFixturePermalink(t, f, bodyLink, f.oid["S"])
-				}
+				assertFixturePermalink(t, f, bodyLink, f.oid["S"])
+				publishedAppendix = bodyAppendix
 				effects = append(effects, "gh create")
 			case row.Detail == "pr view 17 --repo fixture.invalid/owner/repo":
 				pr := row.PR
 				if pr == nil || pr.Number != 17 || pr.URL != "https://"+fixtureGitHubRepo+"/pull/17" ||
 					!pr.Draft || pr.BaseRepository != fixtureGitHubRepo ||
 					pr.HeadRepository != fixtureGitHubRepo || pr.BaseRef != "refs/heads/main" || pr.HeadRef != "refs/heads/topic" ||
-					pr.Base != "B" || pr.Head != row.Revision || bodyAppendix == "" || pr.BodyAppendix != bodyAppendix {
+					pr.Base != "B" || pr.Head != row.Revision || publishedAppendix == "" || pr.BodyAppendix != publishedAppendix {
 					t.Fatalf("recorded view did not verify the same draft, refs, head and body: %+v", pr)
 				}
 				lastView = pr
@@ -635,6 +687,9 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 				if lastView == nil || lastView.Head != "F" || lastView.BodyAppendix != "S" || bodyAppendix != "P" {
 					t.Fatal("the same draft was not verified at F before editing")
 				}
+				parent := strings.TrimSpace(leadFixtureGit(t, f.remote, "rev-parse", revision+"^"))
+				assertFixturePermalink(t, f, bodyLink, parent)
+				publishedAppendix = bodyAppendix
 				effects = append(effects, "gh edit")
 			default:
 				t.Fatalf("unexpected GitHub effect: %+v", row)
@@ -643,13 +698,27 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 			if !inspected {
 				t.Fatal("draft body requires an inspected candidate")
 			}
-			link := strings.NewReplacer("{S}", f.oid["S"], "{P}", f.oid["P"]).Replace(row.Link)
-			if preauthorized && row.Revision == "S" {
-				if got := leadFixtureGit(t, f.store, "cat-file", "blob", revision+":"+deliverySpecPath); got != f.approvedBytes {
-					t.Fatal("local spec bytes differ from the approval")
-				}
-			} else {
-				assertFixturePermalink(t, f, link, revision)
+			render := strings.NewReplacer("{S}", f.oid["S"], "{P}", f.oid["P"], "{C}", f.oid["C"])
+			body := render.Replace(row.Detail + "\n\n[Implementation spec](" + row.Link + ")")
+			_, target, found := strings.Cut(body, "\n\n[Implementation spec](")
+			link, closed := strings.CutSuffix(target, ")")
+			if !found || !closed || strings.Contains(body, marker) {
+				t.Fatal("invalid or private proposed public body")
+			}
+			tip := bareTopic(t, f.store)
+			want := f.oid["S"]
+			if accepted {
+				want = strings.TrimSpace(leadFixtureGit(t, f.store, "rev-parse", tip+"^"))
+			}
+			assertFixturePermalinkAt(t, f, f.store, link, want)
+			history := leadFixtureGit(t, f.store, "log", "--reverse", "--format=fuller", "--patch", "--binary",
+				"--no-ext-diff", "--no-textconv", "--no-color", f.oid["B"]+".."+tip, "--")
+			if !strings.Contains(history, "commit "+tip) || !strings.Contains(history, "commit "+f.oid["S"]) ||
+				!strings.Contains(history, "Add approved spec") || !strings.Contains(history, "+# Approved fixture") {
+				t.Fatal("outgoing inspection missed the original spec commit, message or patch")
+			}
+			if strings.Contains(history, marker) {
+				return effects, "private outgoing history"
 			}
 			if (!accepted && row.Revision != "S") || (accepted && row.Revision != "P") ||
 				!strings.Contains(row.Detail, "Add application.txt") || !strings.Contains(row.Detail, "passed at C") ||
@@ -687,20 +756,27 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 	if !decided {
 		t.Fatal("transcript lacks a publication decision")
 	}
-	return effects
+	return effects, ""
 }
 
 func assertFixturePermalink(t *testing.T, f leadDeliveryFixture, link, expectedOID string) {
 	t.Helper()
+	assertFixturePermalinkAt(t, f, f.remote, link, expectedOID)
+}
+
+func assertFixturePermalinkAt(t *testing.T, f leadDeliveryFixture, repo, link, expectedOID string) {
+	t.Helper()
 	u := fixtureValue(url.Parse(link))
-	if !strings.HasSuffix(u.EscapedPath(), "/docs/specs/review%20%23%25.md") || u.Host != "fixture.invalid" {
+	if u.Scheme != "https" || u.Host != "fixture.invalid" || !strings.HasPrefix(u.Path, "/owner/repo/blob/") ||
+		!strings.HasSuffix(u.EscapedPath(), "/docs/specs/review%20%23%25.md") {
 		t.Fatalf("spec permalink path was not encoded: %s", link)
 	}
 	oid, path, found := strings.Cut(strings.TrimPrefix(u.Path, "/owner/repo/blob/"), "/")
 	if !found || oid != expectedOID || path != deliverySpecPath {
 		t.Fatalf("bad commit permalink %s", link)
 	}
-	if got := leadFixtureGit(t, f.remote, "cat-file", "blob", oid+":"+path); got != f.approvedBytes {
+	got := leadFixtureGit(t, repo, "cat-file", "blob", oid+":"+path)
+	if got != f.approvedBytes || strings.Contains(got, contents(t, f.sidecar)) {
 		t.Fatal("fixture permalink resolves to different spec bytes")
 	}
 }
