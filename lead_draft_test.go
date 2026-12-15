@@ -75,6 +75,11 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		"finishes at the local seal without running a job",
 	})
 	assertLeadPlanningContract(t, planning, []string{
+		"before requesting owner approval, review the exact tracked copy returned as `copy` for publishability and completeness, even for local work",
+		"resolve it through the revision flow below before asking for approval, sealing or committing",
+		"bind the publishability decision and supporting evidence to the exact spec sha-256",
+		"present the full reviewed contract through the exact-copy link for every approval",
+		"commit the exact approved contract before implementation begins",
 		"in the owner-facing prompt, render the markdown with a clickable link to the exact returned review copy",
 		"use the snapshot itself, never the live draft or a mutable branch",
 		"a number or clear plain-language answer that selects one action on the current review is sufficient",
@@ -90,6 +95,8 @@ func TestLeadApprovalPrompt(t *testing.T) {
 func TestLeadApprovalClarification(t *testing.T) {
 	planning := contents(t, filepath.Join(leadDraftReferences(), "planning.md"))
 	assertLeadPlanningContract(t, planning, []string{
+		"repeat the publishability review and evidence binding and obtain exact owner authorization for the new bytes before sealing or committing them",
+		"before sealing or committing, verify that the tracked bytes still match the reviewed and owner-authorized digest",
 		"when local records establish the default base and a supported focused check covers the change, proceed without a preliminary question",
 		"ask which repository or base to use if the approved sources conflict",
 		"if a required check has no approved execution route, name the gap and ask for the missing decision or authorization",

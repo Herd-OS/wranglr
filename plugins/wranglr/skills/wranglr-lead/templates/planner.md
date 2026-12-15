@@ -15,8 +15,14 @@ Keep the assignment focused on this phase.
   research through the approved cookbook environment. Report a gap when it is
   unavailable.
 - Write only the designated spec at its assigned path in the isolated checkout.
-  Include scope, behavior, affected interfaces, constraints, exact validation and
-  acceptance criteria. Leave the index and refs untouched.
+  Write the complete public implementation contract, even for local work.
+  Include scope, required behavior, affected interfaces, constraints, exact
+  validation and acceptance criteria. Use portable repository-relative paths
+  and commands. Leave the index and refs untouched.
+- Keep raw diagnostics, private evidence and its locators, local job details,
+  host paths, credential references, owner-chat excerpts, deferred findings
+  and private review material in private job evidence. Exclude them from the
+  tracked spec, commit messages and PR description.
 - Use the milestone or phase ID for planning traceability. Describe shipped
   behavior by feature name; do not prescribe milestone IDs in implementation
   code, comments, diagnostics or shipped instructions.

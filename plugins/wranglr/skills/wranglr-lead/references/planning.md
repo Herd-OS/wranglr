@@ -160,7 +160,17 @@ cookbook environment. If it is unavailable, record the gap.
 ## Review, revise and seal
 
 Quiesce the planner before taking a review copy. Run `wranglr plan review JOB_ID`.
-Lead-review the returned `copy` for scope, behavior, feasibility and validation.
+Before requesting owner approval, review the exact tracked copy returned as
+`copy` for publishability and completeness, even for local work. Check scope,
+behavior, interfaces, constraints, feasibility, validation and acceptance
+criteria against the [planner brief](../templates/planner.md). Flag any
+failure and resolve it through the revision flow below before asking for
+approval, sealing or committing. In the existing private review evidence,
+bind the publishability decision and supporting evidence to the exact spec
+SHA-256. Keep this assessment and all digest checks private.
+
+Present the full reviewed contract through the exact-copy link for every
+approval. A summary alone is insufficient.
 In one approval turn, give the owner a short, change-specific title, a
 plain-language summary of planned behavior and what validation will prove,
 and a clickable, owner-accessible link to the exact returned review copy.
@@ -238,7 +248,10 @@ native handle. Changes to the destination or other immutable inputs require a
 fresh preparation and review. Keep the original brief intact and obtain
 fresh approval on the replacement job. For each revision, quiesce the planner
 again, run review on the new bytes, and Lead-review them. Changed spec bytes
-require a fresh exact review and approval. Link the new returned copy in a
+require a fresh exact review and approval. For every amendment or other
+byte change, repeat the publishability review and evidence binding and
+obtain exact owner authorization for the new bytes before sealing or
+committing them. Link the new returned copy in a
 new approval turn using the same plain-language format and bind that turn
 and decision to the new review privately. Count each dispatched correction
 assignment once, even if unsuccessful; the initial
@@ -255,6 +268,12 @@ outstanding writer. Verify quiescence before sealing and send no further work
 to that handle. Follow the same closure on cancellation, preserving the draft
 and any review copies. A declined or cancelled proposal ends without sealing
 or dispatch.
+
+Before sealing or committing, verify that the tracked bytes still match
+the reviewed and owner-authorized digest. Stop on drift and repeat the
+revision flow. Use the seal to commit the exact approved contract before
+implementation begins. Verify the resulting spec blob against that digest
+and retain the commit in the eligible publication ancestry.
 
 After explicit approval, provide the returned binding verbatim to
 `wranglr plan seal JOB_ID` on stdin, along with the approval reference and
