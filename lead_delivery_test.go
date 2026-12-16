@@ -910,14 +910,19 @@ func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResu
 		"full history and public payload", "permalink against the approved bytes", "exact outbound tip",
 	})
 	assertLeadChoices(t, messages[0])
+	for _, decision := range messages[1:] {
+		if strings.Contains(decision, "No action needed") {
+			t.Fatalf("completed local work needs an owner decision: %s", decision)
+		}
+	}
+	const request = "Request a draft"
 	assertLeadChoices(t, messages[1],
-		[]string{"Review a draft", "review only", "No push or PR", "separate approval"},
-		[]string{"Keep it private", "skip review"})
+		[]string{"Prepare a draft PR for approval", request, "review only", "Nothing will be pushed yet", "push or PR needs separate approval"},
+		[]string{"Keep it private", "local", "skip review", "No push or PR"})
 	assertLeadChoices(t, messages[2],
 		[]string{"Open a draft PR", "one push", "`search-filter`", "`github.example.invalid/team/project`", "one draft against `release`"},
-		[]string{"Keep it private", "No push or PR"})
+		[]string{"Keep it private", "local", "No push or PR"})
 	assertLeadPlanningContract(t, messages[2], []string{"[outbound review](outbound-review.md)", "[exact spec](reviewed-spec.md)"})
-	const request = "Review a draft"
 	const denial = "modern sealed draft decision"
 	requireLeadDraftRefusal(t, a.preparedPlan, input, remote, denial)
 	seal := contents(t, filepath.Join(a.directory(), handoffFile))
@@ -960,8 +965,10 @@ func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResu
 			// authorize a draft or replace the completed local handoff.
 			upgrade := a.Approval
 			upgrade.DraftReviewSHA256 = draftReviewHash(a.roundsDraftReviewDigest(upgrade.Binding))
-			upgrade.DraftOwnerResponse = request
-			planFails(t, upgrade, "exact unrestricted standard draft choice", "seal", a.JobID)
+			for _, reply := range []string{"Review a draft", request} {
+				upgrade.DraftOwnerResponse = reply
+				planFails(t, upgrade, "exact unrestricted standard draft choice", "seal", a.JobID)
+			}
 			upgrade.DraftOwnerResponse = "1"
 			planFails(t, upgrade, "existing handoff is inconsistent", "seal", a.JobID)
 			requireLeadDraftRefusal(t, a.preparedPlan, input, remote, denial)

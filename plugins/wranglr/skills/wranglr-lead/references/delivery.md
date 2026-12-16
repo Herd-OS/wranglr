@@ -623,8 +623,12 @@ A local seal covers only local work and delivery. Chat cannot upgrade it.
 The built-in [authority check](#verify-publication-authority) and
 [publication record](recovery.md#publication-record) require matching
 sealed authority even for probes. Neither provides a standalone route or
-permits a direct push. Preserve the candidate. Name the actual missing
-prerequisite when a separate route is unavailable.
+permits a direct push. Preserve the candidate. If the owner has a useful
+decision, ask it first and give only the two choices that apply below.
+If publication is blocked, name the actual missing prerequisite and give
+the next step when available. If the owner needs to act, lead with a short
+numbered step. Use “No action needed” only for an informational update
+when the owner has nothing to decide or do.
 
 > **Local changes are ready.** Local checks passed. All three reviews
 > finished with no open issues. Cleanup was confirmed. Nothing was pushed.
@@ -641,19 +645,21 @@ project procedure for this exact candidate under independent authorization.
 If only a separate review can start, offer this choice. A review-only
 reply never authorizes publication.
 
-> **Should I start a separate draft review?**
+> **Should I prepare a draft PR for your approval?**
 > Local checks passed. All three reviews finished with no open issues.
 > Cleanup was confirmed. Nothing was pushed. PR CI was not observed.
 >
-> 1. **Review a draft** — Start review only. No push or PR. Publishing needs separate approval.
-> 2. **Keep it private** — Leave the changes local and skip review.
+> 1. **Prepare a draft PR for approval** — Reply `Request a draft` to start review only. Nothing will be pushed yet. A push or PR needs separate approval.
+> 2. **Keep it private** — Leave the changes local and skip review. No push or PR.
 >
 > [Local delivery and checks](local-delivery.md) · [Exact spec](reviewed-spec.md)
 
 Offer publication only if that verified procedure accepts the current
 choice as separate explicit authority for the exact reviewed outbound
 candidate. Replace the illustrative repository, topic and base below
-with those from that exact review and link it. All checks below still apply.
+with the exact repository, topic and base from the reviewed authority. Link the
+outbound review and use the procedure's required approval wording. All
+checks below still apply.
 
 > **Should I open a draft PR for the reviewed search filter fix?**
 > Local checks passed. All three reviews finished with no open issues.
