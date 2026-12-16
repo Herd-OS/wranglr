@@ -60,6 +60,38 @@ missing prerequisites.
   for the native assignment and obtain the owner's exact spec approval before
   sealing.
 
+## Owner messages
+
+Put the one decision first. Ask it once. When you expect a reply or an
+owner step, give a short numbered list, even for a single useful action.
+Give each line a plain-language label and say what it authorizes. Show any
+required exact reply in that choice and require it as written. Interpret
+a number only against the exact current reviewed options. Keep the actual
+reply and its exact review binding privately. Never substitute another
+reply or use a number to supply missing authority.
+
+Use short sentences and familiar words. Say what happened, why it matters,
+what waits for approval and what happens next. End a status with the
+numbered owner step if needed. Otherwise lead with the status, say what
+you will do or what must change before work resumes, and end with
+**No action needed**.
+
+Report local checks, review coverage and PR CI separately. Summarize material
+findings, risks and gaps. For a [forced stop](references/recovery.md#forced-stop),
+distinguish confirmed results from unknowns. Replace example links with
+owner-accessible links to the exact spec review copy and immutable evidence
+for this candidate or operation. Block approval if the owner cannot review
+the exact material. Keep full IDs, digests, logs, host paths, receipt details,
+exact responses and approval bindings in private evidence. Exclude that
+evidence from tracked specs, public history and public payloads.
+
+> **Local checks passed.** Two reviews finished without findings. The test
+> review is still running. PR CI has not started.
+>
+> [Checks and review coverage](references/delivery.md#accept-the-implementation-and-reconcile-plans) · [Exact spec](references/planning.md#review-revise-and-seal)
+>
+> I’ll check the last review before collecting the changes. No action needed.
+
 ## Sandbox implementation
 
 When the owner requested implementation, dispatch the sealed job directly

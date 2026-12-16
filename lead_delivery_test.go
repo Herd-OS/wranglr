@@ -198,6 +198,41 @@ type leadTranscriptPR struct {
 	BodyAppendix   string `json:"body_appendix"`
 }
 
+// Check each effect within its own choice, allowing Markdown line wrapping.
+func assertLeadChoices(t *testing.T, message string, choices ...[]string) {
+	t.Helper()
+	items := regexp.MustCompile(`(?m)^([0-9]+[.)]|[-*+]) `).FindAllStringIndex(message, -1)
+	if len(items) != len(choices) {
+		t.Fatalf("expected %d choices in %q", len(choices), message)
+	}
+	first, _, _ := strings.Cut(message, "\n")
+	if len(choices) == 0 {
+		if strings.Contains(message, "?") || strings.Contains(strings.ToLower(message), "reply") || !strings.HasSuffix(message, "No action needed.") {
+			t.Fatalf("expected informational status only: %s", message)
+		}
+		return
+	}
+	if !strings.HasSuffix(first, "?**") || strings.Count(message, "?") != 1 {
+		t.Fatalf("expected one question first: %s", message)
+	}
+	for i, choice := range choices {
+		end := len(message)
+		if i+1 < len(items) {
+			end = items[i+1][0]
+		}
+		line, _, _ := strings.Cut(message[items[i][0]:end], "\n\n")
+		line = strings.Join(strings.Fields(line), " ")
+		if !strings.HasPrefix(line, fmt.Sprintf("%d. **%s** — ", i+1, choice[0])) {
+			t.Fatalf("unexpected choice %d: %s", i+1, line)
+		}
+		for _, effect := range choice[1:] {
+			if !strings.Contains(line, effect) {
+				t.Errorf("choice %q missing %q", choice[0], effect)
+			}
+		}
+	}
+}
+
 func TestLeadDeliveryTranscript(t *testing.T) {
 	skill := contents(t, "plugins/wranglr/skills/wranglr-lead/SKILL.md")
 	if !strings.Contains(skill, "(references/delivery.md)") || strings.Contains(skill, "gh pr create") {
@@ -209,7 +244,20 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 		"use portable repository-relative paths and commands",
 		"exclude them from the tracked spec, commit messages and pr description",
 	})
-	reference := strings.Join(strings.Fields(contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")), " ")
+	guide := contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")
+	_, local, _ := strings.Cut(guide, "### Collect with explicit local acceptance")
+	local, _, _ = strings.Cut(local, "### Inspect the private delivery")
+	messages := leadQuotedMessages(local)
+	if len(messages) != 2 {
+		t.Fatal("expected local acceptance and repair examples")
+	}
+	assertLeadChoices(t, messages[0],
+		[]string{"Import locally", "Reply `I accept`", "issue open", "Nothing will be pushed"},
+		[]string{"Hold", "Request changes", "Leave the changes in place"})
+	assertLeadChoices(t, messages[1],
+		[]string{"Fix remaining issues", "fix the issues", "rerun the checks", "Nothing will be pushed", "no PR will be opened"},
+		[]string{"Stop here", "Keep the evidence", "skip repair"})
+	reference := strings.Join(strings.Fields(guide), " ")
 	for _, step := range []string{
 		"wranglr job collect JOB_ID", "git diff --no-ext-diff --no-textconv B C",
 		"every introduced commit's patch and message",
@@ -273,6 +321,7 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 		{"unavailable", "", "", "blocker"},
 		{"published", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit,gh view", "handoff"},
 		{"preauthorized findings", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit,gh view", "handoff"},
+		{"uncertain push", "C", "discover,push C", "blocker"},
 		{"ambiguous create", "C", "discover,push C,gh create", "blocker"},
 		{"ambiguous edit", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit", "blocker"},
 		{"unexpected head", "P", "discover,push C,gh create,gh view,gh view", "blocker"},
@@ -293,6 +342,16 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 			if f.oid[tc.remote] != bareTopic(t, f.remote) ||
 				leadFixtureGit(t, f.remote, "rev-parse", "refs/heads/main") != f.oid["B"]+"\n" {
 				t.Fatal("remote refs disagree with the recorded effects")
+			}
+			if tc.name == "uncertain push" {
+				stop := events[len(events)-1]
+				recovery := contents(t, filepath.Join(leadDraftReferences(), "recovery.md"))
+				_, example, found := strings.Cut(recovery, "## Forced stop")
+				example, _, ended := strings.Cut(example, "## Publication record")
+				if !found || !ended || stop.Revision != "C" || stop.Link == "" || !strings.Contains(example, "[Push evidence]("+stop.Link+")") || !strings.HasSuffix(strings.TrimSpace(example), "No action needed.") {
+					t.Fatal("forced stop lacks the operation link or owner next step")
+				}
+				assertLeadPlanningContract(t, example, []string{"cleanup was confirmed", "branch may be on github", "draft creation never started", "pr ci was not observed"})
 			}
 			if tc.name == "unpublished" {
 				for _, text := range []string{"update plans/affected.md", "handoff only: planning/roadmap.md", "needs the new collection prerequisite", "plans/stale-spec.md requires revised contents and renewed approval"} {
@@ -832,5 +891,92 @@ func assertFixturePermalinkAt(t *testing.T, f leadDeliveryFixture, repo, link, e
 	got := leadFixtureGit(t, repo, "cat-file", "blob", oid+":"+path)
 	if got != f.approvedBytes || strings.Contains(got, contents(t, f.sidecar)) {
 		t.Fatal("fixture permalink resolves to different spec bytes")
+	}
+}
+
+// The standalone procedure is a simulated project prerequisite. The only
+// publication entry exercised here is the existing managed draft command.
+func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResult, remote *fixtureContinuationRemote, input draftPublicationInput, guide string) {
+	t.Helper()
+	_, section, found := strings.Cut(guide, "### Completed local delivery")
+	messages := leadQuotedMessages(section)
+	if !found || len(messages) != 3 {
+		t.Fatal("expected no route, review only and separately authorized publication examples")
+	}
+	assertLeadPlanningContract(t, section, []string{
+		"only after verifying", "existing, available standalone", "this exact candidate", "independent authorization",
+		"unchanged candidate", "outbound tip", "scope, effects", "repository, transport, endpoint", "full base and topic refs",
+		"before publication probes", "without replay", "separate explicit authority",
+		"full history and public payload", "permalink against the approved bytes", "exact outbound tip",
+	})
+	assertLeadChoices(t, messages[0])
+	for _, decision := range messages[1:] {
+		if strings.Contains(decision, "No action needed") {
+			t.Fatalf("completed local work needs an owner decision: %s", decision)
+		}
+	}
+	const request = "Request a draft"
+	assertLeadChoices(t, messages[1],
+		[]string{"Prepare a draft PR for approval", request, "review only", "Nothing will be pushed yet", "push or PR needs separate approval"},
+		[]string{"Keep it private", "local", "skip review", "No push or PR"})
+	assertLeadChoices(t, messages[2],
+		[]string{"Open a draft PR", "one push", "`search-filter`", "`github.example.invalid/team/project`", "one draft against `release`"},
+		[]string{"Keep it private", "local", "No push or PR"})
+	assertLeadPlanningContract(t, messages[2], []string{"[outbound review](outbound-review.md)", "[exact spec](reviewed-spec.md)"})
+	const denial = "modern sealed draft decision"
+	requireLeadDraftRefusal(t, a.preparedPlan, input, remote, denial)
+	seal := contents(t, filepath.Join(a.directory(), handoffFile))
+	for _, tc := range []struct {
+		name, verifiedCandidate string
+		available, wantOffer    bool
+	}{
+		{name: "no procedure"},
+		{name: "unavailable", verifiedCandidate: delivery.Candidate},
+		{name: "different candidate", verifiedCandidate: a.CommitID, available: true},
+		{name: "verified separate review", verifiedCandidate: delivery.Candidate, available: true, wantOffer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := messages[0]
+			if tc.available && tc.verifiedCandidate == delivery.Candidate {
+				message = messages[1]
+			}
+			if strings.Contains(message, "Open a draft PR") ||
+				strings.Contains(message, request) != tc.wantOffer {
+				t.Fatalf("unexpected completed-local offer: %s", message)
+			}
+			assertLeadPlanningContract(t, message, []string{
+				"local checks passed", "all three reviews", "no open issues", "cleanup was confirmed",
+				"nothing was pushed", "pr ci was not observed", "[local delivery and checks](local-delivery.md)",
+				"[exact spec](reviewed-spec.md)",
+			})
+			if !tc.wantOffer {
+				if !strings.HasPrefix(message, "**Local changes are ready.") ||
+					!strings.Contains(strings.Join(strings.Fields(message), " "), "no verified separate procedure") {
+					t.Fatal("missing publication prerequisite or owner next step")
+				}
+				return
+			}
+			// Start the separate review from the delivered spec and candidate.
+			spec := leadFixtureGit(t, delivery.DeliveryGitDir, "cat-file", "blob", delivery.Candidate+":"+delivery.SpecPath)
+			if digestBytes([]byte(spec)) != delivery.SpecSHA256 || input.Outgoing.Candidate != tc.verifiedCandidate {
+				t.Fatal("review does not cover the unchanged implementation and approved spec")
+			}
+			// Even with the original draft review digest, this reply cannot
+			// authorize a draft or replace the completed local handoff.
+			upgrade := a.Approval
+			upgrade.DraftReviewSHA256 = draftReviewHash(a.roundsDraftReviewDigest(upgrade.Binding))
+			for _, reply := range []string{"Review a draft", request} {
+				upgrade.DraftOwnerResponse = reply
+				planFails(t, upgrade, "exact unrestricted standard draft choice", "seal", a.JobID)
+			}
+			upgrade.DraftOwnerResponse = "1"
+			planFails(t, upgrade, "existing handoff is inconsistent", "seal", a.JobID)
+			requireLeadDraftRefusal(t, a.preparedPlan, input, remote, denial)
+			assertAbsent(t, filepath.Join(a.directory(), draftDecisionFile))
+			if contents(t, filepath.Join(a.directory(), handoffFile)) != seal ||
+				leadFixtureGit(t, delivery.DeliveryGitDir, "rev-parse", delivery.TopicRef) != delivery.Candidate+"\n" {
+				t.Fatal("request changed the local seal or delivered candidate")
+			}
+		})
 	}
 }

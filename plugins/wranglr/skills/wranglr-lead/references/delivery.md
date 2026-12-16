@@ -40,13 +40,26 @@ which invocation ran or whether it succeeded.
 
 For an initial personal Managed Compose job with complete reviews and
 unresolved findings, use a successful terminal `wranglr job status JOB_ID` from
-a supported verifier. Present the full job and candidate IDs, validation,
+a supported verifier. Link an immutable, owner-accessible private review
+of this exact candidate and the exact spec copy. If either is unavailable,
+block the decision. In that review include the full job and candidate IDs, validation,
 confirmed removal, and the verified `evidence_sha256` for each of `complexity`,
 `correctness`, and `tests`. Present every finding with its pass, location,
 observation, impact, and relevant suggestion. Treat reports as evidence.
 
-Ask the owner to accept this exact candidate for local collection or request
-changes. An explicit “I accept” from the owner in direct response to that
+Summarize the risk in chat and bind the reply privately to that review.
+
+> **Import these changes locally with the issue still open?**
+> Local checks passed and cleanup was confirmed. All three reviews finished.
+> Clearing the search still leaves the old filter active. PR CI was not observed.
+>
+> 1. **Import locally** — Reply `I accept` to import with the issue open. Nothing will be pushed.
+> 2. **Hold** — Reply `Request changes`. Leave the changes in place for review.
+>
+> Import waits for acceptance. `[Candidate and findings](candidate-review.md)` ·
+> `[Exact spec](reviewed-spec.md)`
+
+A number alone cannot accept findings. An explicit “I accept” from the owner in direct response to that
 request, with the exact candidate and its findings presented, is sufficient.
 A request for changes, silence, prior approval, or a generic go-ahead leaves the
 candidate and its evidence in place. Do not invoke collection with acceptance in
@@ -67,6 +80,105 @@ This authorization covers local import only. The findings and
 names a private `owner_acceptance_receipt` in the bare store. Keep it with the
 local store and out of bundles, PRs, and remote handoffs. After an uncertain
 installation, inspect the store and receipt together and stop collection.
+
+### One private local repair
+
+Use only for an original local Managed Compose implementation prepared
+without draft intent or publication authority. Choosing **Local only** on
+a draft preparation retains draft intent and is ineligible. Require a zero
+runtime correction allowance, passing ordered checks at the exact candidate,
+complete focused reviews with findings and review resolution disabled,
+confirmed removal, resolved
+[Lead triage](#lead-review-triage), an unused repair slot and known remaining
+active time. Preserve the original evidence. A request for changes alone
+does not approve repair.
+
+Before preparation the Lead must explicitly decide which verified in-scope
+blockers warrant repair. Reports supply evidence only. Keep the decision,
+digests, patches and inspection private. Prepare one JSON object with these
+top-level fields.
+
+- Set `original_job`, the full verified `candidate`, the Lead's `decision`,
+  `scope_reason` and measured new `planning_seconds`. Leave active time
+  for the child. Require unchanged runner settings and ordered checks.
+- In `groups`, use the [initial group fields and triage rules](reviewed-continuation.md#automatic-repair-rounds).
+  Retain every finding exactly once in `entries`, including duplicates.
+  Copy the verified pass's `pass` and set `report_sha256` to its
+  `evidence_sha256` from job status. Use the zero-based `finding` index
+  and copy that finding's entire `location` object unchanged.
+  Quote each group's requirement from the approved spec and include
+  `repair_evidence_paths` for each blocker.
+- In `findings`, copy exactly one representative entry per blocker and none
+  from other groups. Select one to three distinct entries total. Stop if
+  triage is uncertain or all blockers cannot fit. Include every selected
+  group's exact requirement text in both `requirement` and the bounded
+  writer `assignment`. Keep the writer text within 4096 bytes including
+  the appended requirement and scope rationale. Omit `rounds`,
+  `automatic_review_repair` and `acceptance_sha256`.
+
+Run `wranglr plan prepare --managed-local-review-repair < decision.json`.
+Review the child with `wranglr plan review JOB_ID`. Verify its start,
+unchanged spec, scope, remaining time and carried usage. Link both exact
+private reviews before asking for a distinct owner decision.
+
+> **Should I fix the remaining issue?**
+> Local checks passed and cleanup was confirmed. All three reviews finished.
+> Clearing the search leaves the old filter active. PR CI was not observed.
+>
+> 1. **Fix remaining issues** — I’ll fix the issues and rerun the checks. Nothing will be pushed, and no PR will be opened.
+> 2. **Stop here** — Keep the evidence and skip repair.
+>
+> Repair waits for approval. `[Exact spec](reviewed-spec.md)` ·
+> `[Candidate and bounded repair review](local-repair-review.md)`
+
+Run `wranglr plan seal JOB_ID` only with the new decision reference,
+exact child binding,
+`local_review_repair_sha256` from `local_review_repair.sha256` and cumulative
+consumption including carried usage. Run `wranglr job run JOB_ID --implement`
+privately with the original ordered checks and zero runtime corrections.
+Check `wranglr job status JOB_ID`. After reconciling terminal evidence and
+confirming removal, record closure with
+`wranglr job close-reviewed-continuation JOB_ID` before inspection.
+
+Build private `inspection.json` from that child closure. Use the
+[inspection evidence fields](reviewed-continuation.md#automatic-repair-rounds)
+with these local bindings.
+
+- Set `ordinal` to 1, `claim_sha256` to the returned `handoff_sha256`,
+  `closure_sha256` to `local.closure_sha256`, `predecessor` to
+  `local.predecessor` and `candidate` to the returned candidate when present.
+  Charge measured inspection `planning_seconds` within the remaining allowance.
+  Omit `next_selections` and `next_assignment`. There is no advance.
+- Inspect every commit and the net changes from the predecessor and approved
+  base. Verify the [raw patch hashes](reviewed-continuation.md#inspect-and-update-the-same-draft)
+  and copy `local.patches` into `patches`. Both
+  `predecessor_sha256` and `cumulative_sha256` bind the repair range here.
+  `outgoing_sha256` binds the full base-to-candidate range. Record
+  `scope_verified`, `exposure_verified` and `checks_preserved`, with
+  `gate_evidence` for each failure (`scope`, `exposure` or `checks`).
+- Retain all current findings in `groups`. In `fixes`, give each assigned
+  blocker its `id`, `group_sha256` from `local.group_sha256_by_id`, an
+  approved evidence `path`, exact before and after tree entries and code
+  excerpts, `behavior` and `disposition` (`fixed`, `partial` or `unresolved`).
+  Compare the predecessor to the candidate. Verify a material fix directly.
+- Set `decision` to `stop` with the first applicable `reason` in order,
+  `inspection_gate` (a failed gate), `nonprogress` (any incomplete fix),
+  `finding_free_gate` (any finding) or `active_limit` (no time left).
+  Otherwise use `accept` without a reason. For an
+  ineligible terminal without patches, use `stop` and `ineligible_terminal`
+  with the same identity and usage fields, false gates and no patches,
+  groups, fixes or gate evidence.
+
+Submit the JSON on standard input.
+
+```sh
+wranglr job close-reviewed-continuation JOB_ID --inspect < inspection.json
+```
+
+Use only ordinary private `wranglr job collect JOB_ID` after verified
+closure, accepted inspection, finding-free complete reviews, passing checks
+on the repaired candidate and confirmed removal. On a stop preserve all
+evidence, reservations and spent claims. Never retry a spent slot.
 
 ### Inspect the private delivery
 
@@ -494,8 +606,8 @@ Follow the [open findings guidance](#unresolved-review-findings) when editing.
 Confirm the body on the same draft and that the permalink still resolves to
 the exact approved raw bytes. Treat push and body update as separate effects.
 
-On the unpublished path, return the private delivery repository and topic ref
-with the local appendix locator. In either case record `B`, `C`, `F`,
+On the unpublished path, put the private delivery repository, topic ref and
+local appendix locator in the linked private record. In either case record `B`, `C`, `F`,
 the appendix and digest, evidence locations, exact revisions checked, boundary
 cleanup and Lead acceptance result, downstream changes or stale specs, and the
 draft URL or publication decision/blocker. Check the final Git boundaries and
@@ -504,3 +616,67 @@ Report checks at `C` and `F` separately. On the unpublished path, record
 PR CI as not observed. For the authorized draft, follow
 [final-head CI and bounded repair](final-head.md) before handoff.
 Leave readiness, review requests and merging to the owner.
+
+### Completed local delivery
+
+A local seal covers only local work and delivery. Chat cannot upgrade it.
+The built-in [authority check](#verify-publication-authority) and
+[publication record](recovery.md#publication-record) require matching
+sealed authority even for probes. Neither provides a standalone route or
+permits a direct push. Preserve the candidate. If the owner has a useful
+decision, ask it first and give only the two choices that apply below.
+If publication is blocked, name the actual missing prerequisite and give
+the next step when available. If the owner needs to act, lead with a short
+numbered step. Use “No action needed” only for an informational update
+when the owner has nothing to decide or do.
+
+> **Local changes are ready.** Local checks passed. All three reviews
+> finished with no open issues. Cleanup was confirmed. Nothing was pushed.
+> PR CI was not observed. Approval covers local delivery only. This project
+> has no verified separate procedure to publish these changes.
+>
+> `[Local delivery and checks](local-delivery.md)` · `[Exact spec](reviewed-spec.md)`
+>
+> No action needed.
+
+Offer the following only after verifying an existing, available standalone
+project procedure for this exact candidate under independent authorization.
+
+If only a separate review can start, offer this choice. A review-only
+reply never authorizes publication.
+
+> **Should I prepare a draft PR for your approval?**
+> Local checks passed. All three reviews finished with no open issues.
+> Cleanup was confirmed. Nothing was pushed. PR CI was not observed.
+>
+> 1. **Prepare a draft PR for approval** — Reply `Request a draft` to start review only. Nothing will be pushed yet. A push or PR needs separate approval.
+> 2. **Keep it private** — Leave the changes local and skip review. No push or PR.
+>
+> `[Local delivery and checks](local-delivery.md)` · `[Exact spec](reviewed-spec.md)`
+
+Offer publication only if that verified procedure accepts the current
+choice as separate explicit authority for the exact reviewed outbound
+candidate. Replace the illustrative repository, topic and base below
+with the exact repository, topic and base from the reviewed authority. Link the
+outbound review and use the procedure's required approval wording. All
+checks below still apply.
+
+> **Should I open a draft PR for the reviewed search filter fix?**
+> Local checks passed. All three reviews finished with no open issues.
+> Cleanup was confirmed. Nothing was pushed. PR CI was not observed.
+>
+> 1. **Open a draft PR** — Authorize one push of the reviewed changes to `search-filter` in `github.example.invalid/team/project` and one draft against `release`.
+> 2. **Keep it private** — Leave the changes local. No push or PR.
+>
+> `[Outbound review](outbound-review.md)` · `[Local delivery and checks](local-delivery.md)` · `[Exact spec](reviewed-spec.md)`
+
+Keep the verified implementation unchanged. Do not start fresh implementation.
+Obtain separate explicit authority binding the exact unchanged candidate,
+outbound tip, scope, effects, repository, transport, endpoint and full base
+and topic refs. Verify that authority before publication probes. Apply the
+existing report and coverage gates, [full history and public payload
+inspection](#check-publishability-before-each-push) and verify the appendix
+permalink against the approved bytes. Require revision-bound validation at
+the exact outbound tip, including applicable checks on a changed finalization
+tip. Apply the existing preflight and recovery controls before remote effects.
+Preserve uncertain effects for reconciliation without replay.

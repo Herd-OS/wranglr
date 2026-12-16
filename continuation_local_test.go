@@ -15,7 +15,7 @@ import (
 )
 
 func TestManagedLocalReviewRepair(t *testing.T) {
-	for _, scenario := range []string{"delivery", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
+	for _, scenario := range []string{"delivery", "local-choice-with-draft-intent", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
 		"incomplete-origin", "missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal", "child-draft-authority-after-seal",
 		"claim-interruption", "torn-closure", "torn-inspection", "rejected-review", "incomplete-followup", "nonmaterial"} {
 		t.Run(scenario, func(t *testing.T) { testLocalReviewRepair(t, scenario) })
@@ -28,13 +28,29 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	installLocalRemoteTripwires(t, f)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(14400))}
+	if scenario == "local-choice-with-draft-intent" {
+		brief.DraftIntent = fixtureDraftIntent(brief)
+	}
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
 	writeDraft(t, prepared, "# Application behavior\n\nVerify each approved application input.\n")
 	approval := reviewDraft(t, prepared)
+	if scenario == "local-choice-with-draft-intent" {
+		approval.Decision = "simulated local choice 2"
+		approval.DraftReviewSHA256 = ""
+	}
 	var original approvedPlan
 	planSuccess(t, approval, &original, "seal", prepared.JobID)
 	dir := original.directory()
+	if scenario == "local-choice-with-draft-intent" {
+		if _, granted := original.draftAuthority(); granted || original.DraftIntent == nil {
+			t.Fatal("local choice must retain intent without publication authority")
+		}
+		d := localContinuationDecision{continuationDecision: continuationDecision{OriginalJob: original.JobID, Candidate: original.CommitID, PlanningSeconds: new(int64(1))}}
+		planFails(t, d, "original local implementation", "prepare", "--managed-local-review-repair")
+		assertAbsent(t, filepath.Join(dir, continuationFile))
+		return
+	}
 	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
 	if scenario == "incomplete-origin" {
 		write(t, filepath.Join(dir, "fixture-review-fault"), "coverage-gap", 0600)
@@ -103,7 +119,7 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		*child.RepairProof.Carried.ActiveSeconds != *prior.Consumption.ActiveSeconds+3 {
 		t.Fatalf("unexpected local repair review: %+v", review.LocalRepair)
 	}
-	ca := planningApproval{Binding: review.Binding, Decision: "owner approved this exact private repair",
+	ca := planningApproval{Binding: review.Binding, Decision: "simulated owner reply: Fix remaining issues",
 		Consumption: planningConsumption{prior.Consumption.Corrections, new(*child.RepairProof.Carried.ActiveSeconds + 1)}}
 	planFails(t, ca, "distinct owner decision", "seal", child.JobID)
 	ca.LocalRepairSHA256 = review.LocalRepair.Digest
