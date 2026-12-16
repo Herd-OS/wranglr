@@ -131,6 +131,7 @@ func assertLeadPlanningContract(t *testing.T, planning string, phrases []string)
 func TestLeadDoctorDraftRetry(t *testing.T) {
 	reference := leadDraftReferences()
 	planning := contents(t, filepath.Join(reference, "planning.md"))
+	deliveryGuide := contents(t, filepath.Join(reference, "delivery.md"))
 	example := leadDraftExample(t, planning)
 	effectsExample := leadEffectsExample(t, planning)
 	runPlan := planSuccess
@@ -152,14 +153,15 @@ func TestLeadDoctorDraftRetry(t *testing.T) {
 			}
 		}
 	}
-	for file, checks := range map[string][]string{
-		"delivery.md": {"Before any publication-side probe", "`approval.decision`", "`approval.draft_review_sha256`", "transport"},
-		"recovery.md": {"sealed handoff digest and `S`", "before any probe"},
-	} {
-		for _, check := range checks {
-			if !strings.Contains(contents(t, filepath.Join(reference, file)), check) {
-				t.Fatalf("%s guidance is missing %q", file, check)
-			}
+	for _, check := range []string{"Before any publication-side probe", "`approval.decision`", "`approval.draft_review_sha256`", "transport"} {
+		if !strings.Contains(deliveryGuide, check) {
+			t.Fatalf("delivery.md guidance is missing %q", check)
+		}
+	}
+	recovery := contents(t, filepath.Join(reference, "recovery.md"))
+	for _, check := range []string{"sealed handoff digest and `S`", "before any probe"} {
+		if !strings.Contains(recovery, check) {
+			t.Fatalf("recovery.md guidance is missing %q", check)
 		}
 	}
 	for _, tc := range []struct {
@@ -318,7 +320,7 @@ done`)
 				// Restore file transport only after the probe-free seal.
 				t.Setenv("PATH", originalPath)
 				if response == "1" || response == "2" {
-					exerciseLeadDelivery(t, f, handoff, tc.draft)
+					exerciseLeadDelivery(t, f, handoff, tc.draft, deliveryGuide)
 				}
 			} else {
 				assertAbsent(t, filepath.Join(job.directory(), handoffFile))
@@ -406,7 +408,7 @@ func requireLeadDraftRefusal(t *testing.T, job preparedPlan, input draftPublicat
 	assertAbsent(t, filepath.Join(job.directory(), publicationFile))
 }
 
-func exerciseLeadDelivery(t *testing.T, f fixture, a approvedPlan, draft bool) {
+func exerciseLeadDelivery(t *testing.T, f fixture, a approvedPlan, draft bool, deliveryGuide string) {
 	t.Helper()
 	requireOwnerFixtureHost(t)
 	dir := a.directory()
@@ -435,7 +437,7 @@ func exerciseLeadDelivery(t *testing.T, f fixture, a approvedPlan, draft bool) {
 	}
 	remote, input := initialDraftFixture(t, f, a, out, delivery.DeliveryGitDir)
 	if !draft {
-		checkLeadCompletedLocal(t, a, delivery, remote, input)
+		checkLeadCompletedLocal(t, a, delivery, remote, input, deliveryGuide)
 		return
 	}
 

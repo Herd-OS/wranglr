@@ -209,7 +209,16 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 		"use portable repository-relative paths and commands",
 		"exclude them from the tracked spec, commit messages and pr description",
 	})
-	reference := strings.Join(strings.Fields(contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")), " ")
+	guide := contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")
+	_, repair, _ := strings.Cut(guide, "### One private local repair")
+	repair, _, _ = strings.Cut(repair, "### Inspect the private delivery")
+	messages := leadQuotedMessages(repair)
+	const choice = "- **Fix remaining issues** — Reply `Fix remaining issues`. " +
+		"I’ll fix the issues and rerun the checks. Nothing will be pushed, and no PR will be opened."
+	if len(messages) != 1 || !strings.Contains(strings.Join(strings.Fields(messages[0]), " "), choice) {
+		t.Fatal("expected the local repair choice, exact reply and effect in the shipped example")
+	}
+	reference := strings.Join(strings.Fields(guide), " ")
 	for _, step := range []string{
 		"wranglr job collect JOB_ID", "git diff --no-ext-diff --no-textconv B C",
 		"every introduced commit's patch and message",
@@ -848,9 +857,8 @@ func assertFixturePermalinkAt(t *testing.T, f leadDeliveryFixture, repo, link, e
 
 // The standalone procedure is a simulated project prerequisite. The only
 // publication entry exercised here is the existing managed draft command.
-func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResult, remote *fixtureContinuationRemote, input draftPublicationInput) {
+func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResult, remote *fixtureContinuationRemote, input draftPublicationInput, guide string) {
 	t.Helper()
-	guide := contents(t, filepath.Join(leadDraftReferences(), "delivery.md"))
 	_, section, found := strings.Cut(guide, "### Completed local delivery")
 	messages := leadQuotedMessages(section)
 	if !found || len(messages) != 2 {

@@ -121,12 +121,12 @@ Review the child with `wranglr plan review JOB_ID`. Verify its start,
 unchanged spec, scope, remaining time and carried usage. Link both exact
 private reviews before asking for a distinct owner decision.
 
-> **Should I make one local repair?**
+> **Should I fix the remaining issue?**
 > Local checks passed and cleanup was confirmed. All three reviews finished.
 > Clearing the search leaves the old filter active. PR CI was not observed.
 >
-> - **Repair locally** — Reply `Approve one local repair`. Fix that issue and
->   rerun the checks privately. No push or draft PR.
+> - **Fix remaining issues** — Reply `Fix remaining issues`. I’ll fix the issues
+>   and rerun the checks. Nothing will be pushed, and no PR will be opened.
 > - **Stop here** — Reply `Cancel`. Keep the evidence and skip repair.
 >
 > Repair waits for approval. [Exact spec](reviewed-spec.md) ·

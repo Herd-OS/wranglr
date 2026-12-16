@@ -119,7 +119,7 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		*child.RepairProof.Carried.ActiveSeconds != *prior.Consumption.ActiveSeconds+3 {
 		t.Fatalf("unexpected local repair review: %+v", review.LocalRepair)
 	}
-	ca := planningApproval{Binding: review.Binding, Decision: "simulated owner reply: Approve one local repair",
+	ca := planningApproval{Binding: review.Binding, Decision: "simulated owner reply: Fix remaining issues",
 		Consumption: planningConsumption{prior.Consumption.Corrections, new(*child.RepairProof.Carried.ActiveSeconds + 1)}}
 	planFails(t, ca, "distinct owner decision", "seal", child.JobID)
 	ca.LocalRepairSHA256 = review.LocalRepair.Digest
