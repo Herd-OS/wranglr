@@ -210,6 +210,24 @@ that reopening results restores your filters and clearing them resets the result
 [Exact spec](reviewed-spec.md) · [Reviewed effects and limits](draft-review.md)
 ```
 
+For the linked **Reviewed effects and limits** page in this example, use
+the same destination and policy as the prompt. Keep its exact bytes bound
+privately to the reviewed spec, draft review and actual owner reply.
+
+> **Draft PR for the search filter fix**
+>
+> I’ll push the topic branch to `github.example.invalid/team/project` and
+> open one draft against `release`. I may update the branch and PR description.
+> The draft may include safe summaries of verified, substantive findings
+> within scope. I’ll stop if sharing them could expose private details.
+>
+> I can try up to 3 automatic repairs in total, privately and within scope.
+> I can fast-forward the same draft once at the end. On an eligible safe stop,
+> I can update only the draft description once to explain what remains.
+>
+> Marking the PR ready, requesting reviews, merging, expanding the repair
+> scope and using extra permissions all need separate approval.
+
 Include the three-attempt disclosure only when the exact review returns
 `automatic_repair_policy` version 2. Retain that policy with the original
 draft review digest and owner response. For an older review, disclose its

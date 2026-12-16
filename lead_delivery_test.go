@@ -845,3 +845,78 @@ func assertFixturePermalinkAt(t *testing.T, f leadDeliveryFixture, repo, link, e
 		t.Fatal("fixture permalink resolves to different spec bytes")
 	}
 }
+
+// The standalone procedure is a simulated project prerequisite. The only
+// publication entry exercised here is the existing managed draft command.
+func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResult, remote *fixtureContinuationRemote, input draftPublicationInput) {
+	t.Helper()
+	guide := contents(t, filepath.Join(leadDraftReferences(), "delivery.md"))
+	_, section, found := strings.Cut(guide, "### Completed local delivery")
+	messages := leadQuotedMessages(section)
+	if !found || len(messages) != 2 {
+		t.Fatal("expected both completed-local examples")
+	}
+	assertLeadPlanningContract(t, section, []string{
+		"only after verifying", "existing, available standalone", "this exact candidate", "independent authorization",
+		"unchanged candidate", "outbound tip", "scope, effects", "repository, transport, endpoint", "full base and topic refs",
+		"before publication probes", "without replay",
+	})
+	const request = "Request a draft"
+	const denial = "modern sealed draft decision"
+	requireLeadDraftRefusal(t, a.preparedPlan, input, remote, denial)
+	seal := contents(t, filepath.Join(a.directory(), handoffFile))
+	for _, tc := range []struct {
+		name, verifiedCandidate string
+		available, wantOffer    bool
+	}{
+		{name: "no procedure"},
+		{name: "unavailable", verifiedCandidate: delivery.Candidate},
+		{name: "different candidate", verifiedCandidate: a.CommitID, available: true},
+		{name: "verified separate review", verifiedCandidate: delivery.Candidate, available: true, wantOffer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := messages[0]
+			if tc.available && tc.verifiedCandidate == delivery.Candidate {
+				message = messages[1]
+			}
+			if !strings.HasPrefix(message, "**Local changes are ready.") ||
+				strings.Contains(message, request) != tc.wantOffer {
+				t.Fatalf("unexpected completed-local offer: %s", message)
+			}
+			assertLeadPlanningContract(t, message, []string{
+				"local checks passed", "all three reviews", "no open issues", "cleanup was confirmed",
+				"nothing was pushed", "pr ci was not observed", "[local delivery and checks](local-delivery.md)",
+				"[exact spec](reviewed-spec.md)",
+			})
+			if !tc.wantOffer {
+				if !strings.HasSuffix(message, "No action needed.") || !strings.Contains(strings.Join(strings.Fields(message), " "), "no verified separate procedure") {
+					t.Fatal("missing publication prerequisite or owner next step")
+				}
+				return
+			}
+			assertLeadPlanningContract(t, message, []string{"request starts review only", "publishing needs separate approval"})
+			if !strings.HasSuffix(message, "reply `"+request+"`.") || strings.Count(message, request) != 1 {
+				t.Fatal("missing exact review-only reply")
+			}
+			// Start the separate review from the delivered spec and candidate.
+			spec := leadFixtureGit(t, delivery.DeliveryGitDir, "cat-file", "blob", delivery.Candidate+":"+delivery.SpecPath)
+			if digestBytes([]byte(spec)) != delivery.SpecSHA256 || input.Outgoing.Candidate != tc.verifiedCandidate {
+				t.Fatal("review does not cover the unchanged implementation and approved spec")
+			}
+			// Even with the original draft review digest, this reply cannot
+			// authorize a draft or replace the completed local handoff.
+			upgrade := a.Approval
+			upgrade.DraftReviewSHA256 = draftReviewHash(a.roundsDraftReviewDigest(upgrade.Binding))
+			upgrade.DraftOwnerResponse = request
+			planFails(t, upgrade, "exact unrestricted standard draft choice", "seal", a.JobID)
+			upgrade.DraftOwnerResponse = "1"
+			planFails(t, upgrade, "existing handoff is inconsistent", "seal", a.JobID)
+			requireLeadDraftRefusal(t, a.preparedPlan, input, remote, denial)
+			assertAbsent(t, filepath.Join(a.directory(), draftDecisionFile))
+			if contents(t, filepath.Join(a.directory(), handoffFile)) != seal ||
+				leadFixtureGit(t, delivery.DeliveryGitDir, "rev-parse", delivery.TopicRef) != delivery.Candidate+"\n" {
+				t.Fatal("request changed the local seal or delivered candidate")
+			}
+		})
+	}
+}

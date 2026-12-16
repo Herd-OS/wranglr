@@ -138,28 +138,8 @@ func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture
 	}
 	var collection continuationCollection
 	fixtureOK(readJobJSON(filepath.Join(dir, "delivery.git"), continuationCollectionFile, &collection))
-	dest := *a.DraftIntent
-	endpoint := filepath.Join(t.TempDir(), "draft.git")
-	fixtureValue((planningGit{dir: f.root}).input("", []string{"GIT_ALLOW_PROTOCOL=file"}, "clone", "--bare", "--no-hardlinks", collection.Result.DeliveryGitDir, endpoint))
-	git(t, endpoint, "update-ref", dest.BaseRef, a.BaseID)
-	git(t, endpoint, "update-ref", "-d", dest.TopicRef, out.Candidate)
-	draft := continuationDraft{RepositoryID: 19, Number: 42, NodeID: "PR_fixture", URL: "https://" + dest.Repository + "/pull/42"}
-	remote := &fixtureContinuationRemote{endpoint: endpoint, observation: continuationObservation{
-		Draft: draft, Repository: dest.Repository, BaseRepositoryID: draft.RepositoryID, TopicRepositoryID: draft.RepositoryID,
-		BaseRef: dest.BaseRef, TopicRef: dest.TopicRef, DefaultRef: dest.BaseRef, Base: a.BaseID, State: "open", IsDraft: true,
-	}}
-	// Exercise the ordinary initial delivery workflow, including the absence
-	// lease on the bare remote and a separate simulated PR creation effect.
-	input := draftPublicationInput{Candidate: out.Candidate, Title: "Fixture draft", Body: "Fixture implementation summary.", Creator: "fixture",
-		Outgoing: draftInspection{Candidate: out.Candidate, ScopeVerified: true, ExposureVerified: true,
-			InspectionDecision: "Lead inspected exact fixture history",
-			DiffSHA256:         fixtureValue(continuationPatchDigest(t.Context(), collection.Result.DeliveryGitDir, a.BaseID, out.Candidate))},
-	}
-	for _, review := range out.Reviews {
-		for index, finding := range review.Report.Findings {
-			input.Findings = append(input.Findings, draftFinding{review.Pass, index, review.EvidenceSHA256, finding.Observation})
-		}
-	}
+	remote, input := initialDraftFixture(t, f, a, out, collection.Result.DeliveryGitDir)
+	draft := remote.observation.Draft
 	if fault == "draft-findings" {
 		for _, test := range []struct {
 			change func(*draftPublicationInput)
@@ -201,6 +181,33 @@ func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture
 		}
 	}
 	return f, a, out, decision, journal, remote
+}
+
+func initialDraftFixture(t *testing.T, f fixture, a approvedPlan, out jobOutcome, store string) (*fixtureContinuationRemote, draftPublicationInput) {
+	t.Helper()
+	dest := *a.DraftIntent
+	endpoint := filepath.Join(t.TempDir(), "draft.git")
+	fixtureValue((planningGit{dir: f.root}).input("", []string{"GIT_ALLOW_PROTOCOL=file"}, "clone", "--bare", "--no-hardlinks", store, endpoint))
+	git(t, endpoint, "update-ref", dest.BaseRef, a.BaseID)
+	git(t, endpoint, "update-ref", "-d", dest.TopicRef, out.Candidate)
+	draft := continuationDraft{RepositoryID: 19, Number: 42, NodeID: "PR_fixture", URL: "https://" + dest.Repository + "/pull/42"}
+	remote := &fixtureContinuationRemote{endpoint: endpoint, observation: continuationObservation{
+		Draft: draft, Repository: dest.Repository, BaseRepositoryID: draft.RepositoryID, TopicRepositoryID: draft.RepositoryID,
+		BaseRef: dest.BaseRef, TopicRef: dest.TopicRef, DefaultRef: dest.BaseRef, Base: a.BaseID, State: "open", IsDraft: true,
+	}}
+	// Exercise the ordinary initial delivery workflow, including the absence
+	// lease on the bare remote and a separate simulated PR creation effect.
+	input := draftPublicationInput{Candidate: out.Candidate, Title: "Fixture draft", Body: "Fixture implementation summary.", Creator: "fixture",
+		Outgoing: draftInspection{Candidate: out.Candidate, ScopeVerified: true, ExposureVerified: true,
+			InspectionDecision: "Lead inspected exact fixture history",
+			DiffSHA256:         fixtureValue(continuationPatchDigest(t.Context(), store, a.BaseID, out.Candidate))},
+	}
+	for _, review := range out.Reviews {
+		for index, finding := range review.Report.Findings {
+			input.Findings = append(input.Findings, draftFinding{review.Pass, index, review.EvidenceSHA256, finding.Observation})
+		}
+	}
+	return remote, input
 }
 
 func runContinuationFixture(t *testing.T, prepared preparedPlan, f fixture, candidate, reviewFault, outcome string, code int) approvedPlan {

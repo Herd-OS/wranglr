@@ -85,20 +85,41 @@ installation, inspect the store and receipt together and stop collection.
 
 Use only for an original local Managed Compose implementation prepared
 without draft intent or publication authority. Choosing **Local only** on
-a draft preparation retains draft intent and is ineligible. Require passing
-ordered checks at the exact candidate, complete focused reviews with
-findings and review resolution disabled, confirmed removal, resolved
+a draft preparation retains draft intent and is ineligible. Require a zero
+runtime correction allowance, passing ordered checks at the exact candidate,
+complete focused reviews with findings and review resolution disabled,
+confirmed removal, resolved
 [Lead triage](#lead-review-triage), an unused repair slot and known remaining
 active time. Preserve the original evidence. A request for changes alone
 does not approve repair.
 
-For a verified in-scope blocker, run
-`wranglr plan prepare --managed-local-review-repair < decision.json` with
-the original job, candidate, grouped triage, selected findings, bounded
-assignment, requirement, scope reason and planning time. Review the child
-with `wranglr plan review JOB_ID`. Verify its start, unchanged spec, scope,
-remaining time and carried usage. Link both exact private reviews before
-asking for a distinct decision.
+Before preparation the Lead must explicitly decide which verified in-scope
+blockers warrant repair. Reports supply evidence only. Keep the decision,
+digests, patches and inspection private. Prepare one JSON object with these
+top-level fields.
+
+- Set `original_job`, the full verified `candidate`, the Lead's `decision`,
+  `scope_reason` and measured new `planning_seconds`. Leave active time
+  for the child. Require unchanged runner settings and ordered checks.
+- In `groups`, use the [initial group fields and triage rules](reviewed-continuation.md#automatic-repair-rounds).
+  Retain every finding exactly once in `entries`, including duplicates.
+  Copy the verified pass's `pass` and set `report_sha256` to its
+  `evidence_sha256` from job status. Use the zero-based `finding` index
+  and copy that finding's entire `location` object unchanged.
+  Quote each group's requirement from the approved spec and include
+  `repair_evidence_paths` for each blocker.
+- In `findings`, copy exactly one representative entry per blocker and none
+  from other groups. Select one to three distinct entries total. Stop if
+  triage is uncertain or all blockers cannot fit. Include every selected
+  group's exact requirement text in both `requirement` and the bounded
+  writer `assignment`. Keep the writer text within 4096 bytes including
+  the appended requirement and scope rationale. Omit `rounds`,
+  `automatic_review_repair` and `acceptance_sha256`.
+
+Run `wranglr plan prepare --managed-local-review-repair < decision.json`.
+Review the child with `wranglr plan review JOB_ID`. Verify its start,
+unchanged spec, scope, remaining time and carried usage. Link both exact
+private reviews before asking for a distinct owner decision.
 
 > **Should I make one local repair?**
 > Local checks passed and cleanup was confirmed. All three reviews finished.
@@ -111,16 +132,54 @@ asking for a distinct decision.
 > Repair waits for approval. [Exact spec](reviewed-spec.md) ·
 > [Candidate and bounded repair review](local-repair-review.md)
 
-Seal only with the new decision reference, exact child binding,
-`local_review_repair_sha256` from that private review and cumulative
-consumption including carried usage. Run the sealed child privately with
-the original ordered checks and zero runtime corrections. Verify
-`wranglr job close-reviewed-continuation JOB_ID`, inspect the material fix
-against the assignment and record the inspection with the same command
-and `--inspect`. Ordinary private collection alone is available. Require
-verified closure, accepted inspection, finding-free complete reviews,
-passing checks on the repaired candidate and confirmed removal. On a stop
-preserve all evidence, reservations and spent claims. Never retry a spent slot.
+Run `wranglr plan seal JOB_ID` only with the new decision reference,
+exact child binding,
+`local_review_repair_sha256` from `local_review_repair.sha256` and cumulative
+consumption including carried usage. Run `wranglr job run JOB_ID --implement`
+privately with the original ordered checks and zero runtime corrections.
+Check `wranglr job status JOB_ID`. After reconciling terminal evidence and
+confirming removal, record closure with
+`wranglr job close-reviewed-continuation JOB_ID` before inspection.
+
+Build private `inspection.json` from that child closure. Use the
+[inspection evidence fields](reviewed-continuation.md#automatic-repair-rounds)
+with these local bindings.
+
+- Set `ordinal` to 1, `claim_sha256` to the returned `handoff_sha256`,
+  `closure_sha256` to `local.closure_sha256`, `predecessor` to
+  `local.predecessor` and `candidate` to the returned candidate when present.
+  Charge measured inspection `planning_seconds` within the remaining allowance.
+  Omit `next_selections` and `next_assignment`. There is no advance.
+- Inspect every commit and the net changes from the predecessor and approved
+  base. Verify the [raw patch hashes](reviewed-continuation.md#inspect-and-update-the-same-draft)
+  and copy `local.patches` into `patches`. Both
+  `predecessor_sha256` and `cumulative_sha256` bind the repair range here.
+  `outgoing_sha256` binds the full base-to-candidate range. Record
+  `scope_verified`, `exposure_verified` and `checks_preserved`, with
+  `gate_evidence` for each failure (`scope`, `exposure` or `checks`).
+- Retain all current findings in `groups`. In `fixes`, give each assigned
+  blocker its `id`, `group_sha256` from `local.group_sha256_by_id`, an
+  approved evidence `path`, exact before and after tree entries and code
+  excerpts, `behavior` and `disposition` (`fixed`, `partial` or `unresolved`).
+  Compare the predecessor to the candidate. Verify a material fix directly.
+- Set `decision` to `stop` with the first applicable `reason` in order,
+  `inspection_gate` (a failed gate), `nonprogress` (any incomplete fix),
+  `finding_free_gate` (any finding) or `active_limit` (no time left).
+  Otherwise use `accept` without a reason. For an
+  ineligible terminal without patches, use `stop` and `ineligible_terminal`
+  with the same identity and usage fields, false gates and no patches,
+  groups, fixes or gate evidence.
+
+Submit the JSON on standard input.
+
+```sh
+wranglr job close-reviewed-continuation JOB_ID --inspect < inspection.json
+```
+
+Use only ordinary private `wranglr job collect JOB_ID` after verified
+closure, accepted inspection, finding-free complete reviews, passing checks
+on the repaired candidate and confirmed removal. On a stop preserve all
+evidence, reservations and spent claims. Never retry a spent slot.
 
 ### Inspect the private delivery
 

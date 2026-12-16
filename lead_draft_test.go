@@ -36,36 +36,31 @@ func TestLeadApprovalPrompt(t *testing.T) {
 	if !strings.HasSuffix(question, "?**") || !strings.Contains(question, "search filter") || strings.Count(example, "?") != 1 {
 		t.Fatalf("expected one change-specific question first, got %q", question)
 	}
+	rest = strings.Join(strings.Fields(rest), " ")
 	for _, choice := range []struct {
-		label   string
-		effects []string
+		label, next string
+		effects     []string
 	}{
-		{"1. **Draft PR** — Reply `1`.", []string{
-			"Run the job", "push the scoped topic branch to `github.example.invalid/team/project`",
-			"open one draft against `release`", "ordinary branch and PR description updates",
-			"up to 3 total private automatic repair attempts within scope",
-			"one final fast-forward of the same draft", "one body-only summary on an eligible safe stop",
+		{"1. **Draft PR** — Reply `1`.", "2. **Local only**", []string{
+			"run the job", "push the scoped topic branch", "`github.example.invalid/team/project`",
+			"open one draft against `release`", "ordinary branch and pr description updates",
+			"up to 3 total private automatic repair attempts", "within scope",
+			"one final fast-forward of the same draft", "one body-only summary", "eligible safe stop",
 		}},
-		{"2. **Local only** — Reply `2`.", []string{"Run the job locally without pushing"}},
-		{"3. **Cancel** — Reply `3`.", []string{"without sealing or running the job"}},
+		{"2. **Local only** — Reply `2`.", "3. **Cancel**", []string{"run the job locally", "without pushing"}},
+		{"3. **Cancel** — Reply `3`.", "[Exact spec]", []string{"without sealing or running the job"}},
 	} {
-		line, tail, _ := strings.Cut(strings.TrimSpace(rest), "\n")
-		for strings.HasPrefix(tail, "   ") {
-			continuation, next, _ := strings.Cut(tail, "\n")
-			line += " " + strings.TrimSpace(continuation)
-			tail = next
+		if !strings.HasPrefix(rest, choice.label) || strings.Count(rest, choice.label) != 1 {
+			t.Fatalf("expected one %s in order", choice.label)
 		}
-		if !strings.HasPrefix(line, choice.label) {
-			t.Fatalf("expected %s, got %s", choice.label, line)
+		line, tail, found := strings.Cut(rest, choice.next)
+		if !found {
+			t.Fatalf("missing %s", choice.next)
 		}
-		for _, effect := range choice.effects {
-			if !strings.Contains(line, effect) {
-				t.Errorf("%s missing %q", choice.label, effect)
-			}
-		}
-		rest = tail
+		assertLeadPlanningContract(t, line, choice.effects)
+		rest = choice.next + tail
 	}
-	assertLeadPlanningContract(t, rest, []string{
+	assertLeadPlanningContract(t, example, []string{
 		"reopening results restores your filters", "clearing them resets the results",
 		"[exact spec](reviewed-spec.md)", "[reviewed effects and limits](draft-review.md)",
 	})
@@ -135,7 +130,9 @@ func assertLeadPlanningContract(t *testing.T, planning string, phrases []string)
 
 func TestLeadDoctorDraftRetry(t *testing.T) {
 	reference := leadDraftReferences()
-	example := leadDraftExample(t, contents(t, filepath.Join(reference, "planning.md")))
+	planning := contents(t, filepath.Join(reference, "planning.md"))
+	example := leadDraftExample(t, planning)
+	effectsExample := leadEffectsExample(t, planning)
 	runPlan := planSuccess
 	if binary := os.Getenv("WRANGLR_DRAFT_SMOKE_BINARY"); binary != "" {
 		runPlan = func(t *testing.T, input, result any, args ...string) {
@@ -167,22 +164,18 @@ func TestLeadDoctorDraftRetry(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, response                                      string
-		drift                                               func(*draftIntent, *string)
 		omitDestination, unbound, staleEffects, missingSpec bool
-		seal, dispatch                                      bool
-		events                                              []string
+		seal, draft                                         bool
 	}{
-		{name: "numbered draft choice", response: "1", seal: true, dispatch: true,
-			events: []string{"probe", "push", "create draft", "verify draft"}},
-		{name: "standard draft", response: "Run the job and open a draft PR", seal: true, dispatch: true, events: []string{"probe", "push", "create draft", "verify draft"}},
+		{name: "numbered draft choice", response: "1", seal: true, draft: true},
+		{name: "standard draft", response: "Run the job and open a draft PR", seal: true, draft: true},
 		{name: "custom draft", response: "Run it and open the draft"},
 		{name: "restricted draft", response: "1 but no repairs"},
 		{name: "missing spec", response: "1", missingSpec: true},
 		{name: "stale effects", response: "1", staleEffects: true},
-		{name: "standard named draft", response: "Run the job and open a draft PR (in " + fixtureGitHubRepo + ")", seal: true, dispatch: true,
-			events: []string{"probe", "push", "create draft", "verify draft"}},
-		{name: "numbered local choice", response: "2", seal: true, dispatch: true},
-		{name: "plain language local choice", response: "Keep it local", seal: true, dispatch: true},
+		{name: "standard named draft", response: "Run the job and open a draft PR (in " + fixtureGitHubRepo + ")", seal: true, draft: true},
+		{name: "numbered local choice", response: "2", seal: true},
+		{name: "plain language local choice", response: "Keep it local", seal: true},
 		{name: "numbered cancel", response: "3"},
 		{name: "plain language decline", response: "No, cancel it"},
 		{name: "silence"},
@@ -191,22 +184,13 @@ func TestLeadDoctorDraftRetry(t *testing.T) {
 		{name: "bare yes", response: "yes"},
 		{name: "choice without a named destination", response: "1", omitDestination: true},
 		{name: "choice on a different review", response: "1", unbound: true},
-		{name: "endpoint drift", response: "1", seal: true, dispatch: true,
-			drift: func(d *draftIntent, _ *string) { d.PushEndpoint += "/other" }},
-		{name: "transport drift", response: "1", seal: true, dispatch: true,
-			drift: func(d *draftIntent, _ *string) { d.Transport = "ssh" }},
-		{name: "base ref drift", response: "1", seal: true, dispatch: true,
-			drift: func(d *draftIntent, _ *string) { d.BaseRef = "refs/heads/other" }},
-		{name: "repository drift", response: "1", seal: true, dispatch: true,
-			drift: func(d *draftIntent, _ *string) { d.Repository = "fixture.invalid/owner/other" }},
-		{name: "owner decision drift", response: "1", seal: true, dispatch: true,
-			drift: func(_ *draftIntent, decision *string) { *decision = "different message" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 			brief.Limits = planningLimits{new(int64(0)), new(int64(14400))}
 			brief.PhaseID, brief.SpecFilename = "Search filters", "search.md"
 			brief.DraftIntent = fixtureDraftIntent(brief)
+			originalPath := os.Getenv("PATH")
 			probeLog := filepath.Join(f.base, "unexpected-git-transport")
 			installPlanGitShim(t, `
 for fixture_arg do
@@ -248,12 +232,15 @@ done`)
 			}
 			// Simulate private links using disposable files for this exact review.
 			effectsPath := filepath.Join(f.base, "draft-review.md")
-			effectsCopy := fixtureValue(json.Marshal(struct {
-				Review      string
-				Destination draftIntent
-				Policy      draftRoundPolicy
-			}{review.DraftReviewSHA256, *job.DraftIntent, *review.RoundPolicy}))
-			write(t, effectsPath, string(effectsCopy), 0600)
+			disclosure := strings.ReplaceAll(effectsExample, "github.example.invalid/team/project", repository)
+			write(t, effectsPath, disclosure, 0600)
+			// The private decision reference binds the two documents and reply.
+			binding := struct {
+				Spec                         proposalBinding
+				Review, EffectsSHA256, Reply string
+				Destination                  draftIntent
+				Policy                       draftRoundPolicy
+			}{review.Binding, review.DraftReviewSHA256, digestBytes([]byte(disclosure)), "", *job.DraftIntent, *review.RoundPolicy}
 			specPath := review.Copy
 			if tc.missingSpec {
 				specPath += ".missing"
@@ -274,8 +261,10 @@ done`)
 			}
 			spec, err := os.ReadFile(specPath)
 			current := err == nil && digestBytes(spec) == review.Binding.SHA256 &&
-				contents(t, effectsPath) == string(effectsCopy) &&
-				strings.Contains(prompt, "`"+brief.DraftIntent.Repository+"`")
+				digestBytes([]byte(contents(t, effectsPath))) == binding.EffectsSHA256 &&
+				strings.Contains(prompt, "`"+brief.DraftIntent.Repository+"`") &&
+				strings.Contains(disclosure, "`"+binding.Destination.Repository+"`") &&
+				strings.Contains(disclosure, "against `"+strings.TrimPrefix(binding.Destination.BaseRef, "refs/heads/")+"`")
 			var response string
 			if current {
 				prompts++
@@ -289,11 +278,14 @@ done`)
 				draftChoice = exactDraftSelection(response, repository)
 				localChoice = response == "2" || response == "Keep it local"
 			}
-			var effects []string
-			var sealed, dispatched bool
+			var sealed bool
 			if draftChoice || localChoice {
+				binding.Reply = response
+				record := fixtureValue(json.Marshal(binding))
+				privatePath := filepath.Join(f.base, "private-decision.json")
+				write(t, privatePath, string(record), 0600)
 				approval := planningApproval{
-					Binding: review.Binding, Decision: "simulated owner message 1",
+					Binding: review.Binding, Decision: "simulated owner message " + digestBytes(record),
 					Consumption: planningConsumption{new(int64(0)), new(int64(17))},
 				}
 				if draftChoice {
@@ -304,35 +296,42 @@ done`)
 				handoff := fixtureValue(readSealedJob(job.directory()))
 				sealed = handoff.JobID == job.JobID && handoff.BaseID == brief.BaseID &&
 					handoff.CommitID != brief.BaseID && handoff.Approval.Binding == review.Binding &&
-					handoff.Approval.Decision == approval.Decision &&
+					handoff.Approval.Decision == "simulated owner message "+digestBytes([]byte(contents(t, privatePath))) &&
 					handoff.Approval.DraftReviewSHA256 == approval.DraftReviewSHA256
 				if !sealed {
-					t.Fatal("dispatch did not have the seal on the reviewed job and decision")
+					t.Fatal("seal does not reference the exact private decision")
 				}
 				intent, hasDraftAuthority := handoff.draftAuthority()
+				if hasDraftAuthority != tc.draft || handoff.DraftIntent == nil || *handoff.DraftIntent != binding.Destination ||
+					handoff.Approval.Binding != binding.Spec || (tc.draft && (intent == nil || string(handoff.Approval.DraftReviewSHA256) != binding.Review)) {
+					t.Fatal("seal differs from the private review and reply")
+				}
 				if draftChoice {
-					if handoff.Approval.DraftOwnerResponse != response {
+					if handoff.Approval.DraftOwnerResponse != binding.Reply {
 						t.Fatal("seal lost exact simulated reply")
 					}
 					fixtureOK(handoff.verifyDraftDecisionEvidence(job.directory(), draftInitialPush, draftCreate, draftFastForward, draftStopSummary))
 				} else {
 					assertAbsent(t, filepath.Join(job.directory(), draftDecisionFile))
 				}
-				if hasDraftAuthority != draftChoice {
-					t.Fatal("sealed draft authority does not match the owner choice")
-				}
-				dispatched = true // qualified implementation dispatch is simulated
-				destination, decision := *brief.DraftIntent, approval.Decision
-				if tc.drift != nil {
-					tc.drift(&destination, &decision)
-				}
-				if hasDraftAuthority && intent != nil && *intent == destination &&
-					handoff.Approval.Decision == decision && string(handoff.Approval.DraftReviewSHA256) == review.DraftReviewSHA256 {
-					effects = append(effects, "probe", "push", "create draft", "verify draft")
+				assertAbsent(t, probeLog)
+				// Restore file transport only after the probe-free seal.
+				t.Setenv("PATH", originalPath)
+				if response == "1" || response == "2" {
+					exerciseLeadDelivery(t, f, handoff, tc.draft)
 				}
 			} else {
 				assertAbsent(t, filepath.Join(job.directory(), handoffFile))
 				assertAbsent(t, filepath.Join(job.directory(), pendingSeal))
+				if tc.response == "3" || tc.unbound {
+					out, code, diag := runSandboxCLI(t, f, job.JobID, "run", "--implement")
+					if code != 1 || out.Outcome != "refused" || !strings.Contains(diag, "approved handoff") {
+						t.Fatalf("unsealed dispatch: %s, exit %d, %s", out.Outcome, code, diag)
+					}
+					requireLeadDraftRefusal(t, job, draftPublicationInput{}, &fixtureContinuationRemote{}, "approved handoff")
+				}
+				assertAbsent(t, filepath.Join(job.directory(), jobRecordFile))
+				assertAbsent(t, filepath.Join(job.directory(), jobAttemptDir))
 				if digestBytes([]byte(contents(t, review.Copy))) != review.Binding.SHA256 ||
 					digestBytes([]byte(contents(t, filepath.Join(job.Checkout, job.SpecPath)))) != review.Binding.SHA256 {
 					t.Fatal("unsealed review did not preserve the draft and exact review copy")
@@ -347,10 +346,132 @@ done`)
 				wantDecisions = 0
 			}
 			if prompts != wantPrompts || decisions != wantDecisions ||
-				sealed != tc.seal || dispatched != tc.dispatch || !slices.Equal(effects, tc.events) {
-				t.Fatalf("prompts=%d responses=%d seal=%v dispatch=%v publication=%v", prompts, decisions, sealed, dispatched, effects)
+				sealed != tc.seal {
+				t.Fatalf("prompts=%d responses=%d seal=%v", prompts, decisions, sealed)
 			}
-			t.Logf("prompts=%d responses=%d seal=%v simulated dispatch=%v simulated publication=%v", prompts, decisions, sealed, dispatched, effects)
 		})
+	}
+}
+
+// Read the owner examples independently of Markdown wrapping and indentation.
+func leadQuotedMessages(section string) []string {
+	var messages []string
+	var lines []string
+	for _, line := range strings.Split(section+"\n", "\n") {
+		if body, ok := strings.CutPrefix(strings.TrimSpace(line), ">"); ok {
+			lines = append(lines, strings.TrimSpace(body))
+		} else if len(lines) > 0 {
+			messages = append(messages, strings.Join(lines, "\n"))
+			lines = nil
+		}
+	}
+	return messages
+}
+
+func leadEffectsExample(t *testing.T, planning string) string {
+	t.Helper()
+	_, after, _ := strings.Cut(planning, "\n```\n")
+	for _, page := range leadQuotedMessages(after) {
+		if !strings.HasPrefix(page, "**Draft PR") {
+			continue
+		}
+		assertLeadPlanningContract(t, page, []string{
+			"push the topic branch", "`github.example.invalid/team/project`", "one draft against `release`",
+			"update the branch and pr description", "safe summaries", "verified, substantive findings", "within scope",
+			"stop if sharing", "up to 3 automatic repairs in total", "privately and within scope",
+			"fast-forward the same draft once", "eligible safe stop", "only the draft description once",
+			"marking the pr ready", "requesting reviews", "merging", "separate approval",
+		})
+		if json.Valid([]byte(page)) || strings.ContainsAny(page, "{}") || len(strings.Fields(page)) > 150 {
+			t.Fatal("linked disclosure must be owner-readable Markdown")
+		}
+		for _, private := range []string{"sha256", "refs/", "endpoint", "transport", "job_id", "decision", ".git", "argv"} {
+			if strings.Contains(strings.ToLower(page), private) {
+				t.Errorf("linked disclosure exposes %s", private)
+			}
+		}
+		return page
+	}
+	t.Fatal("missing linked draft effects example")
+	return ""
+}
+
+func requireLeadDraftRefusal(t *testing.T, job preparedPlan, input draftPublicationInput, remote *fixtureContinuationRemote, reason string) {
+	t.Helper()
+	_, err := openManagedDraft(t.Context(), job.JobID, input, remote)
+	if err == nil || !strings.Contains(err.Error(), reason) || remote.probes != 0 || remote.pushes != 0 || remote.creationCount != 0 {
+		t.Fatalf("want refusal for %q before any remote calls, got %v (probes %d, pushes %d, creates %d)",
+			reason, err, remote.probes, remote.pushes, remote.creationCount)
+	}
+	assertAbsent(t, filepath.Join(job.directory(), publicationFile))
+}
+
+func exerciseLeadDelivery(t *testing.T, f fixture, a approvedPlan, draft bool) {
+	t.Helper()
+	requireOwnerFixtureHost(t)
+	dir := a.directory()
+	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
+	state := "reviews_complete_no_findings"
+	args := []string{a.JobID}
+	if draft {
+		write(t, filepath.Join(dir, "fixture-review-fault"), "draft-findings", 0600)
+		state = ownerFindingsOutcome
+		args = append(args, "--for-draft")
+	}
+	run := requireJobState(t, f, a.JobID, "run", 0, state, "removed", "--implement")
+	out := requireJobState(t, f, a.JobID, "status", 0, state, "removed")
+	if run.Kind != "implementation" || run.LastAttempt != 1 || run.Candidate != out.Candidate ||
+		!revisionPattern.MatchString(out.Candidate) || out.Candidate == a.CommitID || out.Validation != "passed" || len(out.Reviews) != 3 {
+		t.Fatal("missing checked implementation or focused reviews at the dispatched candidate")
+	}
+	raw, diag, code := runCollectCLI(t, f, args...)
+	if code != 0 {
+		t.Fatalf("collection failed: %s", diag)
+	}
+	var delivery deliveryResult
+	fixtureOK(json.Unmarshal(raw, &delivery))
+	if delivery.Candidate != out.Candidate || delivery.SpecSHA256 != a.Approval.Binding.SHA256 || delivery.SpecCommit != a.CommitID {
+		t.Fatal("collection lost the approved spec or verified candidate")
+	}
+	remote, input := initialDraftFixture(t, f, a, out, delivery.DeliveryGitDir)
+	if !draft {
+		checkLeadCompletedLocal(t, a, delivery, remote, input)
+		return
+	}
+
+	// Try the same inspected input with missing and altered private grants.
+	path := filepath.Join(dir, draftDecisionFile)
+	original := contents(t, path)
+	fixtureOK(os.Remove(path))
+	requireLeadDraftRefusal(t, a.preparedPlan, input, remote, "read sealed draft decision evidence")
+	for name, change := range map[string]func(*draftDecisionEvidence){
+		"endpoint":   func(e *draftDecisionEvidence) { e.Destination.PushEndpoint += "/other" },
+		"transport":  func(e *draftDecisionEvidence) { e.Destination.Transport = "ssh" },
+		"base":       func(e *draftDecisionEvidence) { e.Destination.BaseRef = "refs/heads/other" },
+		"topic":      func(e *draftDecisionEvidence) { e.Destination.TopicRef += "-other" },
+		"repository": func(e *draftDecisionEvidence) { e.Destination.Repository += "-other" },
+		"decision":   func(e *draftDecisionEvidence) { e.Decision = "different message" },
+		"review":     func(e *draftDecisionEvidence) { e.ReviewedSHA256 = draftReviewHash(strings.Repeat("a", 64)) },
+	} {
+		t.Run(name+" drift", func(t *testing.T) {
+			var changed draftDecisionEvidence
+			fixtureOK(json.Unmarshal([]byte(original), &changed))
+			change(&changed)
+			write(t, path, string(fixtureValue(json.Marshal(changed))), 0600)
+			requireLeadDraftRefusal(t, a.preparedPlan, input, remote, "differs from the exact original owner decision")
+		})
+	}
+	write(t, path, original, 0600)
+	if len(input.Findings) != 1 {
+		t.Fatal("expected one open test finding")
+	}
+	input.Findings[0].Summary = "The checks cover one value. A regression for other values could go unnoticed."
+	opened, err := openManagedDraft(t.Context(), a.JobID, input, remote)
+	if err != nil || remote.probes != 4 || remote.pushes != 1 || remote.creationCount != 1 ||
+		opened.After.Refs.Draft != remote.observation.Draft || opened.After.Refs.GitTopic != out.Candidate ||
+		!strings.Contains(remote.body, approvedDraftLink(*a.DraftIntent, a.CommitID, a.SpecPath)) ||
+		!strings.Contains(remote.body, "Reviewed revision "+out.Candidate) || !strings.Contains(remote.body, input.Findings[0].Summary) ||
+		strings.Contains(remote.body, a.Approval.Decision) {
+		t.Fatalf("draft delivery: %v, probes %d, pushes %d, creates %d, body %q", err, remote.probes, remote.pushes, remote.creationCount, remote.body)
 	}
 }
