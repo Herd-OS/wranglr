@@ -53,7 +53,7 @@ unknown. Link the exact operation evidence and describe the next safe step.
 > The connection dropped during the push. The branch may be on GitHub.
 > Draft creation never started. PR CI was not observed.
 >
-> [Push evidence](push-stop.md) · [Exact spec](reviewed-spec.md)
+> `[Push evidence](push-stop.md)` · `[Exact spec](reviewed-spec.md)`
 >
 > I’ll compare the remote branch with the recorded push before continuing.
 > No action needed.
@@ -143,8 +143,8 @@ Keep observations private and preserve the immutable intent.
   the linked immutable observations and the exact PR link. Substitute the
   verified PR number and links throughout. Adoption waits for that specific decision.
 
-  > **Should I use [PR 17](pr-17.md) for this delivery?**
-  > [The recorded details](observations.md) match this draft.
+  > **Should I use `[PR 17](pr-17.md)` for this delivery?**
+  > `[The recorded details](observations.md)` match this draft.
   >
   > 1. **Use this draft** — Reply `Adopt PR 17` to use only this draft after I recheck it.
   > 2. **Hold** — Reply `Hold` to keep delivery paused.

@@ -88,7 +88,7 @@ evidence from tracked specs, public history and public payloads.
 > **Local checks passed.** Two reviews finished without findings. The test
 > review is still running. PR CI has not started.
 >
-> [Checks and review coverage](candidate-status.md) · [Exact spec](reviewed-spec.md)
+> [Checks and review coverage](references/delivery.md#accept-the-implementation-and-reconcile-plans) · [Exact spec](references/planning.md#review-revise-and-seal)
 >
 > I’ll check the last review before collecting the changes. No action needed.
 

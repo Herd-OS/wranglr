@@ -56,8 +56,8 @@ Summarize the risk in chat and bind the reply privately to that review.
 > 1. **Import locally** — Reply `I accept` to import with the issue open. Nothing will be pushed.
 > 2. **Hold** — Reply `Request changes`. Leave the changes in place for review.
 >
-> Import waits for acceptance. [Candidate and findings](candidate-review.md) ·
-> [Exact spec](reviewed-spec.md)
+> Import waits for acceptance. `[Candidate and findings](candidate-review.md)` ·
+> `[Exact spec](reviewed-spec.md)`
 
 A number alone cannot accept findings. An explicit “I accept” from the owner in direct response to that
 request, with the exact candidate and its findings presented, is sufficient.
@@ -128,8 +128,8 @@ private reviews before asking for a distinct owner decision.
 > 1. **Fix remaining issues** — I’ll fix the issues and rerun the checks. Nothing will be pushed, and no PR will be opened.
 > 2. **Stop here** — Keep the evidence and skip repair.
 >
-> Repair waits for approval. [Exact spec](reviewed-spec.md) ·
-> [Candidate and bounded repair review](local-repair-review.md)
+> Repair waits for approval. `[Exact spec](reviewed-spec.md)` ·
+> `[Candidate and bounded repair review](local-repair-review.md)`
 
 Run `wranglr plan seal JOB_ID` only with the new decision reference,
 exact child binding,
@@ -635,7 +635,7 @@ when the owner has nothing to decide or do.
 > PR CI was not observed. Approval covers local delivery only. This project
 > has no verified separate procedure to publish these changes.
 >
-> [Local delivery and checks](local-delivery.md) · [Exact spec](reviewed-spec.md)
+> `[Local delivery and checks](local-delivery.md)` · `[Exact spec](reviewed-spec.md)`
 >
 > No action needed.
 
@@ -652,7 +652,7 @@ reply never authorizes publication.
 > 1. **Prepare a draft PR for approval** — Reply `Request a draft` to start review only. Nothing will be pushed yet. A push or PR needs separate approval.
 > 2. **Keep it private** — Leave the changes local and skip review. No push or PR.
 >
-> [Local delivery and checks](local-delivery.md) · [Exact spec](reviewed-spec.md)
+> `[Local delivery and checks](local-delivery.md)` · `[Exact spec](reviewed-spec.md)`
 
 Offer publication only if that verified procedure accepts the current
 choice as separate explicit authority for the exact reviewed outbound
@@ -668,7 +668,7 @@ checks below still apply.
 > 1. **Open a draft PR** — Authorize one push of the reviewed changes to `search-filter` in `github.example.invalid/team/project` and one draft against `release`.
 > 2. **Keep it private** — Leave the changes local. No push or PR.
 >
-> [Outbound review](outbound-review.md) · [Local delivery and checks](local-delivery.md) · [Exact spec](reviewed-spec.md)
+> `[Outbound review](outbound-review.md)` · `[Local delivery and checks](local-delivery.md)` · `[Exact spec](reviewed-spec.md)`
 
 Keep the verified implementation unchanged. Do not start fresh implementation.
 Obtain separate explicit authority binding the exact unchanged candidate,
