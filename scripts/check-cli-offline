@@ -1,0 +1,61 @@
+#!/bin/sh
+# Managed Compose supplies the isolated checkout and removes guest /tmp after exec.
+set -u
+
+fail() {
+  printf 'check-cli-offline: %s\n' "$1" >&2
+  exit 2
+}
+
+export GOROOT=/usr/local/go
+export PATH="$GOROOT/bin:$PATH"
+export GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOENV=off GOWORK=off
+export GOFLAGS=-mod=readonly CGO_ENABLED=0
+unset GOOS GOARCH
+
+for tool in id git mktemp mkdir cp chmod rm env cmp grep mv; do
+  command -v "$tool" >/dev/null || fail "missing $tool"
+done
+for file in ./scripts/check-cli /bin/sleep "$GOROOT/bin/go" "$GOROOT/bin/gofmt" \
+  "$GOROOT"/pkg/tool/linux_amd64/asm \
+  "$GOROOT"/pkg/tool/linux_amd64/compile "$GOROOT"/pkg/tool/linux_amd64/link \
+  "$GOROOT"/pkg/tool/linux_amd64/vet; do
+  [ -f "$file" ] && [ -x "$file" ] || fail "missing executable $file"
+done
+
+[ "$(id -u)" = 65533 ] && [ "$(id -g)" = 65533 ] || fail 'expected checker 65533:65533'
+[ "${GIT_ALLOW_PROTOCOL-unset}" = '' ] || fail 'expected an empty Git protocol allowlist'
+[ "${GIT_CONFIG_NOSYSTEM-}" = 1 ] && [ "${GIT_CONFIG_GLOBAL-}" = /dev/null ] &&
+  [ "${GIT_TERMINAL_PROMPT-}" = 0 ] || fail 'expected isolated Git configuration'
+
+prefix=$(git rev-parse --show-prefix) || fail 'cannot locate checkout'
+[ -z "$prefix" ] || fail 'run from the repository root'
+[ "$(git rev-parse --is-shallow-repository)" = false ] || fail 'expected non-shallow checkout'
+git rev-list --objects --missing=error HEAD >/dev/null || fail 'incomplete candidate history'
+changes=$(git --no-optional-locks status --porcelain --untracked-files=all --ignored) ||
+  fail 'cannot inspect checkout'
+[ -z "$changes" ] || fail 'expected clean checkout'
+
+seed=/opt/wranglr/module-seed
+[ -d "$seed" ] || fail 'missing module seed'
+scratch=$(mktemp -d /tmp/wranglr-go.XXXXXXXX) || fail 'cannot create private scratch'
+export HOME="$scratch/home" XDG_CACHE_HOME="$scratch/cache" XDG_CONFIG_HOME="$scratch/config"
+export GOCACHE="$scratch/build" GOPATH="$scratch/go" GOMODCACHE="$scratch/modules"
+export TMPDIR="$scratch/tmp"
+mkdir -m 700 "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$GOCACHE" "$GOPATH" \
+  "$GOMODCACHE" "$TMPDIR" || fail 'cannot prepare scratch directories'
+
+[ "$(go version)" = 'go version go1.27.4 linux/amd64' ] || fail 'expected Go 1.27.4 linux/amd64'
+cp -R "$seed/." "$GOMODCACHE/" && chmod -R u+rwX "$GOMODCACHE" ||
+  fail 'cannot prepare writable module cache'
+
+# Go module commands may update sums. Probe a copy, then require the original
+# inputs to suffice without any edits or access to a proxy.
+cp go.mod go.sum "$scratch/" || fail 'cannot copy module inputs'
+(
+  cd "$scratch" && go mod download && go mod verify >/dev/null
+) || fail 'offline dependencies unavailable or corrupt'
+cmp -s go.mod "$scratch/go.mod" && cmp -s go.sum "$scratch/go.sum" ||
+  fail 'offline dependencies require module file changes'
+
+exec ./scripts/check-cli
