@@ -60,6 +60,32 @@ missing prerequisites.
   for the native assignment and obtain the owner's exact spec approval before
   sealing.
 
+## Owner messages
+
+Start with the action or decision the owner needs to take. Otherwise lead
+with the status. Use short sentences and familiar words. Say what happened,
+why it matters and what happens next. Ask one question per decision turn.
+Label each option with its effect and exact short reply. Say what waits for
+approval. End every routine, blocked or completed status with a concrete
+owner step or **No action needed**. If the owner can leave it with you, say
+what you will do or what must change before work resumes.
+
+Report local checks, review coverage and PR CI separately. Summarize material
+findings, risks and gaps. For a [forced stop](references/recovery.md#forced-stop),
+distinguish confirmed results from unknowns. Replace example links with
+owner-accessible links to the exact spec review copy and immutable evidence
+for this candidate or operation. Block approval if the owner cannot review
+the exact material. Keep full IDs, digests, logs, host paths, receipt details,
+exact responses and approval bindings in private evidence. Exclude that
+evidence from tracked specs, public history and public payloads.
+
+> **Local checks passed.** Two reviews finished without findings. The test
+> review is still running. PR CI has not started.
+>
+> [Checks and review coverage](candidate-status.md) · [Exact spec](reviewed-spec.md)
+>
+> I’ll check the last review before collecting the changes. No action needed.
+
 ## Sandbox implementation
 
 When the owner requested implementation, dispatch the sealed job directly

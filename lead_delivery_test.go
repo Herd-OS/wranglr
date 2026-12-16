@@ -273,6 +273,7 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 		{"unavailable", "", "", "blocker"},
 		{"published", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit,gh view", "handoff"},
 		{"preauthorized findings", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit,gh view", "handoff"},
+		{"uncertain push", "C", "discover,push C", "blocker"},
 		{"ambiguous create", "C", "discover,push C,gh create", "blocker"},
 		{"ambiguous edit", "F", "discover,push C,gh create,gh view,gh view,discover,push F,gh view,gh edit", "blocker"},
 		{"unexpected head", "P", "discover,push C,gh create,gh view,gh view", "blocker"},
@@ -293,6 +294,16 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 			if f.oid[tc.remote] != bareTopic(t, f.remote) ||
 				leadFixtureGit(t, f.remote, "rev-parse", "refs/heads/main") != f.oid["B"]+"\n" {
 				t.Fatal("remote refs disagree with the recorded effects")
+			}
+			if tc.name == "uncertain push" {
+				stop := events[len(events)-1]
+				recovery := contents(t, filepath.Join(leadDraftReferences(), "recovery.md"))
+				_, example, found := strings.Cut(recovery, "## Forced stop")
+				example, _, ended := strings.Cut(example, "## Publication record")
+				if !found || !ended || stop.Revision != "C" || stop.Link == "" || !strings.Contains(example, "[Push evidence]("+stop.Link+")") || !strings.HasSuffix(strings.TrimSpace(example), "No action needed.") {
+					t.Fatal("forced stop lacks the operation link or owner next step")
+				}
+				assertLeadPlanningContract(t, example, []string{"cleanup was confirmed", "branch may be on github", "draft creation never started", "pr ci was not observed"})
 			}
 			if tc.name == "unpublished" {
 				for _, text := range []string{"update plans/affected.md", "handoff only: planning/roadmap.md", "needs the new collection prerequisite", "plans/stale-spec.md requires revised contents and renewed approval"} {

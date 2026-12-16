@@ -41,6 +41,23 @@ scope, quiescence and approval for later dispatch. Any selected recovered
 bytes are for manual reconciliation. Only a separately approved clean input
 can enter the ordinary candidate gates.
 
+## Forced stop
+
+Lead with the decision needed or the status. State what finished and what
+is held. For each push and draft write say whether it was never attempted,
+confirmed or may have occurred. Say whether cleanup was confirmed or remains
+unknown. Link the exact operation evidence and describe the next safe step.
+
+> **Delivery is paused while I check the push.** Local checks passed.
+> All three reviews finished with no open issues. Cleanup was confirmed.
+> The connection dropped during the push. The branch may be on GitHub.
+> Draft creation never started. PR CI was not observed.
+>
+> [Push evidence](push-stop.md) · [Exact spec](reviewed-spec.md)
+>
+> I’ll compare the remote branch with the recorded push before continuing.
+> No action needed.
+
 ## Publication record
 
 Before remote contact recheck the [sealed authority and owner decision](delivery.md#verify-publication-authority)
@@ -122,7 +139,11 @@ Keep observations private and preserve the immutable intent.
   matches are blockers. If the identity was durably captured, match that
   exact identity and keep it pinned. If identity was never durably captured, preserve
   the observations, release the lock and ask the owner to adopt the exact
-  number, node ID, repository ID and URL. With that exact answer, reacquire
+  number, node ID, repository ID and URL. Bind those details privately to
+  the linked immutable observations and the exact PR link. Ask one question
+  with a reply such as `Adopt PR 17` to pin only that verified match, or
+  `Hold` to keep delivery paused. Adoption waits for that specific decision.
+  With that exact adoption answer, reacquire
   the lock and repeat the observations before pinning the identity once.
   Never issue another create for this delivery.
 - **Edit.** Require the pinned open PR at the intended base/topic and

@@ -29,9 +29,8 @@ required validation or authorized delivery. For example, ask which repository
 or base to use if the approved sources conflict, or which behavior is intended
 if interpretations would change the acceptance criteria. If a required check
 has no approved execution route, name the gap and ask for the missing decision
-or authorization. Group independent blockers in one targeted message when
-possible, such as asking which of two destinations to use and how to run the
-required check. Pause affected work until resolved. Do not assume material
+or authorization. Mention other known blockers briefly, but ask one question
+per turn. Pause affected work until resolved. Do not assume material
 scope, behavior, validation, delivery routes or permission to use another
 environment or publish elsewhere. Resolve missing details before asking for
 or acting on approval. An unresolved blocker prevents sealing, dispatch and
@@ -171,7 +170,7 @@ SHA-256. Keep this assessment and all digest checks private.
 
 Present the full reviewed contract through the exact-copy link for every
 approval. A summary alone is insufficient.
-In one approval turn, give the owner a short, change-specific title, a
+In one approval turn, start with a short, change-specific question. Include a
 plain-language summary of planned behavior and what validation will prove,
 and a clickable, owner-accessible link to the exact returned review copy.
 Use the snapshot itself, never the live draft or a mutable branch. Surface
@@ -182,36 +181,33 @@ arguments, digests, job ID and Git endpoint, transport and ref metadata out
 of the prompt. Explain any material consequence the owner needs to decide.
 
 With reviewed draft intent, name the destination by GitHub host, owner and
-repository. Name an unusual base in plain language when it matters to
-understanding the target. Explain that the draft choice covers pushing scoped
-changes, opening a draft PR and ordinary in-scope updates to the branch and PR
-description. Marking it ready, requesting reviews, merging, expanded repair and
-extra permissions remain outside that choice. Ask what to do and offer the
-three actions in this order. Adapt the example to the actual change and
-destination. In the owner-facing prompt, render the Markdown with a clickable
-link to the exact returned review copy.
+repository and always name the base branch. Explain the scoped topic push,
+single draft and ordinary branch and description updates. Link the exact
+reviewed effects and limits. Explain there that verified, safe substantive
+findings within scope may appear in the draft under the unrestricted grant
+after the [disclosure checks](delivery.md#unresolved-review-findings).
+Readiness, review requests, merging, expanded repair and extra permissions
+remain outside that choice. Block approval if either link is inaccessible
+or stale. Adapt both links, behavior, checks, destination and effects below
+to the actual review. Offer the three choices in this order.
+In the owner-facing prompt, render the Markdown with
+a clickable link to the exact returned review copy.
 
 ```markdown
-**Keep search filters when reopening results**
+**How should I deliver the search filter fix?**
 
-Reopening results will restore the filters you last used. The focused check
-will verify that your filters survive reopening and that clearing them
-resets the results.
+1. **Draft PR** — Reply `1`. Run the job, push the scoped topic branch to
+   `github.example.invalid/team/project` and open one draft against `release`.
+   This covers ordinary branch and PR description updates, up to 3 total
+   private automatic repair attempts within scope, one final fast-forward
+   of the same draft and one body-only summary on an eligible safe stop.
+2. **Local only** — Reply `2`. Run the job locally without pushing.
+3. **Cancel** — Reply `3`. End the proposal without sealing or running the job.
 
-[Read the exact spec under review](/absolute/path/to/returned-review-copy.md)
+I’ll wait for your choice before sealing or starting work. The checks verify
+that reopening results restores your filters and clearing them resets the results.
 
-The draft would go to `github.example.invalid/team/project`, targeting the
-release branch. This covers pushing the scoped changes, opening the draft PR
-and ordinary in-scope updates to its branch and description. Under this approval,
-up to three total automatic repair attempts may address in-scope review
-findings privately. This covers one final fast-forward of the same draft
-and one body-only update on a safe stop to summarize the published revision.
-
-What would you like to do?
-
-1. Run the job and open a draft PR (in github.example.invalid/team/project)
-2. Run the job locally without pushing
-3. Cancel
+[Exact spec](reviewed-spec.md) · [Reviewed effects and limits](draft-review.md)
 ```
 
 Include the three-attempt disclosure only when the exact review returns
@@ -221,18 +217,20 @@ recorded effects and attempt limit. A seal that predates this policy keeps
 its original authority. If its automatic repair stops with a new review finding,
 disclose the original body-only summary authority when that effect is covered.
 
-Without reviewed draft intent, offer no draft action. With the same title,
-summary and exact-copy link, ask explicitly for the applicable approval:
+Without reviewed draft intent, offer no draft action. Start with only the
+applicable question. Include the summary, checks and exact-copy link.
 
-- Agreed local implementation: “Do you approve this exact spec for local
-  implementation?”
-- Spec-only work: “Do you approve sealing this exact spec locally?” This
-  finishes at the local seal without running a job.
+- “Do you approve this exact spec for local implementation? Reply
+  `Run locally` to seal and run without pushing. Work waits for approval.”
+- “Do you approve sealing this exact spec locally? Reply `Seal locally`
+  to approve. Sealing waits for your reply. This finishes at the local seal
+  without running a job.”
 
 A number or clear plain-language answer that selects one action on the
-current review is sufficient. Do not reconfirm a clear choice. A bare `yes`
-does not select an action on the three-choice prompt. An underspecified
-request or review, or a silent, ambiguous, conflicting or unbound reply,
+current review is sufficient within the response limits below. Do not
+reconfirm a clear choice. A bare `yes` does not select an action on the
+three-choice prompt. On any prompt, a bare yes, silence, cancellation, an
+incomplete review or an ambiguous, conflicting, stale or unbound reply
 authorizes no seal, dispatch or publication. A draft choice on a review that
 omits the destination grants no publication authority. Clarify only the
 unresolved decision. The owner can take as long as needed.
@@ -292,14 +290,16 @@ known consumption in this form.
 }
 ```
 
-For **Run the job and open a draft PR**, also pass the exact returned
-`draft_review_sha256` as a top-level string. For **Run the job locally
-without pushing**, seal the same job without that field. Omit it for local
+For **Draft PR**, also pass the exact returned
+`draft_review_sha256` as a top-level string. For **Local only**, seal the same
+job without that field. Omit it for local
 implementation and spec-only approval as well.
 
 For the ordinary Managed Compose draft path, also pass the exact unrestricted
 standard draft response as `draft_owner_response`. The seal accepts the exact
-choice `1` or its standard draft wording, including the named destination.
+choice `1`, `Run the job and open a draft PR` or
+`Run the job and open a draft PR (in HOST/OWNER/REPO)` with the actual
+reviewed repository. Never translate a custom reply into a standard one.
 Use the actual owner response and its native message reference. Preserve the
 private decision evidence emitted by the seal. The current review digest
 binds the Managed Draft Stop Summary body-only effect. Disclose this effect

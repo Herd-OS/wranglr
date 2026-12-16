@@ -58,6 +58,15 @@
     {"event":"gh","revision":"F","detail":"pr view 17 --repo fixture.invalid/owner/repo","pr":{"number":17,"url":"https://fixture.invalid/owner/repo/pull/17","draft":true,"base_repository":"fixture.invalid/owner/repo","head_repository":"fixture.invalid/owner/repo","base_ref":"refs/heads/main","head_ref":"refs/heads/topic","base":"B","head":"F","body_appendix":"P"}},
     {"event":"handoff","revision":"F","detail":"draft 17; checks passed at C; final-head gates pending"}
   ],
+  "uncertain push": [
+    {"event":"collect","revision":"C"},
+    {"event":"inspect","revision":"C"},
+    {"event":"decision","detail":"simulated matching owner authorization","authorization":{"sealed":true,"owner":{"job":"fixture-job","base":"B","spec":"S","scope":"host delivery","repository":"fixture.invalid/owner/repo","endpoint":"{fixture-remote}","base_ref":"refs/heads/main","topic_ref":"refs/heads/topic","draft":true,"update":true}}},
+    {"event":"draft-body","revision":"S","link":"https://fixture.invalid/owner/repo/blob/{S}/docs/specs/review%20%23%25.md","detail":"Add application.txt with the delivery fixture. Required Linux check passed at C. Lead acceptance and final-head Checks are pending."},
+    {"event":"preflight","revision":"B","detail":"base and repository match; topic and PR absent"},
+    {"event":"push","revision":"C","lease":""},
+    {"event":"blocker","revision":"C","detail":"push acknowledgment lost after simulated effect; cleanup confirmed; draft creation held","link":"push-stop.md"}
+  ],
   "ambiguous create": [
     {"event":"collect","revision":"C"},
     {"event":"inspect","revision":"C"},

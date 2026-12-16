@@ -243,6 +243,9 @@ func TestLeadPublicationRecoveryTranscript(t *testing.T) {
 		if attempt(push, func() { t.Fatal("open push was replayed") }) {
 			t.Fatal("old head cleared the intent")
 		}
+		if attempt(recoveryFixtureIntent{Operation: "create"}, func() { t.Fatal("draft creation ran while the push was uncertain") }) {
+			t.Fatal("an unresolved push must hold later effects")
+		}
 		// The original, delayed push executes with its exact lease.
 		fixtureValue((planningGit{dir: f.store}).input("", []string{"GIT_ALLOW_PROTOCOL=file"}, "push", "--force-with-lease="+ref+":"+push.Before, f.remote, push.Desired+":"+ref))
 		recover("observed", recoveryFixturePR{}, nil, false) // crash after observation, before receipt
