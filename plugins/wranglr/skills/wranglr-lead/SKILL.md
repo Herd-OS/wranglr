@@ -62,13 +62,19 @@ missing prerequisites.
 
 ## Owner messages
 
-Start with the action or decision the owner needs to take. Otherwise lead
-with the status. Use short sentences and familiar words. Say what happened,
-why it matters and what happens next. Ask one question per decision turn.
-Label each option with its effect and exact short reply. Say what waits for
-approval. End every routine, blocked or completed status with a concrete
-owner step or **No action needed**. If the owner can leave it with you, say
-what you will do or what must change before work resumes.
+Put the one decision first. Ask it once. When you expect a reply or an
+owner step, give a short numbered list, even for a single useful action.
+Give each line a plain-language label and say what it authorizes. Show any
+required exact reply in that choice and require it as written. Interpret
+a number only against the exact current reviewed options. Keep the actual
+reply and its exact review binding privately. Never substitute another
+reply or use a number to supply missing authority.
+
+Use short sentences and familiar words. Say what happened, why it matters,
+what waits for approval and what happens next. End a status with the
+numbered owner step if needed. Otherwise lead with the status, say what
+you will do or what must change before work resumes, and end with
+**No action needed**.
 
 Report local checks, review coverage and PR CI separately. Summarize material
 findings, risks and gaps. For a [forced stop](references/recovery.md#forced-stop),

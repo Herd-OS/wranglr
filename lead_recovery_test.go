@@ -98,6 +98,15 @@ func replayPublicationRecovery(t *testing.T, f leadDeliveryFixture, grant bool, 
 
 func TestLeadPublicationRecoveryTranscript(t *testing.T) {
 	recovery := contents(t, filepath.Join(leadDraftReferences(), "recovery.md"))
+	_, create, _ := strings.Cut(recovery, "- **Create.**")
+	create, _, _ = strings.Cut(create, "- **Edit.**")
+	messages := leadQuotedMessages(create)
+	if len(messages) != 1 {
+		t.Fatal("expected one draft adoption example")
+	}
+	assertLeadChoices(t, messages[0],
+		[]string{"Use this draft", "Reply `Adopt PR 17`", "only this draft", "recheck"},
+		[]string{"Hold", "Reply `Hold`", "keep delivery paused"})
 	assertLeadPlanningContract(t, recovery, []string{
 		"derive spent attempts from claims after restart",
 		"a claim spends its ordinal even if launch fails",

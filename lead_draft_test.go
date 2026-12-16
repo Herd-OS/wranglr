@@ -78,11 +78,12 @@ func TestLeadApprovalPrompt(t *testing.T) {
 	if !found || !ended || strings.Contains(strings.ToLower(localGuidance), "draft pr") {
 		t.Fatal("expected a local-only approval section with no draft PR choice")
 	}
-	assertLeadPlanningContract(t, localGuidance, []string{
-		"do you approve this exact spec for local implementation?",
-		"do you approve sealing this exact spec locally?",
-		"finishes at the local seal without running a job", "`run locally`", "`seal locally`",
-	})
+	local := leadQuotedMessages(localGuidance)
+	if len(local) != 2 {
+		t.Fatal("expected local implementation and spec-only examples")
+	}
+	assertLeadChoices(t, local[0], []string{"Run locally", "Reply `Run locally`", "seal and run without pushing"})
+	assertLeadChoices(t, local[1], []string{"Seal locally", "Reply `Seal locally`", "without running a job"})
 	assertLeadPlanningContract(t, planning, []string{
 		"before requesting owner approval, review the exact tracked copy returned as `copy` for publishability and completeness, even for local work",
 		"resolve it through the revision flow below before asking for approval, sealing or committing",

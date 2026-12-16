@@ -53,13 +53,13 @@ Summarize the risk in chat and bind the reply privately to that review.
 > Local checks passed and cleanup was confirmed. All three reviews finished.
 > Clearing the search still leaves the old filter active. PR CI was not observed.
 >
-> - **Import locally** — Reply `I accept`. Keep the issue open. Nothing will be pushed.
-> - **Hold** — Reply `Request changes`. Leave the changes in place for review.
+> 1. **Import locally** — Reply `I accept` to import with the issue open. Nothing will be pushed.
+> 2. **Hold** — Reply `Request changes`. Leave the changes in place for review.
 >
 > Import waits for acceptance. [Candidate and findings](candidate-review.md) ·
 > [Exact spec](reviewed-spec.md)
 
-An explicit “I accept” from the owner in direct response to that
+A number alone cannot accept findings. An explicit “I accept” from the owner in direct response to that
 request, with the exact candidate and its findings presented, is sufficient.
 A request for changes, silence, prior approval, or a generic go-ahead leaves the
 candidate and its evidence in place. Do not invoke collection with acceptance in
@@ -125,9 +125,8 @@ private reviews before asking for a distinct owner decision.
 > Local checks passed and cleanup was confirmed. All three reviews finished.
 > Clearing the search leaves the old filter active. PR CI was not observed.
 >
-> - **Fix remaining issues** — Reply `Fix remaining issues`. I’ll fix the issues
->   and rerun the checks. Nothing will be pushed, and no PR will be opened.
-> - **Stop here** — Reply `Cancel`. Keep the evidence and skip repair.
+> 1. **Fix remaining issues** — I’ll fix the issues and rerun the checks. Nothing will be pushed, and no PR will be opened.
+> 2. **Stop here** — Keep the evidence and skip repair.
 >
 > Repair waits for approval. [Exact spec](reviewed-spec.md) ·
 > [Candidate and bounded repair review](local-repair-review.md)
@@ -639,14 +638,31 @@ prerequisite when a separate route is unavailable.
 Offer the following only after verifying an existing, available standalone
 project procedure for this exact candidate under independent authorization.
 
-> **Local changes are ready.** Local checks passed. All three reviews
-> finished with no open issues. Cleanup was confirmed. Nothing was pushed.
-> PR CI was not observed. This project supports a separate draft review.
-> A request starts review only. Publishing needs separate approval.
+If only a separate review can start, offer this choice. A review-only
+reply never authorizes publication.
+
+> **Should I start a separate draft review?**
+> Local checks passed. All three reviews finished with no open issues.
+> Cleanup was confirmed. Nothing was pushed. PR CI was not observed.
+>
+> 1. **Review a draft** — Start review only. No push or PR. Publishing needs separate approval.
+> 2. **Keep it private** — Leave the changes local and skip review.
 >
 > [Local delivery and checks](local-delivery.md) · [Exact spec](reviewed-spec.md)
+
+Offer publication only if that verified procedure accepts the current
+choice as separate explicit authority for the exact reviewed outbound
+candidate. Replace the illustrative repository, topic and base below
+with those from that exact review and link it. All checks below still apply.
+
+> **Should I open a draft PR for the reviewed search filter fix?**
+> Local checks passed. All three reviews finished with no open issues.
+> Cleanup was confirmed. Nothing was pushed. PR CI was not observed.
 >
-> To start that review, reply `Request a draft`.
+> 1. **Open a draft PR** — Authorize one push of the reviewed changes to `search-filter` in `github.example.invalid/team/project` and one draft against `release`.
+> 2. **Keep it private** — Leave the changes local. No push or PR.
+>
+> [Outbound review](outbound-review.md) · [Local delivery and checks](local-delivery.md) · [Exact spec](reviewed-spec.md)
 
 Keep the verified implementation unchanged. Do not start fresh implementation.
 Obtain separate explicit authority binding the exact unchanged candidate,

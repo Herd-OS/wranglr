@@ -140,9 +140,15 @@ Keep observations private and preserve the immutable intent.
   exact identity and keep it pinned. If identity was never durably captured, preserve
   the observations, release the lock and ask the owner to adopt the exact
   number, node ID, repository ID and URL. Bind those details privately to
-  the linked immutable observations and the exact PR link. Ask one question
-  with a reply such as `Adopt PR 17` to pin only that verified match, or
-  `Hold` to keep delivery paused. Adoption waits for that specific decision.
+  the linked immutable observations and the exact PR link. Substitute the
+  verified PR number and links throughout. Adoption waits for that specific decision.
+
+  > **Should I use [PR 17](pr-17.md) for this delivery?**
+  > [The recorded details](observations.md) match this draft.
+  >
+  > 1. **Use this draft** — Reply `Adopt PR 17` to use only this draft after I recheck it.
+  > 2. **Hold** — Reply `Hold` to keep delivery paused.
+
   With that exact adoption answer, reacquire
   the lock and repeat the observations before pinning the identity once.
   Never issue another create for this delivery.

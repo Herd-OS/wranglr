@@ -198,6 +198,41 @@ type leadTranscriptPR struct {
 	BodyAppendix   string `json:"body_appendix"`
 }
 
+// Check each effect within its own choice, allowing Markdown line wrapping.
+func assertLeadChoices(t *testing.T, message string, choices ...[]string) {
+	t.Helper()
+	items := regexp.MustCompile(`(?m)^([0-9]+[.)]|[-*+]) `).FindAllStringIndex(message, -1)
+	if len(items) != len(choices) {
+		t.Fatalf("expected %d choices in %q", len(choices), message)
+	}
+	first, _, _ := strings.Cut(message, "\n")
+	if len(choices) == 0 {
+		if strings.Contains(message, "?") || strings.Contains(strings.ToLower(message), "reply") || !strings.HasSuffix(message, "No action needed.") {
+			t.Fatalf("expected informational status only: %s", message)
+		}
+		return
+	}
+	if !strings.HasSuffix(first, "?**") || strings.Count(message, "?") != 1 {
+		t.Fatalf("expected one question first: %s", message)
+	}
+	for i, choice := range choices {
+		end := len(message)
+		if i+1 < len(items) {
+			end = items[i+1][0]
+		}
+		line, _, _ := strings.Cut(message[items[i][0]:end], "\n\n")
+		line = strings.Join(strings.Fields(line), " ")
+		if !strings.HasPrefix(line, fmt.Sprintf("%d. **%s** — ", i+1, choice[0])) {
+			t.Fatalf("unexpected choice %d: %s", i+1, line)
+		}
+		for _, effect := range choice[1:] {
+			if !strings.Contains(line, effect) {
+				t.Errorf("choice %q missing %q", choice[0], effect)
+			}
+		}
+	}
+}
+
 func TestLeadDeliveryTranscript(t *testing.T) {
 	skill := contents(t, "plugins/wranglr/skills/wranglr-lead/SKILL.md")
 	if !strings.Contains(skill, "(references/delivery.md)") || strings.Contains(skill, "gh pr create") {
@@ -210,14 +245,18 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 		"exclude them from the tracked spec, commit messages and pr description",
 	})
 	guide := contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")
-	_, repair, _ := strings.Cut(guide, "### One private local repair")
-	repair, _, _ = strings.Cut(repair, "### Inspect the private delivery")
-	messages := leadQuotedMessages(repair)
-	const choice = "- **Fix remaining issues** — Reply `Fix remaining issues`. " +
-		"I’ll fix the issues and rerun the checks. Nothing will be pushed, and no PR will be opened."
-	if len(messages) != 1 || !strings.Contains(strings.Join(strings.Fields(messages[0]), " "), choice) {
-		t.Fatal("expected the local repair choice, exact reply and effect in the shipped example")
+	_, local, _ := strings.Cut(guide, "### Collect with explicit local acceptance")
+	local, _, _ = strings.Cut(local, "### Inspect the private delivery")
+	messages := leadQuotedMessages(local)
+	if len(messages) != 2 {
+		t.Fatal("expected local acceptance and repair examples")
 	}
+	assertLeadChoices(t, messages[0],
+		[]string{"Import locally", "Reply `I accept`", "issue open", "Nothing will be pushed"},
+		[]string{"Hold", "Request changes", "Leave the changes in place"})
+	assertLeadChoices(t, messages[1],
+		[]string{"Fix remaining issues", "fix the issues", "rerun the checks", "Nothing will be pushed", "no PR will be opened"},
+		[]string{"Stop here", "Keep the evidence", "skip repair"})
 	reference := strings.Join(strings.Fields(guide), " ")
 	for _, step := range []string{
 		"wranglr job collect JOB_ID", "git diff --no-ext-diff --no-textconv B C",
@@ -861,15 +900,24 @@ func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResu
 	t.Helper()
 	_, section, found := strings.Cut(guide, "### Completed local delivery")
 	messages := leadQuotedMessages(section)
-	if !found || len(messages) != 2 {
-		t.Fatal("expected both completed-local examples")
+	if !found || len(messages) != 3 {
+		t.Fatal("expected no route, review only and separately authorized publication examples")
 	}
 	assertLeadPlanningContract(t, section, []string{
 		"only after verifying", "existing, available standalone", "this exact candidate", "independent authorization",
 		"unchanged candidate", "outbound tip", "scope, effects", "repository, transport, endpoint", "full base and topic refs",
-		"before publication probes", "without replay",
+		"before publication probes", "without replay", "separate explicit authority",
+		"full history and public payload", "permalink against the approved bytes", "exact outbound tip",
 	})
-	const request = "Request a draft"
+	assertLeadChoices(t, messages[0])
+	assertLeadChoices(t, messages[1],
+		[]string{"Review a draft", "review only", "No push or PR", "separate approval"},
+		[]string{"Keep it private", "skip review"})
+	assertLeadChoices(t, messages[2],
+		[]string{"Open a draft PR", "one push", "`search-filter`", "`github.example.invalid/team/project`", "one draft against `release`"},
+		[]string{"Keep it private", "No push or PR"})
+	assertLeadPlanningContract(t, messages[2], []string{"[outbound review](outbound-review.md)", "[exact spec](reviewed-spec.md)"})
+	const request = "Review a draft"
 	const denial = "modern sealed draft decision"
 	requireLeadDraftRefusal(t, a.preparedPlan, input, remote, denial)
 	seal := contents(t, filepath.Join(a.directory(), handoffFile))
@@ -887,7 +935,7 @@ func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResu
 			if tc.available && tc.verifiedCandidate == delivery.Candidate {
 				message = messages[1]
 			}
-			if !strings.HasPrefix(message, "**Local changes are ready.") ||
+			if strings.Contains(message, "Open a draft PR") ||
 				strings.Contains(message, request) != tc.wantOffer {
 				t.Fatalf("unexpected completed-local offer: %s", message)
 			}
@@ -897,14 +945,11 @@ func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResu
 				"[exact spec](reviewed-spec.md)",
 			})
 			if !tc.wantOffer {
-				if !strings.HasSuffix(message, "No action needed.") || !strings.Contains(strings.Join(strings.Fields(message), " "), "no verified separate procedure") {
+				if !strings.HasPrefix(message, "**Local changes are ready.") ||
+					!strings.Contains(strings.Join(strings.Fields(message), " "), "no verified separate procedure") {
 					t.Fatal("missing publication prerequisite or owner next step")
 				}
 				return
-			}
-			assertLeadPlanningContract(t, message, []string{"request starts review only", "publishing needs separate approval"})
-			if !strings.HasSuffix(message, "reply `"+request+"`.") || strings.Count(message, request) != 1 {
-				t.Fatal("missing exact review-only reply")
 			}
 			// Start the separate review from the delivered spec and candidate.
 			spec := leadFixtureGit(t, delivery.DeliveryGitDir, "cat-file", "blob", delivery.Candidate+":"+delivery.SpecPath)

@@ -238,11 +238,17 @@ disclose the original body-only summary authority when that effect is covered.
 Without reviewed draft intent, offer no draft action. Start with only the
 applicable question. Include the summary, checks and exact-copy link.
 
-- “Do you approve this exact spec for local implementation? Reply
-  `Run locally` to seal and run without pushing. Work waits for approval.”
-- “Do you approve sealing this exact spec locally? Reply `Seal locally`
-  to approve. Sealing waits for your reply. This finishes at the local seal
-  without running a job.”
+> **Do you approve this exact spec for local implementation?**
+>
+> 1. **Run locally** — Reply `Run locally` to seal and run without pushing.
+
+Use this question for a spec-only review.
+
+> **Do you approve sealing this exact spec locally?**
+>
+> 1. **Seal locally** — Reply `Seal locally` to seal without running a job.
+
+Wait for approval before sealing or starting work.
 
 A number or clear plain-language answer that selects one action on the
 current review is sufficient within the response limits below. Do not
