@@ -31,6 +31,19 @@ func TestMain(m *testing.M) {
 				os.Exit(runManagedNativeFixture())
 			}
 		case composeRunner:
+			if data, err := os.ReadFile("fixture-scratch-failure"); err == nil {
+				fault, dir, _ := strings.Cut(string(data), "\n")
+				if dir == "" || dir != os.Getenv("TMPDIR") {
+					panic("unexpected scratch selection")
+				}
+				if fault == "replace" {
+					fixtureOK(os.Rename(dir, dir+".held"))
+					fixtureOK(os.WriteFile(dir, []byte("unrelated"), 0600))
+				} else {
+					fixtureOK(os.Chmod(dir, 0755))
+				}
+				fmt.Fprintln(os.Stderr, "private fixture")
+			}
 			if _, err := os.Stat(doctorComposeHelperSentinel); err == nil {
 				if err := os.WriteFile(doctorComposeHelperSentinel, []byte("called"), 0600); err != nil {
 					fmt.Fprintln(os.Stderr, err)

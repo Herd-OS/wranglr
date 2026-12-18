@@ -143,7 +143,7 @@ func implementationGitOutput(ctx context.Context, dir string, args ...string) (s
 }
 
 func inspectImplementationBundle(ctx context.Context, evidence, dir string, approved approvedPlan, previous, candidate string, inspect func(store, specMode string) error) error {
-	store, err := os.MkdirTemp("", "wranglr-candidate-verification-")
+	store, err := hostTempDir("wranglr-candidate-verification-")
 	if err != nil {
 		return err
 	}

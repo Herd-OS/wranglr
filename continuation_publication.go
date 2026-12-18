@@ -138,7 +138,7 @@ func readPublicationDraft(ctx context.Context, dest draftIntent, draft continuat
 }
 
 func observeContinuationGit(ctx context.Context, dest draftIntent, o *continuationObservation) error {
-	dir, err := os.MkdirTemp("", "wranglr-remote-refs-")
+	dir, err := hostTempDir("wranglr-remote-refs-")
 	if err != nil {
 		return err
 	}

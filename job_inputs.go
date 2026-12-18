@@ -394,7 +394,7 @@ func (p approvedPlan) createJobBundle(path string) error {
 	}
 	// Unbundle into an empty object store so the verification cannot borrow
 	// any host checkout objects, refs or repository configuration.
-	dir, err := os.MkdirTemp(filepath.Dir(path), "verify-bundle-")
+	dir, err := hostTempDir("verify-bundle-")
 	if err != nil {
 		return err
 	}

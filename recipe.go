@@ -95,10 +95,14 @@ func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, 
 	cmd := boundedCommand(ctx, b.Dir, snapshot, args[1:]...)
 	cmd.Stdin = bytes.NewReader(request)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-	for _, key := range []string{"HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR"} {
+	for _, key := range []string{"HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "XDG_RUNTIME_DIR"} {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
+	}
+	cmd.Env = append(cmd.Env, "TMPDIR="+filepath.Dir(snapshot))
+	if dir := os.Getenv("TMPDIR"); dir == "" || dir == os.Getenv(defaultScratchEnv) {
+		cmd.Env = append(cmd.Env, defaultScratchEnv+"="+filepath.Dir(snapshot))
 	}
 	// Bound the local wrapper and its children. Stop still needs independently
 	// observed quiescence inside the recipe's boundary.
@@ -117,13 +121,13 @@ func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, 
 // to the cookbook path cannot substitute a different entry point at exec.
 func pinExecutable(ctx context.Context, root *os.Root, executable fileIdentity, managed bool) (string, func(), error) {
 	if managed {
-		file, err := os.CreateTemp("", "wranglr-recipe-")
+		file, err := hostTempFile("wranglr-recipe-")
 		if err != nil {
 			return "", nil, err
 		}
-		cleanup := func() { _ = os.Remove(file.Name()) }
+		cleanup := recipeCopyCleanup(file)
 		err = streamManagedFile(ctx, root, executable, file)
-		if err := errors.Join(err, file.Chmod(0700), file.Close()); err != nil {
+		if err := finishRecipeCopy(file, err); err != nil {
 			cleanup()
 			return "", nil, err
 		}
@@ -138,15 +142,14 @@ func pinExecutable(ctx context.Context, root *os.Root, executable fileIdentity, 
 		return "", nil, err
 	}
 	defer source.Close()
-	file, err := os.CreateTemp("", "wranglr-recipe-")
+	file, err := hostTempFile("wranglr-recipe-")
 	if err != nil {
 		return "", nil, err
 	}
-	cleanup := func() { os.Remove(file.Name()) }
+	cleanup := recipeCopyCleanup(file)
 	hash := sha256.New()
 	_, copyErr := io.Copy(io.MultiWriter(file, hash), source)
-	modeErr := file.Chmod(0700)
-	if err := errors.Join(copyErr, modeErr, file.Close()); err != nil {
+	if err := finishRecipeCopy(file, copyErr); err != nil {
 		cleanup()
 		return "", nil, err
 	}
@@ -157,10 +160,41 @@ func pinExecutable(ctx context.Context, root *os.Root, executable fileIdentity, 
 	return file.Name(), cleanup, nil
 }
 
+// Hold the parent across execution so a renamed scratch directory does
+// not redirect cleanup to a replacement. Search-only overrides may not
+// permit opening the directory itself, so also check the file identity.
+func recipeCopyCleanup(file *os.File) func() {
+	info, _ := file.Stat()
+	parent, _ := os.OpenRoot(filepath.Dir(file.Name()))
+	return func() {
+		if parent != nil {
+			defer parent.Close()
+			base := filepath.Base(file.Name())
+			if current, err := parent.Lstat(base); err == nil && os.SameFile(info, current) {
+				_ = parent.Remove(base)
+			}
+		} else if current, err := os.Lstat(file.Name()); err == nil && os.SameFile(info, current) {
+			_ = os.Remove(file.Name())
+		}
+	}
+}
+
+func finishRecipeCopy(file *os.File, copyErr error) error {
+	var pe *os.PathError
+	if errors.As(copyErr, &pe) && pe.Path == file.Name() {
+		copyErr = fmt.Errorf("%w: write verified recipe copy: %w", errScratch, copyErr)
+	}
+	err := errors.Join(file.Chmod(0700), file.Sync(), file.Close())
+	if err != nil {
+		err = fmt.Errorf("%w: finalize verified recipe copy %q: %w", errScratch, file.Name(), err)
+	}
+	return errors.Join(copyErr, err)
+}
+
 func runRecipe(cmd *exec.Cmd) error {
 	err := cmd.Run()
-	if errors.Is(err, os.ErrPermission) {
-		return fmt.Errorf("could not run the verified recipe copy; check cookbook permissions and that TMPDIR allows execution: %w", err)
+	if err != nil && cmd.Process == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: could not run the verified recipe copy %q (TMPDIR must allow execution): %w", errScratch, cmd.Path, err)
 	}
 	return err
 }
@@ -189,6 +223,11 @@ func (b cookbook) checkReadiness(ctx context.Context, root string, privateJob bo
 	var out, diagnostics limitedOutput
 	cmd.Stdout, cmd.Stderr = &out, &diagnostics
 	if err := runRecipe(cmd); err != nil {
+		if b.Config.Runner == composeRunner && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
+			if failure := readClientScratchFailure(&out, filepath.Dir(cmd.Path)); failure != nil {
+				return "", failure
+			}
+		}
 		if message := strings.TrimSpace(diagnostics.buffer.String()); !privateJob && message != "" {
 			return "", fmt.Errorf("recipe readiness failed: %w: %s", errors.Join(err, ctx.Err()), message)
 		}

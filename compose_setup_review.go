@@ -278,7 +278,7 @@ func (review composeSetupReview) placeKit(ctx context.Context, preview *os.Root,
 	return review.checkBackup()
 }
 
-func checkReviewedComposeBoundary(ctx context.Context, dir string, raw []byte, auth string) error {
+func checkReviewedComposeBoundary(ctx context.Context, _ string, raw []byte, auth string) error {
 	settings, err := parseComposeSettings(raw)
 	if err != nil {
 		return err
@@ -286,7 +286,7 @@ func checkReviewedComposeBoundary(ctx context.Context, dir string, raw []byte, a
 	if err := settings.checkAuthBinding(auth); err != nil {
 		return err
 	}
-	scratch, err := os.MkdirTemp(dir, "compose-boundary-")
+	scratch, err := hostTempDir("compose-boundary-")
 	if err != nil {
 		return err
 	}

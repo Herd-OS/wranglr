@@ -376,7 +376,7 @@ func managedLoginCommand(ctx context.Context, home string, args ...string) *exec
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
-		case "HOME", "PATH", "USER", "LOGNAME", "LANG", "TERM", "COLORTERM", "TMPDIR",
+		case "HOME", "PATH", "USER", "LOGNAME", "LANG", "TERM", "COLORTERM", "TMPDIR", defaultScratchEnv,
 			"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY",
 			"XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "DESKTOP_SESSION", "BROWSER":
 			cmd.Env = append(cmd.Env, entry)

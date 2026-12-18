@@ -1894,6 +1894,11 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 				`printf 'checker uid=%s gid=%s\n' "$(id -u)" "$(id -g)" >&2; exec "$@"`, "credential-observer", cmd.Path}, cmd.Args[1:]...)
 			cmd.Path = "/bin/sh"
 		}
+		if action == "proof-validate" || action == "check" {
+			if !slices.Contains(cmd.Env, "TMPDIR=/tmp") || slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, defaultScratchEnv+"=") }) {
+				return composeNativeStatus{}, errors.New("offline check inherited host scratch")
+			}
+		}
 		if action == "proof-validate" {
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-check-supervision")); err == nil {
 				return composeNativeStatus{}, errors.New("private fixture diagnostic")
