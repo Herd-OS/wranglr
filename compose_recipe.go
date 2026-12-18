@@ -142,11 +142,11 @@ func (c cli) managedReadiness(ctx context.Context, settings composeSettings, req
 	if request.ProjectRoot == "" || request.ProofID != "" || request.Mode != "" {
 		return errors.New("invalid v1 managed readiness request")
 	}
-	dir, err := hostTempDir("wranglr-compose-client-")
+	dir, cleanup, err := hostTempDir("wranglr-compose-client-")
 	if err != nil {
 		return c.clientScratchError(err)
 	}
-	defer os.RemoveAll(dir)
+	defer cleanup()
 	e, err := newComposeEngine(dir, settings)
 	if err != nil {
 		return c.clientScratchError(err)

@@ -109,16 +109,20 @@ func exportScratch() (func(), error) {
 	return restore, nil
 }
 
-func hostTempDir(pattern string) (string, error) {
+func hostTempDir(pattern string) (string, func(), error) {
 	dir, err := hostScratch()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	path, err := os.MkdirTemp(dir, pattern)
 	if err != nil {
-		return "", fmt.Errorf("%w: create %s directory in %q: %w", errScratch, pattern, dir, err)
+		return "", nil, fmt.Errorf("%w: create %s directory in %q: %w", errScratch, pattern, dir, err)
 	}
-	return path, nil
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: inspect allocated directory: %w", errScratch, err)
+	}
+	return path, scratchEntryCleanup(path, info), nil
 }
 
 func hostTempFile(pattern string) (*os.File, error) {
@@ -131,4 +135,30 @@ func hostTempFile(pattern string) (*os.File, error) {
 		return nil, fmt.Errorf("%w: create %s file in %q: %w", errScratch, pattern, dir, err)
 	}
 	return file, nil
+}
+
+// Retain the parent so a rename cannot redirect removal into its replacement.
+// Search-only overrides may prevent opening the parent, so also check identity
+// before falling back to the pathname.
+func scratchEntryCleanup(path string, info os.FileInfo) func() {
+	parent, _ := os.OpenRoot(filepath.Dir(path))
+	return func() {
+		if parent != nil {
+			defer parent.Close()
+			name := filepath.Base(path)
+			if current, err := parent.Lstat(name); err == nil && os.SameFile(info, current) {
+				if info.IsDir() {
+					_ = parent.RemoveAll(name)
+				} else {
+					_ = parent.Remove(name)
+				}
+			}
+		} else if current, err := os.Lstat(path); err == nil && os.SameFile(info, current) {
+			if info.IsDir() {
+				_ = os.RemoveAll(path)
+			} else {
+				_ = os.Remove(path)
+			}
+		}
+	}
 }

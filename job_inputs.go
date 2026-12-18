@@ -394,11 +394,11 @@ func (p approvedPlan) createJobBundle(path string) error {
 	}
 	// Unbundle into an empty object store so the verification cannot borrow
 	// any host checkout objects, refs or repository configuration.
-	dir, err := hostTempDir("verify-bundle-")
+	dir, cleanup, err := hostTempDir("verify-bundle-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer cleanup()
 	verification := planningGit{dir: dir}
 	format, err := g.output("rev-parse", "--show-object-format")
 	if err != nil {

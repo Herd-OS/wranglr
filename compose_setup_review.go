@@ -286,11 +286,11 @@ func checkReviewedComposeBoundary(ctx context.Context, _ string, raw []byte, aut
 	if err := settings.checkAuthBinding(auth); err != nil {
 		return err
 	}
-	scratch, err := hostTempDir("compose-boundary-")
+	scratch, cleanup, err := hostTempDir("compose-boundary-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(scratch)
+	defer cleanup()
 	engine, err := newComposeEngine(scratch, settings)
 	if err != nil {
 		return err

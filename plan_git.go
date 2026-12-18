@@ -282,7 +282,7 @@ func (g planningGit) initialize(source planningGit, format string, brief plannin
 	if err != nil {
 		return err
 	}
-	defer os.Remove(pack.Name())
+	defer scratchFileCleanup(pack)()
 	defer pack.Close()
 	if err := source.run(strings.NewReader(brief.BaseID+"\n"), pack, nil, "pack-objects", "--stdout", "--revs"); err != nil {
 		return fmt.Errorf("%w: write base transfer pack %q: %w", errScratch, pack.Name(), err)

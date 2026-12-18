@@ -11,11 +11,12 @@ import (
 )
 
 // A failed managed readiness process may report only a bounded allocation
-// suffix and a system error (or a fixed validation reason). Never reproduce
+// suffix or ancestor depth and a system error (or a fixed reason). Never reproduce
 // arbitrary recipe diagnostics in a private job report.
 type clientScratchFailure struct {
 	Operation string        `json:"operation"`
 	Entry     string        `json:"entry"`
+	Ancestor  uint16        `json:"ancestor,omitempty"`
 	Errno     syscall.Errno `json:"errno"`
 }
 
@@ -33,8 +34,20 @@ func (c cli) clientScratchError(err error) error {
 		report.Operation = "permissions"
 	case errors.As(err, &pathErr) && errors.As(err, &report.Errno):
 		report.Operation = pathErr.Op
-		if pathErr.Path != os.Getenv("TMPDIR") {
-			report.Entry, _ = filepath.Rel(os.Getenv("TMPDIR"), pathErr.Path)
+		dir := os.Getenv("TMPDIR")
+		if pathErr.Path != dir {
+			report.Entry, _ = filepath.Rel(dir, pathErr.Path)
+			if report.Operation == "mkdir" && dir == os.Getenv(defaultScratchEnv) {
+				for depth, path := uint16(1), filepath.Dir(dir); path != dir; depth, dir, path = depth+1, path, filepath.Dir(path) {
+					if path == pathErr.Path {
+						report.Entry, report.Ancestor = "", depth
+						break
+					}
+				}
+			}
+			if report.Ancestor == 0 && !clientEntry.MatchString(report.Entry) {
+				return err
+			}
 		}
 	case errors.Is(err, syscall.ENOTDIR):
 		report.Operation = "stat"
@@ -46,7 +59,7 @@ func (c cli) clientScratchError(err error) error {
 	return err
 }
 
-func readClientScratchFailure(out *limitedOutput, dir string) error {
+func readClientScratchFailure(out *limitedOutput, dir string, isDefault bool) error {
 	var report clientScratchFailure
 	if out.truncated || out.buffer.Len() > 256 || decodeJobJSONWithKeys(out.buffer.Bytes(), &report, true) != nil {
 		return nil
@@ -63,11 +76,22 @@ func readClientScratchFailure(out *limitedOutput, dir string) error {
 		if report.Errno == 0 || report.Errno > 133 || report.Entry != "" && !clientEntry.MatchString(report.Entry) {
 			return nil
 		}
-		return fmt.Errorf("%w: prepare managed Compose readiness client: %w", errScratch, &os.PathError{Op: report.Operation, Path: filepath.Join(dir, report.Entry), Err: report.Errno})
+		if report.Ancestor != 0 && (!isDefault || report.Operation != "mkdir" || report.Entry != "") {
+			return nil
+		}
+		path := filepath.Join(dir, report.Entry)
+		for range report.Ancestor {
+			parent := filepath.Dir(path)
+			if parent == path {
+				return nil
+			}
+			path = parent
+		}
+		return fmt.Errorf("%w: prepare managed Compose readiness client: %w", errScratch, &os.PathError{Op: report.Operation, Path: path, Err: report.Errno})
 	default:
 		return nil
 	}
-	if report.Errno != 0 || report.Entry != "" {
+	if report.Errno != 0 || report.Entry != "" || report.Ancestor != 0 {
 		return nil
 	}
 	return fmt.Errorf("%w: inspect managed Compose readiness directory %q: %w", errScratch, dir, cause)

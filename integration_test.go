@@ -31,16 +31,27 @@ func TestMain(m *testing.M) {
 				os.Exit(runManagedNativeFixture())
 			}
 		case composeRunner:
+			if _, err := os.Stat("fixture-legacy-mount"); err == nil && len(os.Args) == 3 && os.Args[2] == "prepare" {
+				legacyComposeMountFixture()
+				os.Exit(0)
+			}
 			if data, err := os.ReadFile("fixture-scratch-failure"); err == nil {
 				fault, dir, _ := strings.Cut(string(data), "\n")
 				if dir == "" || dir != os.Getenv("TMPDIR") {
 					panic("unexpected scratch selection")
 				}
-				if fault == "replace" {
+				switch fault {
+				case "replace":
 					fixtureOK(os.Rename(dir, dir+".held"))
 					fixtureOK(os.WriteFile(dir, []byte("unrelated"), 0600))
-				} else {
+				case "ancestor":
+					parent := filepath.Dir(dir)
+					fixtureOK(os.Rename(parent, parent+".held"))
+					fixtureOK(os.Symlink(parent+".missing", parent))
+				case "permissions":
 					fixtureOK(os.Chmod(dir, 0755))
+				default:
+					panic("unexpected scratch fault")
 				}
 				fmt.Fprintln(os.Stderr, "private fixture")
 			}

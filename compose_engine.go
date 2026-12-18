@@ -557,6 +557,9 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 		containerErr = e.remove(ctx, "container", &e.owner.Container, true)
 	}
 	if containerErr != nil {
+		if e.guestCopyUnused() {
+			containerErr = errors.Join(containerErr, e.releaseGuestCopy())
+		}
 		if reviewRetain {
 			return errors.Join(containerErr, e.reapReviewRetentionBridge(ctx))
 		}
@@ -738,7 +741,7 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 		return err
 	}
 	defer func() {
-		if e.owner.Container.Name == "" {
+		if e.guestCopyUnused() {
 			runErr = errors.Join(runErr, e.releaseGuestCopy())
 		}
 	}()
@@ -884,6 +887,15 @@ func (e *composeEngine) stageGuestCopy(source io.Reader) error {
 	}
 	_, err = io.Copy(file, source)
 	return errors.Join(err, file.Chmod(0700), file.Close())
+}
+
+func (e *composeEngine) guestCopyUnused() bool {
+	claim := e.owner.Container
+	// Only the wrapper holding this lock can start the guest, and it first
+	// durably acknowledges create. The ID-less claim still fences Docker
+	// recovery, even though a guest could never have used this copy.
+	return claim.Name == "" || claim.ID == "" && e.owner.GuestCopy != "" &&
+		claim.ExecutableSource == filepath.Join(e.dir, e.owner.GuestCopy)
 }
 
 var guestCopyName = regexp.MustCompile(`^guest-[A-Z2-7]{26,}$`)
