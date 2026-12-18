@@ -47,6 +47,11 @@ func (c cli) setup(interactive bool) (setupErr error) {
 	if err != nil {
 		return err
 	}
+	restore, err := exportScratchForProject(root)
+	if err != nil {
+		return err
+	}
+	defer restore()
 	if err := os.MkdirAll(p.state, 0700); err != nil {
 		return err
 	}

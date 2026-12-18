@@ -20,6 +20,10 @@ var (
 )
 
 func hostScratch() (string, error) {
+	return hostScratchForProject("")
+}
+
+func hostScratchForProject(root string) (string, error) {
 	dir := os.Getenv("TMPDIR")
 	if dir == "" {
 		state, err := xdgPath("XDG_STATE_HOME", ".local/state")
@@ -27,6 +31,19 @@ func hostScratch() (string, error) {
 			return "", fmt.Errorf("%w: select directory: %w", errScratch, err)
 		}
 		dir = filepath.Join(state, "wranglr", "tmp")
+		if root == "" {
+			// Some host operations can run outside a Git checkout.
+			root, _ = gitRoot("")
+		}
+		if root != "" {
+			parent, err := canonicalPath(filepath.Dir(dir))
+			if err != nil {
+				return "", fmt.Errorf("%w: resolve parent of default %q: %w", errScratch, dir, err)
+			}
+			if within(root, filepath.Join(parent, filepath.Base(dir))) {
+				return "", fmt.Errorf("%w: select default %q: set XDG_STATE_HOME outside the consumer Git checkout", errScratch, dir)
+			}
+		}
 	} else if dir != os.Getenv(defaultScratchEnv) {
 		if !filepath.IsAbs(dir) {
 			cwd, err := os.Getwd()
@@ -76,9 +93,13 @@ func hostScratch() (string, error) {
 // Run once at the host CLI boundary. Child processes inherit the selection,
 // and each Wranglr allocation rechecks the original policy.
 func exportScratch() (func(), error) {
+	return exportScratchForProject("")
+}
+
+func exportScratchForProject(root string) (func(), error) {
 	old, had := os.LookupEnv("TMPDIR")
 	marker, marked := os.LookupEnv(defaultScratchEnv)
-	dir, err := hostScratch()
+	dir, err := hostScratchForProject(root)
 	if err != nil {
 		return nil, err
 	}

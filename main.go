@@ -38,8 +38,9 @@ type cli struct {
 
 func (c cli) run(args []string) int {
 	// Managed recipe children inherit the selection. Guest entry points
-	// must never initialize host state.
-	hostCommands := []string{"setup", "setup-proof", "setup-compose", "doctor", "fork"}
+	// must never initialize host state. Setup selects scratch after
+	// discovering its target checkout.
+	hostCommands := []string{"setup-proof", "setup-compose", "doctor", "fork"}
 	if len(args) == 0 || slices.Contains(hostCommands, args[0]) {
 		restore, err := exportScratch()
 		if err != nil {

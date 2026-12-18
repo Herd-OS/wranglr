@@ -594,10 +594,29 @@ func TestProjectDiscoveryAndPaths(t *testing.T) {
 	if err := os.Symlink(f.root, badState); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_STATE_HOME", badState)
-	expect(t, 1, "outside the consumer Git checkout", "setup")
-	if _, err := os.Stat(filepath.Join(f.root, "wranglr")); !os.IsNotExist(err) {
-		t.Fatalf("setup wrote state into the checkout: %v", err)
+	for _, test := range []struct{ name, state string }{
+		{"direct state in checkout", f.root},
+		{"symlinked state in checkout", badState},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			unsetTemp(t)
+			t.Setenv("XDG_STATE_HOME", test.state)
+			for _, command := range []string{"setup", "doctor"} {
+				expect(t, 1, "outside the consumer Git checkout", command)
+				if _, err := os.Stat(filepath.Join(f.root, "wranglr")); !os.IsNotExist(err) {
+					t.Fatalf("%s wrote state into the checkout: %v", command, err)
+				}
+			}
+			t.Chdir(f.base)
+			code, out := invoke(f.root+"\n", "setup")
+			if code != 1 || !strings.Contains(out, "Enter the path to the project's Git checkout") ||
+				!strings.Contains(out, "outside the consumer Git checkout") {
+				t.Fatalf("setup outside the checkout: status %d output %q", code, out)
+			}
+			if _, err := os.Stat(filepath.Join(f.root, "wranglr")); !os.IsNotExist(err) {
+				t.Fatalf("setup from outside wrote state into the checkout: %v", err)
+			}
+		})
 	}
 }
 
