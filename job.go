@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/signal"
@@ -47,16 +48,7 @@ func (c cli) job(args []string) int {
 	}
 	switch {
 	case len(args) == 2 && args[0] == "open-managed-draft":
-		var input draftPublicationInput
-		if err := decodePlanningInput(c.in, &input); err != nil {
-			return c.report(err)
-		}
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer cancel()
-		ctx, limit := context.WithTimeout(ctx, operationTimeout)
-		defer limit()
-		result, err := openManagedDraft(ctx, args[1], input, hostContinuationRemote{})
-		return c.planResult(result, err)
+		return c.openManagedDraft(args[1], hostContinuationRemote{})
 	case len(args) == 2 && args[0] == "close-reviewed-continuation",
 		len(args) == 3 && args[0] == "close-reviewed-continuation" && args[2] == "--inspect":
 		var inspection *roundInspection
@@ -146,6 +138,26 @@ func (c cli) job(args []string) int {
 	}
 	fmt.Fprint(c.err, jobUsage)
 	return 2
+}
+
+func (c cli) openManagedDraft(id string, remote initialDraftRemote) int {
+	data, err := io.ReadAll(io.LimitReader(c.in, smallFileLimit+1))
+	if err != nil {
+		return c.report(fmt.Errorf("read draft JSON: %w", err))
+	}
+	if len(data) > smallFileLimit {
+		return c.report(errors.New("draft input must be at most 1 MiB"))
+	}
+	var input draftPublicationInput
+	if err := decodeJobJSONWithKeys(data, &input, true); err != nil {
+		return c.report(fmt.Errorf("read draft JSON: %w", err))
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	ctx, limit := context.WithTimeout(ctx, operationTimeout)
+	defer limit()
+	result, err := openManagedDraft(ctx, id, input, remote)
+	return c.planResult(result, err)
 }
 
 func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, error) {

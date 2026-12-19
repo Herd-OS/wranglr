@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,6 +29,21 @@ func fixtureNonblockingTriage(p approvedPlan, out jobOutcome) nonblockingTriage 
 		}
 	}
 	return d
+}
+
+func runInitialDraftFixtureCLI(t *testing.T, id string, remote initialDraftRemote, raw string) (publicationDisposition, error) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	c := cli{in: strings.NewReader(raw), out: &stdout, err: &stderr}
+	var result publicationDisposition
+	if code := c.openManagedDraft(id, remote); code != 0 {
+		if stdout.Len() != 0 {
+			t.Fatalf("refused draft printed output: %s", &stdout)
+		}
+		return result, errors.New(stderr.String())
+	}
+	err := json.Unmarshal(stdout.Bytes(), &result)
+	return result, err
 }
 
 func TestJobCollectNonblocking(t *testing.T) {
@@ -148,12 +165,24 @@ func TestJobCollectNonblocking(t *testing.T) {
 	input.Findings = nil
 	body := input.Body + "\n\n" + approvedDraftLink(*p.DraftIntent, p.CommitID, p.SpecPath)
 	input.Payload = &draftPayloadInspection{digestBytes([]byte(input.Title)), digestBytes([]byte(body))}
-	localFailure := func(t *testing.T, i draftPublicationInput) {
+	localFailure := func(t *testing.T, raw, reason string) {
 		t.Helper()
-		if _, err := openManagedDraft(t.Context(), p.JobID, i, remote); err == nil || remote.probes != 0 || remote.pushes != 0 || remote.created {
-			t.Fatalf("local failure crossed publication boundary: %v %+v", err, remote)
+		if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, raw); err == nil ||
+			!strings.Contains(err.Error(), reason) || remote.probes != 0 || remote.pushes != 0 || remote.created {
+			t.Fatalf("local failure crossed publication boundary or missed %q: %v %+v", reason, err, remote)
 		}
 		assertAbsent(t, filepath.Join(dir, publicationFile))
+	}
+	draftJSON := func(i draftPublicationInput) string { return string(fixtureValue(json.Marshal(i))) }
+	proposal := draftJSON(input)
+	for name, test := range map[string]struct{ raw, reason string }{
+		"duplicate title":         {strings.Replace(proposal, `"title":`, `"title":"Uninspected title","title":`, 1), "duplicate JSON key"},
+		"escaped duplicate title": {strings.Replace(proposal, `"title":`, `"tit\u006ce":"Uninspected title","title":`, 1), "duplicate JSON key"},
+		"duplicate inspection":    {strings.Replace(proposal, `"scope_verified":`, `"scope_verified":false,"scope_verified":`, 1), "duplicate JSON key"},
+		"aliased title":           {strings.Replace(proposal, `"title":`, `"Title":`, 1), "noncanonical JSON key"},
+		"aliased payload digest":  {strings.Replace(proposal, `"body_sha256":`, `"body_\u017fha256":`, 1), "noncanonical JSON key"},
+	} {
+		t.Run(name, func(t *testing.T) { localFailure(t, test.raw, test.reason) })
 	}
 	for name, change := range map[string]func(*draftPublicationInput){
 		"unexpected public findings": func(i *draftPublicationInput) { i.Findings = public },
@@ -162,23 +191,57 @@ func TestJobCollectNonblocking(t *testing.T) {
 		"wrong candidate":            func(i *draftPublicationInput) { i.Candidate = p.CommitID },
 		"missing inspection":         func(i *draftPublicationInput) { i.Payload = nil },
 	} {
-		t.Run(name, func(t *testing.T) { bad := input; change(&bad); localFailure(t, bad) })
+		t.Run(name, func(t *testing.T) { bad := input; change(&bad); localFailure(t, draftJSON(bad), "") })
 	}
 	receiptPath := filepath.Join(store, continuationCollectionFile)
 	raw := contents(t, receiptPath)
 	fixtureOK(os.Remove(receiptPath))
-	localFailure(t, input)
+	localFailure(t, proposal, "read exact collection receipt")
 	write(t, receiptPath, strings.Replace(raw, "Private reason", "changed rationale", 1), 0600)
-	localFailure(t, input)
+	localFailure(t, proposal, "installed nonblocking collection pin")
 	write(t, receiptPath, raw, 0600)
+	t.Run("different collection mode", func(t *testing.T) {
+		t.Cleanup(func() { write(t, receiptPath, raw, 0600) })
+		var receipt continuationCollection
+		fixtureOK(readJobJSON(store, continuationCollectionFile, &receipt))
+		receipt.Mode, receipt.Nonblocking = "for-draft", nil
+		writeJobRecord(t, store, continuationCollectionFile, receipt)
+		legacy := input
+		legacy.Findings, legacy.Payload = public, nil
+		localFailure(t, draftJSON(legacy), "installed nonblocking collection pin")
+		if _, _, err := verifyContinuationCollection(dir, p, out); err == nil || !strings.Contains(err.Error(), "installed nonblocking collection pin") {
+			t.Fatalf("relabeled receipt admitted by shared verifier: %v", err)
+		}
+	})
+	t.Run("missing or malformed pin", func(t *testing.T) {
+		pin := filepath.Join(store, nonblockingCollectionPinFile)
+		original := contents(t, pin)
+		t.Cleanup(func() { write(t, pin, original, 0600) })
+		fixtureOK(os.Remove(pin))
+		localFailure(t, proposal, "read nonblocking collection pin")
+		write(t, pin, "{", 0600)
+		localFailure(t, proposal, "decode nonblocking collection pin")
+	})
+	t.Run("stale terminal evidence", func(t *testing.T) {
+		path := filepath.Join(dir, jobRecordFile)
+		original := contents(t, path)
+		t.Cleanup(func() { write(t, path, original, 0600) })
+		var record jobExecution
+		fixtureOK(readJobJSON(dir, jobRecordFile, &record))
+		// The installed receipt and pin still agree, and the finished job
+		// still passes ordinary status replay. The pinned terminal digest is stale.
+		record.Diagnostic += " Changed terminal record."
+		writeJobRecord(t, dir, jobRecordFile, record)
+		localFailure(t, proposal, "nonblocking collection terminal evidence changed")
+	})
 	ownerPath := filepath.Join(store, ownerAcceptanceReceiptFile)
 	write(t, ownerPath, "{}", 0600)
-	localFailure(t, input)
+	localFailure(t, proposal, "")
 	fixtureOK(os.Remove(ownerPath))
 	grant := filepath.Join(dir, draftDecisionFile)
 	originalGrant := contents(t, grant)
 	fixtureOK(os.Remove(grant))
-	localFailure(t, input)
+	localFailure(t, proposal, "")
 	write(t, grant, originalGrant, 0600)
 	handoff := filepath.Join(dir, handoffFile)
 	original := contents(t, handoff)
@@ -187,14 +250,17 @@ func TestJobCollectNonblocking(t *testing.T) {
 	changed := p
 	changed.DraftIntent = &wrong
 	write(t, handoff, string(fixtureValue(json.Marshal(changed))), 0600)
-	localFailure(t, input)
+	localFailure(t, proposal, "")
 	write(t, handoff, original, 0600)
 	git(t, remote.endpoint, "update-ref", p.DraftIntent.BaseRef, p.CommitID)
-	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil || remote.probes == 0 || remote.pushes != 0 || remote.created {
+	if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, proposal); err == nil || remote.probes == 0 || remote.pushes != 0 || remote.created {
 		t.Fatalf("remote drift: %v %+v", err, remote)
 	}
 	git(t, remote.endpoint, "update-ref", p.DraftIntent.BaseRef, p.BaseID)
-	opened, err := openManagedDraft(t.Context(), p.JobID, input, remote)
+	// Legitimate JSON may omit public findings and escape a canonical field name.
+	valid := strings.Replace(proposal, `,"open_findings":null`, "", 1)
+	valid = strings.Replace(valid, `"title":`, `"tit\u006ce":`, 1)
+	opened, err := runInitialDraftFixtureCLI(t, p.JobID, remote, "\n"+valid+"\n")
 	if err != nil || opened.After.Refs.Topic != out.Candidate || remote.pushes != 1 || remote.creationCount != 1 || remote.body != body || opened.After.Title != input.Title {
 		t.Fatalf("draft: %v %+v %q", err, opened, remote.body)
 	}

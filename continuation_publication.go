@@ -14,7 +14,10 @@ import (
 	"syscall"
 )
 
-const continuationCollectionFile = "managed-collection.json"
+const (
+	continuationCollectionFile   = "managed-collection.json"
+	nonblockingCollectionPinFile = "managed-collection-pin.json"
+)
 
 type continuationDraft struct {
 	RepositoryID int64  `json:"repository_id"`
@@ -57,6 +60,11 @@ type continuationCollection struct {
 	Mode          string              `json:"mode"`
 	Result        deliveryResult      `json:"result"`
 	StoreIdentity string              `json:"store_identity"`
+}
+
+type nonblockingCollectionPin struct {
+	Mode          string `json:"mode"`
+	ReceiptSHA256 string `json:"receipt_sha256"`
 }
 
 type continuationPushIntent struct {
@@ -261,7 +269,38 @@ func writeContinuationCollection(store string, opts collectOptions, result deliv
 	if decision != nil {
 		decision.BindingSHA256 = receipt.nonblockingBinding()
 	}
-	return replaceJSON(store, continuationCollectionFile, ".continuation-collection-", receipt, true)
+	if err := replaceJSON(store, continuationCollectionFile, ".continuation-collection-", receipt, true); err != nil {
+		return err
+	}
+	if decision == nil {
+		return nil
+	}
+	// The pin and receipt are staged and installed together with the store.
+	// Verification checks the pin even when a receipt omits the decision.
+	data, err := readBoundedJobFile(store, continuationCollectionFile, true)
+	if err != nil {
+		return err
+	}
+	pin := nonblockingCollectionPin{Mode: mode, ReceiptSHA256: digestBytes(data)}
+	return replaceJSON(store, nonblockingCollectionPinFile, ".continuation-collection-pin-", pin, true)
+}
+
+func verifyNonblockingCollectionPin(store string, receipt continuationCollection, digest string) error {
+	data, err := readBoundedJobFile(store, nonblockingCollectionPinFile, true)
+	if errors.Is(err, os.ErrNotExist) && receipt.Nonblocking == nil {
+		return nil // Historical collection receipts have no pin.
+	}
+	if err != nil {
+		return fmt.Errorf("read nonblocking collection pin: %w", err)
+	}
+	var pin nonblockingCollectionPin
+	if err := decodeJobJSONWithKeys(data, &pin, true); err != nil {
+		return fmt.Errorf("decode nonblocking collection pin: %w", err)
+	}
+	if receipt.Nonblocking == nil || pin.Mode != receipt.Mode || pin.ReceiptSHA256 != digest {
+		return errors.New("collection receipt differs from the installed nonblocking collection pin")
+	}
+	return nil
 }
 
 func continuationStoreIdentity(path, destination string) (string, error) {
@@ -297,6 +336,10 @@ func verifyCollectionReceipt(dir string, p approvedPlan, out jobOutcome, initial
 	if err := decodeJobJSONWithKeys(data, &receipt, true); err != nil {
 		return receipt, "", fmt.Errorf("decode exact collection receipt: %w", err)
 	}
+	digest := digestBytes(data)
+	if err := verifyNonblockingCollectionPin(store, receipt, digest); err != nil {
+		return receipt, "", err
+	}
 	mode := "ordinary"
 	if receipt.Nonblocking != nil {
 		if !initialDraft || out.Outcome != ownerFindingsOutcome || receipt.Nonblocking.BindingSHA256 != receipt.nonblockingBinding() {
@@ -319,7 +362,7 @@ func verifyCollectionReceipt(dir string, p approvedPlan, out jobOutcome, initial
 		r.OwnerAcceptanceReceipt != "" {
 		return receipt, "", errors.Join(err, errors.New("collection receipt does not bind the original evidence and delivery store"))
 	}
-	return receipt, digestBytes(data), nil
+	return receipt, digest, nil
 }
 
 type continuationInspection struct {
