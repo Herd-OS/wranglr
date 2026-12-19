@@ -212,6 +212,14 @@ func TestJobCollectNonblocking(t *testing.T) {
 		if _, _, err := verifyContinuationCollection(dir, p, out); err == nil || !strings.Contains(err.Error(), "installed nonblocking collection pin") {
 			t.Fatalf("relabeled receipt admitted by shared verifier: %v", err)
 		}
+		pin := filepath.Join(store, nonblockingCollectionPinFile)
+		originalPin := contents(t, pin)
+		t.Cleanup(func() { write(t, pin, originalPin, 0600) })
+		fixtureOK(os.Remove(pin))
+		localFailure(t, draftJSON(legacy), "installed collection mode")
+		if _, _, err := verifyContinuationCollection(dir, p, out); err == nil || !strings.Contains(err.Error(), "installed collection mode") {
+			t.Fatalf("relabeled receipt with missing pin admitted by shared verifier: %v", err)
+		}
 	})
 	t.Run("missing or malformed pin", func(t *testing.T) {
 		pin := filepath.Join(store, nonblockingCollectionPinFile)
