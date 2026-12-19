@@ -25,7 +25,7 @@ func (p approvedPlan) verifyImplementationContinuation(ctx context.Context) erro
 		defer cancel()
 		return p.verifyRoundAdmission(probe, false, true, roundDispatchRemote)
 	}
-	return ctx.Err()
+	return nil
 }
 
 // A persisted invocation is evidence, not launch authority. The recipe

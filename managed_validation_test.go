@@ -660,6 +660,14 @@ func assertContinuationRepair(t *testing.T, p approvedPlan, out, prior jobOutcom
 	}
 }
 
+func TestImplementationContinuationDefersOrdinaryCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := (approvedPlan{}).verifyImplementationContinuation(ctx); err != nil {
+		t.Fatalf("ordinary dispatch cancellation must be classified by the caller: %v", err)
+	}
+}
+
 func TestValidationRepairApproval(t *testing.T) {
 	for _, value := range []string{"null", "-1", "2", "true", "1.0", "1e0", `"1"`, "{}", "[]", `0,"validation_repairs":1`} {
 		for _, dst := range []any{new(planningLimits), new(proposalBinding), new(continuationDecision)} {
