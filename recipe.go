@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -50,6 +51,18 @@ func (b cookbook) prerequisites() error {
 }
 
 func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, request []byte) (*exec.Cmd, func(), error) {
+	return b.recipeCommandAt(ctx, operation, request, "")
+}
+
+var runningRecipeLauncher = sync.OnceValues(func() (fileIdentity, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return fileIdentity{}, err
+	}
+	return runningComposeLauncher(executable)
+})
+
+func (b cookbook) recipeCommandAt(ctx context.Context, operation recipeOperation, request []byte, invocationDir string) (*exec.Cmd, func(), error) {
 	args := operation.args
 	path := filepath.Clean(args[0])
 	var executable fileIdentity
@@ -88,17 +101,57 @@ func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, 
 			executable = file
 		}
 	}
-	snapshot, cleanup, err := pinExecutable(ctx, root, executable, b.Config.Runner == composeRunner)
-	if err != nil {
-		return nil, nil, err
+	managed := b.Config.Runner == composeRunner
+	var scratch, snapshot string
+	var cleanup func()
+	if managed && invocationDir != "" && operation.name != "stop" {
+		running, err := runningRecipeLauncher()
+		if err != nil {
+			return nil, nil, err
+		}
+		if running.SHA256 != executable.SHA256 {
+			// Supported frozen launchers may use os.Executable as their guest
+			// bind source. Give them a private copy in durable invocation
+			// state and keep host scratch scoped to their host subprocesses.
+			scratch, err = hostScratch()
+			if err != nil {
+				return nil, nil, err
+			}
+			staging, err := canonicalPath(filepath.Dir(invocationDir))
+			if err != nil {
+				return nil, nil, fmt.Errorf("locate private staging for the frozen managed launcher: %w", err)
+			}
+			scratchTarget, err := filepath.EvalSymlinks(scratch)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: resolve frozen launcher scratch %q: %w", errScratch, scratch, err)
+			}
+			if within(scratchTarget, staging) {
+				return nil, nil, fmt.Errorf("%w: frozen managed launcher staging %q is inside selected directory %q", errScratch, staging, scratch)
+			}
+			snapshot, cleanup, err = pinManagedExecutable(ctx, root, executable, staging)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if snapshot == "" {
+		snapshot, cleanup, err = pinExecutable(ctx, root, executable, managed)
+		if err != nil {
+			return nil, nil, err
+		}
+		scratch = filepath.Dir(snapshot)
 	}
 	cmd := boundedCommand(ctx, b.Dir, snapshot, args[1:]...)
 	cmd.Stdin = bytes.NewReader(request)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-	for _, key := range []string{"HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR"} {
+	for _, key := range []string{"HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "XDG_RUNTIME_DIR"} {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}
+	}
+	cmd.Env = append(cmd.Env, "TMPDIR="+scratch)
+	if dir := os.Getenv("TMPDIR"); dir == "" || dir == os.Getenv(defaultScratchEnv) {
+		cmd.Env = append(cmd.Env, defaultScratchEnv+"="+scratch)
 	}
 	// Bound the local wrapper and its children. Stop still needs independently
 	// observed quiescence inside the recipe's boundary.
@@ -115,19 +168,27 @@ func (b cookbook) recipeCommand(ctx context.Context, operation recipeOperation, 
 
 // Execute a private copy of the bytes that were verified. A concurrent save
 // to the cookbook path cannot substitute a different entry point at exec.
+func pinManagedExecutable(ctx context.Context, root *os.Root, executable fileIdentity, staging string) (string, func(), error) {
+	file, err := os.CreateTemp(staging, "wranglr-recipe-")
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: create verified recipe copy in %q: %w", errScratch, staging, err)
+	}
+	cleanup := scratchFileCleanup(file)
+	err = streamManagedFile(ctx, root, executable, file)
+	if err := finishRecipeCopy(file, err); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return file.Name(), cleanup, nil
+}
+
 func pinExecutable(ctx context.Context, root *os.Root, executable fileIdentity, managed bool) (string, func(), error) {
 	if managed {
-		file, err := os.CreateTemp("", "wranglr-recipe-")
+		scratch, err := hostScratch()
 		if err != nil {
 			return "", nil, err
 		}
-		cleanup := func() { _ = os.Remove(file.Name()) }
-		err = streamManagedFile(ctx, root, executable, file)
-		if err := errors.Join(err, file.Chmod(0700), file.Close()); err != nil {
-			cleanup()
-			return "", nil, err
-		}
-		return file.Name(), cleanup, nil
+		return pinManagedExecutable(ctx, root, executable, scratch)
 	}
 	path, err := filepath.Rel(root.Name(), executable.Target)
 	if err != nil {
@@ -138,15 +199,14 @@ func pinExecutable(ctx context.Context, root *os.Root, executable fileIdentity, 
 		return "", nil, err
 	}
 	defer source.Close()
-	file, err := os.CreateTemp("", "wranglr-recipe-")
+	file, err := hostTempFile("wranglr-recipe-")
 	if err != nil {
 		return "", nil, err
 	}
-	cleanup := func() { os.Remove(file.Name()) }
+	cleanup := scratchFileCleanup(file)
 	hash := sha256.New()
 	_, copyErr := io.Copy(io.MultiWriter(file, hash), source)
-	modeErr := file.Chmod(0700)
-	if err := errors.Join(copyErr, modeErr, file.Close()); err != nil {
+	if err := finishRecipeCopy(file, copyErr); err != nil {
 		cleanup()
 		return "", nil, err
 	}
@@ -157,10 +217,27 @@ func pinExecutable(ctx context.Context, root *os.Root, executable fileIdentity, 
 	return file.Name(), cleanup, nil
 }
 
+func scratchFileCleanup(file *os.File) func() {
+	info, _ := file.Stat()
+	return scratchEntryCleanup(file.Name(), info)
+}
+
+func finishRecipeCopy(file *os.File, copyErr error) error {
+	var pe *os.PathError
+	if errors.As(copyErr, &pe) && pe.Path == file.Name() {
+		copyErr = fmt.Errorf("%w: write verified recipe copy: %w", errScratch, copyErr)
+	}
+	err := errors.Join(file.Chmod(0700), file.Sync(), file.Close())
+	if err != nil {
+		err = fmt.Errorf("%w: finalize verified recipe copy %q: %w", errScratch, file.Name(), err)
+	}
+	return errors.Join(copyErr, err)
+}
+
 func runRecipe(cmd *exec.Cmd) error {
 	err := cmd.Run()
-	if errors.Is(err, os.ErrPermission) {
-		return fmt.Errorf("could not run the verified recipe copy; check cookbook permissions and that TMPDIR allows execution: %w", err)
+	if err != nil && cmd.Process == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: could not run the verified recipe copy %q (TMPDIR must allow execution): %w", errScratch, cmd.Path, err)
 	}
 	return err
 }
@@ -189,6 +266,12 @@ func (b cookbook) checkReadiness(ctx context.Context, root string, privateJob bo
 	var out, diagnostics limitedOutput
 	cmd.Stdout, cmd.Stderr = &out, &diagnostics
 	if err := runRecipe(cmd); err != nil {
+		if b.Config.Runner == composeRunner && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
+			dir := filepath.Dir(cmd.Path)
+			if failure := readClientScratchFailure(&out, dir, slices.Contains(cmd.Env, defaultScratchEnv+"="+dir)); failure != nil {
+				return "", failure
+			}
+		}
 		if message := strings.TrimSpace(diagnostics.buffer.String()); !privateJob && message != "" {
 			return "", fmt.Errorf("recipe readiness failed: %w: %s", errors.Join(err, ctx.Err()), message)
 		}
@@ -612,7 +695,7 @@ func (b cookbook) invokeRecipe(ctx context.Context, operation recipeOperation, t
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	defer func() { invocation.contextErr = ctx.Err() }()
-	cmd, cleanup, err := b.recipeCommand(ctx, operation, request)
+	cmd, cleanup, err := b.recipeCommandAt(ctx, operation, request, dir)
 	if err != nil {
 		return recipeInvocation{err: err}
 	}

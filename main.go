@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -36,6 +37,17 @@ type cli struct {
 }
 
 func (c cli) run(args []string) int {
+	// Managed recipe children inherit the selection. Guest entry points
+	// must never initialize host state. Setup selects scratch after
+	// discovering its target checkout.
+	hostCommands := []string{"setup-proof", "setup-compose", "doctor", "fork"}
+	if len(args) == 0 || slices.Contains(hostCommands, args[0]) {
+		restore, err := exportScratch()
+		if err != nil {
+			return c.report(err)
+		}
+		defer restore()
+	}
 	switch {
 	case len(args) == 1 && (args[0] == "-h" || args[0] == "--help"):
 		fmt.Fprint(c.out, usage)

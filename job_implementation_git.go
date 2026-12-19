@@ -143,11 +143,11 @@ func implementationGitOutput(ctx context.Context, dir string, args ...string) (s
 }
 
 func inspectImplementationBundle(ctx context.Context, evidence, dir string, approved approvedPlan, previous, candidate string, inspect func(store, specMode string) error) error {
-	store, err := os.MkdirTemp("", "wranglr-candidate-verification-")
+	store, cleanup, err := hostTempDir("wranglr-candidate-verification-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(store)
+	defer cleanup()
 	return inspectImplementationStore(ctx, store, filepath.Join(evidence, "approved.bundle"), dir, approved, previous, candidate, inspect)
 }
 

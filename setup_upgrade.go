@@ -70,7 +70,7 @@ func (p project) detectManagedUpgrade(launcher fileIdentity, record verification
 
 func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, input *bufio.Reader, executable string, running fileIdentity, upgrade managedUpgrade) (err error) {
 	defer func() {
-		if err != nil {
+		if err != nil && !errors.Is(err, errScratch) {
 			err = fmt.Errorf("managed upgrade did not save verification: %w\nInspect the blocker before retrying. Use `wranglr setup --interactive` for explicit repair, pin changes or login recovery, or review a custom cookbook.", err)
 		}
 	}()

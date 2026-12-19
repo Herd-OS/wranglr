@@ -329,6 +329,9 @@ func requireSkill(skills []nativeSkill, name string) error {
 }
 
 func (c cli) interactive(root string, args ...string) error {
+	if _, err := hostScratch(); err != nil {
+		return err
+	}
 	if os.Getenv("WRANGLR_CODEX_AUTO_REVIEW") != "0" {
 		offset := 0
 		if args[0] == "fork" {

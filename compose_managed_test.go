@@ -1119,6 +1119,15 @@ func TestManagedComposeRealHostPipeline(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			scratch, origin := filepath.Join(f.base, "explicit-host-scratch"), "explicit"
+			if tc.name == "passing" {
+				unsetTemp(t)
+				scratch, origin = filepath.Join(os.Getenv("XDG_STATE_HOME"), "wranglr", "tmp"), "default"
+			} else {
+				mkdir(t, scratch)
+				t.Setenv("TMPDIR", scratch)
+			}
+			write(t, filepath.Join(a.directory(), "fixture-check-host-scratch"), scratch+"\n"+origin, 0600)
 			stdout, stderr, code := callManagedCLI("job", "run", a.JobID, "--implement")
 			var result jobOutcome
 			if err := json.Unmarshal([]byte(stdout), &result); err != nil || result.Outcome != tc.expected {
@@ -1590,6 +1599,13 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 }
 
 func (f composeDockerFixture) createContainer(args []string) error {
+	if _, err := os.Stat(filepath.Join(f.home, "fixture-stage-create")); err == nil {
+		if err := os.WriteFile(filepath.Join(f.home, "fixture-stage-create-ready"), nil, 0600); err != nil {
+			return err
+		}
+		time.Sleep(time.Minute)
+		return errors.New("fixture create was not cancelled")
+	}
 	file := filepath.Join(f.home, "model.json")
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -1701,6 +1717,28 @@ func (f composeDockerFixture) writerIdentityFault(dir, fault, key string) error 
 }
 
 func (f composeDockerFixture) launch(obj composeDockerObject) error {
+	if _, err := os.Stat(filepath.Join(f.home, "fixture-stage-active")); err == nil {
+		for _, mount := range obj.Mounts {
+			if mount.Destination != composeGuestBinary {
+				continue
+			}
+			file, err := os.Open(mount.Source)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			var magic [4]byte
+			if _, err := io.ReadFull(file, magic[:]); err != nil || string(magic[:]) != "\x7fELF" {
+				return errors.New("fixture could not use the mounted binary")
+			}
+			if err := os.WriteFile(filepath.Join(f.home, "fixture-stage-active-ready"), nil, 0600); err != nil {
+				return err
+			}
+			_, err = io.Copy(io.Discard, os.Stdin)
+			return errors.Join(err, errors.New("fixture guest was not cancelled"))
+		}
+		return errors.New("fixture guest executable was not mounted")
+	}
 	action := obj.Action
 	var source string
 	for _, mount := range obj.Mounts {
@@ -1893,6 +1931,22 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			cmd.Args = append([]string{"/bin/sh", "-c",
 				`printf 'checker uid=%s gid=%s\n' "$(id -u)" "$(id -g)" >&2; exec "$@"`, "credential-observer", cmd.Path}, cmd.Args[1:]...)
 			cmd.Path = "/bin/sh"
+		}
+		if action == "proof-validate" || action == "check" {
+			if !slices.Contains(cmd.Env, "TMPDIR=/tmp") || slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, defaultScratchEnv+"=") }) {
+				return composeNativeStatus{}, errors.New("offline check inherited host scratch")
+			}
+			if raw, err := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-check-host-scratch")); err == nil {
+				path, origin, _ := strings.Cut(string(raw), "\n")
+				if os.Getenv("TMPDIR") != path || (os.Getenv(defaultScratchEnv) == path) != (origin == "default") {
+					return composeNativeStatus{}, errors.New("offline fixture did not exercise the expected host scratch origin")
+				}
+				if slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.Contains(entry, path) }) {
+					return composeNativeStatus{}, errors.New("offline check inherited the selected host scratch path")
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return composeNativeStatus{}, err
+			}
 		}
 		if action == "proof-validate" {
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-check-supervision")); err == nil {

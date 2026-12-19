@@ -30,10 +30,21 @@ Results are JSON on stdout.
 `
 
 func (c cli) job(args []string) int {
-	switch {
-	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
+	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")) {
 		fmt.Fprint(c.out, jobUsage)
 		return 0
+	}
+	switch args[0] {
+	case "status", "run", "resume", "stop":
+		// Job execution reports failures through its structured outcome.
+	default:
+		restore, err := exportScratch()
+		if err != nil {
+			return c.report(err)
+		}
+		defer restore()
+	}
+	switch {
 	case len(args) == 2 && args[0] == "open-managed-draft":
 		var input draftPublicationInput
 		if err := decodePlanningInput(c.in, &input); err != nil {
@@ -135,6 +146,13 @@ func (c cli) job(args []string) int {
 
 func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, error) {
 	outcome := jobOutcome{jobRecordedOutcome: jobRecordedOutcome{JobID: id, Outcome: "refused"}}
+	if command != "status" {
+		restore, err := exportScratch()
+		if err != nil {
+			return outcome, err
+		}
+		defer restore()
+	}
 	dir, unlock, err := lockJob(id)
 	if err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {

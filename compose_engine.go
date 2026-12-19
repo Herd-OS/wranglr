@@ -65,6 +65,7 @@ type composeClaim struct {
 
 type composeOwner struct {
 	Binding                    string
+	GuestCopy                  string `json:",omitempty"`
 	Name                       string
 	Nonce, Daemon              string
 	Image                      string
@@ -101,16 +102,20 @@ func newComposeEngine(dir string, s composeSettings) (composeEngine, error) {
 		return e, err
 	}
 	if err := requireEmptyDirectory(client); err != nil {
-		return e, errors.New("private Docker client configuration must be an empty directory")
+		return e, fmt.Errorf("private Docker client configuration must be an empty directory: %w", err)
 	}
-	e.binary, err = os.Executable()
-	return e, err
+	return e, nil
 }
 
 func (e composeEngine) dockerCommand(ctx context.Context, args ...string) *exec.Cmd {
 	all := []string{"--config", filepath.Join(e.dir, "docker-client"), "--host", composeSocket}
 	cmd := boundedCommand(ctx, "/", e.docker, append(all, args...)...)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + e.dir}
+	for _, key := range []string{"TMPDIR", defaultScratchEnv} {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
 	return cmd
 }
 
@@ -552,10 +557,16 @@ func (e *composeEngine) stopBoundary(ctx context.Context, retain, reviewRetain b
 		containerErr = e.remove(ctx, "container", &e.owner.Container, true)
 	}
 	if containerErr != nil {
+		if e.guestCopyUnused() {
+			containerErr = errors.Join(containerErr, e.releaseGuestCopy())
+		}
 		if reviewRetain {
 			return errors.Join(containerErr, e.reapReviewRetentionBridge(ctx))
 		}
 		return containerErr
+	}
+	if err := e.releaseGuestCopy(); err != nil {
+		return err
 	}
 	if reviewRetain && e.owner.ReviewUncertain {
 		if err := e.reapReviewRetentionBridge(ctx); err != nil {
@@ -704,7 +715,7 @@ func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	return json.Marshal(model)
 }
 
-func (e *composeEngine) run(ctx context.Context, action string, input *os.File, output io.Writer) error {
+func (e *composeEngine) run(ctx context.Context, action string, input *os.File, output io.Writer) (runErr error) {
 	if e.owner.Container.Name != "" || e.owner.Permanent {
 		return errors.New("managed Compose has a closed or pending container claim")
 	}
@@ -723,6 +734,24 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 	present, err := e.exists(ctx, "container", name)
 	if err != nil || present {
 		return errors.New("managed Compose container name is occupied or its absence is unconfirmed")
+	}
+	// The owner lock and journal outlive the recipe process. A subsequent
+	// stop can recover a partial copy or one still attached to a container.
+	if err := e.releaseGuestCopy(); err != nil {
+		return err
+	}
+	defer func() {
+		if e.guestCopyUnused() {
+			runErr = errors.Join(runErr, e.releaseGuestCopy())
+		}
+	}()
+	source, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	if err := e.stageGuestCopy(contextReader{ctx, source}); err != nil {
+		return err
 	}
 	model, err := e.composeFile(action, name)
 	if err != nil {
@@ -839,4 +868,49 @@ func checkComposeAuthWithOwner(path, projectRoot string, authOwner composeAuthOw
 
 func composeTimeout(seconds int64) time.Duration {
 	return time.Duration(seconds) * time.Second
+}
+
+// Persist a unique reservation before creating the first byte. Only a
+// generated basename under this locked owner can ever be removed.
+func (e *composeEngine) stageGuestCopy(source io.Reader) error {
+	name := "guest-" + rand.Text()
+	e.owner.GuestCopy = name
+	if err := e.save(); err != nil {
+		e.owner.GuestCopy = ""
+		return err
+	}
+	e.binary = filepath.Join(e.dir, name)
+	file, err := os.OpenFile(e.binary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		e.owner.GuestCopy = ""
+		return errors.Join(err, e.save())
+	}
+	_, err = io.Copy(file, source)
+	return errors.Join(err, file.Chmod(0700), file.Close())
+}
+
+func (e *composeEngine) guestCopyUnused() bool {
+	claim := e.owner.Container
+	// Only the wrapper holding this lock can start the guest, and it first
+	// durably acknowledges create. The ID-less claim still fences Docker
+	// recovery, even though a guest could never have used this copy.
+	return claim.Name == "" || claim.ID == "" && e.owner.GuestCopy != "" &&
+		claim.ExecutableSource == filepath.Join(e.dir, e.owner.GuestCopy)
+}
+
+var guestCopyName = regexp.MustCompile(`^guest-[A-Z2-7]{26,}$`)
+
+func (e *composeEngine) releaseGuestCopy() error {
+	name := e.owner.GuestCopy
+	if name == "" {
+		return nil
+	}
+	if !guestCopyName.MatchString(name) {
+		return errors.New("invalid managed guest executable reservation")
+	}
+	if err := os.Remove(filepath.Join(e.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	e.owner.GuestCopy = ""
+	return e.save()
 }

@@ -128,14 +128,16 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 			trace := filepath.Join(f.base, "docker-calls")
 			docker := filepath.Join(f.base, "bin", "docker")
 			shim := contents(t, docker)
+			writeDocker := func(hook string) {
+				write(t, docker, "#!/bin/sh\nprintf '%s %s\\n' \"$5\" \"$6\" >>"+shellArg(trace)+"\n"+
+					hook+strings.TrimPrefix(shim, "#!/bin/sh\n"), 0700)
+			}
 			dockerHook := ""
 			switch test.name {
 			case "missing login":
 				fixtureOK(os.Remove(auth))
 			case "pin drift":
 				dockerHook = `if [ "$5" = version ]; then echo 28.0.0; exit 0; fi` + "\n"
-			case "interrupted intent during readiness":
-				dockerHook = `if [ "$5" = image ]; then mv "$HOME/../fixture-install-intent" "$HOME/../compose-install.json" || exit 98; fi` + "\n"
 			case "proof readiness failure":
 				dockerHook = `case "$HOME:$5" in */wranglr-compose-client-*:version) exit 2;; esac` + "\n"
 			case "cleanup failure":
@@ -147,8 +149,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				git(t, f.root, "update-ref", "HEAD", original)
 				dockerHook = `if [ "$5:$6" = network:rm ]; then /usr/bin/git -C ` + shellArg(f.root) + " update-ref HEAD " + drift + " || exit 98; fi\n"
 			}
-			write(t, docker, "#!/bin/sh\nprintf '%s %s\\n' \"$5\" \"$6\" >>"+shellArg(trace)+"\n"+
-				dockerHook+strings.TrimPrefix(shim, "#!/bin/sh\n"), 0700)
+			writeDocker(dockerHook)
 
 			var review composeSetupReview
 			var attempt string
@@ -188,7 +189,10 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				case "interrupted intent":
 					fixtureOK(publishJobJSON(attempt, composeInstallIntent, composeInstallPrefix, composeSetupInstall{Review: review}))
 				case "interrupted intent during readiness":
-					fixtureOK(saveJSON(attempt, "fixture-install-intent", composeSetupInstall{Review: review}))
+					const fixtureIntent = "fixture-install-intent"
+					fixtureOK(saveJSON(attempt, fixtureIntent, composeSetupInstall{Review: review}))
+					writeDocker(`if [ "$5" = image ]; then mv ` + shellArg(filepath.Join(attempt, fixtureIntent)) +
+						" " + shellArg(filepath.Join(attempt, composeInstallIntent)) + " || exit 98; fi\n")
 				case "preview output failure":
 					return syscall.ENOSPC
 				}

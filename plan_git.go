@@ -278,14 +278,17 @@ func (g planningGit) initialize(source planningGit, format string, brief plannin
 	if err := os.WriteFile(filepath.Join(metadata, "info", "attributes"), []byte(rawCheckoutAttributes), 0600); err != nil {
 		return err
 	}
-	pack, err := os.CreateTemp(filepath.Dir(g.dir), "base-*.pack")
+	pack, err := hostTempFile("base-*.pack")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(pack.Name())
+	defer scratchFileCleanup(pack)()
 	defer pack.Close()
 	if err := source.run(strings.NewReader(brief.BaseID+"\n"), pack, nil, "pack-objects", "--stdout", "--revs"); err != nil {
-		return err
+		return fmt.Errorf("%w: write base transfer pack %q: %w", errScratch, pack.Name(), err)
+	}
+	if err := pack.Sync(); err != nil {
+		return fmt.Errorf("%w: finalize base transfer pack: %w", errScratch, err)
 	}
 	if _, err := pack.Seek(0, io.SeekStart); err != nil {
 		return err

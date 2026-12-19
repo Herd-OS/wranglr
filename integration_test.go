@@ -31,6 +31,30 @@ func TestMain(m *testing.M) {
 				os.Exit(runManagedNativeFixture())
 			}
 		case composeRunner:
+			if _, err := os.Stat("fixture-legacy-mount"); err == nil && len(os.Args) == 3 && os.Args[2] == "prepare" {
+				legacyComposeMountFixture()
+				os.Exit(0)
+			}
+			if data, err := os.ReadFile("fixture-scratch-failure"); err == nil {
+				fault, dir, _ := strings.Cut(string(data), "\n")
+				if dir == "" || dir != os.Getenv("TMPDIR") {
+					panic("unexpected scratch selection")
+				}
+				switch fault {
+				case "replace":
+					fixtureOK(os.Rename(dir, dir+".held"))
+					fixtureOK(os.WriteFile(dir, []byte("unrelated"), 0600))
+				case "ancestor":
+					parent := filepath.Dir(dir)
+					fixtureOK(os.Rename(parent, parent+".held"))
+					fixtureOK(os.Symlink(parent+".missing", parent))
+				case "permissions":
+					fixtureOK(os.Chmod(dir, 0755))
+				default:
+					panic("unexpected scratch fault")
+				}
+				fmt.Fprintln(os.Stderr, "private fixture")
+			}
 			if _, err := os.Stat(doctorComposeHelperSentinel); err == nil {
 				if err := os.WriteFile(doctorComposeHelperSentinel, []byte("called"), 0600); err != nil {
 					fmt.Fprintln(os.Stderr, err)
@@ -570,10 +594,29 @@ func TestProjectDiscoveryAndPaths(t *testing.T) {
 	if err := os.Symlink(f.root, badState); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_STATE_HOME", badState)
-	expect(t, 1, "outside the consumer Git checkout", "setup")
-	if _, err := os.Stat(filepath.Join(f.root, "wranglr")); !os.IsNotExist(err) {
-		t.Fatalf("setup wrote state into the checkout: %v", err)
+	for _, test := range []struct{ name, state string }{
+		{"direct state in checkout", f.root},
+		{"symlinked state in checkout", badState},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			unsetTemp(t)
+			t.Setenv("XDG_STATE_HOME", test.state)
+			for _, command := range []string{"setup", "doctor"} {
+				expect(t, 1, "outside the consumer Git checkout", command)
+				if _, err := os.Stat(filepath.Join(f.root, "wranglr")); !os.IsNotExist(err) {
+					t.Fatalf("%s wrote state into the checkout: %v", command, err)
+				}
+			}
+			t.Chdir(f.base)
+			code, out := invoke(f.root+"\n", "setup")
+			if code != 1 || !strings.Contains(out, "Enter the path to the project's Git checkout") ||
+				!strings.Contains(out, "outside the consumer Git checkout") {
+				t.Fatalf("setup outside the checkout: status %d output %q", code, out)
+			}
+			if _, err := os.Stat(filepath.Join(f.root, "wranglr")); !os.IsNotExist(err) {
+				t.Fatalf("setup from outside wrote state into the checkout: %v", err)
+			}
+		})
 	}
 }
 

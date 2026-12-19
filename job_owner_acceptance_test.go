@@ -330,9 +330,15 @@ func TestOwnerAcceptanceUsesOneDecisionRead(t *testing.T) {
 	assertCollectIsolation(t, f, a)
 	assertOwnerFixtureEvidenceUnchanged(t, a)
 
-	// Delegate every Git command to the real binary. The shim only changes the
-	// external input after collection has read it and before evidence replay ends.
-	installPlanGitShim(t, "printf 'replaced during replay' >"+shellArg(path))
+	// The candidate integrity check runs during evidence replay, after the
+	// decision read. Default scratch preflight also invokes Git before the read.
+	installPlanGitShim(t, `
+case "$*" in
+  *" fsck --strict --full --no-reflogs --no-dangling "`+shellArg(a.binding().executionStart()+" "+status.Candidate)+`)
+    printf 'replaced during replay' >`+shellArg(path)+` || exit $?
+    ;;
+esac`)
+	unsetTemp(t)
 	data, diag, code := runCollectCLI(t, f, a.JobID, "--owner-acceptance", path)
 	if code != 0 || diag != "" || contents(t, path) != "replaced during replay" {
 		t.Fatalf("did not collect using the single original decision read: %d %s %s", code, data, diag)

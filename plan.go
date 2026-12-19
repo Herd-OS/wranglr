@@ -120,10 +120,16 @@ type approvedPlan struct {
 }
 
 func (c cli) plan(args []string) int {
-	switch {
-	case len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")):
+	if len(args) == 0 || (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")) {
 		fmt.Fprint(c.out, planUsage)
 		return 0
+	}
+	restore, err := exportScratch()
+	if err != nil {
+		return c.report(err)
+	}
+	defer restore()
+	switch {
 	case len(args) == 2 && args[0] == "prepare" && args[1] == "--managed-reviewed-continuation":
 		var decision continuationDecision
 		if err := decodePlanningInput(c.in, &decision); err != nil {

@@ -153,8 +153,15 @@ requirements apply. In a prompt, type `$` and select the skill by name, or use
 
 Use Git 2.0+ and the matching installed plugin. Put `wranglr` on PATH or
 invoke it by absolute path. Run these from a
-Git checkout. The temporary directory must allow execution of verified recipe
-copies. Set `TMPDIR` if the system default is mounted with `noexec`.
+Git checkout.
+
+With `TMPDIR` unset or empty, Wranglr creates private host scratch at
+`$XDG_STATE_HOME/wranglr/tmp` (default `~/.local/state/wranglr/tmp`). This
+must be a real directory owned by the current user with no group or other
+permissions. Set `TMPDIR` to an existing directory to override it. Relative
+paths start in the caller's working directory. Either location must allow
+execution of private copies of verified recipes. If the default filesystem
+uses `noexec`, choose an executable location with `TMPDIR`.
 
 ```sh
 wranglr setup

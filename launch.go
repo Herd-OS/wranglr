@@ -106,7 +106,7 @@ func (c cli) doctor() int {
 		}
 		c.checkLine("Recipe readiness", "passed", readyErr)
 	}
-	if errors.Join(prereqErr, readyErr) != nil {
+	if errors.Join(prereqErr, readyErr) != nil && !errors.Is(readyErr, errScratch) {
 		fmt.Fprintln(c.err, setupRequired)
 	}
 	if errors.Join(codexErr, skillsErr, prereqErr, readyErr) != nil {
