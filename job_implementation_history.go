@@ -16,8 +16,9 @@ func (r jobExecution) checkImplementationLedger() error {
 	body := r.Implementation
 	if body == nil || len(body.Attempts) == 0 || !proposalDigest.MatchString(body.HandoffSHA256) ||
 		(body.RepairIntentSHA256 != "" && !proposalDigest.MatchString(body.RepairIntentSHA256)) ||
+		(body.ValidationDispatchSHA256 != "" && (!r.canRepairValidation() || len(body.Attempts) != 2 || !proposalDigest.MatchString(body.ValidationDispatchSHA256))) ||
 		(r.NativeSessionID != "" && !sessionPattern.MatchString(r.NativeSessionID)) ||
-		r.Limits.CorrectionsPerCategory == nil || *r.Limits.CorrectionsPerCategory < int64(len(body.Attempts)-1) ||
+		r.Limits.CorrectionsPerCategory == nil || (*r.Limits.CorrectionsPerCategory < int64(len(body.Attempts)-1) && !(r.canRepairValidation() && len(body.Attempts) == 2)) ||
 		r.CarriedConsumption.Corrections == nil || *r.CarriedConsumption.Corrections < 0 ||
 		r.Limits.ActiveSeconds == nil || *r.Limits.ActiveSeconds > maxImplementationSeconds ||
 		r.CarriedConsumption.ActiveSeconds == nil || *r.CarriedConsumption.ActiveSeconds < 0 ||
@@ -29,6 +30,10 @@ func (r jobExecution) checkImplementationLedger() error {
 	remaining := *r.Limits.ActiveSeconds - *r.CarriedConsumption.ActiveSeconds
 	for i, a := range body.Attempts {
 		last := i == len(body.Attempts)-1
+		if a.RepairRoot != "" && (!r.canRepairValidation() || i != 1 || !sessionPattern.MatchString(a.RepairRoot) || a.RepairRoot == r.NativeSessionID || a.TurnElapsed == nil) ||
+			r.Setup.Runner == composeRunner && (a.RetainSHA256 != "" || a.RecheckSHA256 != "" || i > 0 && (!r.canRepairValidation() || a.TurnSeconds == 0)) {
+			return errors.New("invalid managed validation repair history")
+		}
 		if (a.TurnRefusalSHA256 != "" && (a.TurnElapsed != nil || a.TurnSeconds <= 0 || !proposalDigest.MatchString(a.TurnRefusalSHA256))) ||
 			(a.CheckRefusalSHA256 != "" && (a.CheckElapsed != nil || a.CheckSeconds == nil || !proposalDigest.MatchString(a.CheckRefusalSHA256))) ||
 			a.TurnSeconds < 0 || (a.TurnSeconds > 0 && a.TurnSeconds != remaining) ||
@@ -70,8 +75,8 @@ func (r jobExecution) checkImplementationLedger() error {
 		if err := r.checkResolutionLedger(a, last, remaining); err != nil {
 			return err
 		}
-		if !last && (a.Validation != "check_failed" || !proposalDigest.MatchString(a.RetainSHA256) ||
-			!proposalDigest.MatchString(a.RecheckSHA256) || remaining <= 0) {
+		if !last && (a.Validation != "check_failed" || remaining <= 0 ||
+			!r.canRepairValidation() && (!proposalDigest.MatchString(a.RetainSHA256) || !proposalDigest.MatchString(a.RecheckSHA256))) {
 			return fmt.Errorf("repair attempt %d lacks a verified failed predecessor", i+2)
 		}
 	}
@@ -128,10 +133,23 @@ func (r jobExecution) verifyImplementationHistory(ctx context.Context, approved 
 	}
 
 	var retained implementationRetained
+	repaired := r.canRepairValidation() && len(body.Attempts) == 2
 	for i, attempt := range body.Attempts {
 		ordinal := i + 1
+		if repaired && ordinal == 1 {
+			if err := r.validateFailedCandidate(ctx, approved); err != nil {
+				return retained, err
+			}
+			continue
+		}
 		if err := r.verifyImplementationAttempt(ctx, ordinal, retained.Integrity, delivery, approved.Repair); err != nil {
 			return implementationRetained{}, fmt.Errorf("attempt %d: %w", ordinal, err)
+		}
+		// A stop before review has no review manifest to drive bundle replay.
+		if repaired && attempt.CheckElapsed != nil && attempt.ReviewManifestSHA256 == "" {
+			if err := r.verifyValidationBundle(ctx, approved, ordinal); err != nil {
+				return retained, err
+			}
 		}
 		retained = implementationRetained{}
 		if attempt.RetainSHA256 != "" {
@@ -230,7 +248,11 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal i
 		return nil
 	}
 	report, err := r.readImplementationTurn(ctx, turn, req, status)
-	if err != nil || (report.Root != "" && report.Root != r.NativeSessionID) || report.Elapsed != *attempt.TurnElapsed {
+	expectedRoot := r.NativeSessionID
+	if req.Mode == validationRepairMode {
+		expectedRoot = attempt.RepairRoot
+	}
+	if err != nil || (req.Mode == validationRepairMode || report.Root != "") && report.Root != expectedRoot || report.Elapsed != *attempt.TurnElapsed {
 		return fmt.Errorf("native root or time cannot be verified: %v", err)
 	}
 	if report.Digest != attempt.TurnSHA256 {
@@ -274,6 +296,9 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal i
 		return errors.New("recorded validation summary differs from the collection receipt")
 	}
 	if validation == "check_failed" {
+		if r.canRepairValidation() && attempt.DiagnosticSHA256 != continuationDigest(observation.Checks[failed-1]) {
+			return errors.New("failed check diagnostic proof changed")
+		}
 		exit, err := observation.Checks[failed-1].normalExit()
 		if err != nil || !reflect.DeepEqual(exit, attempt.FailedExit) {
 			return errors.New("recorded check failure exit differs from the collection receipt")

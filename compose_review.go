@@ -139,7 +139,7 @@ func composeReviewInstructions(d *reviewDispatch) (string, error) {
 
 func validComposeDirectReview(req jobRequest, receipt reviewReceipt) bool {
 	instructions, err := composeReviewInstructions(req.Review)
-	return err == nil && req.Mode == "review" && req.Attempt == 1 && !req.Review.SaveContext && req.Resolution == nil &&
+	return err == nil && req.Mode == "review" && (req.Attempt == 1 || req.Attempt == 2) && !req.Review.SaveContext && req.Resolution == nil &&
 		receipt.Route == composeDirectReviewRoute && receipt.Direct != nil &&
 		*receipt.Direct == (composeDirectReviewEvidence{digestBytes([]byte(instructions)), 1}) &&
 		receipt.Context.Policy == composeReviewPolicy && receipt.Context.Workdir == composeReviewView &&
@@ -150,7 +150,7 @@ func validComposeDirectReview(req jobRequest, receipt reviewReceipt) bool {
 
 func validComposeReviewRequest(req jobRequest) bool {
 	d := req.Review
-	if d == nil || req.Version != jobAgreement || req.Mode != "review" || req.Attempt != 1 ||
+	if d == nil || req.Version != jobAgreement || req.Mode != "review" || (req.Attempt != 1 && req.Attempt != 2) ||
 		req.SessionID != "" || req.Context != nil || req.Integrity != "" || req.Implementation != nil ||
 		req.Resolution != nil || req.ReviewFence || d.SaveContext || req.Seconds <= 0 || req.Seconds > maxImplementationSeconds ||
 		req.Codex != composeDiscoveryVersion || !filepath.IsAbs(req.Checkout) || filepath.Clean(req.Checkout) != req.Checkout ||

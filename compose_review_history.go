@@ -362,7 +362,11 @@ func verifyRetainedManagedReviews(evidence string, owner composeOwner) error {
 		if claim != operation {
 			continue
 		}
-		parent, err := run.openImplementationAttempt(1)
+		ordinal := 1
+		if owner.Claims["validation-collect"] {
+			ordinal = 2
+		}
+		parent, err := run.openImplementationAttempt(ordinal)
 		if err != nil {
 			return err
 		}
@@ -464,8 +468,17 @@ func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) 
 	if err != nil {
 		return err
 	}
-	a := record.Implementation.Attempts[0]
-	if len(record.Implementation.Attempts) != 1 || a.ReviewVersion != managedReviewVersion ||
+	ordinal := len(record.Implementation.Attempts)
+	if req.Attempt != ordinal || e.owner.Claims["validation-collect"] != (ordinal == 2) || e.owner.Claims["validation-turn"] != (ordinal == 2) {
+		return errors.New("review attempt differs from final managed writer")
+	}
+	if ordinal == 2 {
+		if err := record.validateFailedCandidate(verify, approved); err != nil {
+			return err
+		}
+	}
+	a := record.Implementation.Attempts[ordinal-1]
+	if a.ReviewVersion != managedReviewVersion ||
 		record.Implementation.Prepared == nil || record.Implementation.Prepared.Context.Boundary != e.owner.Name ||
 		e.owner.Permanent || e.owner.Container != (composeClaim{}) || e.owner.Volume.Name == "" {
 		return errors.New("managed review does not match the owned writer attempt")
@@ -477,7 +490,7 @@ func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) 
 	current := entries[len(entries)-1]
 	name := current.operation()
 	if current.record.Elapsed != nil || current.record.RefusalSHA256 != "" || current.protocol() != req.Review.Protocol ||
-		req.ArtifactDir != filepath.Join(record.implementationAttemptDir(1), name) ||
+		req.ArtifactDir != filepath.Join(record.implementationAttemptDir(ordinal), name) ||
 		e.owner.Claims[name] || e.owner.Claims[name+"-complete"] {
 		return errors.New("managed review does not match a fresh reserved intent")
 	}
@@ -491,7 +504,7 @@ func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) 
 	if err := e.verifyNoProjectResources(ctx, "container"); err != nil {
 		return err
 	}
-	parent, err := record.openImplementationAttempt(1)
+	parent, err := record.openImplementationAttempt(ordinal)
 	if err != nil {
 		return err
 	}
@@ -507,18 +520,18 @@ func (e *composeEngine) claimManagedReview(ctx context.Context, req jobRequest) 
 	if err != nil {
 		return err
 	}
-	if err := record.verifyReviewInputs(verify, 1, collection); err != nil {
+	if err := record.verifyReviewInputs(verify, ordinal, collection); err != nil {
 		return err
 	}
-	if err := record.verifyImplementationAttempt(verify, 1, "", true, approved.Repair); err != nil {
+	if err := record.verifyImplementationAttempt(verify, ordinal, "", true, approved.Repair); err != nil {
 		return err
 	}
-	previous := record.implementationRequest(1).Implementation.Head
+	previous := record.implementationRequest(ordinal).Implementation.Head
 	err = inspectImplementationBundle(verify, req.EvidenceDir, collect, approved, previous, collection.Candidate, func(store, mode string) error {
-		if err := record.verifyReviewRecords(verify, store, mode, parent, 1, collection, entries[:len(entries)-1], record.reviewIdentities(), approved.Repair); err != nil {
+		if err := record.verifyReviewRecords(verify, store, mode, parent, ordinal, collection, entries[:len(entries)-1], record.reviewIdentities(), approved.Repair); err != nil {
 			return err
 		}
-		expected, err := record.reviewRequest(verify, 1, current.index, current.record.Seconds, mode, collection, approved.Repair, current.protocol())
+		expected, err := record.reviewRequest(verify, ordinal, current.index, current.record.Seconds, mode, collection, approved.Repair, current.protocol())
 		if err != nil {
 			return err
 		}

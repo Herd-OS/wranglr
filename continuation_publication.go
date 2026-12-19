@@ -300,7 +300,7 @@ func verifyContinuationCollection(dir string, p approvedPlan, out jobOutcome) (c
 		r.TopicRef != p.branchRef() || r.Candidate != out.Candidate || r.Outcome != out.Outcome ||
 		r.BaseID != p.BaseID || r.SpecCommit != p.CommitID || r.SpecPath != p.SpecPath ||
 		r.SpecSHA256 != p.Approval.Binding.SHA256 || r.Validation != out.Validation ||
-		r.EvidenceDir != out.EvidenceDir || r.CollectionDir != filepath.Join(out.EvidenceDir, "implementation-1", "collect") ||
+		r.EvidenceDir != out.EvidenceDir || r.CollectionDir != filepath.Join(out.EvidenceDir, fmt.Sprintf("implementation-%d", out.LastAttempt), "collect") ||
 		r.OwnerAcceptanceReceipt != "" {
 		return receipt, "", errors.Join(err, errors.New("collection receipt does not bind the original evidence and delivery store"))
 	}

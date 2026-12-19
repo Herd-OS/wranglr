@@ -66,6 +66,10 @@ func runManagedReviewFixture(args []string) int {
 		if len(manifest.Checks) != 0 || len(manifest.Unrun) != 0 {
 			panic("empty sealed plan supplied check rows")
 		}
+	} else if fault == "validation-repair" {
+		if !slices.Equal(reviewCheckNames(manifest), repairCheckNames) {
+			panic("repaired review lost check order")
+		}
 	} else if len(manifest.Checks) != 2 || string(fixtureValue(os.ReadFile(filepath.Join(view, "checks", "check-0002.stdout")))) != "literal ; $argument with spaces" {
 		panic("review does not have the original check evidence")
 	}

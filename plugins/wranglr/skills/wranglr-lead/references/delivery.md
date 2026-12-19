@@ -117,7 +117,10 @@ top-level fields.
   `automatic_review_repair` and `acceptance_sha256`.
 
 Run `wranglr plan prepare --managed-local-review-repair < decision.json`.
-Review the child with `wranglr plan review JOB_ID`. Verify its start,
+Include integer `validation_repairs` in the bounded decision only within
+the original sealed limit. Omission or zero disables the additional writer.
+Review the child with `wranglr plan review JOB_ID`. Show its effective
+allowance and scope in the exact owner review. Verify its start,
 unchanged spec, scope, remaining time and carried usage. Link both exact
 private reviews before asking for a distinct owner decision.
 
@@ -135,7 +138,7 @@ Run `wranglr plan seal JOB_ID` only with the new decision reference,
 exact child binding,
 `local_review_repair_sha256` from `local_review_repair.sha256` and cumulative
 consumption including carried usage. Run `wranglr job run JOB_ID --implement`
-privately with the original ordered checks and zero runtime corrections.
+privately with the original ordered checks and zero generic corrections.
 Check `wranglr job status JOB_ID`. After reconciling terminal evidence and
 confirming removal, record closure with
 `wranglr job close-reviewed-continuation JOB_ID` before inspection.

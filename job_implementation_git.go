@@ -252,6 +252,13 @@ func inspectImplementationStore(ctx context.Context, store, staged, dir string, 
 	if !extends || parent != candidate {
 		return errors.New("candidate does not strictly extend the previous verified revision")
 	}
+	if approved.Setup.Runner == composeRunner && previous != start {
+		trees, err := get("rev-parse", previous+"^{tree}", candidate+"^{tree}")
+		ids := strings.Fields(trees)
+		if err != nil || len(ids) != 2 || ids[0] == ids[1] {
+			return errors.New("managed validation repair lacks a real change from the failed candidate")
+		}
+	}
 	if approved.Repair != nil {
 		trees, err := get("rev-parse", "--verify", candidate+"^{tree}")
 		baseline, baseErr := get("rev-parse", "--verify", start+"^{tree}")

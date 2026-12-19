@@ -21,7 +21,7 @@ func (r jobExecution) readImplementationCollection(ctx context.Context, dir stri
 	}
 	limit := *req.Implementation.CheckSeconds
 	if !status.successful() || result.jobObservation != r.Implementation.Prepared.jobObservation ||
-		result.Attempt != req.Attempt || result.Mode != req.Mode || result.Root != req.SessionID ||
+		result.ValidationProof != req.Implementation.validationProof() || result.Attempt != req.Attempt || result.Mode != req.Mode || result.Root != req.SessionID ||
 		result.Context != *req.Implementation.Context || result.Candidate != req.Implementation.Head || result.ResolutionSHA256 != resolutionDispatchDigest(req.Resolution) ||
 		!result.Fenced || !result.WriterQuiescent || !result.Quiescent || result.ElapsedMS == nil ||
 		*result.ElapsedMS < 0 || *result.ElapsedMS > status.WallMilliseconds {

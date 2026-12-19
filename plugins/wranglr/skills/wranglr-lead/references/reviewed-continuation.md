@@ -160,6 +160,14 @@ retry nor a replacement PR.
 
 ## Automatic repair rounds
 
+Use `validation_repairs: 1` in a bounded continuation decision only when
+the sealed original policy explicitly covers that additional writer. Include
+the same allowance in the preceding `next_assignment` when applicable.
+Omission or zero leaves that action disabled. Verify the derived binding
+before sealing. A claimed validation repair spends time in the same job
+and appears as `validation_repair_attempted` in status. Inspect both sets of
+evidence and use only the final verified candidate for acceptance.
+
 Use this section when the original review returned
 `automatic_repair_policy` version 2 and the exact unrestricted draft
 response is sealed. Pin `B`, `S`, the numbered draft, `C0`, the verified

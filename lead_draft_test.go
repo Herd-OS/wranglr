@@ -190,7 +190,7 @@ func TestLeadDoctorDraftRetry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
-			brief.Limits = planningLimits{new(int64(0)), new(int64(14400))}
+			brief.Limits = planningLimits{new(int64(0)), new(int64(14400)), ""}
 			brief.PhaseID, brief.SpecFilename = "Search filters", "search.md"
 			brief.DraftIntent = fixtureDraftIntent(brief)
 			originalPath := os.Getenv("PATH")
@@ -230,7 +230,7 @@ done`)
 			if tc.omitDestination {
 				repository = ""
 			}
-			if review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1}) || review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
+			if review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, ""}) || review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
 				t.Fatal("example requires the exact reviewed policy v2")
 			}
 			// Simulate private links using disposable files for this exact review.

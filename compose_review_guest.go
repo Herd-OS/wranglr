@@ -14,7 +14,7 @@ import (
 
 func (g composeGuestRun) prepareComposeReview(ctx context.Context) error {
 	req := g.req.Job
-	if !validComposeReviewRequest(req) || g.state.Implementation == nil || g.state.Identity == nil ||
+	if !validComposeReviewRequest(req) || (req.Attempt == 2) != (g.state.ValidationProof != "") || g.state.Implementation == nil || g.state.Identity == nil ||
 		g.state.Candidate != req.Review.Candidate || g.state.Prepared.Checkout != req.Checkout ||
 		g.state.Prepared.Codex != req.Codex || !sessionPattern.MatchString(g.state.Session) {
 		return errors.New("review differs from the fenced managed writer collection")
