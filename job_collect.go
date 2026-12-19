@@ -52,6 +52,7 @@ type inspectedDelivery struct {
 }
 
 type collectOptions struct {
+	triageFile     string
 	acceptanceFile string
 	forDraft       bool
 }
@@ -98,8 +99,18 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if record.Implementation.LocalReviewRepair && (options.forDraft || options.acceptanceFile != "") {
 		return deliveryResult{}, errors.New("local repair permits only ordinary private collection")
 	}
+	var triage *nonblockingTriage
 	var acceptance *ownerAcceptance
 	switch {
+	case options.triageFile != "":
+		if options.forDraft || options.acceptanceFile != "" || record.Outcome != ownerFindingsOutcome {
+			return deliveryResult{}, errors.New("nonblocking triage requires ordinary collection of an initial candidate with findings")
+		}
+		var err error
+		triage, err = readNonblockingTriage(options.triageFile)
+		if err != nil {
+			return deliveryResult{}, err
+		}
 	case options.forDraft:
 		if record.Outcome != ownerFindingsOutcome {
 			return deliveryResult{}, fmt.Errorf("--for-draft requires %s; recorded outcome is %q", ownerFindingsOutcome, record.Outcome)
@@ -114,7 +125,7 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 			return deliveryResult{}, err
 		}
 	case record.Outcome == ownerFindingsOutcome:
-		return deliveryResult{}, errors.New("findings are not collectable without exact owner acceptance (--owner-acceptance FILE)")
+		return deliveryResult{}, errors.New("findings are not collectable without exact owner acceptance (--owner-acceptance FILE), verified --nonblocking-triage FILE or authorized --for-draft")
 	case record.Outcome != "reviews_complete_no_findings" && record.Outcome != resolutionDone:
 		return deliveryResult{}, fmt.Errorf("implementation outcome %q has no deliverable reviewed candidate", record.Outcome)
 	}
@@ -155,10 +166,12 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if _, authorized := approved.draftAuthority(); options.forDraft && !authorized {
 		return deliveryResult{}, errors.New("--for-draft requires sealed draft authority")
 	}
-	if options.forDraft || acceptance != nil {
+	if options.forDraft || acceptance != nil || triage != nil {
 		action := "owner acceptance"
 		if options.forDraft {
 			action = "--for-draft"
+		} else if triage != nil {
+			action = "--nonblocking-triage"
 		}
 		if err := checkFindingsCollectionEligibility(record, approved, inputs.Book.Config, action); err != nil {
 			return deliveryResult{}, err
@@ -193,9 +206,17 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 		OwnerAcceptanceReceipt: receiptPath,
 	}
 	_, draftAuthorized := approved.draftAuthority()
-	recordCollection := approved.isContinuation() || approved.Setup.hasBoundManagedRunner() && draftAuthorized && acceptance == nil
+	var decision *nonblockingReceipt
+	if triage != nil {
+		out := record.implementationSummary(cleanup)
+		if err := triage.verify(ctx, approved, out, selected.store, result); err != nil {
+			return deliveryResult{}, err
+		}
+		decision = &nonblockingReceipt{Triage: *triage, TerminalSHA256: nonblockingTerminalDigest(record, cleanup)}
+	}
+	recordCollection := decision != nil || approved.isContinuation() || approved.Setup.hasBoundManagedRunner() && draftAuthorized && acceptance == nil
 	if recordCollection {
-		if err := writeContinuationCollection(selected.store, options, result); err != nil {
+		if err := writeContinuationCollection(selected.store, options, result, decision); err != nil {
 			return deliveryResult{}, err
 		}
 	}

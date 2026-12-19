@@ -121,6 +121,18 @@ func runManagedReviewFixture(args []string) int {
 		}
 	case "report-candidate":
 		report.Candidate = strings.Repeat("c", len(candidate))
+	case "nonblocking-findings":
+		if pass != "complexity" {
+			report.Findings = []reviewFinding{{
+				Location:    reviewLocation{Kind: "source", Revision: &candidate, Reference: "application.txt", Position: new("1")},
+				Observation: "Private optional observation", Impact: "Private optional impact", Suggestion: "Private optional suggestion",
+			}}
+			if pass == "tests" {
+				note := report.Findings[0]
+				note.Observation = "Private dismissed observation"
+				report.Findings = append(report.Findings, note)
+			}
+		}
 	case "draft-findings-limit":
 		if pass == "tests" {
 			for _, input := range []string{"alternate", "empty", "uppercase", "whitespace"} {

@@ -53,9 +53,10 @@ func (o continuationObservation) check(draft continuationDraft, dest draftIntent
 }
 
 type continuationCollection struct {
-	Mode          string         `json:"mode"`
-	Result        deliveryResult `json:"result"`
-	StoreIdentity string         `json:"store_identity"`
+	Nonblocking   *nonblockingReceipt `json:"nonblocking,omitempty"`
+	Mode          string              `json:"mode"`
+	Result        deliveryResult      `json:"result"`
+	StoreIdentity string              `json:"store_identity"`
 }
 
 type continuationPushIntent struct {
@@ -247,7 +248,7 @@ func verifyContinuationDelivery(ctx context.Context, store planningGit, p approv
 	return entry, verifyContinuationSpecHistory(get, p.CommitID, candidate, p.SpecPath, entry)
 }
 
-func writeContinuationCollection(store string, opts collectOptions, result deliveryResult) error {
+func writeContinuationCollection(store string, opts collectOptions, result deliveryResult, decision *nonblockingReceipt) error {
 	mode := "ordinary"
 	if opts.forDraft {
 		mode = "for-draft"
@@ -256,8 +257,11 @@ func writeContinuationCollection(store string, opts collectOptions, result deliv
 	if err != nil {
 		return err
 	}
-	return replaceJSON(store, continuationCollectionFile, ".continuation-collection-",
-		continuationCollection{Mode: mode, Result: result, StoreIdentity: identity}, true)
+	receipt := continuationCollection{Mode: mode, Result: result, StoreIdentity: identity, Nonblocking: decision}
+	if decision != nil {
+		decision.BindingSHA256 = receipt.nonblockingBinding()
+	}
+	return replaceJSON(store, continuationCollectionFile, ".continuation-collection-", receipt, true)
 }
 
 func continuationStoreIdentity(path, destination string) (string, error) {
@@ -277,10 +281,10 @@ func continuationStoreIdentity(path, destination string) (string, error) {
 }
 
 func verifyContinuationCollection(dir string, p approvedPlan, out jobOutcome) (continuationCollection, string, error) {
-	mode := "ordinary"
-	if out.Outcome == ownerFindingsOutcome {
-		mode = "for-draft"
-	}
+	return verifyCollectionReceipt(dir, p, out, false)
+}
+
+func verifyCollectionReceipt(dir string, p approvedPlan, out jobOutcome, initialDraft bool) (continuationCollection, string, error) {
 	var receipt continuationCollection
 	store := filepath.Join(dir, "delivery.git")
 	if err := checkContinuationTemps(store); err != nil {
@@ -292,6 +296,17 @@ func verifyContinuationCollection(dir string, p approvedPlan, out jobOutcome) (c
 	}
 	if err := decodeJobJSONWithKeys(data, &receipt, true); err != nil {
 		return receipt, "", fmt.Errorf("decode exact collection receipt: %w", err)
+	}
+	mode := "ordinary"
+	if receipt.Nonblocking != nil {
+		if !initialDraft || out.Outcome != ownerFindingsOutcome || receipt.Nonblocking.BindingSHA256 != receipt.nonblockingBinding() {
+			return receipt, "", errors.New("invalid nonblocking collection for this operation")
+		}
+		if err := requireAbsent(store, ownerAcceptanceReceiptFile); err != nil {
+			return receipt, "", err
+		}
+	} else if out.Outcome == ownerFindingsOutcome {
+		mode = "for-draft"
 	}
 	r := receipt.Result
 	identity, err := continuationStoreIdentity(store, store)

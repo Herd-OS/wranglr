@@ -20,6 +20,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID [--preserve]
        wranglr job collect JOB_ID [--owner-acceptance FILE | --for-draft]
+       wranglr job collect JOB_ID --nonblocking-triage FILE
        wranglr job open-managed-draft JOB_ID < draft.json
        wranglr job close-reviewed-continuation JOB_ID [--inspect]
        wranglr job update-reviewed-draft < inspection.json
@@ -93,15 +94,18 @@ func (c cli) job(args []string) int {
 		return c.planResult(result, err)
 	case len(args) == 2 && args[0] == "collect",
 		len(args) == 3 && args[0] == "collect" && args[2] == "--for-draft",
-		len(args) == 4 && args[0] == "collect" && args[2] == "--owner-acceptance" && args[3] != "":
+		len(args) == 4 && args[0] == "collect" && (args[2] == "--owner-acceptance" || args[2] == "--nonblocking-triage") && args[3] != "":
 		if strings.HasPrefix(args[1], "-") ||
-			(len(args) == 4 && (args[3] == "--for-draft" || strings.HasPrefix(args[3], "--for-draft="))) {
+			(len(args) == 4 && (args[3] == "--for-draft" || strings.HasPrefix(args[3], "--for-draft=") ||
+				args[3] == "--nonblocking-triage" || args[3] == "--owner-acceptance")) {
 			break
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		options := collectOptions{forDraft: len(args) == 3}
-		if len(args) == 4 {
+		if len(args) == 4 && args[2] == "--nonblocking-triage" {
+			options.triageFile = args[3]
+		} else if len(args) == 4 {
 			options.acceptanceFile = args[3]
 		}
 		result, err := collectJob(ctx, args[1], options)
