@@ -691,7 +691,7 @@ type recipeInvocation struct {
 	elapsed    time.Duration
 }
 
-func (b cookbook) invokeRecipe(ctx context.Context, operation recipeOperation, timeout time.Duration, request []byte, dir string) (invocation recipeInvocation) {
+func (b cookbook) invokeRecipe(ctx context.Context, operation recipeOperation, timeout time.Duration, request []byte, dir string, files ...*os.File) (invocation recipeInvocation) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	defer func() { invocation.contextErr = ctx.Err() }()
@@ -710,7 +710,7 @@ func (b cookbook) invokeRecipe(ctx context.Context, operation recipeOperation, t
 		return recipeInvocation{err: err}
 	}
 	defer stderr.Close()
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = stdout, stderr, files
 	started := time.Now()
 	runErr := runRecipe(cmd)
 	return recipeInvocation{command: cmd, err: runErr, elapsed: time.Since(started)}

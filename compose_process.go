@@ -327,6 +327,15 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 			if root == g.state.Session {
 				return errors.New("validation repair reused the original root")
 			}
+			result, err := checkImplementationResult(g.out, head)
+			if err != nil {
+				return err
+			}
+			if result.Blocker != nil {
+				if err := g.verifyCheckout(postflight, g.checkout(), head, true); err != nil {
+					return fmt.Errorf("validation repair blocker did not preserve the failed checkout: %w", err)
+				}
+			}
 			g.state.ValidationProof = turn.ValidationProof
 		}
 		turn.Root, g.state.Session = root, root

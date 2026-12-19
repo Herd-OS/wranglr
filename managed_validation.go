@@ -83,6 +83,9 @@ func (r jobExecution) validateFailedCandidate(ctx context.Context, approved appr
 	if err != nil {
 		return err
 	}
+	if !owner.Claims["prepare"] || !owner.Claims["turn"] {
+		return errors.New("first managed writer lacks its original prepare and turn claims")
+	}
 	if len(r.Implementation.Attempts) == 1 {
 		if owner.ValidationProof != "" || owner.Claims["validation-turn"] || owner.Claims["validation-collect"] {
 			return errors.New("managed validation repair already claimed")
@@ -107,48 +110,49 @@ func (r jobExecution) verifyValidationBundle(ctx context.Context, approved appro
 
 // The recipe runs as a separate process. Reconstruct both operations from
 // durable host intent before spending the independent Compose launch claim.
-func (e *composeEngine) admitValidationRepair(ctx context.Context, op string, req jobRequest) error {
+func (e *composeEngine) admitValidationRepair(ctx context.Context, op string, req jobRequest) (string, error) {
 	dir := filepath.Dir(req.EvidenceDir)
 	var r jobExecution
 	if err := errors.Join(readJobJSON(dir, jobRecordFile, &r), checkRecordTemps(dir), requireAbsent(dir, jobCleanupFile)); err != nil {
-		return err
+		return "", err
 	}
 	if !r.validAuthority(jobOutcome{jobRecordedOutcome: jobRecordedOutcome{JobID: req.JobID, EvidenceDir: req.EvidenceDir}}) || !e.owner.Claims["collect"] || !e.owner.Claims["turn"] || e.owner.Claims["validation-turn"] != (op == "collect") ||
 		e.owner.Claims["validation-collect"] || r.Stage != op || r.Outcome != "pending" || r.EvidenceDir != req.EvidenceDir ||
 		r.Implementation == nil || len(r.Implementation.Attempts) != 2 || r.Implementation.Prepared == nil ||
-		r.Implementation.Prepared.Context.Boundary != e.owner.Name {
-		return errors.New("missing or spent managed validation repair intent")
+		r.Implementation.Prepared.Context.Boundary != e.owner.Name ||
+		!proposalDigest.MatchString(r.Implementation.ValidationDispatchSHA256) {
+		return "", errors.New("missing or spent managed validation repair intent")
 	}
 	if err := r.checkImplementationLedger(); err != nil {
-		return err
+		return "", err
 	}
 	approved, _, err := r.recordedImplementationInputs(dir, boundedInputs(ctx))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := r.validateFailedCandidate(ctx, approved); err != nil {
-		return err
+		return "", err
 	}
 	a := r.Implementation.Attempts[1]
 	want := r.implementationRequest(2)
 	want.ArtifactDir = filepath.Join(r.implementationAttemptDir(2), op)
 	if op == "turn" {
 		if a.TurnSeconds <= 0 || a.TurnElapsed != nil || a.TurnRefusalSHA256 != "" {
-			return errors.New("repair writer lacks a fresh reservation")
+			return "", errors.New("repair writer lacks a fresh reservation")
 		}
 		want.Schema = filepath.Join(want.ArtifactDir, "result.schema.json")
 		want.Seconds = a.TurnSeconds
 		want.Prompt = r.implementationPrompt(want, approved.Repair)
 	} else {
 		if a.CheckSeconds == nil || a.CheckElapsed != nil || a.CheckRefusalSHA256 != "" {
-			return errors.New("repair checks lack a fresh reservation")
+			return "", errors.New("repair checks lack a fresh reservation")
 		}
 		if err := r.verifyImplementationAttempt(ctx, 2, "", true, approved.Repair); err != nil {
-			return err
+			return "", err
 		}
 		result, err := checkImplementationResult(filepath.Join(r.implementationAttemptDir(2), "turn"), want.Implementation.Head)
 		if err != nil || result.Candidate == nil {
-			return errors.New("missing repair writer candidate")
+			return "", errors.New("missing repair writer candidate")
 		}
 		want.SessionID = a.RepairRoot
 		want.Implementation.Head = *result.Candidate
@@ -157,9 +161,9 @@ func (e *composeEngine) admitValidationRepair(ctx context.Context, op string, re
 	}
 	var saved jobRequest
 	if err := readImplementationJSON(want.ArtifactDir, "invocation.json", &saved); err != nil || !reflect.DeepEqual(req, want) || !reflect.DeepEqual(saved, want) {
-		return errors.New("managed validation repair differs from sealed reservation")
+		return "", errors.New("managed validation repair differs from sealed reservation")
 	}
-	return e.verifyNoProjectResources(ctx, "container")
+	return r.Implementation.ValidationDispatchSHA256, e.verifyNoProjectResources(ctx, "container")
 }
 
 // Captured streams are supervisor-owned and never enter the checkout.

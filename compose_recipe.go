@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -289,6 +290,15 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 	if !valid {
 		return errors.New("managed Compose requires an authorized foreground operation")
 	}
+	var dispatch *net.UnixConn
+	if req.Mode == validationRepairMode {
+		var err error
+		dispatch, err = openValidationDispatchPeer()
+		if err != nil {
+			return err
+		}
+		defer dispatch.Close()
+	}
 	retain := op == "stop" && req.Mode == "implementation_retain"
 	reviewRetain := retain && req.ReviewFence
 	e, close, err := c.lockOwner(req.EvidenceDir, req.JobID, settings, reviewRetain)
@@ -345,19 +355,34 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		return errors.New("managed Compose operation lacks its preceding claim")
 	}
 	claim := op
-	if req.Mode == validationRepairMode {
-		if err := e.admitValidationRepair(ctx, op, req); err != nil {
+	if dispatch != nil {
+		commitment, err := e.admitValidationRepair(ctx, op, req)
+		if err != nil {
 			return err
 		}
+		live, cancel, err := authorizeValidationDispatch(ctx, dispatch, commitment)
+		if err != nil {
+			return err
+		}
+		defer cancel()
+		ctx = live
 		proof := req.Implementation.validationProof()
 		if op == "turn" && e.owner.ValidationProof != "" || op == "collect" && e.owner.ValidationProof != proof {
 			return errors.New("validation repair claim changed")
 		}
 		e.owner.ValidationProof = proof
 		claim = "validation-" + op
+		if err := checkValidationDispatch(ctx, dispatch); err != nil {
+			return err
+		}
 	}
 	if err := e.claim(claim); err != nil {
 		return err
+	}
+	if dispatch != nil {
+		if err := checkValidationDispatch(ctx, dispatch); err != nil {
+			return err
+		}
 	}
 	wire := jobRequest{Version: req.Version, jobBinding: req.jobBinding, Checkout: req.Checkout, Codex: req.Codex,
 		Skill: req.Skill, Seconds: req.Seconds, Mode: req.Mode, Attempt: req.Attempt, SessionID: req.SessionID, Prompt: req.Prompt}

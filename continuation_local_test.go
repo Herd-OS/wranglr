@@ -15,7 +15,7 @@ import (
 )
 
 func TestManagedLocalReviewRepair(t *testing.T) {
-	for _, scenario := range []string{"validation-repair", "validation-omitted", "validation-denied", "delivery", "local-choice-with-draft-intent", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
+	for _, scenario := range []string{"validation-repair", "validation-omitted", "validation-denied", "validation-origin-legacy", "validation-origin-zero", "validation-origin-changed", "delivery", "local-choice-with-draft-intent", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
 		"incomplete-origin", "missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal", "child-draft-authority-after-seal",
 		"claim-interruption", "torn-closure", "torn-inspection", "rejected-review", "incomplete-followup", "nonmaterial"} {
 		t.Run(scenario, func(t *testing.T) { testLocalReviewRepair(t, scenario) })
@@ -28,8 +28,11 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	installLocalRemoteTripwires(t, f)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(14400)), ""}
-	if strings.HasPrefix(scenario, "validation-") {
+	switch scenario {
+	case "validation-repair", "validation-denied", "validation-omitted", "validation-origin-changed":
 		brief.Limits.ValidationRepairs = grantRepair
+	case "validation-origin-zero":
+		brief.Limits.ValidationRepairs = "0"
 	}
 	if scenario == "local-choice-with-draft-intent" {
 		brief.DraftIntent = fixtureDraftIntent(brief)
@@ -81,10 +84,14 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		PlanningSeconds: new(int64(3)), Findings: []continuationSelection{groups[0].Entries[0]},
 	}, Groups: groups}
 	switch scenario {
-	case "validation-repair":
+	case "validation-repair", "validation-origin-legacy", "validation-origin-zero", "validation-origin-changed":
 		d.ValidationRepairs = grantRepair
 	case "validation-denied":
 		d.ValidationRepairs = "0"
+	}
+	wantAllowance := d.ValidationRepairs
+	if strings.HasPrefix(scenario, "validation-") && scenario != "validation-repair" && scenario != "validation-origin-changed" && wantAllowance == grantRepair {
+		wantAllowance = "0"
 	}
 	bundle := filepath.Join(prior.EvidenceDir, "implementation-1", "collect", "candidate.bundle")
 	before := contents(t, bundle)
@@ -123,6 +130,9 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	}
 	var review reviewProposal
 	planSuccess(t, nil, &review, "review", child.JobID)
+	if child.Limits.ValidationRepairs != wantAllowance || review.Binding.ValidationRepairs != wantAllowance {
+		t.Fatal("prepared continuation or local preview escalated validation repair authority")
+	}
 	if review.LocalRepair == nil || review.LocalRepair.Start != prior.Candidate || review.LocalRepair.SpecCommit != original.CommitID ||
 		child.RepairProof.ReviewBaseline != "" || !review.LocalRepair.LocalOnly ||
 		*child.RepairProof.Carried.ActiveSeconds != *prior.Consumption.ActiveSeconds+3 {
@@ -203,7 +213,7 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	}
 	candidate := "final"
 	if strings.HasPrefix(scenario, "validation-") {
-		if d.ValidationRepairs != grantRepair {
+		if wantAllowance != grantRepair {
 			outcome, exit = "validation_failed", 1
 		}
 		candidate = "intermediate"
@@ -213,13 +223,18 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	write(t, filepath.Join(child.directory(), "fixture-expected-baseline"), prior.Candidate, 0600)
 	write(t, filepath.Join(child.directory(), "fixture-expected-start"), prior.Candidate, 0600)
 	write(t, filepath.Join(child.directory(), "fixture-expected-assignment"), d.writerAssignment(), 0600)
+	if scenario == "validation-origin-changed" {
+		assertChangedContinuationOriginRefused(t, f, sealed, report)
+		return
+	}
 	requireJobState(t, f, child.JobID, "run", exit, outcome, "removed", "--implement")
 	out := requireJobState(t, f, child.JobID, "status", 0, outcome, "removed")
-	if scenario == "validation-denied" || scenario == "validation-omitted" {
-		if sealed.Limits.ValidationRepairs != d.ValidationRepairs || sealed.Approval.Binding.ValidationRepairs != d.ValidationRepairs || out.LastAttempt != 1 || out.ValidationRepairAttempted || out.Validation != "check_failed" {
-			t.Fatal("a positive origin enabled a repair outside the child approval")
+	if strings.HasPrefix(scenario, "validation-") && wantAllowance != grantRepair {
+		assertDeniedContinuationValidationRepair(t, sealed, out, wantAllowance)
+		claim := fixtureValue(sealed.readOneOffClaim(dir))
+		if claim.Prepared != preparedDigest(child) || claim.Claim != handoffDigest(sealed) {
+			t.Fatal("narrowed allowance did not bind to the exact local reservation")
 		}
-		assertAbsent(t, filepath.Join(out.EvidenceDir, "implementation-2"))
 		return
 	}
 	if scenario == "validation-repair" {

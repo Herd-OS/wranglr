@@ -205,7 +205,7 @@ func (b cookbook) jobOperation(ctx context.Context, operation recipeOperation, t
 	return b.invokeJobOperation(ctx, operation, timeout, request, filepath.Join(request.EvidenceDir, operation.name))
 }
 
-func (b cookbook) invokeJobOperation(ctx context.Context, operation recipeOperation, timeout time.Duration, request jobRequest, dir string) (_ string, status jobProcessStatus, err error) {
+func (b cookbook) invokeJobOperation(ctx context.Context, operation recipeOperation, timeout time.Duration, request jobRequest, dir string, files ...*os.File) (_ string, status jobProcessStatus, err error) {
 	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
 		return dir, status, err
 	}
@@ -264,7 +264,7 @@ func (b cookbook) invokeJobOperation(ctx context.Context, operation recipeOperat
 		err = errors.Join(err, evidenceErr, writeErr)
 	}()
 
-	process := b.invokeRecipe(ctx, operation, timeout, invocation, dir)
+	process := b.invokeRecipe(ctx, operation, timeout, invocation, dir, files...)
 	if cmd := process.command; cmd != nil {
 		status.Started = cmd.Process != nil
 		status.WallMilliseconds = int64((process.elapsed + time.Millisecond - 1) / time.Millisecond)

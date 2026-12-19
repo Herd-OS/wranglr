@@ -172,7 +172,7 @@ func fixtureRoundFix(t *testing.T, view continuationClosure, id, status, from, p
 }
 
 func TestManagedDraftReviewRepairRounds(t *testing.T) {
-	for _, scenario := range []string{"validation-repair", "second-round", "first-round", "nonprogress", "oscillation", "exhaustion", "rejected-review", "unchanged-tree", "earlier-tree", "active-limit", "optional-only", "deferred-follow-up", "partial-only", "dangling-claim"} {
+	for _, scenario := range []string{"validation-repair", "validation-origin-legacy", "validation-origin-zero", "validation-denied", "validation-omitted", "validation-origin-changed", "second-round", "first-round", "nonprogress", "oscillation", "exhaustion", "rejected-review", "unchanged-tree", "earlier-tree", "active-limit", "optional-only", "deferred-follow-up", "partial-only", "dangling-claim"} {
 		t.Run(scenario, func(t *testing.T) {
 			testManagedDraftRoundScenario(t, scenario)
 		})
@@ -181,12 +181,21 @@ func TestManagedDraftReviewRepairRounds(t *testing.T) {
 
 func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 	ctx := t.Context()
-	originFault := "rounds-original"
-	if scenario == "validation-repair" {
-		originFault = "validation-round"
+	var originGrant, request, wantAllowance validationAllowance
+	switch scenario {
+	case "validation-repair", "validation-origin-changed":
+		originGrant, request, wantAllowance = grantRepair, grantRepair, grantRepair
+	case "validation-origin-legacy":
+		request, wantAllowance = grantRepair, "0"
+	case "validation-origin-zero":
+		originGrant, request, wantAllowance = "0", grantRepair, "0"
+	case "validation-denied":
+		originGrant, request, wantAllowance = grantRepair, "0", "0"
+	case "validation-omitted":
+		originGrant = grantRepair
 	}
-	f, original, prior, d, journal, remote := setupContinuationFixtureWithSpec(t, originFault,
-		"# Application behavior\n\nVerify each approved application input.\n")
+	f, original, prior, d, journal, remote := setupContinuationFixtureWithGrant(t, "rounds-original",
+		"# Application behavior\n\nVerify each approved application input.\n", originGrant)
 	dir := original.directory()
 	if !original.hasDraftRounds() || original.draftDecisionEvidence().RoundPolicy == nil {
 		t.Fatal("original owner decision did not bind the automatic policy")
@@ -200,7 +209,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 	fixtureOK(saveJSON(filepath.Dir(remotePath), filepath.Base(remotePath), fixtureRoundEndpoint{remote.endpoint, remote.observation}))
 	t.Setenv("WRANGLR_TEST_ROUND_REMOTE", remotePath)
 	d.AutomaticReviewRepair = true
-	d.ValidationRepairs = original.Limits.ValidationRepairs
+	d.ValidationRepairs = request
 	d.Requirement = "Verify each approved application input."
 	d.Assignment = "Verify each approved application input. Add the bounded missing assertion."
 	groups := fixtureRoundGroups(prior, "case-1")
@@ -281,6 +290,27 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 			candidate = "intermediate"
 			write(t, filepath.Join(p.directory(), "fixture-expected-assignment"), d.Assignment, 0600)
 		}
+		if strings.HasPrefix(scenario, "validation-") {
+			if p.Limits.ValidationRepairs != wantAllowance {
+				t.Fatal("automatic preparation did not bind the effective validation allowance")
+			}
+			candidate = "intermediate"
+			if wantAllowance != grantRepair {
+				outcome, exit = "validation_failed", 1
+			}
+			if scenario == "validation-origin-changed" {
+				var proposal reviewProposal
+				planSuccess(t, nil, &proposal, "review", p.JobID)
+				approval := planningApproval{Binding: proposal.Binding, Decision: p.RepairProof.Decision, Consumption: p.RepairProof.Carried}
+				var sealed approvedPlan
+				planSuccess(t, approval, &sealed, "seal", p.JobID)
+				write(t, filepath.Join(p.directory(), "fixture-candidate"), candidate, 0600)
+				write(t, filepath.Join(p.directory(), "fixture-review-fault"), "rounds-final-first", 0600)
+				write(t, filepath.Join(p.directory(), "fixture-expected-start"), sealed.RepairProof.Start, 0600)
+				assertChangedContinuationOriginRefused(t, f, sealed, filepath.Join(prior.Reviews[1].Evidence, "result.json"))
+				return
+			}
+		}
 		sealed := runContinuationFixture(t, p, f, candidate, fault, outcome, exit)
 		if err := sealed.verifyRoundBinding(ctx, true, remote); err == nil {
 			t.Fatal("a durable claim was spent twice")
@@ -289,6 +319,15 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 			t.Fatal("a claimed writer was bypassed before closure")
 		}
 		out := requireJobState(t, f, p.JobID, "status", 0, outcome, "removed")
+		if strings.HasPrefix(scenario, "validation-") && wantAllowance != grantRepair {
+			assertDeniedContinuationValidationRepair(t, sealed, out, wantAllowance)
+			journal, attempts, err := readContinuationRounds(dir)
+			fixtureOK(err)
+			if len(attempts) != 1 || attempts[0].claim != handoffDigest(sealed) || !attempts[0].binds(sealed, journal.Origin) {
+				t.Fatal("narrowed allowance did not bind to the exact automatic reservation")
+			}
+			return
+		}
 		if scenario == "validation-repair" {
 			assertContinuationRepair(t, sealed, out, prior)
 		}

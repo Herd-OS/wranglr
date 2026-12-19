@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -13,19 +14,20 @@ import (
 const implementationRecordVersion = 3
 
 type implementationExecution struct {
-	LocalReviewRepair      bool                    `json:"local_review_repair,omitempty"`
-	ResolutionEnabled      bool                    `json:"review_resolution_enabled,omitempty"`
-	ReviewsEnabled         bool                    `json:"reviews_enabled,omitempty"`
-	BoundaryDisposition    string                  `json:"boundary_disposition,omitempty"`
-	HandoffSHA256          string                  `json:"handoff_sha256"`
-	RepairIntentSHA256     string                  `json:"repair_intent_sha256,omitempty"`
-	Role                   fileDigest              `json:"role"`
-	Checks                 []implementationCheck   `json:"checks"`
-	Prepared               *implementationPrepared `json:"prepared,omitempty"`
-	TerminalRetainPreserve bool                    `json:"terminal_retain_preserve,omitempty"`
-	TerminalRetainSHA256   string                  `json:"terminal_retain_sha256,omitempty"`
-	PrepareSHA256          string                  `json:"prepare_sha256,omitempty"`
-	Attempts               []implementationAttempt `json:"attempts"`
+	LocalReviewRepair        bool                    `json:"local_review_repair,omitempty"`
+	ResolutionEnabled        bool                    `json:"review_resolution_enabled,omitempty"`
+	ReviewsEnabled           bool                    `json:"reviews_enabled,omitempty"`
+	BoundaryDisposition      string                  `json:"boundary_disposition,omitempty"`
+	HandoffSHA256            string                  `json:"handoff_sha256"`
+	ValidationDispatchSHA256 string                  `json:"validation_dispatch_sha256,omitempty"`
+	RepairIntentSHA256       string                  `json:"repair_intent_sha256,omitempty"`
+	Role                     fileDigest              `json:"role"`
+	Checks                   []implementationCheck   `json:"checks"`
+	Prepared                 *implementationPrepared `json:"prepared,omitempty"`
+	TerminalRetainPreserve   bool                    `json:"terminal_retain_preserve,omitempty"`
+	TerminalRetainSHA256     string                  `json:"terminal_retain_sha256,omitempty"`
+	PrepareSHA256            string                  `json:"prepare_sha256,omitempty"`
+	Attempts                 []implementationAttempt `json:"attempts"`
 }
 
 type implementationAttempt struct {
@@ -176,12 +178,12 @@ func (r jobExecution) implementationRequest(ordinal int) jobRequest {
 	return req
 }
 
-func (r jobExecution) invokeImplementation(ctx context.Context, book cookbook, name string, argv []string, cap time.Duration, req jobRequest) (string, jobProcessStatus, error) {
+func (r jobExecution) invokeImplementation(ctx context.Context, book cookbook, name string, argv []string, cap time.Duration, req jobRequest, files ...*os.File) (string, jobProcessStatus, error) {
 	parent, err := r.openImplementationAttempt(req.Attempt)
 	if err != nil {
 		return "", jobProcessStatus{}, err
 	}
-	return book.invokeJobOperation(ctx, recipeOperation{name, argv}, cap, req, filepath.Join(parent, name))
+	return book.invokeJobOperation(ctx, recipeOperation{name, argv}, cap, req, filepath.Join(parent, name), files...)
 }
 
 func (r *jobExecution) prepareImplementation(ctx context.Context, approved approvedPlan, inputs jobInputs) (string, string, error) {
@@ -353,18 +355,8 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 			return "turn", "ambiguous", err
 		}
 	}
-	if current.isLocalReviewRepair() {
-		if err := current.verifyLocalContinuation(false, true); err != nil {
-			return "turn", "blocked", err
-		}
-	}
-	if current.binding().ReviewBaseline != "" {
-		probeCtx, cancel := context.WithTimeout(ctx, operationTimeout)
-		err := current.verifyRoundAdmission(probeCtx, false, true, roundDispatchRemote)
-		cancel()
-		if err != nil {
-			return "turn", "blocked", err
-		}
+	if err := current.verifyImplementationContinuation(ctx); err != nil {
+		return "turn", "blocked", err
 	}
 	if integrity != "" || managedRepair {
 		if !managedRepair && int64(ordinal-1) >= *r.Limits.CorrectionsPerCategory {
@@ -385,12 +377,17 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	req.Seconds, req.Integrity = seconds, integrity
 	req.Prompt = r.implementationPrompt(req, approved.Repair)
 	attempt.TurnSeconds = seconds
+	var dispatch string
+	if managedRepair {
+		dispatch = rand.Text()
+		r.Implementation.ValidationDispatchSHA256 = digestBytes([]byte(dispatch))
+	}
 	r.Stage, r.Outcome = "turn", "pending"
 	if err := r.save(dir); err != nil {
 		return "turn", "ambiguous", fmt.Errorf("persist native dispatch intent: %w", err)
 	}
-	turnDir, status, err := r.invokeImplementation(ctx, inputs.Book, "turn", inputs.Book.Config.Turn,
-		time.Duration(seconds)*time.Second+stopTimeout, req)
+	turnDir, status, err := r.invokeImplementationDispatch(ctx, inputs.Book, "turn", inputs.Book.Config.Turn,
+		time.Duration(seconds)*time.Second+stopTimeout, req, dispatch)
 	turnCtx, cancelTurn := context.WithTimeout(ctx, operationTimeout)
 	defer cancelTurn()
 	report, receiptErr := r.readImplementationTurn(turnCtx, turnDir, req, status)
@@ -431,12 +428,16 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	req.Implementation.Checks, req.Implementation.CheckSeconds = &r.Implementation.Checks, &seconds
 	req.Implementation.Head = *result.Candidate
 	attempt.CheckSeconds = &seconds
+	if managedRepair {
+		dispatch = rand.Text()
+		r.Implementation.ValidationDispatchSHA256 = digestBytes([]byte(dispatch))
+	}
 	r.Stage = "collect"
 	if err := r.save(dir); err != nil {
 		return "collect", "ambiguous", fmt.Errorf("persist collection intent: %w", err)
 	}
-	collectDir, status, err := r.invokeImplementation(ctx, inputs.Book, "collect", inputs.Book.Config.Collect,
-		time.Duration(seconds)*time.Second+operationTimeout, req)
+	collectDir, status, err := r.invokeImplementationDispatch(ctx, inputs.Book, "collect", inputs.Book.Config.Collect,
+		time.Duration(seconds)*time.Second+operationTimeout, req, dispatch)
 	if err != nil {
 		outcome, digest, cause := failedImplementationInvocation(collectDir, req, status, err)
 		attempt.CheckRefusalSHA256 = digest
@@ -482,25 +483,29 @@ func (r *jobExecution) runImplementationAttempt(ctx context.Context, dir string,
 	case "passed", "no_checks_required":
 		return "", "ready", nil
 	case "check_failed":
-		remaining, _ := r.implementationBalance()
-		switch {
-		case approved.revalidationOnly():
-			return "check", "validation_failed", errors.New("revalidation-only failed a required check and needs a Lead decision")
-		case ordinal == 1 && r.canRepairValidation() && remaining > 0:
-			return r.runImplementationAttempt(ctx, dir, approved, inputs, "")
-		case int64(ordinal-1) >= *r.Limits.CorrectionsPerCategory:
-			return "check", "validation_failed", errors.New("deterministic check failed and validation correction allowance is exhausted")
-		case remaining == 0:
-			return "check", "validation_failed", errors.New("deterministic check failed and approved active time is exhausted")
-		default:
-			return "check", "repair_pending", nil
-		}
+		return r.handleImplementationCheckFailure(ctx, dir, ordinal, approved, inputs)
 	case "timeout":
 		return "check", "timeout", errors.New("sandbox check exceeded its execution deadline")
 	case "signal":
 		return "check", "interrupted", errors.New("sandbox check was terminated by signal")
 	default:
 		return "check", "blocked", fmt.Errorf("check infrastructure failed: %s", validation)
+	}
+}
+
+func (r *jobExecution) handleImplementationCheckFailure(ctx context.Context, dir string, ordinal int, approved approvedPlan, inputs jobInputs) (string, string, error) {
+	remaining, _ := r.implementationBalance()
+	switch {
+	case approved.revalidationOnly():
+		return "check", "validation_failed", errors.New("revalidation-only failed a required check and needs a Lead decision")
+	case ordinal == 1 && r.canRepairValidation() && remaining > 0:
+		return r.runImplementationAttempt(ctx, dir, approved, inputs, "")
+	case int64(ordinal-1) >= *r.Limits.CorrectionsPerCategory:
+		return "check", "validation_failed", errors.New("deterministic check failed and validation correction allowance is exhausted")
+	case remaining == 0:
+		return "check", "validation_failed", errors.New("deterministic check failed and approved active time is exhausted")
+	default:
+		return "check", "repair_pending", nil
 	}
 }
 

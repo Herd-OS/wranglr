@@ -43,12 +43,17 @@ func approveImplementation(t *testing.T, brief planningBrief, seconds, allowance
 
 func approveImplementationWithPlanningCount(t *testing.T, brief planningBrief, seconds, allowance, planningCorrections int64) approvedPlan {
 	t.Helper()
+	return approveImplementationWithSpec(t, brief, seconds, allowance, planningCorrections, fixtureSpec)
+}
+
+func approveImplementationWithSpec(t *testing.T, brief planningBrief, seconds, allowance, planningCorrections int64, spec string) approvedPlan {
+	t.Helper()
 	planningTime := int64(22)
 	total := seconds + planningTime
 	brief.Limits = planningLimits{&allowance, &total, brief.Limits.ValidationRepairs}
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
-	writeDraft(t, prepared, fixtureSpec)
+	writeDraft(t, prepared, spec)
 	decision := reviewDraft(t, prepared)
 	decision.Consumption = planningConsumption{&planningCorrections, &planningTime}
 	var approved approvedPlan

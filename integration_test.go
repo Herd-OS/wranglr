@@ -64,13 +64,17 @@ func TestMain(m *testing.M) {
 			c := cli{in: os.Stdin, out: os.Stdout, err: os.Stderr}
 			args := os.Args[1:]
 			if len(args) == 2 && args[1] == "turn" {
+				request, done := fixtureValidationRepairAdmission(c.in)
+				c.in = request
 				authOwner, err := stagedComposeFixtureAuthOwner()
 				if err != nil {
 					fmt.Fprintln(os.Stderr, err)
 					os.Exit(1)
 				}
 				recipe := composeRecipe{cli: c, authOwner: authOwner}
-				os.Exit(c.composeRecipeStatus(recipe.managedCompose(args[1])))
+				code := c.composeRecipeStatus(recipe.managedCompose(args[1]))
+				done()
+				os.Exit(code)
 			}
 			os.Exit(c.run(args))
 		case "fixture-compose-docker":
