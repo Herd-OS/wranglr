@@ -121,6 +121,9 @@ func (c cookbookConfig) checkManagedShape() error {
 
 func (c cookbookConfig) checkManagedPlan(brief planningBrief) error {
 	if c.Runner != composeRunner {
+		if brief.Limits.ValidationRepairs == grantRepair {
+			return errors.New("validation_repairs requires Managed Compose")
+		}
 		return nil
 	}
 	if brief.Limits.CorrectionsPerCategory == nil || *brief.Limits.CorrectionsPerCategory != 0 {

@@ -86,6 +86,8 @@ func (config cookbookConfig) resolveImplementationChecks(names []string) ([]impl
 }
 
 type implementationDispatch struct {
+	Grant        string                 `json:"validation_grant_sha256,omitempty"`
+	Failure      *validationFailure     `json:"validation_failure,omitempty"`
 	Context      *implementationContext `json:"context,omitempty"`
 	Role         fileDigest             `json:"role"`
 	RoleFile     string                 `json:"role_file,omitempty"`
@@ -120,7 +122,8 @@ type implementationPrepared struct {
 }
 
 type implementationTurn struct {
-	Followup *resolutionProof `json:"followup,omitempty"`
+	ValidationProof string           `json:"validation_proof_sha256,omitempty"`
+	Followup        *resolutionProof `json:"followup,omitempty"`
 	implementationPrepared
 	Head         string          `json:"head"`
 	Root         string          `json:"native_root_id"`
@@ -157,6 +160,7 @@ type implementationStream struct {
 }
 
 type implementationCollection struct {
+	ValidationProof  string `json:"validation_proof_sha256,omitempty"`
 	rawReceipt       []byte
 	ResolutionSHA256 string `json:"review_resolution_sha256,omitempty"`
 	jobObservation

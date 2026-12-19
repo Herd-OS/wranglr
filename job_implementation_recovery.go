@@ -191,6 +191,11 @@ func (r jobExecution) implementationSummary(cleanup *jobCleanup) jobOutcome {
 		out.AttemptKind = "repair"
 	}
 	corrections := last - 1
+	if last == 2 && r.canRepairValidation() {
+		out.AttemptKind = validationRepairMode
+		out.ValidationRepairAttempted = true
+		corrections = 0
+	}
 	out.ValidationCorrections, out.Candidate, out.Validation = &corrections, a.Candidate, a.Validation
 	if cleanup == nil && r.Implementation.BoundaryDisposition == "quiescent_retained" &&
 		!r.CleanupPending && r.Stage == "finished" {
@@ -245,6 +250,15 @@ func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir
 	}
 	out := r.implementationSummary(cleanup)
 	if r.Stage != "finished" && r.Stage != "review" && r.Stage != "resolution" {
+		if out.ValidationRepairAttempted {
+			approved, _, err := r.recordedImplementationInputs(dir, boundedInputs(ctx))
+			if err == nil {
+				err = r.validateFailedCandidate(ctx, approved)
+			}
+			if err != nil {
+				return blockedRecovery(out, err)
+			}
+		}
 		out.Outcome, out.FailedStep = "ambiguous", r.Stage
 		out.Reason = "an implementation intent has no durable result; further dispatch is fenced"
 		if command == "resume" {

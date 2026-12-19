@@ -137,6 +137,14 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		}
 	case req.Implementation != nil:
 		schema, prompt = implementationResultSchema, req.Prompt
+		if req.Mode == validationRepairMode {
+			head = req.Implementation.Head
+			diagnostics, err := g.repairDiagnostics(control)
+			if err != nil {
+				return g.refuseTurn("isolation", "failed collection diagnostics differ from repair assignment")
+			}
+			prompt += diagnostics
+		}
 	}
 	if g.req.Version == jobAgreement {
 		if err := g.checkTurnBinding(true); err != nil {
@@ -301,6 +309,8 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		return g.save()
 	}
 	turn := implementationTurn{implementationPrepared: *g.state.Implementation, Head: head, NativeStatus: run.Status, ElapsedMS: &run.Elapsed}
+	turn.Mode, turn.Attempt = req.Mode, req.Attempt
+	turn.ValidationProof = req.Implementation.validationProof()
 	turn.NativeExit, _ = json.Marshal(run.Exit)
 	if err := saveJSON(g.out, "turn.json", turn); err != nil {
 		return err
@@ -312,6 +322,12 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		}
 		if err := requireComposeResult(g.out); err != nil {
 			return err
+		}
+		if req.Mode == validationRepairMode {
+			if root == g.state.Session {
+				return errors.New("validation repair reused the original root")
+			}
+			g.state.ValidationProof = turn.ValidationProof
 		}
 		turn.Root, g.state.Session = root, root
 		if err := g.save(); err != nil {

@@ -25,18 +25,20 @@ const (
 )
 
 type composeGuestState struct {
-	Owner          string
-	Proof          recipeRequest
-	Prepared       jobPrepared
-	Implementation *implementationPrepared
-	SpecEntry      string
-	GitConfig      string
-	Identity       *planningIdentity
-	Session        string
-	SetupRollout   string
-	SetupLoginHash string `json:",omitempty"`
-	Readiness      *jobResult
-	Candidate      string
+	ValidationGrant string
+	ValidationProof string
+	Owner           string
+	Proof           recipeRequest
+	Prepared        jobPrepared
+	Implementation  *implementationPrepared
+	SpecEntry       string
+	GitConfig       string
+	Identity        *planningIdentity
+	Session         string
+	SetupRollout    string
+	SetupLoginHash  string `json:",omitempty"`
+	Readiness       *jobResult
+	Candidate       string
 }
 
 type composeGuestRun struct {
@@ -235,6 +237,9 @@ func (g *composeGuestRun) pinGuestOutput() error {
 	default:
 		return nil
 	}
+	if g.req.Job.Mode == validationRepairMode {
+		name = "validation-" + name
+	}
 	parent := filepath.Join(g.private(), "captured")
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return err
@@ -294,6 +299,7 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 	g.state.Prepared = prepared
 	if req.Implementation != nil {
 		expected := req.Implementation
+		g.state.ValidationGrant = expected.Grant
 		role := g.composeRole()
 		if expected.Head != binding.executionStart() || expected.Role != role {
 			return errors.New("prepared implementation differs from the approved head or role")
@@ -602,7 +608,7 @@ func (g composeGuestRun) collect(ctx context.Context) error {
 		return err
 	}
 	zero := int64(0)
-	result := implementationCollection{jobObservation: g.state.Prepared.jobObservation, Mode: req.Mode, Attempt: req.Attempt, Context: g.state.Implementation.Context,
+	result := implementationCollection{ValidationProof: req.Implementation.validationProof(), jobObservation: g.state.Prepared.jobObservation, Mode: req.Mode, Attempt: req.Attempt, Context: g.state.Implementation.Context,
 		Root: g.state.Session, Candidate: candidate, BundleSHA256: hash.SHA256, Fenced: true, WriterQuiescent: true, Quiescent: true, ElapsedMS: &zero,
 		Checks: []implementationCheckReceipt{}, Unrun: []string{},
 	}
@@ -635,6 +641,14 @@ func (g composeGuestRun) verifyCandidate(ctx context.Context, candidate string) 
 		}
 		parent = fields[0]
 	}
+	if req.Mode == validationRepairMode {
+		failed := req.Implementation.Failure.Candidate
+		trees, err := composeGitOutput(ctx, g.checkout(), "rev-parse", failed+"^{tree}", candidate+"^{tree}")
+		ids := strings.Fields(trees)
+		if err != nil || len(ids) != 2 || ids[0] == ids[1] || !strings.Contains(history, " "+failed+"\n") {
+			return errors.New("managed repair must extend and change the failed candidate")
+		}
+	}
 	if req.Start != "" && req.ReviewBaseline == "" {
 		headTree, err := composeGitOutput(ctx, g.checkout(), "rev-parse", candidate+"^{tree}")
 		baseTree, baseErr := composeGitOutput(ctx, g.checkout(), "rev-parse", req.Start+"^{tree}")
@@ -661,8 +675,21 @@ func (g composeGuestRun) checkTurnBinding(turn bool) error {
 		return nil
 	}
 	p := g.state.Implementation
-	if req.Attempt != 1 || req.Mode != "implement" || req.Implementation.Context == nil || *req.Implementation.Context != p.Context ||
-		req.Implementation.Role != p.Context.Role || turn && req.Implementation.Head != req.executionStart() {
+	d := req.Implementation
+	if d.Grant != g.state.ValidationGrant {
+		return errors.New("managed approval changed")
+	}
+	if req.Mode == validationRepairMode {
+		if req.Attempt != 2 || d.Failure == nil || !proposalDigest.MatchString(d.Grant) ||
+			turn && (g.state.ValidationProof != "" || d.Head != g.state.Candidate || req.SessionID != "") ||
+			!turn && (g.state.ValidationProof != d.validationProof() || g.state.Session != req.SessionID || g.state.Session == d.Failure.Root) {
+			return errors.New("invalid validation repair boundary")
+		}
+	} else if req.Attempt != 1 || req.Mode != "implement" || d.Failure != nil || g.state.ValidationProof != "" || turn && d.Head != req.executionStart() {
+		return errors.New("invalid managed initial writer binding")
+	}
+	if req.Implementation.Context == nil || *req.Implementation.Context != p.Context ||
+		req.Implementation.Role != p.Context.Role {
 		return errors.New("managed dispatch differs from the pinned implementation context")
 	}
 	return nil

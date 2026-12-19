@@ -15,7 +15,7 @@ import (
 )
 
 func TestManagedLocalReviewRepair(t *testing.T) {
-	for _, scenario := range []string{"delivery", "local-choice-with-draft-intent", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
+	for _, scenario := range []string{"validation-repair", "validation-omitted", "validation-denied", "delivery", "local-choice-with-draft-intent", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
 		"incomplete-origin", "missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal", "child-draft-authority-after-seal",
 		"claim-interruption", "torn-closure", "torn-inspection", "rejected-review", "incomplete-followup", "nonmaterial"} {
 		t.Run(scenario, func(t *testing.T) { testLocalReviewRepair(t, scenario) })
@@ -27,7 +27,10 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	ctx := t.Context()
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	installLocalRemoteTripwires(t, f)
-	brief.Limits = planningLimits{new(int64(0)), new(int64(14400))}
+	brief.Limits = planningLimits{new(int64(0)), new(int64(14400)), ""}
+	if strings.HasPrefix(scenario, "validation-") {
+		brief.Limits.ValidationRepairs = grantRepair
+	}
 	if scenario == "local-choice-with-draft-intent" {
 		brief.DraftIntent = fixtureDraftIntent(brief)
 	}
@@ -77,6 +80,12 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		Requirement: a.Requirement, Assignment: a.Assignment, ScopeReason: a.ScopeReason,
 		PlanningSeconds: new(int64(3)), Findings: []continuationSelection{groups[0].Entries[0]},
 	}, Groups: groups}
+	switch scenario {
+	case "validation-repair":
+		d.ValidationRepairs = grantRepair
+	case "validation-denied":
+		d.ValidationRepairs = "0"
+	}
 	bundle := filepath.Join(prior.EvidenceDir, "implementation-1", "collect", "candidate.bundle")
 	before := contents(t, bundle)
 	report := filepath.Join(prior.Reviews[1].Evidence, "result.json")
@@ -192,13 +201,30 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 	case "nonmaterial":
 		fault = "rounds-local-nonprogress"
 	}
-	write(t, filepath.Join(child.directory(), "fixture-candidate"), "final", 0600)
+	candidate := "final"
+	if strings.HasPrefix(scenario, "validation-") {
+		if d.ValidationRepairs != grantRepair {
+			outcome, exit = "validation_failed", 1
+		}
+		candidate = "intermediate"
+	}
+	write(t, filepath.Join(child.directory(), "fixture-candidate"), candidate, 0600)
 	write(t, filepath.Join(child.directory(), "fixture-review-fault"), fault, 0600)
 	write(t, filepath.Join(child.directory(), "fixture-expected-baseline"), prior.Candidate, 0600)
 	write(t, filepath.Join(child.directory(), "fixture-expected-start"), prior.Candidate, 0600)
 	write(t, filepath.Join(child.directory(), "fixture-expected-assignment"), d.writerAssignment(), 0600)
 	requireJobState(t, f, child.JobID, "run", exit, outcome, "removed", "--implement")
 	out := requireJobState(t, f, child.JobID, "status", 0, outcome, "removed")
+	if scenario == "validation-denied" || scenario == "validation-omitted" {
+		if sealed.Limits.ValidationRepairs != d.ValidationRepairs || sealed.Approval.Binding.ValidationRepairs != d.ValidationRepairs || out.LastAttempt != 1 || out.ValidationRepairAttempted || out.Validation != "check_failed" {
+			t.Fatal("a positive origin enabled a repair outside the child approval")
+		}
+		assertAbsent(t, filepath.Join(out.EvidenceDir, "implementation-2"))
+		return
+	}
+	if scenario == "validation-repair" {
+		assertContinuationRepair(t, sealed, out, prior)
+	}
 	if _, _, code := runCollectCLI(t, f, child.JobID); code == 0 {
 		t.Fatal("child was collected before closure and inspection")
 	}

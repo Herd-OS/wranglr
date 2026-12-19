@@ -385,7 +385,7 @@ func (p approvedPlan) verifyLocalOriginBinding(ctx context.Context, dir string, 
 	if err != nil {
 		return err
 	}
-	if r.OriginalHandoff != handoffDigest(original) || r.Base != p.BaseID || r.SpecCommit != p.CommitID ||
+	if p.Limits.ValidationRepairs != original.continuationAllowance(r.Decision, true) || r.OriginalHandoff != handoffDigest(original) || r.Base != p.BaseID || r.SpecCommit != p.CommitID ||
 		r.SpecPath != p.SpecPath || r.SpecSHA256 != p.Approval.Binding.SHA256 || r.Seed != p.Repair.GitDir ||
 		r.Decision.Candidate != p.RepairProof.Start || (localContinuationDecision{r.Decision, nil}).writerAssignment() != p.Repair.Diagnostic ||
 		p.RepairProof.Decision != original.Approval.Decision || !reflect.DeepEqual(r.Carried, p.RepairProof.Carried) ||

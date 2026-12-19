@@ -35,6 +35,7 @@ type continuationDecision struct {
 	PlanningSeconds       *int64                  `json:"planning_seconds"`
 	Findings              []continuationSelection `json:"findings,omitempty"`
 	AcceptanceSHA256      string                  `json:"acceptance_sha256,omitempty"`
+	ValidationRepairs     validationAllowance     `json:"validation_repairs,omitempty"`
 }
 
 type continuationAcceptance struct {
@@ -235,6 +236,7 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 func createContinuationPlan(dir string, original approvedPlan, book cookbook, seed planningGit, format, id, reservation,
 	entry string, decision continuationDecision, carried planningConsumption, baseline, triage string, local bool) (preparedPlan, error) {
 	brief := original.planningBrief
+	brief.Limits.ValidationRepairs = original.continuationAllowance(decision, local)
 	brief.PublicationAuthorized, brief.DraftIntent = false, nil
 	brief.Repair = &repairInput{OriginalJob: original.JobID, Reservation: id, GitDir: seed.dir,
 		Ref: original.branchRef(), Diagnostic: decision.Assignment, ReviewedContinuation: true}
@@ -394,7 +396,7 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 	if err != nil {
 		return err
 	}
-	if r.Version != 1 || r.ID != p.Repair.Reservation || r.Job != p.JobID || r.Prepared != preparedDigest(p.preparedPlan) ||
+	if p.Limits.ValidationRepairs != original.continuationAllowance(r.Decision, false) || r.Version != 1 || r.ID != p.Repair.Reservation || r.Job != p.JobID || r.Prepared != preparedDigest(p.preparedPlan) ||
 		r.OriginalHandoff != handoffDigest(original) || r.digest() != p.RepairProof.IntentSHA256 ||
 		r.SpecCommit != p.CommitID || r.Base != p.BaseID || r.Decision.Candidate != p.RepairProof.Start ||
 		r.Decision.Assignment != p.Repair.Diagnostic || r.Seed != p.Repair.GitDir {

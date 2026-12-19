@@ -93,7 +93,11 @@ func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture
 	requireOwnerFixtureHost(t)
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	brief.DraftIntent = fixtureDraftIntent(brief)
-	brief.Limits = planningLimits{new(int64(0)), new(int64(142))}
+	brief.Limits = planningLimits{new(int64(0)), new(int64(142)), ""}
+	if fault == "validation-round" {
+		fault = "rounds-original"
+		brief.Limits.ValidationRepairs = grantRepair
+	}
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
 	writeDraft(t, prepared, spec)

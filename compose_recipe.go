@@ -280,13 +280,14 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 	if op == "stop" {
 		valid = req.Mode == "" && req.Attempt == 0 && !implement ||
 			req.Mode == "implementation_destroy" && req.Attempt == 0 && !implement ||
-			req.Mode == "implementation_retain" && req.Attempt == 1 && implement && req.SessionID == ""
+			req.Mode == "implementation_retain" && (req.Attempt == 1 || req.Attempt == 2) && implement && req.SessionID == ""
 	} else {
 		valid = req.Mode == "" && req.Attempt == 0 && !implement ||
-			req.Mode == "implement" && req.Attempt == 1 && implement && (req.SessionID == "" || op == "collect")
+			req.Mode == "implement" && req.Attempt == 1 && implement && req.Implementation.Failure == nil && (req.SessionID == "" || op == "collect") ||
+			req.Mode == validationRepairMode && req.Attempt == 2 && implement && req.Implementation.Failure != nil && (op == "turn" && req.SessionID == "" || op == "collect")
 	}
 	if !valid {
-		return errors.New("managed Compose only admits ordinary readiness and the initial implementation turn")
+		return errors.New("managed Compose requires an authorized foreground operation")
 	}
 	retain := op == "stop" && req.Mode == "implementation_retain"
 	reviewRetain := retain && req.ReviewFence
@@ -330,7 +331,7 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		case "implementation_retain":
 			no, yes := false, true
 			return saveJSON(req.ArtifactDir, "stopped.json", implementationRetained{
-				JobID: req.JobID, Mode: req.Mode, Attempt: 1, ClosedThrough: 1, Quiescent: true, Removed: &no,
+				JobID: req.JobID, Mode: req.Mode, Attempt: req.Attempt, ClosedThrough: req.Attempt, Quiescent: true, Removed: &no,
 				ServicesGone: true, AuthGone: true, PermanentlyFenced: &yes, SandboxWork: &yes, ReviewsRemoved: req.ReviewFence,
 			})
 		default:
@@ -343,14 +344,26 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 	if op != "prepare" && !e.owner.Claims["prepare"] || op == "collect" && !e.owner.Claims["turn"] {
 		return errors.New("managed Compose operation lacks its preceding claim")
 	}
-	if err := e.claim(op); err != nil {
+	claim := op
+	if req.Mode == validationRepairMode {
+		if err := e.admitValidationRepair(ctx, op, req); err != nil {
+			return err
+		}
+		proof := req.Implementation.validationProof()
+		if op == "turn" && e.owner.ValidationProof != "" || op == "collect" && e.owner.ValidationProof != proof {
+			return errors.New("validation repair claim changed")
+		}
+		e.owner.ValidationProof = proof
+		claim = "validation-" + op
+	}
+	if err := e.claim(claim); err != nil {
 		return err
 	}
 	wire := jobRequest{Version: req.Version, jobBinding: req.jobBinding, Checkout: req.Checkout, Codex: req.Codex,
 		Skill: req.Skill, Seconds: req.Seconds, Mode: req.Mode, Attempt: req.Attempt, SessionID: req.SessionID, Prompt: req.Prompt}
 	if implement {
 		d := req.Implementation
-		wire.Implementation = &implementationDispatch{Context: d.Context, Role: d.Role, Identity: d.Identity, Head: d.Head}
+		wire.Implementation = &implementationDispatch{Grant: d.Grant, Failure: d.Failure, Context: d.Context, Role: d.Role, Identity: d.Identity, Head: d.Head}
 	}
 	env := composeGuestRequest{Version: jobAgreement, Job: wire}
 	switch op {

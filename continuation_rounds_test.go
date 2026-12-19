@@ -152,7 +152,7 @@ func fixtureRoundInspection(t *testing.T, p approvedPlan, a roundAttempt, view c
 
 func fixtureRoundAssignment(defect string) *roundAssignment {
 	return &roundAssignment{"Repair " + defect, "Verify each approved application input.",
-		"Verify each approved application input. Add the missing assertion for " + defect + ".", "The exact requirement is approved."}
+		"Verify each approved application input. Add the missing assertion for " + defect + ".", "The exact requirement is approved.", ""}
 }
 
 func fixtureRoundFix(t *testing.T, view continuationClosure, id, status, from, path string) roundFixEvidence {
@@ -172,7 +172,7 @@ func fixtureRoundFix(t *testing.T, view continuationClosure, id, status, from, p
 }
 
 func TestManagedDraftReviewRepairRounds(t *testing.T) {
-	for _, scenario := range []string{"second-round", "first-round", "nonprogress", "oscillation", "exhaustion", "rejected-review", "unchanged-tree", "earlier-tree", "active-limit", "optional-only", "deferred-follow-up", "partial-only", "dangling-claim"} {
+	for _, scenario := range []string{"validation-repair", "second-round", "first-round", "nonprogress", "oscillation", "exhaustion", "rejected-review", "unchanged-tree", "earlier-tree", "active-limit", "optional-only", "deferred-follow-up", "partial-only", "dangling-claim"} {
 		t.Run(scenario, func(t *testing.T) {
 			testManagedDraftRoundScenario(t, scenario)
 		})
@@ -181,7 +181,11 @@ func TestManagedDraftReviewRepairRounds(t *testing.T) {
 
 func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 	ctx := t.Context()
-	f, original, prior, d, journal, remote := setupContinuationFixtureWithSpec(t, "rounds-original",
+	originFault := "rounds-original"
+	if scenario == "validation-repair" {
+		originFault = "validation-round"
+	}
+	f, original, prior, d, journal, remote := setupContinuationFixtureWithSpec(t, originFault,
 		"# Application behavior\n\nVerify each approved application input.\n")
 	dir := original.directory()
 	if !original.hasDraftRounds() || original.draftDecisionEvidence().RoundPolicy == nil {
@@ -196,6 +200,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 	fixtureOK(saveJSON(filepath.Dir(remotePath), filepath.Base(remotePath), fixtureRoundEndpoint{remote.endpoint, remote.observation}))
 	t.Setenv("WRANGLR_TEST_ROUND_REMOTE", remotePath)
 	d.AutomaticReviewRepair = true
+	d.ValidationRepairs = original.Limits.ValidationRepairs
 	d.Requirement = "Verify each approved application input."
 	d.Assignment = "Verify each approved application input. Add the bounded missing assertion."
 	groups := fixtureRoundGroups(prior, "case-1")
@@ -238,7 +243,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 		fault := []string{"", "rounds-one", "rounds-two", "rounds-three"}[n]
 		decision, reason, next := roundAdvance, "", fmt.Sprintf("case-%d", n+1)
 		switch {
-		case scenario == "first-round":
+		case scenario == "first-round" || scenario == "validation-repair":
 			fault, decision, next = "rounds-final-first", roundAccept, ""
 		case scenario == "second-round" && n == 2:
 			fault, decision, next = "rounds-final-second", roundAccept, ""
@@ -271,7 +276,12 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 		} else if fault == "rounds-rejected" {
 			outcome, exit = "blocked", 1
 		}
-		sealed := runContinuationFixture(t, p, f, "final", fault, outcome, exit)
+		candidate := "final"
+		if scenario == "validation-repair" {
+			candidate = "intermediate"
+			write(t, filepath.Join(p.directory(), "fixture-expected-assignment"), d.Assignment, 0600)
+		}
+		sealed := runContinuationFixture(t, p, f, candidate, fault, outcome, exit)
 		if err := sealed.verifyRoundBinding(ctx, true, remote); err == nil {
 			t.Fatal("a durable claim was spent twice")
 		}
@@ -279,6 +289,9 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 			t.Fatal("a claimed writer was bypassed before closure")
 		}
 		out := requireJobState(t, f, p.JobID, "status", 0, outcome, "removed")
+		if scenario == "validation-repair" {
+			assertContinuationRepair(t, sealed, out, prior)
+		}
 		if scenario == "second-round" && n == 1 {
 			path := filepath.Join(out.EvidenceDir, "implementation-1", "collect", "candidate.bundle")
 			originalBytes := contents(t, path)

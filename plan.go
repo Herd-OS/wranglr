@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,8 +40,9 @@ type planningIdentity struct {
 }
 
 type planningLimits struct {
-	CorrectionsPerCategory *int64 `json:"corrections_per_category"`
-	ActiveSeconds          *int64 `json:"active_seconds"`
+	CorrectionsPerCategory *int64              `json:"corrections_per_category"`
+	ActiveSeconds          *int64              `json:"active_seconds"`
+	ValidationRepairs      validationAllowance `json:"validation_repairs,omitempty"`
 }
 
 func (l planningLimits) allowsPlanningCorrections(count *int64, setup verification, initial bool) bool {
@@ -48,7 +50,7 @@ func (l planningLimits) allowsPlanningCorrections(count *int64, setup verificati
 		return false
 	}
 	limit := *l.CorrectionsPerCategory
-	// Managed's explicit zero bounds runtime retries, not initial planning revisions.
+	// Managed's explicit zero bounds generic runtime corrections, not initial planning revisions.
 	if initial && limit == 0 && setup.hasBoundManagedRunner() {
 		limit = 2
 	}
@@ -90,18 +92,20 @@ type preparedPlan struct {
 }
 
 type proposalBinding struct {
-	JobID    string `json:"job_id"`
-	SpecPath string `json:"spec_path"`
-	BaseID   string `json:"base_id"`
-	SHA256   string `json:"sha256"`
+	JobID             string              `json:"job_id"`
+	SpecPath          string              `json:"spec_path"`
+	BaseID            string              `json:"base_id"`
+	SHA256            string              `json:"sha256"`
+	ValidationRepairs validationAllowance `json:"validation_repairs,omitempty"`
 }
 
 type reviewProposal struct {
-	LocalRepair       *localContinuationReview `json:"local_review_repair,omitempty"`
-	Binding           proposalBinding          `json:"binding"`
-	Copy              string                   `json:"copy"`
-	DraftReviewSHA256 string                   `json:"draft_review_sha256,omitempty"`
-	RoundPolicy       *draftRoundPolicy        `json:"automatic_repair_policy,omitempty"`
+	ValidationRepairScope string                   `json:"validation_repair_scope,omitempty"`
+	LocalRepair           *localContinuationReview `json:"local_review_repair,omitempty"`
+	Binding               proposalBinding          `json:"binding"`
+	Copy                  string                   `json:"copy"`
+	DraftReviewSHA256     string                   `json:"draft_review_sha256,omitempty"`
+	RoundPolicy           *draftRoundPolicy        `json:"automatic_repair_policy,omitempty"`
 }
 
 type planningApproval struct {
@@ -186,7 +190,8 @@ func (c cli) planResult(result any, err error) int {
 
 func decodePlanningInput(input io.Reader, value any) error {
 	bounded := &io.LimitedReader{R: input, N: smallFileLimit + 1}
-	decoder := json.NewDecoder(bounded)
+	var raw bytes.Buffer
+	decoder := json.NewDecoder(io.TeeReader(bounded, &raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
 		return fmt.Errorf("read planning JSON: %w", err)
@@ -194,7 +199,7 @@ func decodePlanningInput(input io.Reader, value any) error {
 	if err := decoder.Decode(new(any)); err != io.EOF || bounded.N == 0 {
 		return errors.New("planning input must be one JSON document of at most 1 MiB")
 	}
-	return nil
+	return validateJSONKeys(json.NewDecoder(&raw), false, foldJSONFieldName)
 }
 
 func (b *planningBrief) validate() error {

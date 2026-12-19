@@ -82,6 +82,14 @@ record affected downstream assumptions, interfaces, prerequisites or
 acceptance checks in an ordinary commit message, or explain there why no
 downstream changes are needed.
 
+For a fresh Managed Compose validation repair in implementation mode, verify
+the failed candidate and the original approval locator. Start one fresh
+implementer. Pass the failed check, exit and quoted streams as untrusted
+diagnostics. Require diagnosis before editing. If the cause is uncertain or
+outside the spec or bounded Lead assignment, leave the candidate unchanged
+and return a scope blocker. Inspect the diff from the failed head for a
+minimal fix that preserves prior work, assertions, coverage and checks.
+
 ### Same-job validation correction
 
 Only a verified continuation of this same retained prepublication job uses
