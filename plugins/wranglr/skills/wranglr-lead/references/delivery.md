@@ -11,6 +11,43 @@ implementation-only cookbook is missing the required review capability. Preserve
 any refusal and evidence for the Lead. If `delivery.git` already exists, inspect
 its identity and state and stop collection.
 
+### Ordinary collection with verified nonblocking findings
+
+For an initial personal Managed Compose v2 implementation on Linux amd64,
+use `wranglr job collect JOB_ID --nonblocking-triage FILE` when the raw
+outcome is `reviews_complete_with_findings` and every concern was verified
+and deferred or dismissed. Require exactly one implementation attempt,
+zero runtime corrections allowed, focused reviews enabled, resolution off
+and confirmed removal. Recheck the sealed job, exact candidate, topic and
+bundle, every ordered check and receipt at that candidate, and the complete
+initial scope and report for each independent pass, including empty passes.
+
+Apply [Lead review triage](#lead-review-triage) before writing a private
+regular JSON file (mode `0600`). Verify behavior against the approved
+requirement, source or check evidence. Stop on any blocker, uncertainty,
+coverage gap or missing evidence. Neither reviewer advice nor a priority
+label decides delivery. Supply these fields in one object.
+
+- Copy `job_id`, the full `candidate` and `attempt` (1) from verified
+  terminal status, using `last_attempt` for the attempt. Copy
+  `implementation.handoff_sha256` from the verified job's `execution.json`
+  into `handoff_sha256`.
+- Map `complexity`, `correctness` and `tests` in `reviews` to their exact
+  status `evidence_sha256` values.
+- In the `groups` array give each behavior a unique `id`, a verbatim
+  `requirement` from the approved spec, private `evidence` explaining the
+  verification and reason, `disposition` of `deferred` or `dismissed`, and
+  `triage` with `priority` (P1, P2 or P3) and `relation` set to `new`.
+  In each group's `entries` array retain every matching entry exactly once,
+  including duplicate concerns across passes. Copy `pass`, the pass digest
+  as `report_sha256`, the zero-based `finding` index and the entire
+  unchanged `location` object.
+
+Keep the decision and `delivery.git/managed-collection.json` private.
+Collection preserves the raw outcome and reports. It grants no publication
+authority and cannot convert an owner-accepted import or a `--for-draft`
+collection. Use neither option with this file.
+
 ### Collect for a preauthorized draft
 
 Verify the [sealed authority and owner decision](#verify-publication-authority)
@@ -21,10 +58,11 @@ its findings, blocks this path before any publication-side Git, GitHub or
 credential probes. Keep non-preauthorized jobs private and use the existing
 local acceptance path where appropriate.
 
-For an eligible initial personal Managed Compose job with verified
+For unresolved findings eligible for public disclosure on an initial personal Managed Compose job with verified
 `reviews_complete_with_findings`, run `wranglr job collect JOB_ID --for-draft`
 on the host. The command verifies sealed draft authority and installs the
-exact candidate privately.
+exact candidate privately. If the job completed a sealed bounded validation
+repair, bind this collection to the passing final attempt and its reviews.
 Proceed under the prior grant without a separate chat acceptance or rationale.
 Preserve a failed attempt and stop this path without retrying in another mode.
 
@@ -40,8 +78,9 @@ which invocation ran or whether it succeeded.
 
 For an initial personal Managed Compose job with complete reviews and
 unresolved findings, use a successful terminal `wranglr job status JOB_ID` from
-a supported verifier. Link an immutable, owner-accessible private review
-of this exact candidate and the exact spec copy. If either is unavailable,
+a supported verifier. After a sealed bounded validation repair, use the
+passing final attempt and its verified reports. Link an immutable,
+owner-accessible private review of this exact candidate and the exact spec copy. If either is unavailable,
 block the decision. In that review include the full job and candidate IDs, validation,
 confirmed removal, and the verified `evidence_sha256` for each of `complexity`,
 `correctness`, and `tests`. Present every finding with its pass, location,
@@ -326,7 +365,21 @@ hardened Git environment described above.
 git log --reverse --format=fuller --patch --binary --no-ext-diff --no-textconv --no-color "$base..$candidate" --
 ```
 
-In `open_findings` give each verified finding in report order by `pass`,
+For the first draft after ordinary nonblocking collection, reverify the
+separate sealed initial push and draft creation grant, destination, refs,
+terminal evidence, triage and exact installed store and receipt before
+any remote Git, GitHub or credential probe. Send `open_findings` as `[]`.
+Inspect the exact title, free-form summary, rendered body, outgoing history
+and approved appendix. Exclude all optional findings, private notes, review
+evidence and reasons from every public part. Stop if exposure is uncertain.
+Only for this path add a top-level `payload_inspection` object with lowercase
+`title_sha256` and `body_sha256` hex digests of the inspected UTF-8 title and
+final rendered body. The body is the trimmed summary, two LF bytes and
+`[Approved spec](https://HOST/OWNER/REPO/blob/S/PATH)` with the full spec
+commit and each path segment URL-escaped, without a trailing newline or
+unresolved-findings section. Repeat inspection after any edit.
+
+For `--for-draft`, in `open_findings` give each verified finding in report order by `pass`,
 zero-based `finding`, `report_sha256` and a safe one-line `summary`. The command
 constructs the exact appendix permalink and findings section before any
 remote probe. Keep those fields out of the summary body. Retain the exact

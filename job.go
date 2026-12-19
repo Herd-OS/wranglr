@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/signal"
@@ -20,6 +21,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID [--preserve]
        wranglr job collect JOB_ID [--owner-acceptance FILE | --for-draft]
+       wranglr job collect JOB_ID --nonblocking-triage FILE
        wranglr job open-managed-draft JOB_ID < draft.json
        wranglr job close-reviewed-continuation JOB_ID [--inspect]
        wranglr job update-reviewed-draft < inspection.json
@@ -46,16 +48,7 @@ func (c cli) job(args []string) int {
 	}
 	switch {
 	case len(args) == 2 && args[0] == "open-managed-draft":
-		var input draftPublicationInput
-		if err := decodePlanningInput(c.in, &input); err != nil {
-			return c.report(err)
-		}
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer cancel()
-		ctx, limit := context.WithTimeout(ctx, operationTimeout)
-		defer limit()
-		result, err := openManagedDraft(ctx, args[1], input, hostContinuationRemote{})
-		return c.planResult(result, err)
+		return c.openManagedDraft(args[1], hostContinuationRemote{})
 	case len(args) == 2 && args[0] == "close-reviewed-continuation",
 		len(args) == 3 && args[0] == "close-reviewed-continuation" && args[2] == "--inspect":
 		var inspection *roundInspection
@@ -93,15 +86,18 @@ func (c cli) job(args []string) int {
 		return c.planResult(result, err)
 	case len(args) == 2 && args[0] == "collect",
 		len(args) == 3 && args[0] == "collect" && args[2] == "--for-draft",
-		len(args) == 4 && args[0] == "collect" && args[2] == "--owner-acceptance" && args[3] != "":
+		len(args) == 4 && args[0] == "collect" && (args[2] == "--owner-acceptance" || args[2] == "--nonblocking-triage") && args[3] != "":
 		if strings.HasPrefix(args[1], "-") ||
-			(len(args) == 4 && (args[3] == "--for-draft" || strings.HasPrefix(args[3], "--for-draft="))) {
+			(len(args) == 4 && (args[3] == "--for-draft" || strings.HasPrefix(args[3], "--for-draft=") ||
+				args[3] == "--nonblocking-triage" || args[3] == "--owner-acceptance")) {
 			break
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		options := collectOptions{forDraft: len(args) == 3}
-		if len(args) == 4 {
+		if len(args) == 4 && args[2] == "--nonblocking-triage" {
+			options.triageFile = args[3]
+		} else if len(args) == 4 {
 			options.acceptanceFile = args[3]
 		}
 		result, err := collectJob(ctx, args[1], options)
@@ -142,6 +138,26 @@ func (c cli) job(args []string) int {
 	}
 	fmt.Fprint(c.err, jobUsage)
 	return 2
+}
+
+func (c cli) openManagedDraft(id string, remote initialDraftRemote) int {
+	data, err := io.ReadAll(io.LimitReader(c.in, smallFileLimit+1))
+	if err != nil {
+		return c.report(fmt.Errorf("read draft JSON: %w", err))
+	}
+	if len(data) > smallFileLimit {
+		return c.report(errors.New("draft input must be at most 1 MiB"))
+	}
+	var input draftPublicationInput
+	if err := decodeJobJSONWithKeys(data, &input, true); err != nil {
+		return c.report(fmt.Errorf("read draft JSON: %w", err))
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	ctx, limit := context.WithTimeout(ctx, operationTimeout)
+	defer limit()
+	result, err := openManagedDraft(ctx, id, input, remote)
+	return c.planResult(result, err)
 }
 
 func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, error) {

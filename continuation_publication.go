@@ -14,7 +14,12 @@ import (
 	"syscall"
 )
 
-const continuationCollectionFile = "managed-collection.json"
+const (
+	continuationCollectionFile   = "managed-collection.json"
+	nonblockingCollectionPinFile = "managed-collection-pin.json"
+	collectionModeMarker         = "# wranglr.collection-mode"
+	nonblockingCollectionMode    = "\n" + collectionModeMarker + "=ordinary-nonblocking\n"
+)
 
 type continuationDraft struct {
 	RepositoryID int64  `json:"repository_id"`
@@ -53,9 +58,15 @@ func (o continuationObservation) check(draft continuationDraft, dest draftIntent
 }
 
 type continuationCollection struct {
-	Mode          string         `json:"mode"`
-	Result        deliveryResult `json:"result"`
-	StoreIdentity string         `json:"store_identity"`
+	Nonblocking   *nonblockingReceipt `json:"nonblocking,omitempty"`
+	Mode          string              `json:"mode"`
+	Result        deliveryResult      `json:"result"`
+	StoreIdentity string              `json:"store_identity"`
+}
+
+type nonblockingCollectionPin struct {
+	Mode          string `json:"mode"`
+	ReceiptSHA256 string `json:"receipt_sha256"`
 }
 
 type continuationPushIntent struct {
@@ -247,17 +258,63 @@ func verifyContinuationDelivery(ctx context.Context, store planningGit, p approv
 	return entry, verifyContinuationSpecHistory(get, p.CommitID, candidate, p.SpecPath, entry)
 }
 
-func writeContinuationCollection(store string, opts collectOptions, result deliveryResult) error {
+func writeContinuationCollection(store string, opts collectOptions, result deliveryResult, decision *nonblockingReceipt) error {
 	mode := "ordinary"
 	if opts.forDraft {
 		mode = "for-draft"
+	}
+	if decision != nil {
+		// The config digest binds this marker. Git ignores the comment, so
+		// private store configuration and behavior are unchanged.
+		config, err := os.OpenFile(filepath.Join(store, "config"), os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(config, nonblockingCollectionMode)
+		if err := errors.Join(err, config.Close()); err != nil {
+			return err
+		}
 	}
 	identity, err := continuationStoreIdentity(store, result.DeliveryGitDir)
 	if err != nil {
 		return err
 	}
-	return replaceJSON(store, continuationCollectionFile, ".continuation-collection-",
-		continuationCollection{Mode: mode, Result: result, StoreIdentity: identity}, true)
+	receipt := continuationCollection{Mode: mode, Result: result, StoreIdentity: identity, Nonblocking: decision}
+	if decision != nil {
+		decision.BindingSHA256 = receipt.nonblockingBinding()
+	}
+	if err := replaceJSON(store, continuationCollectionFile, ".continuation-collection-", receipt, true); err != nil {
+		return err
+	}
+	if decision == nil {
+		return nil
+	}
+	// The pin and receipt are staged and installed together with the store.
+	// Verification checks the pin even when a receipt omits the decision.
+	data, err := readBoundedJobFile(store, continuationCollectionFile, true)
+	if err != nil {
+		return err
+	}
+	pin := nonblockingCollectionPin{Mode: mode, ReceiptSHA256: digestBytes(data)}
+	return replaceJSON(store, nonblockingCollectionPinFile, ".continuation-collection-pin-", pin, true)
+}
+
+func verifyNonblockingCollectionPin(store string, receipt continuationCollection, digest string) error {
+	data, err := readBoundedJobFile(store, nonblockingCollectionPinFile, true)
+	if errors.Is(err, os.ErrNotExist) && receipt.Nonblocking == nil {
+		return nil // Historical collection receipts have no pin.
+	}
+	if err != nil {
+		return fmt.Errorf("read nonblocking collection pin: %w", err)
+	}
+	var pin nonblockingCollectionPin
+	if err := decodeJobJSONWithKeys(data, &pin, true); err != nil {
+		return fmt.Errorf("decode nonblocking collection pin: %w", err)
+	}
+	if receipt.Nonblocking == nil || pin.Mode != receipt.Mode || pin.ReceiptSHA256 != digest {
+		return errors.New("collection receipt differs from the installed nonblocking collection pin")
+	}
+	return nil
 }
 
 func continuationStoreIdentity(path, destination string) (string, error) {
@@ -265,6 +322,10 @@ func continuationStoreIdentity(path, destination string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return continuationStoreIdentityWithConfig(path, destination, data)
+}
+
+func continuationStoreIdentityWithConfig(path, destination string, config []byte) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.IsDir() {
 		return "", errors.New("private delivery directory is missing")
@@ -273,14 +334,14 @@ func continuationStoreIdentity(path, destination string) (string, error) {
 	if !ok {
 		return "", errors.New("private delivery identity is unavailable")
 	}
-	return continuationDigest([]string{destination, fmt.Sprint(stat.Dev), fmt.Sprint(stat.Ino), digestBytes(data)}), nil
+	return continuationDigest([]string{destination, fmt.Sprint(stat.Dev), fmt.Sprint(stat.Ino), digestBytes(config)}), nil
 }
 
 func verifyContinuationCollection(dir string, p approvedPlan, out jobOutcome) (continuationCollection, string, error) {
-	mode := "ordinary"
-	if out.Outcome == ownerFindingsOutcome {
-		mode = "for-draft"
-	}
+	return verifyCollectionReceipt(dir, p, out, false)
+}
+
+func verifyCollectionReceipt(dir string, p approvedPlan, out jobOutcome, initialDraft bool) (continuationCollection, string, error) {
 	var receipt continuationCollection
 	store := filepath.Join(dir, "delivery.git")
 	if err := checkContinuationTemps(store); err != nil {
@@ -293,8 +354,32 @@ func verifyContinuationCollection(dir string, p approvedPlan, out jobOutcome) (c
 	if err := decodeJobJSONWithKeys(data, &receipt, true); err != nil {
 		return receipt, "", fmt.Errorf("decode exact collection receipt: %w", err)
 	}
+	digest := digestBytes(data)
+	if err := verifyNonblockingCollectionPin(store, receipt, digest); err != nil {
+		return receipt, "", err
+	}
+	config, err := readJobBytes(store, "config")
+	if err != nil {
+		return receipt, "", err
+	}
+	markers := bytes.Count(config, []byte(collectionModeMarker))
+	installedNonblocking := markers == 1 && bytes.HasSuffix(config, []byte(nonblockingCollectionMode))
+	if (markers != 0 && !installedNonblocking) || installedNonblocking != (receipt.Nonblocking != nil) {
+		return receipt, "", errors.New("collection receipt differs from the installed collection mode")
+	}
+	mode := "ordinary"
+	if receipt.Nonblocking != nil {
+		if !initialDraft || out.LastAttempt != 1 || out.Outcome != ownerFindingsOutcome || receipt.Nonblocking.BindingSHA256 != receipt.nonblockingBinding() {
+			return receipt, "", errors.New("invalid nonblocking collection for this operation")
+		}
+		if err := requireAbsent(store, ownerAcceptanceReceiptFile); err != nil {
+			return receipt, "", err
+		}
+	} else if out.Outcome == ownerFindingsOutcome {
+		mode = "for-draft"
+	}
 	r := receipt.Result
-	identity, err := continuationStoreIdentity(store, store)
+	identity, err := continuationStoreIdentityWithConfig(store, store, config)
 	if err != nil || receipt.Mode != mode || identity != receipt.StoreIdentity ||
 		r.JobID != p.JobID || r.DeliveryGitDir != store ||
 		r.TopicRef != p.branchRef() || r.Candidate != out.Candidate || r.Outcome != out.Outcome ||
@@ -304,7 +389,7 @@ func verifyContinuationCollection(dir string, p approvedPlan, out jobOutcome) (c
 		r.OwnerAcceptanceReceipt != "" {
 		return receipt, "", errors.Join(err, errors.New("collection receipt does not bind the original evidence and delivery store"))
 	}
-	return receipt, digestBytes(data), nil
+	return receipt, digest, nil
 }
 
 type continuationInspection struct {

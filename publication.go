@@ -258,13 +258,19 @@ func savePublicationBlocker(dir string, before continuationObservation, problem 
 	}{before, problem.Error()}, true)
 }
 
+type draftPayloadInspection struct {
+	TitleSHA256 string `json:"title_sha256"`
+	BodySHA256  string `json:"body_sha256"`
+}
+
 type draftPublicationInput struct {
-	Candidate string          `json:"candidate"`
-	Title     string          `json:"title"`
-	Body      string          `json:"body"`
-	Creator   string          `json:"creator"`
-	Outgoing  draftInspection `json:"outgoing_inspection"`
-	Findings  []draftFinding  `json:"open_findings"`
+	Payload   *draftPayloadInspection `json:"payload_inspection,omitempty"`
+	Candidate string                  `json:"candidate"`
+	Title     string                  `json:"title"`
+	Body      string                  `json:"body"`
+	Creator   string                  `json:"creator"`
+	Outgoing  draftInspection         `json:"outgoing_inspection"`
+	Findings  []draftFinding          `json:"open_findings"`
 }
 
 type draftInspection struct {
@@ -363,7 +369,7 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	if err != nil {
 		return result, err
 	}
-	collection, _, err := verifyContinuationCollection(dir, p, out)
+	collection, _, err := verifyCollectionReceipt(dir, p, out, true)
 	if err != nil {
 		return result, err
 	}
@@ -372,9 +378,24 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	if err != nil {
 		return result, err
 	}
+	if collection.Nonblocking != nil {
+		if err := collection.replayNonblocking(ctx, dir, p, out); err != nil {
+			return result, err
+		}
+		if len(input.Findings) != 0 || input.Payload == nil {
+			return result, errors.New("nonblocking draft requires inspected public text and no public findings")
+		}
+		// Only the renderer's local copy omits the privately classified reports.
+		out.Reviews = nil
+	} else if input.Payload != nil {
+		return result, errors.New("unexpected nonblocking draft inspection")
+	}
 	body, err := input.inspectedBody(ctx, p, out, store.dir)
 	if err != nil {
 		return result, err
+	}
+	if input.Payload != nil && (input.Payload.TitleSHA256 != digestBytes([]byte(input.Title)) || input.Payload.BodySHA256 != digestBytes([]byte(body))) {
+		return result, errors.New("draft title or rendered body differs from the inspected public payload")
 	}
 	journal := publicationJournal{}
 	intent := originalPublicationIntent(p, collection, entry)

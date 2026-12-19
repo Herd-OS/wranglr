@@ -164,7 +164,7 @@ func setupContinuationFixtureWithGrant(t *testing.T, fault, spec string, allowan
 		}
 	}
 	remote.originalInput = input
-	opened, err := openManagedDraft(t.Context(), a.JobID, input, remote)
+	opened, err := runInitialDraftFixtureCLI(t, a.JobID, remote, string(fixtureValue(json.Marshal(input))))
 	if err != nil || opened.After.Refs.Draft != draft || remote.pushes != 1 || !remote.created {
 		t.Fatalf("ordinary fixture draft did not open: %+v, %v", opened, err)
 	}
