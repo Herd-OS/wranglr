@@ -329,6 +329,14 @@ func fixtureValidationRepairAdmission(input io.Reader) (io.Reader, func()) {
 		done = func() { fixtureOK(os.WriteFile(filepath.Join(dir, "fixture-abandoned-checked"), nil, 0600)) }
 	case "failed-log":
 		changeEvidence(filepath.Join(req.EvidenceDir, "implementation-1", "collect", implementationLog(3, "stderr")))
+	case "changed-request", "changed-invocation":
+		req.Prompt += "\nfixture changed the repair dispatch prompt"
+		changed := fixtureValue(encodeRecipeRequest(req))
+		if name == "changed-request" {
+			request = bytes.NewReader(changed)
+		} else {
+			fixtureOK(os.WriteFile(filepath.Join(req.ArtifactDir, "invocation.json"), changed, 0600))
+		}
 	case "origin-evidence":
 		changeEvidence(extra)
 	case "captured-log":
@@ -358,7 +366,8 @@ func fixtureValidationRepairAdmission(input io.Reader) (io.Reader, func()) {
 
 func TestManagedValidationRepairAdmission(t *testing.T) {
 	requireOwnerFixtureHost(t)
-	for _, fault := range []string{"abandon", "failed-log", "captured-log", "dirty-checkout", "moved-checkout", "duplicate-claim", "mismatched-claim"} {
+	for _, fault := range []string{"abandon", "failed-log", "changed-request", "changed-invocation", "captured-log",
+		"dirty-checkout", "moved-checkout", "duplicate-claim", "mismatched-claim"} {
 		t.Run(fault, func(t *testing.T) {
 			f, b := managedPlanningFixtureWithReviews(t, true, repairCheckNames)
 			b.Limits.ValidationRepairs = grantRepair
@@ -374,6 +383,13 @@ func TestManagedValidationRepairAdmission(t *testing.T) {
 					t.Fatalf("changed dispatch input did not stop foreground repair: %+v %s", out, diag)
 				}
 				collect := filepath.Join(dir, jobAttemptDir, "implementation-1", "collect")
+				if slices.Contains([]string{"failed-log", "changed-request", "changed-invocation"}, fault) {
+					var owner composeOwner
+					fixtureOK(readJobJSON(filepath.Join(dir, "compose-owner"), composeJournal, &owner))
+					if owner.Claims["validation-turn"] || owner.ValidationProof != "" {
+						t.Fatal("changed host evidence reached the Compose repair claim")
+					}
+				}
 				if fault == "failed-log" {
 					log := filepath.Join(collect, implementationLog(3, "stderr"))
 					fixtureOK(os.Rename(filepath.Join(dir, "fixture-original-evidence"), log))
