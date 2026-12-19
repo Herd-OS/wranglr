@@ -66,6 +66,10 @@ func runManagedReviewFixture(args []string) int {
 		if len(manifest.Checks) != 0 || len(manifest.Unrun) != 0 {
 			panic("empty sealed plan supplied check rows")
 		}
+	} else if fault == "validation-repair" || fault == "validation-repair-findings" {
+		if !slices.Equal(reviewCheckNames(manifest), repairCheckNames) {
+			panic("repaired review lost check order")
+		}
 	} else if len(manifest.Checks) != 2 || string(fixtureValue(os.ReadFile(filepath.Join(view, "checks", "check-0002.stdout")))) != "literal ; $argument with spaces" {
 		panic("review does not have the original check evidence")
 	}
@@ -117,6 +121,15 @@ func runManagedReviewFixture(args []string) int {
 				Observation: observation,
 				Impact:      "An alternate value is not exercised.",
 				Suggestion:  "Add an alternate-value case.",
+			}}
+		}
+	case "validation-repair-findings":
+		if pass == "tests" {
+			report.Findings = []reviewFinding{{
+				Location:    reviewLocation{Kind: "source", Revision: &candidate, Reference: "scripts/check-cli-offline", Position: new("1")},
+				Observation: "The fixture omits an alternate setup case.",
+				Impact:      "A regression in alternate setup would be missed.",
+				Suggestion:  "Cover alternate setup.",
 			}}
 		}
 	case "report-candidate":

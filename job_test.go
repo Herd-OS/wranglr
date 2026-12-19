@@ -69,7 +69,7 @@ func approveReadiness(t *testing.T, brief planningBrief, remaining int64) approv
 		seconds = remaining + 22
 	}
 	consumed := seconds - remaining
-	brief.Limits = planningLimits{&allowed, &seconds}
+	brief.Limits = planningLimits{&allowed, &seconds, ""}
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
 	writeDraft(t, prepared, fixtureSpec)

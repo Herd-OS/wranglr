@@ -103,8 +103,8 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	var acceptance *ownerAcceptance
 	switch {
 	case options.triageFile != "":
-		if options.forDraft || options.acceptanceFile != "" || record.Outcome != ownerFindingsOutcome {
-			return deliveryResult{}, errors.New("nonblocking triage requires ordinary collection of an initial candidate with findings")
+		if options.forDraft || options.acceptanceFile != "" || record.Outcome != ownerFindingsOutcome || len(record.Implementation.Attempts) != 1 {
+			return deliveryResult{}, errors.New("nonblocking triage requires ordinary collection of a one-attempt initial candidate with findings")
 		}
 		var err error
 		triage, err = readNonblockingTriage(options.triageFile)

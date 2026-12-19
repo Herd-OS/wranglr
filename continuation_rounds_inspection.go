@@ -25,14 +25,15 @@ type roundPrepareInput struct {
 }
 
 type roundAssignment struct {
-	Decision    string `json:"decision"`
-	Requirement string `json:"requirement"`
-	Assignment  string `json:"assignment"`
-	ScopeReason string `json:"scope_reason"`
+	Decision          string              `json:"decision"`
+	Requirement       string              `json:"requirement"`
+	Assignment        string              `json:"assignment"`
+	ScopeReason       string              `json:"scope_reason"`
+	ValidationRepairs validationAllowance `json:"validation_repairs,omitempty"`
 }
 
 func (d continuationDecision) assignment() roundAssignment {
-	return roundAssignment{d.Decision, d.Requirement, d.Assignment, d.ScopeReason}
+	return roundAssignment{d.Decision, d.Requirement, d.Assignment, d.ScopeReason, d.ValidationRepairs}
 }
 
 type roundFindingGroup struct {
@@ -426,7 +427,7 @@ func verifyNextRoundAssignment(ctx context.Context, p approvedPlan, out jobOutco
 		return errors.New("advance must bind the exact planned next writer assignment")
 	}
 	d := continuationDecision{AutomaticReviewRepair: true, Candidate: i.Candidate, Decision: a.Decision,
-		Requirement: a.Requirement, Assignment: a.Assignment, ScopeReason: a.ScopeReason, Findings: i.Selections}
+		Requirement: a.Requirement, Assignment: a.Assignment, ScopeReason: a.ScopeReason, ValidationRepairs: a.ValidationRepairs, Findings: i.Selections}
 	if err := d.verifyFinding(ctx, p.directory(), p, out); err != nil {
 		return err
 	}

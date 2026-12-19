@@ -64,6 +64,7 @@ type composeClaim struct {
 }
 
 type composeOwner struct {
+	ValidationProof            string `json:",omitempty"`
 	Binding                    string
 	GuestCopy                  string `json:",omitempty"`
 	Name                       string

@@ -154,6 +154,7 @@ func verifyRoundAssignmentRequirements(d continuationDecision, groups []roundFin
 
 func (a roundAttempt) verifyChild(p approvedPlan, v verifiedRoundOrigin, prior []roundAttempt) error {
 	brief := v.p.planningBrief
+	brief.Limits.ValidationRepairs = v.p.continuationAllowance(a.reserved.Decision, false)
 	brief.DraftIntent, brief.PublicationAuthorized, brief.Repair = nil, false, p.Repair
 	if !a.binds(p, v.origin) || !p.isContinuation() || !reflect.DeepEqual(brief, p.planningBrief) ||
 		!reflect.DeepEqual(v.p.Setup, p.Setup) || p.CommitID != v.p.CommitID ||

@@ -430,8 +430,14 @@ type reviewNativeIdentities struct {
 }
 
 func (r jobExecution) reviewIdentities() reviewNativeIdentities {
+	roots := map[string]bool{r.NativeSessionID: true}
+	for _, a := range r.Implementation.Attempts {
+		if a.RepairRoot != "" {
+			roots[a.RepairRoot] = true
+		}
+	}
 	return reviewNativeIdentities{
-		roots:        map[string]bool{r.NativeSessionID: true},
+		roots:        roots,
 		homes:        map[string]bool{r.Implementation.Prepared.Context.Private: true},
 		views:        map[string]bool{r.Implementation.Prepared.Context.Checkout: true},
 		associations: make(map[string]bool),

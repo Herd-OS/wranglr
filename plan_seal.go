@@ -217,7 +217,13 @@ func (p preparedPlan) review() (reviewProposal, error) {
 	if err := saveProposal(copyPath, data); err != nil {
 		return reviewProposal{}, err
 	}
-	proposal := reviewProposal{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, digest}, Copy: copyPath}
+	proposal := reviewProposal{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, digest, p.Limits.ValidationRepairs}, Copy: copyPath}
+	if p.Setup.Runner == composeRunner {
+		proposal.ValidationRepairScope = "Zero additional validation repair writers per job."
+		if p.Limits.ValidationRepairs == grantRepair {
+			proposal.ValidationRepairScope = "One additional writer action per eligible job after the first verified deterministic required-check failure. Diagnose and repair only within the approved assignment, then rerun all checks. This may also cover the first candidate of a bounded reviewed continuation only when its exact approval covers the action."
+		}
+	}
 	if p.isLocalReviewRepair() {
 		proposal.LocalRepair, err = p.localReview(proposal.Binding)
 		if err != nil {
@@ -228,7 +234,7 @@ func (p preparedPlan) review() (reviewProposal, error) {
 		proposal.DraftReviewSHA256 = p.draftReviewDigest(proposal.Binding)
 		if p.supportsDraftRounds() {
 			proposal.DraftReviewSHA256 = p.roundsDraftReviewDigest(proposal.Binding)
-			proposal.RoundPolicy = new(roundPolicy())
+			proposal.RoundPolicy = new(p.roundPolicy())
 		}
 	}
 	return proposal, nil
@@ -281,8 +287,8 @@ func (p preparedPlan) requireUnsealed() error {
 
 func (p preparedPlan) checkApproval(approval planningApproval) error {
 	binding := approval.Binding
-	if binding != (proposalBinding{p.JobID, p.SpecPath, p.BaseID, binding.SHA256}) || !proposalDigest.MatchString(binding.SHA256) {
-		return errors.New("approval binding does not match the job, spec path, base and a raw SHA-256 digest")
+	if binding != (proposalBinding{p.JobID, p.SpecPath, p.BaseID, binding.SHA256, p.Limits.ValidationRepairs}) || !proposalDigest.MatchString(binding.SHA256) {
+		return errors.New("approval binding does not match the job, spec path, base and a raw SHA-256 digest or validation repair allowance")
 	}
 	if strings.TrimSpace(approval.Decision) == "" {
 		return errors.New("explicit owner approval requires a decision reference")

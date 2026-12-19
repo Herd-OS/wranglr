@@ -76,10 +76,17 @@ authorization gates still apply.
 
 For personal Managed Compose (`Runner: "compose-v2"`), include the runner
 version and set `limits.corrections_per_category: 0` explicitly in the
-preparation brief. The runner performs one initial writer turn, collects and
-checks the exact candidate, and returns the evidence of a failed
-deterministic check. Initial plans allow up to two dispatched planning
-corrections, separate from the zero runtime allowance. The managed selection
+preparation brief. Include the optional integer `limits.validation_repairs`
+in that brief when proposing a bounded repair. Show the owner the exact
+`validation_repair_scope` and allowance from plan review. Omission or `0`
+means zero additional writers. With `1`, the same approval covers one fresh
+writer action per eligible job after the first verified deterministic required
+check failure. The writer must diagnose the cause and make only a minimal fix
+within the assignment. All checks run again within the original time limit.
+The allowance can also cover the first writer candidate of a bounded reviewed
+continuation when its exact approval includes the action. Preserve presence
+and value in the returned binding. Initial plans allow up to two dispatched
+planning corrections, separate from both runtime limits. The managed selection
 has no checkpoint, review resolution, linked repair or writer resume.
 Explain that Docker enforces checkout and Git read-only access for native
 setup proof and ordinary readiness. In native model turns, Codex and its

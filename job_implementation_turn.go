@@ -39,7 +39,7 @@ func (r jobExecution) readImplementationTurn(ctx context.Context, dir string, re
 	}
 	if !status.Started || status.Exit == nil || status.TimedOut || status.Interrupted ||
 		facts.ElapsedMS == nil || *facts.ElapsedMS <= 0 || *facts.ElapsedMS > status.WallMilliseconds || facts.Head != req.Implementation.Head ||
-		facts.Integrity != req.Integrity || facts.Mode != req.Mode || facts.Attempt != req.Attempt ||
+		facts.ValidationProof != req.Implementation.validationProof() || facts.Integrity != req.Integrity || facts.Mode != req.Mode || facts.Attempt != req.Attempt ||
 		(facts.NativeStatus != "timeout" && *facts.ElapsedMS > req.Seconds*1000) ||
 		!reflect.DeepEqual(facts.jobPrepared, r.Implementation.Prepared.jobPrepared) ||
 		facts.Context != *req.Implementation.Context {
@@ -56,7 +56,7 @@ func (r jobExecution) readImplementationTurn(ctx context.Context, dir string, re
 	switch {
 	case facts.NativeStatus == "exit" && nativeExit != nil && *nativeExit == *status.Exit && status.successful():
 		report.Root, stdout, err = implementationNativeEvents(ctx, root)
-		if err != nil || report.Root != facts.Root || req.SessionID != "" && req.SessionID != report.Root {
+		if err != nil || report.Root != facts.Root || req.Mode == validationRepairMode && report.Root == r.NativeSessionID || req.SessionID != "" && req.SessionID != report.Root {
 			return report, fmt.Errorf("native events do not establish the exact implementation root: %v", err)
 		}
 		if req.Mode == resolutionAssess {

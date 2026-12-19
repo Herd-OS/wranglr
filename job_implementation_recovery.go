@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 )
@@ -191,6 +192,11 @@ func (r jobExecution) implementationSummary(cleanup *jobCleanup) jobOutcome {
 		out.AttemptKind = "repair"
 	}
 	corrections := last - 1
+	if last == 2 && r.canRepairValidation() {
+		out.AttemptKind = validationRepairMode
+		out.ValidationRepairAttempted = true
+		corrections = 0
+	}
 	out.ValidationCorrections, out.Candidate, out.Validation = &corrections, a.Candidate, a.Validation
 	if cleanup == nil && r.Implementation.BoundaryDisposition == "quiescent_retained" &&
 		!r.CleanupPending && r.Stage == "finished" {
@@ -231,6 +237,15 @@ func (r *jobExecution) recoverImplementation(ctx context.Context, dir string, ex
 }
 
 func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir string, expected jobOutcome, command string, cleanup *jobCleanup, cleanupErr error) (summary jobOutcome, recoveryErr error) {
+	orphanedRepair := false
+	if r.canRepairValidation() {
+		attempts := len(r.Implementation.Attempts)
+		if attempts == 1 {
+			_, err := os.Lstat(r.implementationAttemptDir(2))
+			orphanedRepair = !errors.Is(err, os.ErrNotExist)
+		}
+		expected.ValidationRepairAttempted = attempts == 2 || orphanedRepair
+	}
 	if cleanupErr != nil {
 		if r.Implementation == nil || !r.Implementation.ReviewsEnabled {
 			return blockedRecovery(expected, cleanupErr)
@@ -244,7 +259,15 @@ func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir
 		return blockedRecovery(expected, err)
 	}
 	out := r.implementationSummary(cleanup)
-	if r.Stage != "finished" && r.Stage != "review" && r.Stage != "resolution" {
+	pending := r.Stage != "finished" && r.Stage != "review" && r.Stage != "resolution"
+	if pending || orphanedRepair {
+		if expected.ValidationRepairAttempted {
+			var err error
+			out, err = r.pendingValidationRepair(ctx, dir, expected, out, orphanedRepair)
+			if err != nil {
+				return blockedRecovery(out, err)
+			}
+		}
 		out.Outcome, out.FailedStep = "ambiguous", r.Stage
 		out.Reason = "an implementation intent has no durable result; further dispatch is fenced"
 		if command == "resume" {
@@ -323,6 +346,41 @@ func (r *jobExecution) recoverImplementationWithCleanup(ctx context.Context, dir
 		return out, errors.New("only a verified implementation repair_pending result can resume")
 	}
 	return r.resumeImplementation(ctx, dir, approved, inputs, retained.Integrity)
+}
+
+// A pending stage can contain completed observations saved before the next
+// stage or the terminal result. Replay their receipts before publishing
+// candidate, validation, or reconciled timing. An unverified repair keeps
+// the time reserved at its last verified dispatch boundary.
+func (r jobExecution) pendingValidationRepair(ctx context.Context, dir string, safe, out jobOutcome, orphaned bool) (jobOutcome, error) {
+	safe.AttemptKind, safe.LastAttempt = validationRepairMode, 2
+	verify, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	approved, _, err := r.recordedImplementationInputs(dir, boundedInputs(verify))
+	if err != nil {
+		return safe, err
+	}
+	if err := r.validateFailedCandidate(verify, approved); err != nil {
+		return safe, err
+	}
+	first := r.Implementation.Attempts[0]
+	safe.ReservedSeconds = *r.Limits.ActiveSeconds - *r.CarriedConsumption.ActiveSeconds - *first.TurnElapsed - *first.CheckElapsed
+	if orphaned {
+		if _, err := r.openImplementationAttempt(2); err != nil {
+			return safe, err
+		}
+		safe.BoundaryState, safe.CleanupPending = out.BoundaryState, out.CleanupPending
+		return safe, nil
+	}
+	if err := r.verifyImplementationAttempt(verify, 2, "", true, approved.Repair); err != nil {
+		return safe, err
+	}
+	if r.Implementation.Attempts[1].CheckElapsed != nil {
+		if err := r.verifyValidationBundle(verify, approved, 2); err != nil {
+			return safe, err
+		}
+	}
+	return out, nil
 }
 
 func (r *jobExecution) verifyImplementationEvidence(ctx context.Context, approved approvedPlan, cleanup *jobCleanup, delivery *deliveryImport) (implementationRetained, error, error) {

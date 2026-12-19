@@ -245,7 +245,7 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 	}
 	cap, time, zero := int64(1), int64(20), int64(0)
 	original := approvedPlan{preparedPlan: preparedPlan{planningBrief: planningBrief{PublicationAuthorized: true,
-		BaseID: f.oid["B"], Limits: planningLimits{&cap, &time}}},
+		BaseID: f.oid["B"], Limits: planningLimits{&cap, &time, ""}}},
 		Approval: planningApproval{Consumption: planningConsumption{&zero, &zero}}}
 	rec := repairRecord{1, handoffDigest(original), fixtureGitHubRepo, 99, 17, "node", before.URL, "grant",
 		[]repairAttempt{{repairIntent: repairIntent{ID: strings.Repeat("a", 64), repairTrigger: repairTrigger{f.oid["F"], f.oid["B"], "ci"},

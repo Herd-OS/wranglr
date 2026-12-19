@@ -369,7 +369,7 @@ func verifyCollectionReceipt(dir string, p approvedPlan, out jobOutcome, initial
 	}
 	mode := "ordinary"
 	if receipt.Nonblocking != nil {
-		if !initialDraft || out.Outcome != ownerFindingsOutcome || receipt.Nonblocking.BindingSHA256 != receipt.nonblockingBinding() {
+		if !initialDraft || out.LastAttempt != 1 || out.Outcome != ownerFindingsOutcome || receipt.Nonblocking.BindingSHA256 != receipt.nonblockingBinding() {
 			return receipt, "", errors.New("invalid nonblocking collection for this operation")
 		}
 		if err := requireAbsent(store, ownerAcceptanceReceiptFile); err != nil {
@@ -385,7 +385,7 @@ func verifyCollectionReceipt(dir string, p approvedPlan, out jobOutcome, initial
 		r.TopicRef != p.branchRef() || r.Candidate != out.Candidate || r.Outcome != out.Outcome ||
 		r.BaseID != p.BaseID || r.SpecCommit != p.CommitID || r.SpecPath != p.SpecPath ||
 		r.SpecSHA256 != p.Approval.Binding.SHA256 || r.Validation != out.Validation ||
-		r.EvidenceDir != out.EvidenceDir || r.CollectionDir != filepath.Join(out.EvidenceDir, "implementation-1", "collect") ||
+		r.EvidenceDir != out.EvidenceDir || r.CollectionDir != filepath.Join(out.EvidenceDir, fmt.Sprintf("implementation-%d", out.LastAttempt), "collect") ||
 		r.OwnerAcceptanceReceipt != "" {
 		return receipt, "", errors.Join(err, errors.New("collection receipt does not bind the original evidence and delivery store"))
 	}

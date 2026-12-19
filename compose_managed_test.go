@@ -744,7 +744,7 @@ func TestManagedComposePlanningRevisionHandoff(t *testing.T) {
 	}
 	f, brief := managedPlanningFixture(t)
 	zero, limit := int64(0), int64(3600)
-	brief.Limits = planningLimits{&zero, &limit}
+	brief.Limits = planningLimits{&zero, &limit, ""}
 	var plan preparedPlan
 	planSuccess(t, brief, &plan, "prepare")
 	preparation := filepath.Join(plan.directory(), "prepared.json")
@@ -885,6 +885,10 @@ func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []stri
 		t.Fatal(err)
 	}
 	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
+	if slices.Equal(checks, repairCheckNames) {
+		settings.Checks = repairCheckPlan
+		settings.SetupCheck = "offline-go"
+	}
 	f.provisionComposeLogin(t, settings.AuthFile)
 	raw, err := toml.Marshal(settings)
 	if err != nil {
@@ -1932,6 +1936,14 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 				`printf 'checker uid=%s gid=%s\n' "$(id -u)" "$(id -g)" >&2; exec "$@"`, "credential-observer", cmd.Path}, cmd.Args[1:]...)
 			cmd.Path = "/bin/sh"
 		}
+		if action == "check" && (cmd.Path == "/usr/local/bin/wranglr-plugin-check" || cmd.Path == "/usr/local/bin/wranglr-go-check") {
+			// Simulate the image programs in the independent check checkout.
+			// Record the literal input and the revision each program actually saw.
+			cmd.Path = "/bin/sh"
+			cmd.Args = append([]string{"/bin/sh", "-ec", `test -x scripts/check-cli-offline
+ test -z "${CODEX_HOME-}${OPENAI_API_KEY-}"
+ printf '%s %s %s\n' "$0" "${1-}" "$(git rev-parse HEAD)"`}, cmd.Args...)
+		}
 		if action == "proof-validate" || action == "check" {
 			if !slices.Contains(cmd.Env, "TMPDIR=/tmp") || slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, defaultScratchEnv+"=") }) {
 				return composeNativeStatus{}, errors.New("offline check inherited host scratch")
@@ -1981,6 +1993,11 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 		return status, err
 	}
 	var output io.Writer = os.Stdout
+	if action == "check" {
+		if scenario, _ := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-validation")); string(scenario) == "missing" {
+			output = io.Discard
+		}
+	}
 	if action == "prepare" {
 		if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-drop-prepare-archive")); err == nil {
 			output = io.Discard
@@ -2153,6 +2170,7 @@ func runManagedNativeFixture() int {
 		fixtureOK(os.Rename(replacement, authPath))
 		fixtureOK(os.WriteFile(replacement, []byte("synthetic refresh sidecar"), 0600))
 	}
+	rootID := fixtureID
 	var result any
 	switch schema {
 	case `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`:
@@ -2180,6 +2198,15 @@ func runManagedNativeFixture() int {
 		skill, _ := jobInstruction(executionSkillDir+"/SKILL.md", false)
 		result = jobResult{true, digestBytes(raw), readinessMarker(skill)}
 	case implementationResultSchema:
+		if strings.Contains(prompt, "fresh Managed Compose validation repair") {
+			rootID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+			result = fixtureValidationWriter(dir, filepath.Dir(home), prompt, true)
+			break
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(home), "fixture-validation")); err == nil {
+			result = fixtureValidationWriter(dir, filepath.Dir(home), prompt, false)
+			break
+		}
 		if !slices.Equal(args[7:], []string{"-"}) || !strings.HasPrefix(prompt, "$wranglr-execution") {
 			panic("implementation prompt is not the fixed host prompt")
 		}
@@ -2314,7 +2341,7 @@ func runManagedNativeFixture() int {
 		panic("launcher did not transfer the exact result schema")
 	}
 	fixtureOK(os.WriteFile(resultFile, fixtureValue(json.Marshal(result)), 0600))
-	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", fixtureID)
+	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":%q}\n{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"}\n", rootID)
 	return 0
 }
 

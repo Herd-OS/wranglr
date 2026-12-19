@@ -138,22 +138,23 @@ func (p preparedPlan) draftReviewDigest(binding proposalBinding) string {
 const automaticRepairLimit = 3
 
 type draftRoundPolicy struct {
-	Version           int  `json:"version"`
-	Attempts          int  `json:"total_attempts"`
-	PrivateRepair     bool `json:"private_in_scope_repair"`
-	FinalFastForwards int  `json:"same_draft_fast_forwards"`
-	StopBodyUpdates   int  `json:"stop_body_updates"`
+	Version           int                 `json:"version"`
+	Attempts          int                 `json:"total_attempts"`
+	PrivateRepair     bool                `json:"private_in_scope_repair"`
+	FinalFastForwards int                 `json:"same_draft_fast_forwards"`
+	StopBodyUpdates   int                 `json:"stop_body_updates"`
+	ValidationRepairs validationAllowance `json:"validation_repairs,omitempty"`
 }
 
-func roundPolicy() draftRoundPolicy {
-	return draftRoundPolicy{2, automaticRepairLimit, true, 1, 1}
+func (p preparedPlan) roundPolicy() draftRoundPolicy {
+	return draftRoundPolicy{2, automaticRepairLimit, true, 1, 1, p.Limits.ValidationRepairs}
 }
 
 func (p preparedPlan) roundsDraftReviewDigest(binding proposalBinding) string {
 	return continuationDigest(struct {
 		DraftReview string           `json:"draft_review_sha256"`
 		Policy      draftRoundPolicy `json:"policy"`
-	}{p.draftReviewDigest(binding), roundPolicy()})
+	}{p.draftReviewDigest(binding), p.roundPolicy()})
 }
 
 func (p preparedPlan) supportsDraftRounds() bool {
@@ -228,7 +229,7 @@ func (p approvedPlan) draftDecisionEvidence() draftDecisionEvidence {
 	}
 	var policy *draftRoundPolicy
 	if p.hasDraftRounds() {
-		policy = new(roundPolicy())
+		policy = new(p.roundPolicy())
 	}
 	return draftDecisionEvidence{
 		HandoffSHA256: handoffDigest(p), Decision: p.Approval.Decision,

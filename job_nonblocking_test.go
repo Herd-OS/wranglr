@@ -50,7 +50,7 @@ func TestJobCollectNonblocking(t *testing.T) {
 	requireOwnerFixtureHost(t)
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	brief.DraftIntent = fixtureDraftIntent(brief)
-	brief.Limits = planningLimits{new(int64(0)), new(int64(142))}
+	brief.Limits = planningLimits{CorrectionsPerCategory: new(int64(0)), ActiveSeconds: new(int64(142))}
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
 	writeDraft(t, prepared, fixtureSpec)
@@ -284,5 +284,121 @@ func TestJobCollectNonblockingWithoutGrant(t *testing.T) {
 	remote := new(fixtureContinuationRemote)
 	if _, err := openManagedDraft(t.Context(), p.JobID, draftPublicationInput{Candidate: out.Candidate}, remote); err == nil || remote.probes != 0 || remote.pushes != 0 || remote.created {
 		t.Fatalf("collection granted publication: %v", err)
+	}
+}
+
+func TestJobCollectNonblockingRefusesValidationRepair(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	for _, mode := range []string{"for-draft", "owner-acceptance"} {
+		t.Run(mode, func(t *testing.T) {
+			f, brief := managedPlanningFixtureWithReviews(t, true, repairCheckNames)
+			brief.DraftIntent = fixtureDraftIntent(brief)
+			brief.Limits = planningLimits{
+				CorrectionsPerCategory: new(int64(0)), ActiveSeconds: new(int64(622)), ValidationRepairs: grantRepair,
+			}
+			var prepared preparedPlan
+			planSuccess(t, brief, &prepared, "prepare")
+			writeDraft(t, prepared, validationFixtureSpec)
+			approval := reviewDraft(t, prepared)
+			approval.DraftOwnerResponse = "1"
+			approval.Consumption = planningConsumption{new(int64(1)), new(int64(22))}
+			var p approvedPlan
+			planSuccess(t, approval, &p, "seal", prepared.JobID)
+			dir := p.directory()
+			store := filepath.Join(dir, "delivery.git")
+			write(t, filepath.Join(dir, "fixture-validation"), "fixed", 0600)
+			write(t, filepath.Join(dir, "fixture-review-fault"), "validation-repair-findings", 0600)
+			requireJobState(t, f, p.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
+			out := requireJobState(t, f, p.JobID, "status", 0, ownerFindingsOutcome, "removed")
+			var record jobExecution
+			fixtureOK(readJobJSON(dir, jobRecordFile, &record))
+			if out.LastAttempt != 2 || out.Validation != "passed" || len(record.Implementation.Attempts) != 2 ||
+				len(out.Reviews) != len(reviewPasses) || len(out.Reviews[2].Report.Findings) != 1 {
+				t.Fatalf("expected findings on a passing repair: %+v", out)
+			}
+			first, final := record.Implementation.Attempts[0], record.Implementation.Attempts[1]
+			if first.Validation != "check_failed" || first.Candidate == final.Candidate || final.Candidate != out.Candidate {
+				t.Fatalf("expected a distinct failed predecessor before %s", out.Candidate)
+			}
+			path := filepath.Join(f.base, "triage.json")
+			decision := fixtureNonblockingTriage(p, out)
+			decision.Groups[0].Requirement = "Preserve the assertion that an interruption during readiness prevents\ninstallation."
+			for _, attempt := range []int{1, out.LastAttempt} {
+				decision.Attempt = attempt
+				write(t, path, string(fixtureValue(json.Marshal(decision))), 0600)
+				if data, diag, code := runCollectCLI(t, f, p.JobID, "--nonblocking-triage", path); code != 1 || len(data) != 0 ||
+					!strings.Contains(diag, "one-attempt initial candidate") {
+					t.Fatalf("nonblocking repair collection accepted attempt %d: %d %s %s", attempt, code, data, diag)
+				}
+				assertAbsent(t, store)
+			}
+
+			options := []string{p.JobID, "--" + mode}
+			if mode == "owner-acceptance" {
+				decision := ownerAcceptance{
+					Version: 1, Decision: "accept_unresolved_findings", JobID: p.JobID, Candidate: out.Candidate, Reviews: ownerFixtureDigests(out),
+				}
+				options = append(options, saveOwnerFixtureDecision(t, f, decision))
+			}
+			data, diag, code := runCollectCLI(t, f, options...)
+			var result deliveryResult
+			wantDir := filepath.Join(record.implementationAttemptDir(out.LastAttempt), "collect")
+			if code != 0 || json.Unmarshal(data, &result) != nil || result.CollectionDir != wantDir || result.Candidate != out.Candidate {
+				t.Fatalf("%s collection did not use the final candidate: %d %s %s", mode, code, data, diag)
+			}
+			remote, input := initialDraftFixture(t, f, p, out, store)
+			raw := string(fixtureValue(json.Marshal(input)))
+			localRefusal := func(t *testing.T, raw, diagnostic string) {
+				t.Helper()
+				_, err := runInitialDraftFixtureCLI(t, p.JobID, remote, raw)
+				if err == nil || !strings.Contains(err.Error(), diagnostic) || remote.probes != 0 || remote.pushes != 0 || remote.created {
+					t.Fatalf("expected local refusal containing %q: %v %+v", diagnostic, err, remote)
+				}
+			}
+			if mode == "owner-acceptance" {
+				var receipt ownerAcceptanceReceipt
+				fixtureOK(readJobJSON(store, ownerAcceptanceReceiptFile, &receipt))
+				if receipt.Attempt != out.LastAttempt || receipt.CollectionSHA256 != final.CollectionSHA256 ||
+					receipt.ManifestSHA256 != final.ReviewManifestSHA256 || receipt.Decision.Candidate != out.Candidate {
+					t.Fatalf("owner acceptance did not bind the final attempt: %+v", receipt)
+				}
+				localRefusal(t, raw, "read exact collection receipt")
+				return
+			}
+			t.Run("predecessor receipt", func(t *testing.T) {
+				path := filepath.Join(store, continuationCollectionFile)
+				original := contents(t, path)
+				t.Cleanup(func() { write(t, path, original, 0600) })
+				var receipt continuationCollection
+				fixtureOK(readJobJSON(store, continuationCollectionFile, &receipt))
+				receipt.Result.CollectionDir = filepath.Join(record.implementationAttemptDir(1), "collect")
+				writeJobRecord(t, store, continuationCollectionFile, receipt)
+				localRefusal(t, raw, "collection receipt does not bind")
+			})
+			t.Run("changed predecessor evidence", func(t *testing.T) {
+				path := filepath.Join(record.implementationAttemptDir(1), "collect", implementationLog(3, "stderr"))
+				original := contents(t, path)
+				t.Cleanup(func() { write(t, path, original, 0600) })
+				write(t, path, original+"changed", 0600)
+				localRefusal(t, raw, "")
+			})
+			t.Run("changed final review", func(t *testing.T) {
+				path := filepath.Join(out.Reviews[2].Evidence, "result.json")
+				original := contents(t, path)
+				t.Cleanup(func() { write(t, path, original, 0600) })
+				write(t, path, strings.Replace(original, out.Candidate, first.Candidate, 1), 0600)
+				localRefusal(t, raw, "")
+			})
+			t.Run("nonblocking draft request", func(t *testing.T) {
+				changed := input
+				changed.Findings, changed.Payload = nil, &draftPayloadInspection{}
+				localRefusal(t, string(fixtureValue(json.Marshal(changed))), "unexpected nonblocking draft inspection")
+			})
+			opened, err := runInitialDraftFixtureCLI(t, p.JobID, remote, raw)
+			if err != nil || opened.After.Refs.Topic != out.Candidate || remote.pushes != 1 || remote.creationCount != 1 ||
+				!strings.Contains(remote.body, draftFindingsHeading) || !strings.Contains(remote.body, input.Findings[0].Summary) {
+				t.Fatalf("unresolved draft did not publish the final candidate and its findings: %v %+v %q", err, opened, remote.body)
+			}
+		})
 	}
 }

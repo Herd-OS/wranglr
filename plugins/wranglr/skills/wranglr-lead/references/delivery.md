@@ -61,7 +61,8 @@ local acceptance path where appropriate.
 For unresolved findings eligible for public disclosure on an initial personal Managed Compose job with verified
 `reviews_complete_with_findings`, run `wranglr job collect JOB_ID --for-draft`
 on the host. The command verifies sealed draft authority and installs the
-exact candidate privately.
+exact candidate privately. If the job completed a sealed bounded validation
+repair, bind this collection to the passing final attempt and its reviews.
 Proceed under the prior grant without a separate chat acceptance or rationale.
 Preserve a failed attempt and stop this path without retrying in another mode.
 
@@ -77,8 +78,9 @@ which invocation ran or whether it succeeded.
 
 For an initial personal Managed Compose job with complete reviews and
 unresolved findings, use a successful terminal `wranglr job status JOB_ID` from
-a supported verifier. Link an immutable, owner-accessible private review
-of this exact candidate and the exact spec copy. If either is unavailable,
+a supported verifier. After a sealed bounded validation repair, use the
+passing final attempt and its verified reports. Link an immutable,
+owner-accessible private review of this exact candidate and the exact spec copy. If either is unavailable,
 block the decision. In that review include the full job and candidate IDs, validation,
 confirmed removal, and the verified `evidence_sha256` for each of `complexity`,
 `correctness`, and `tests`. Present every finding with its pass, location,
@@ -154,7 +156,10 @@ top-level fields.
   `automatic_review_repair` and `acceptance_sha256`.
 
 Run `wranglr plan prepare --managed-local-review-repair < decision.json`.
-Review the child with `wranglr plan review JOB_ID`. Verify its start,
+Include integer `validation_repairs` in the bounded decision only within
+the original sealed limit. Omission or zero disables the additional writer.
+Review the child with `wranglr plan review JOB_ID`. Show its effective
+allowance and scope in the exact owner review. Verify its start,
 unchanged spec, scope, remaining time and carried usage. Link both exact
 private reviews before asking for a distinct owner decision.
 
@@ -172,7 +177,7 @@ Run `wranglr plan seal JOB_ID` only with the new decision reference,
 exact child binding,
 `local_review_repair_sha256` from `local_review_repair.sha256` and cumulative
 consumption including carried usage. Run `wranglr job run JOB_ID --implement`
-privately with the original ordered checks and zero runtime corrections.
+privately with the original ordered checks and zero generic corrections.
 Check `wranglr job status JOB_ID`. After reconciling terminal evidence and
 confirming removal, record closure with
 `wranglr job close-reviewed-continuation JOB_ID` before inspection.

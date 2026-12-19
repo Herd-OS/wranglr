@@ -90,10 +90,15 @@ func setupContinuationFixture(t *testing.T, fault string) (fixture, approvedPlan
 
 func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
 	t.Helper()
+	return setupContinuationFixtureWithGrant(t, fault, spec, "")
+}
+
+func setupContinuationFixtureWithGrant(t *testing.T, fault, spec string, allowance validationAllowance) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
+	t.Helper()
 	requireOwnerFixtureHost(t)
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	brief.DraftIntent = fixtureDraftIntent(brief)
-	brief.Limits = planningLimits{new(int64(0)), new(int64(142))}
+	brief.Limits = planningLimits{new(int64(0)), new(int64(142)), allowance}
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
 	writeDraft(t, prepared, spec)
