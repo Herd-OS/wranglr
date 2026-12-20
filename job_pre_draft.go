@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"syscall"
 )
 
@@ -33,6 +34,81 @@ func (d *preDraftDecision) UnmarshalJSON(data []byte) error {
 const preDraftCollectionPin = "managed-pre-draft-collection.json"
 const missingPrivateReceiptReason = "missing_check_receipt"
 
+func readPreDraftCandidateRecord(dir, candidate, digest string) (jobExecution, error) {
+	var record jobExecution
+	raw, err := readBoundedJobFile(dir, jobRecordFile, true)
+	if err != nil || digestBytes(raw) != digest || decodeJobJSON(raw, &record) != nil ||
+		record.Implementation == nil || len(record.Implementation.Attempts) != 1 ||
+		record.Implementation.Attempts[0].Candidate != candidate ||
+		record.Implementation.Attempts[0].Validation != "passed" {
+		return record, errors.New("pre-draft execution differs from its verified candidate evidence")
+	}
+	return record, nil
+}
+
+func preDraftCheckArtifacts(ctx context.Context, p approvedPlan, imported inspectedDelivery, evidence localCandidateEvidence) ([]implementationStream, error) {
+	record, err := readPreDraftCandidateRecord(p.directory(), imported.candidate, evidence.Execution)
+	if err != nil {
+		return nil, err
+	}
+	artifacts, err := imported.collection.ledgerArtifacts(ctx, imported.collectionDir)
+	if err != nil || collectionLedgerDigest(artifacts) != record.Implementation.Attempts[0].CollectionSHA256 {
+		return nil, errors.Join(err, errors.New("pre-draft artifacts differ from the verified collection ledger"))
+	}
+	root, err := os.OpenRoot(imported.collectionDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	bundle, err := readImplementationStream(ctx, root, "candidate.bundle", true)
+	if err != nil || bundle.SHA256 != evidence.CandidateBundle {
+		return nil, errors.Join(err, errors.New("pre-draft bundle differs from the verified candidate bundle"))
+	}
+	artifacts = append(artifacts, bundle)
+	for _, check := range imported.collection.Checks {
+		artifacts = append(artifacts, check.Stdout, check.Stderr)
+	}
+	return artifacts, nil
+}
+
+func (e localCandidateEvidence) checkSurvivingArtifacts(ctx context.Context, dir, missing, ledger string, required int) bool {
+	names := append(slices.Clone(collectionLedgerFiles[:]), "candidate.bundle")
+	streamStart := len(names)
+	for i := range required {
+		names = append(names, implementationLog(i, "stdout"), implementationLog(i, "stderr"))
+	}
+	if len(e.CheckArtifacts) != len(names) {
+		return false
+	}
+	for _, want := range e.CheckArtifacts {
+		if want.Bytes == nil || *want.Bytes < 0 || *want.Bytes > implementationByteLimit || !proposalDigest.MatchString(want.SHA256) {
+			return false
+		}
+	}
+	if e.CheckArtifacts[0].SHA256 != e.Collection || e.CheckArtifacts[streamStart-1].SHA256 != e.CandidateBundle ||
+		collectionLedgerDigest(e.CheckArtifacts) != ledger {
+		return false
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	sawMissing := false
+	for i, name := range names {
+		actual, err := readImplementationStream(ctx, root, name, true)
+		if (i == 0 || i >= streamStart) && errors.Is(err, os.ErrNotExist) && requireAbsent(dir, name) == nil {
+			sawMissing = sawMissing || name == missing
+			continue
+		}
+		want := e.CheckArtifacts[i]
+		if err != nil || *actual.Bytes != *want.Bytes || actual.SHA256 != want.SHA256 {
+			return false
+		}
+	}
+	return sawMissing
+}
+
 // Only a missing required check artifact from terminal replay permits using the
 // previously pinned closure. Changed evidence still needs reconciliation.
 func missingPrivateCheckArtifact(ctx context.Context, p approvedPlan, r continuationReservation, replayErr error) bool {
@@ -45,21 +121,15 @@ func missingPrivateCheckArtifact(ctx context.Context, p approvedPlan, r continua
 		return false
 	}
 	dir := p.directory()
-	raw, err := readBoundedJobFile(dir, jobRecordFile, true)
-	var record jobExecution
-	if err != nil || digestBytes(raw) != r.Local.Candidate.Execution || decodeJobJSON(raw, &record) != nil {
-		return false
-	}
-	if record.Implementation == nil || len(record.Implementation.Attempts) != 1 ||
-		record.Implementation.Attempts[0].Candidate != r.Closed.Revision ||
-		record.Implementation.Attempts[0].Validation != "passed" {
+	record, err := readPreDraftCandidateRecord(dir, r.Closed.Revision, r.Local.Candidate.Execution)
+	if err != nil {
 		return false
 	}
 	cleanup, err := record.readCleanup(dir)
 	if err != nil || cleanup == nil || !cleanup.Confirmed {
 		return false
 	}
-	raw, err = readBoundedJobFile(dir, jobCleanupFile, true)
+	raw, err := readBoundedJobFile(dir, jobCleanupFile, true)
 	if err != nil || digestBytes(raw) != r.Local.Candidate.Cleanup {
 		return false
 	}
@@ -68,23 +138,8 @@ func missingPrivateCheckArtifact(ctx context.Context, p approvedPlan, r continua
 		return false
 	}
 	collect, err := jobEvidenceDirectory(attempt, "collect")
-	if err != nil || collect != missing.dir || requireAbsent(collect, missing.name) != nil {
-		return false
-	}
-	root, err := os.OpenRoot(collect)
-	if err != nil {
-		return false
-	}
-	defer root.Close()
-	bundle, err := implementationFile(ctx, root, "candidate.bundle")
-	if err != nil || bundle.SHA256 != r.Local.Candidate.CandidateBundle {
-		return false
-	}
-	if missing.name == "collected.json" {
-		return true
-	}
-	raw, err = readBoundedJobFile(collect, "collected.json", true)
-	return err == nil && digestBytes(raw) == r.Local.Candidate.Collection
+	return err == nil && collect == missing.dir &&
+		r.Local.Candidate.checkSurvivingArtifacts(ctx, collect, missing.name, record.Implementation.Attempts[0].CollectionSHA256, len(p.RequiredChecks))
 }
 
 func unusedPrivateSlot(dir string) error {

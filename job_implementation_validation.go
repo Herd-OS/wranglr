@@ -158,13 +158,39 @@ func readCollectionReceipt(dir string) (implementationCollection, error) {
 	return result, nil
 }
 
-func (c implementationCollection) digest(ctx context.Context, dir string) (string, error) {
-	// The verified receipt binds the raw bundle and streams by digest. Hash
-	// the bytes actually decoded alongside the remaining collection evidence.
+var collectionLedgerFiles = [...]string{"collected.json", "invocation.json", "exit.json", "candidate.diff"}
+
+func (c implementationCollection) ledgerArtifacts(ctx context.Context, dir string) ([]implementationStream, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	// Use the bytes already decoded, so the digest identifies the exact receipt
+	// that was verified even if the file changes during replay.
+	artifacts := []implementationStream{{new(int64(len(c.rawReceipt))), digestBytes(c.rawReceipt)}}
+	for _, name := range collectionLedgerFiles[1:] {
+		stream, err := implementationFile(ctx, root, name)
+		if err != nil {
+			return nil, err
+		}
+		artifacts = append(artifacts, stream)
+	}
+	return artifacts, nil
+}
+
+func collectionLedgerDigest(artifacts []implementationStream) string {
 	var evidence bytes.Buffer
-	fmt.Fprintf(&evidence, "collected.json %d %s\n", len(c.rawReceipt), digestBytes(c.rawReceipt))
-	if err := appendImplementationEvidence(ctx, dir, &evidence, "invocation.json", "exit.json", "candidate.diff"); err != nil {
+	for i, name := range collectionLedgerFiles {
+		fmt.Fprintf(&evidence, "%s %d %s\n", name, *artifacts[i].Bytes, artifacts[i].SHA256)
+	}
+	return digestBytes(evidence.Bytes())
+}
+
+func (c implementationCollection) digest(ctx context.Context, dir string) (string, error) {
+	artifacts, err := c.ledgerArtifacts(ctx, dir)
+	if err != nil {
 		return "", err
 	}
-	return digestBytes(evidence.Bytes()), nil
+	return collectionLedgerDigest(artifacts), nil
 }

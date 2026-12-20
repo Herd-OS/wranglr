@@ -32,13 +32,14 @@ func (d localContinuationDecision) writerAssignment() string {
 }
 
 type localCandidateEvidence struct {
-	Terminal        string   `json:"terminal_sha256"`
-	Execution       string   `json:"execution_sha256"`
-	Cleanup         string   `json:"cleanup_sha256"`
-	Collection      string   `json:"collection_sha256"`
-	ApprovalBundle  string   `json:"approval_bundle_sha256"`
-	CandidateBundle string   `json:"candidate_bundle_sha256"`
-	Reports         []string `json:"report_sha256s"`
+	Terminal        string                 `json:"terminal_sha256"`
+	Execution       string                 `json:"execution_sha256"`
+	Cleanup         string                 `json:"cleanup_sha256"`
+	Collection      string                 `json:"collection_sha256"`
+	ApprovalBundle  string                 `json:"approval_bundle_sha256"`
+	CandidateBundle string                 `json:"candidate_bundle_sha256"`
+	Reports         []string               `json:"report_sha256s"`
+	CheckArtifacts  []implementationStream `json:"check_collection_artifacts,omitempty"`
 }
 
 type localContinuationRecord struct {
@@ -541,6 +542,14 @@ func localClosure(ctx context.Context, p approvedPlan, r continuationReservation
 	evidence, err := readLocalCandidateEvidence(p.directory(), out, imported, bundle)
 	if err != nil {
 		return closed, nil, err
+	}
+	// Older closures can still replay from intact evidence. Only a closure
+	// already pinned with artifact identities can handle later absence.
+	if p.RepairProof.PreDraft && (r.Closed == nil || r.Local.Candidate != nil && len(r.Local.Candidate.CheckArtifacts) != 0) {
+		evidence.CheckArtifacts, err = preDraftCheckArtifacts(ctx, p, imported, evidence)
+		if err != nil {
+			return closed, nil, err
+		}
 	}
 	return finish(&evidence, imported)
 }

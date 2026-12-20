@@ -251,7 +251,9 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 				t.Fatal("conflicting evidence changed the inspection journal")
 			}
 
-			for _, scenario := range []string{"missing decision", "explicit failure", "missing retained receipt", "missing required stderr"} {
+			for _, scenario := range []string{
+				"missing decision", "explicit failure", "empty additional checks", "missing retained receipt", "missing required stderr",
+			} {
 				t.Run(scenario, func(t *testing.T) {
 					request, evidence := inspection, *inspection.PreDraft
 					request.PreDraft = &evidence
@@ -263,6 +265,9 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 					case "explicit failure":
 						evidence.Additional = slices.Clone(evidence.Additional)
 						evidence.Additional[0].Passed = false
+					case "empty additional checks":
+						evidence.Additional = []acceptanceCheck{}
+						request.Decision, request.Reason = roundStop, "acceptance_check"
 					case "missing retained receipt", "missing required stderr":
 						wantReason = missingPrivateReceiptReason
 						artifact := receiptPath
@@ -291,21 +296,24 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 						if contents(t, journal) != saved {
 							t.Fatal("stale inspection changed the journal")
 						}
-						conflict := filepath.Join(filepath.Dir(stream), "candidate.bundle")
+						conflicts := []string{"candidate.bundle", "candidate.diff", implementationLog(1, "stdout")}
 						if scenario == "missing required stderr" {
-							conflict = filepath.Join(filepath.Dir(stream), implementationLog(1, "stdout"))
+							conflicts = []string{implementationLog(1, "stdout")}
 						}
-						exact := contents(t, conflict)
-						write(t, conflict, exact+"changed retained evidence", 0600)
-						_, err := closeContinuationWithInspection(ctx, result.Child, &request)
-						write(t, conflict, exact, 0600)
-						if err == nil || scenario == "missing required stderr" &&
-							!strings.Contains(err.Error(), "does not match the recorded byte count and digest") {
-							t.Fatalf("missing artifact masked conflicting evidence in %s: %v", filepath.Base(conflict), err)
-						}
-						assertAbsent(t, pin)
-						if contents(t, journal) != saved {
-							t.Fatal("conflicting evidence changed the journal")
+						for _, name := range conflicts {
+							conflict := filepath.Join(filepath.Dir(stream), name)
+							exact := contents(t, conflict)
+							write(t, conflict, exact+"changed retained evidence", 0600)
+							_, err := closeContinuationWithInspection(ctx, result.Child, &request)
+							write(t, conflict, exact, 0600)
+							if err == nil || scenario == "missing required stderr" &&
+								!strings.Contains(err.Error(), "does not match the recorded byte count and digest") {
+								t.Fatalf("missing artifact masked conflicting evidence in %s: %v", name, err)
+							}
+							assertAbsent(t, pin)
+							if contents(t, journal) != saved {
+								t.Fatal("conflicting evidence changed the journal")
+							}
 						}
 					}
 					// Reset only the mutable inspection state between cases.
@@ -399,5 +407,8 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			t.Fatal("wrong publication or replay")
 		}
 		checkLocalRemoteTripwire(t, "publication and re-entry", log)
+		if writers != 1 || contents(t, trace) != writerTrace {
+			t.Fatal("acceptance and publication changed the native writer trace")
+		}
 	})
 }
