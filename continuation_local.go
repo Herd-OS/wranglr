@@ -545,12 +545,20 @@ func localClosure(ctx context.Context, p approvedPlan, r continuationReservation
 	return finish(&evidence, imported)
 }
 
-func verifyLocalInspection(ctx context.Context, p approvedPlan, r continuationReservation, out jobOutcome, imported inspectedDelivery, i roundInspection) error {
+func verifyLocalInspectionBinding(p approvedPlan, r continuationReservation, candidate string, usage *int64, i roundInspection) error {
 	if r.Closed == nil || i.Ordinal != 1 || i.Claim != r.Claim || i.Closure != continuationDigest(*r.Closed) ||
-		i.Predecessor != p.RepairProof.Start || i.Candidate != out.Candidate || i.PlanningSeconds == nil ||
-		*i.PlanningSeconds < 0 || *i.PlanningSeconds > *p.Limits.ActiveSeconds-*out.Consumption.ActiveSeconds ||
+		i.Predecessor != p.RepairProof.Start || i.Candidate != candidate || i.PlanningSeconds == nil ||
+		usage == nil || *usage < 0 || *usage > *p.Limits.ActiveSeconds ||
+		*i.PlanningSeconds < 0 || *i.PlanningSeconds > *p.Limits.ActiveSeconds-*usage ||
 		len(i.Selections) != 0 || i.NextAssignment != nil {
 		return errors.New("inspection requires the exact local claim, closure, revisions and known usage")
+	}
+	return nil
+}
+
+func verifyLocalInspection(ctx context.Context, p approvedPlan, r continuationReservation, out jobOutcome, imported inspectedDelivery, i roundInspection) error {
+	if err := verifyLocalInspectionBinding(p, r, out.Candidate, out.Consumption.ActiveSeconds, i); err != nil {
+		return err
 	}
 	store := imported.store
 	if store == "" {
@@ -637,6 +645,12 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 			view.GroupDigests[group.ID] = continuationDigest(group)
 		}
 	}
+	if p.RepairProof.PreDraft && r.Closed != nil && r.Local.Inspection != nil && check.Decision == roundStop && check.Reason == missingPrivateReceiptReason {
+		result := *r.Closed
+		view.Closure, view.Disposition, view.Reason = check.Closure, check.Decision, check.Reason
+		result.Local = view
+		return result, nil
+	}
 	closed, evidence, err := localClosure(ctx, p, r, func(out jobOutcome, imported inspectedDelivery) error {
 		store := imported.store
 		if store != "" {
@@ -666,7 +680,23 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 		return err
 	})
 	if err != nil {
-		return closed, err
+		if inspection == nil || r.Local.Inspection != nil || inspection.Decision != roundAccept || inspection.Reason != "" ||
+			!inspection.Scope || !inspection.Exposure || !inspection.Checks || inspection.Patches == nil ||
+			!missingPrivateCheckReceipt(p, r, err) {
+			return closed, err
+		}
+		if err := verifyLocalInspectionBinding(p, r, r.Closed.Revision, r.Closed.Consumption.ActiveSeconds, *inspection); err != nil {
+			return closed, err
+		}
+		// Record only the bound charge and stop. The proposed inspection never
+		// verified against a candidate import, so retain the previous closure.
+		inspection = &roundInspection{
+			Ordinal: inspection.Ordinal, Claim: inspection.Claim, Closure: inspection.Closure,
+			Predecessor: inspection.Predecessor, Candidate: inspection.Candidate, PlanningSeconds: inspection.PlanningSeconds,
+			Decision: roundStop, Reason: missingPrivateReceiptReason,
+		}
+		closed = *r.Closed
+		view.Disposition, view.Reason = inspection.Decision, inspection.Reason
 	}
 	view.Closure = continuationDigest(closed)
 	result := closed
@@ -674,10 +704,11 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 	if r.Closed != nil && (inspection == nil || r.Local.Inspection != nil) {
 		return result, nil
 	}
-	r.Closed, r.Local.Candidate, r.Local.Inspection = &closed, evidence, inspection
 	if inspection != nil {
+		r.Local.Inspection = inspection
 		return result, writeLocalContinuation(dir, localInspectionPin, continuationDigest(inspection), r)
 	}
+	r.Closed, r.Local.Candidate = &closed, evidence
 	return result, writeLocalContinuation(dir, localClosurePin, r.closurePin(), r)
 }
 

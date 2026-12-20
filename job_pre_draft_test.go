@@ -156,6 +156,30 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 				Required:   []string{check.Name},
 				Additional: []acceptanceCheck{{check.Name, check.Revision, true, digestBytes(imported.collection.rawReceipt)}},
 			}
+			t.Run("incomplete acceptance inputs", func(t *testing.T) {
+				for _, scenario := range []struct {
+					name   string
+					remove func(*preDraftAcceptance)
+				}{
+					{"missing requirements", func(a *preDraftAcceptance) { a.Required = nil }},
+					{"missing requirement name", func(a *preDraftAcceptance) { a.Required = []string{" "} }},
+					{"missing receipts", func(a *preDraftAcceptance) { a.Additional = nil }},
+					{"missing net digest", func(a *preDraftAcceptance) { a.Net = "" }},
+					{"missing downstream impact", func(a *preDraftAcceptance) { a.Downstream = " " }},
+					{"missing check name", func(a *preDraftAcceptance) { a.Additional[0].Name = "" }},
+					{"missing revision and digest", func(a *preDraftAcceptance) {
+						a.Additional[0].Revision, a.Additional[0].Evidence = " ", ""
+					}},
+					{"omitted digest", func(a *preDraftAcceptance) { a.Additional[0].Evidence = "" }},
+				} {
+					evidence := *inspection.PreDraft
+					evidence.Additional = slices.Clone(evidence.Additional)
+					scenario.remove(&evidence)
+					if reason, err := evidence.verify(ctx, child, imported); err != nil || reason != "acceptance_check" {
+						t.Errorf("%s: stop reason %q, error %v", scenario.name, reason, err)
+					}
+				}
+			})
 			for _, group := range d.Groups {
 				path := group.RepairPaths[0]
 				entry := fixtureValue(implementationGitOutput(ctx, store, "ls-tree", "-z", out.Candidate, "--", path))
@@ -210,45 +234,45 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "collected.json must be private") {
 				t.Fatalf("acceptance failed to refuse a nonprivate receipt: %v", err)
 			}
+			settingsPath := filepath.Join(out.EvidenceDir, "cookbook", composeSettingsFile)
+			settings := contents(t, settingsPath)
+			changed := strings.Replace(settings, "literal ; $argument with spaces", "changed check argument", 1)
+			if changed == settings {
+				t.Fatal("fixture lacks the frozen literal check input")
+			}
+			write(t, settingsPath, changed, 0600)
+			_, err = closeContinuationWithInspection(ctx, result.Child, &inspection)
+			write(t, settingsPath, settings, 0600)
+			if err == nil || !strings.Contains(err.Error(), `cookbook input "compose.toml" changed`) {
+				t.Fatalf("acceptance failed to refuse a changed frozen check argument: %v", err)
+			}
 			assertAbsent(t, pin)
 			if contents(t, journal) != saved {
 				t.Fatal("conflicting evidence changed the inspection journal")
 			}
 
-			for _, scenario := range []string{
-				"missing decision", "missing requirements", "missing requirement name", "missing receipts",
-				"missing net digest", "missing downstream impact", "missing check name",
-				"missing revision and digest", "omitted digest", "explicit failure",
-			} {
+			for _, scenario := range []string{"missing decision", "explicit failure", "missing retained receipt"} {
 				t.Run(scenario, func(t *testing.T) {
 					request, evidence := inspection, *inspection.PreDraft
 					request.PreDraft = &evidence
+					wantReason := "acceptance_check"
+					var restoreReceipt func()
 					switch scenario {
 					case "missing decision":
 						request.PreDraft = nil
-					case "missing requirements":
-						evidence.Required = nil
-					case "missing requirement name":
-						evidence.Required = []string{" "}
-					case "missing receipts":
-						evidence.Additional = nil
-					case "missing net digest":
-						evidence.Net = ""
-					case "missing downstream impact":
-						evidence.Downstream = " "
-					case "missing check name":
-						evidence.Additional = slices.Clone(evidence.Additional)
-						evidence.Additional[0].Name = ""
-					case "missing revision and digest":
-						evidence.Additional = slices.Clone(evidence.Additional)
-						evidence.Additional[0].Revision = " "
-						evidence.Additional[0].Evidence = ""
-					case "omitted digest":
-						evidence.Additional = slices.Clone(evidence.Additional)
-						evidence.Additional[0].Evidence = ""
 					case "explicit failure":
 						evidence.Additional = slices.Clone(evidence.Additional)
 						evidence.Additional[0].Passed = false
+					case "missing retained receipt":
+						wantReason = missingPrivateReceiptReason
+						backup := filepath.Join(t.TempDir(), "collected.json")
+						fixtureOK(os.Rename(receiptPath, backup))
+						restoreReceipt = func() { fixtureOK(os.Rename(backup, receiptPath)) }
+						defer func() {
+							if restoreReceipt != nil {
+								restoreReceipt()
+							}
+						}()
 					}
 					// Reset only the mutable inspection state between cases.
 					t.Cleanup(func() {
@@ -260,16 +284,24 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 					stopped := fixtureValue(closeContinuationWithInspection(ctx, result.Child, &request))
 					retained := fixtureValue(child.readOneOffClaim(dir))
 					i := retained.Local.Inspection
-					if stopped.Local.Disposition != roundStop || stopped.Local.Reason != "acceptance_check" ||
-						i == nil || i.Decision != roundStop || i.Reason != "acceptance_check" ||
-						*i.PlanningSeconds != *request.PlanningSeconds || !reflect.DeepEqual(i.PreDraft, request.PreDraft) {
+					if stopped.Local.Disposition != roundStop || stopped.Local.Reason != wantReason ||
+						i == nil || i.Decision != roundStop || i.Reason != wantReason ||
+						*i.PlanningSeconds != *request.PlanningSeconds || !reflect.DeepEqual(retained.Closed, claim.Closed) ||
+						!reflect.DeepEqual(retained.Local.Candidate, claim.Local.Candidate) {
 						t.Fatal("missing durable stop, charge or required check evidence")
 					}
-					if scenario == "missing check name" {
-						replayed := fixtureValue(closeContinuationWithInspection(ctx, result.Child, nil))
-						if replayed.Local.Disposition != roundStop || replayed.Local.Reason != "acceptance_check" {
-							t.Fatal("replay lost the acceptance stop")
+					if restoreReceipt != nil {
+						if i.PreDraft != nil || i.Patches != nil || stopped.Local.Patches != nil {
+							t.Fatal("stop certified inspection evidence despite the missing receipt")
 						}
+						replayed := fixtureValue(closeContinuationWithInspection(ctx, result.Child, nil))
+						if replayed.Local.Disposition != roundStop || replayed.Local.Reason != wantReason {
+							t.Fatal("replay lost the stop while the receipt was missing")
+						}
+						restoreReceipt()
+						restoreReceipt = nil
+					} else if !reflect.DeepEqual(i.PreDraft, request.PreDraft) {
+						t.Fatal("stop lost the supplied evidence")
 					}
 					if _, err := closeContinuationWithInspection(ctx, result.Child, &inspection); err == nil ||
 						!strings.Contains(err.Error(), "cannot be replaced") {

@@ -31,6 +31,40 @@ func (d *preDraftDecision) UnmarshalJSON(data []byte) error {
 }
 
 const preDraftCollectionPin = "managed-pre-draft-collection.json"
+const missingPrivateReceiptReason = "missing_check_receipt"
+
+// Only the expected missing receipt from terminal replay permits using the
+// previously pinned closure. Changed evidence still needs reconciliation.
+func missingPrivateCheckReceipt(p approvedPlan, r continuationReservation, replayErr error) bool {
+	var missing *os.PathError
+	if !p.RepairProof.PreDraft || len(p.RequiredChecks) == 0 || r.Closed == nil || r.Local.Candidate == nil ||
+		r.Claim != handoffDigest(p) || r.Closed.HandoffSHA256 != r.Claim ||
+		r.Closed.TerminalSHA256 != r.Local.Candidate.Terminal || r.Closed.Boundary != "removed" ||
+		r.Closed.Outcome != "reviews_complete_no_findings" ||
+		!errors.As(replayErr, &missing) || !errors.Is(missing, os.ErrNotExist) || filepath.Base(missing.Path) != "collected.json" {
+		return false
+	}
+	dir := p.directory()
+	raw, err := readBoundedJobFile(dir, jobRecordFile, true)
+	var record jobExecution
+	if err != nil || digestBytes(raw) != r.Local.Candidate.Execution || decodeJobJSON(raw, &record) != nil {
+		return false
+	}
+	cleanup, err := record.readCleanup(dir)
+	if err != nil || cleanup == nil || !cleanup.Confirmed {
+		return false
+	}
+	raw, err = readBoundedJobFile(dir, jobCleanupFile, true)
+	if err != nil || digestBytes(raw) != r.Local.Candidate.Cleanup {
+		return false
+	}
+	attempt, err := record.openImplementationAttempt(1)
+	if err != nil {
+		return false
+	}
+	collect, err := jobEvidenceDirectory(attempt, "collect")
+	return err == nil && requireAbsent(collect, "collected.json") == nil
+}
 
 func unusedPrivateSlot(dir string) error {
 	return errors.Join(requireAbsent(dir, continuationFile), requireAbsent(dir, preDraftCollectionPin), requireAbsent(dir, localReservationPin),
