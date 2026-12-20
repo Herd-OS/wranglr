@@ -16,9 +16,13 @@ import (
 
 const ownerFixtureRationale = "The fixed value is intentional for this fixture; accepting the unexercised alternate for local collection."
 
+func ownerFixtureSupported() bool {
+	return runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
+}
+
 func requireOwnerFixtureHost(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+	if !ownerFixtureSupported() {
 		t.Skip("Linux amd64 host fixture")
 	}
 }

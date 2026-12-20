@@ -172,30 +172,45 @@ func fixtureRoundFix(t *testing.T, view continuationClosure, id, status, from, p
 }
 
 func TestManagedDraftReviewRepairRounds(t *testing.T) {
-	for _, scenario := range []string{"validation-repair", "validation-origin-legacy", "validation-origin-zero", "validation-denied", "validation-omitted", "validation-origin-changed", "second-round", "first-round", "nonprogress", "oscillation", "exhaustion", "rejected-review", "unchanged-tree", "earlier-tree", "active-limit", "optional-only", "deferred-follow-up", "partial-only", "dangling-claim"} {
+	const spec = "# Application behavior\n\nVerify each approved application input.\n"
+	for _, scenario := range []string{"validation-repair", "validation-origin-zero", "validation-denied", "validation-omitted", "validation-origin-changed"} {
 		t.Run(scenario, func(t *testing.T) {
-			testManagedDraftRoundScenario(t, scenario)
+			grant := grantRepair
+			if scenario == "validation-origin-zero" {
+				grant = "0"
+			}
+			testManagedDraftRoundScenario(t, scenario, runContinuationOrigin(t, "rounds-original", spec, grant))
+		})
+	}
+
+	// The remaining scenarios all start from the same reviewed job without a validation grant.
+	var origin reviewedOrigin
+	var restore func(*testing.T)
+	if ownerFixtureSupported() {
+		origin = runContinuationOrigin(t, "rounds-original", spec, "")
+		restore = origin.f.seedManagedCases(t)
+	}
+	for _, scenario := range []string{"validation-origin-legacy", "second-round", "first-round", "nonprogress", "oscillation", "exhaustion", "rejected-review", "unchanged-tree", "earlier-tree", "active-limit", "optional-only", "deferred-follow-up", "partial-only", "dangling-claim"} {
+		t.Run(scenario, func(t *testing.T) {
+			requireOwnerFixtureHost(t)
+			restore(t)
+			testManagedDraftRoundScenario(t, scenario, origin)
 		})
 	}
 }
 
-func testManagedDraftRoundScenario(t *testing.T, scenario string) {
+func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewedOrigin) {
 	ctx := t.Context()
-	var originGrant, request, wantAllowance validationAllowance
+	f, original, prior, d, journal, remote := origin.openDraft(t, "rounds-original")
+	var request, wantAllowance validationAllowance
 	switch scenario {
 	case "validation-repair", "validation-origin-changed":
-		originGrant, request, wantAllowance = grantRepair, grantRepair, grantRepair
-	case "validation-origin-legacy":
+		request, wantAllowance = grantRepair, grantRepair
+	case "validation-origin-legacy", "validation-origin-zero":
 		request, wantAllowance = grantRepair, "0"
-	case "validation-origin-zero":
-		originGrant, request, wantAllowance = "0", grantRepair, "0"
 	case "validation-denied":
-		originGrant, request, wantAllowance = grantRepair, "0", "0"
-	case "validation-omitted":
-		originGrant = grantRepair
+		request, wantAllowance = "0", "0"
 	}
-	f, original, prior, d, journal, remote := setupContinuationFixtureWithGrant(t, "rounds-original",
-		"# Application behavior\n\nVerify each approved application input.\n", originGrant)
 	dir := original.directory()
 	if !original.hasDraftRounds() || original.draftDecisionEvidence().RoundPolicy == nil {
 		t.Fatal("original owner decision did not bind the automatic policy")
@@ -223,7 +238,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string) {
 	probes := remote.probes
 	if _, err := prepareContinuation(ctx, legacyRequest, remote); err == nil ||
 		!strings.Contains(err.Error(), "fresh automatic reservation requires typed Lead triage") || remote.probes != probes {
-		t.Fatal("fresh untyped reservation advanced or reached publication")
+		t.Fatalf("fresh untyped reservation advanced or reached publication: %v (probes %d, want %d)", err, remote.probes, probes)
 	}
 	if scenario == "dangling-claim" {
 		assertDanglingRoundClaim(t, original, d, remote)

@@ -15,16 +15,37 @@ import (
 )
 
 func TestManagedLocalReviewRepair(t *testing.T) {
-	for _, scenario := range []string{"validation-repair", "validation-omitted", "validation-denied", "validation-origin-legacy", "validation-origin-zero", "validation-origin-changed", "delivery", "local-choice-with-draft-intent", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
-		"incomplete-origin", "missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal", "child-draft-authority-after-seal",
+	for _, scenario := range []string{"validation-repair", "validation-omitted", "validation-denied", "validation-origin-zero", "validation-origin-changed", "local-choice-with-draft-intent", "incomplete-origin"} {
+		t.Run(scenario, func(t *testing.T) {
+			f, original, prior := setupLocalReviewOrigin(t, scenario)
+			if scenario != "local-choice-with-draft-intent" && scenario != "incomplete-origin" {
+				testLocalReviewRepair(t, scenario, f, original, prior)
+			}
+		})
+	}
+
+	var f fixture
+	var original approvedPlan
+	var prior jobOutcome
+	var restore func(*testing.T)
+	if ownerFixtureSupported() {
+		f, original, prior = setupLocalReviewOrigin(t, "")
+		restore = f.seedManagedCases(t)
+	}
+	for _, scenario := range []string{"validation-origin-legacy", "delivery", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
+		"missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal", "child-draft-authority-after-seal",
 		"claim-interruption", "torn-closure", "torn-inspection", "rejected-review", "incomplete-followup", "nonmaterial"} {
-		t.Run(scenario, func(t *testing.T) { testLocalReviewRepair(t, scenario) })
+		t.Run(scenario, func(t *testing.T) {
+			requireOwnerFixtureHost(t)
+			restore(t)
+			testLocalReviewRepair(t, scenario, f, original, prior)
+		})
 	}
 }
 
-func testLocalReviewRepair(t *testing.T, scenario string) {
+func setupLocalReviewOrigin(t *testing.T, scenario string) (fixture, approvedPlan, jobOutcome) {
+	t.Helper()
 	requireOwnerFixtureHost(t)
-	ctx := t.Context()
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	installLocalRemoteTripwires(t, f)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(14400)), ""}
@@ -55,7 +76,7 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		d := localContinuationDecision{continuationDecision: continuationDecision{OriginalJob: original.JobID, Candidate: original.CommitID, PlanningSeconds: new(int64(1))}}
 		planFails(t, d, "original local implementation", "prepare", "--managed-local-review-repair")
 		assertAbsent(t, filepath.Join(dir, continuationFile))
-		return
+		return f, original, jobOutcome{}
 	}
 	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
 	if scenario == "incomplete-origin" {
@@ -66,7 +87,7 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		}}
 		planFails(t, d, "completely reviewed", "prepare", "--managed-local-review-repair")
 		assertAbsent(t, filepath.Join(dir, continuationFile))
-		return
+		return f, original, jobOutcome{}
 	}
 	write(t, filepath.Join(dir, "fixture-review-fault"), "rounds-original", 0600)
 	requireJobState(t, f, original.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
@@ -75,6 +96,12 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		t.Fatal("finding-bearing original was collected")
 	}
 	assertAbsent(t, filepath.Join(dir, "delivery.git"))
+	return f, original, prior
+}
+
+func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original approvedPlan, prior jobOutcome) {
+	ctx := t.Context()
+	dir := original.directory()
 	groups := fixtureRoundGroups(prior, "case-1")
 	groups[0].Disposition, groups[0].Triage = "blocker", &roundTriage{Priority: "P2", Relation: roundConcernNew}
 	a := fixtureRoundAssignment("case-1")

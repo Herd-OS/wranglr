@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -188,10 +189,21 @@ func TestOwnerAcceptanceCollect(t *testing.T) {
 }
 
 func TestOwnerAcceptanceWrongDecision(t *testing.T) {
+	var f fixture
+	var a approvedPlan
+	var valid ownerAcceptance
+	var restore func(*testing.T)
+	if ownerFixtureSupported() {
+		f, a, _, valid = newOwnerFindingsJob(t, "owner-findings")
+		restore = f.seedManagedCases(t)
+	}
 	check := func(t *testing.T, diagnostic string, edit func(ownerAcceptance) string) {
 		t.Helper()
-		f, a, _, decision := newOwnerFindingsJob(t, "owner-findings")
-		path := filepath.Join(f.base, "invalid.json")
+		requireOwnerFixtureHost(t)
+		restore(t)
+		decision := valid
+		decision.Reviews = maps.Clone(valid.Reviews)
+		path := filepath.Join(t.TempDir(), "invalid.json")
 		write(t, path, edit(decision), 0600)
 		assertCollectIsolation(t, f, a)
 		assertOwnerFixtureEvidenceUnchanged(t, a)

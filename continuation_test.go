@@ -90,10 +90,16 @@ func setupContinuationFixture(t *testing.T, fault string) (fixture, approvedPlan
 
 func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
 	t.Helper()
-	return setupContinuationFixtureWithGrant(t, fault, spec, "")
+	return runContinuationOrigin(t, fault, spec, "").openDraft(t, fault)
 }
 
-func setupContinuationFixtureWithGrant(t *testing.T, fault, spec string, allowance validationAllowance) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
+type reviewedOrigin struct {
+	f    fixture
+	plan approvedPlan
+	out  jobOutcome
+}
+
+func runContinuationOrigin(t *testing.T, fault, spec string, allowance validationAllowance) reviewedOrigin {
 	t.Helper()
 	requireOwnerFixtureHost(t)
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
@@ -130,6 +136,16 @@ func setupContinuationFixtureWithGrant(t *testing.T, fault, spec string, allowan
 	}
 	requireJobState(t, f, a.JobID, "run", 0, outcome, "removed", "--implement")
 	out := requireJobState(t, f, a.JobID, "status", 0, outcome, "removed")
+	return reviewedOrigin{f, a, out}
+}
+
+// Collect separately for each case. The receipt pins the delivery directory's
+// device and inode, and each simulated publication needs its own bare remote.
+func (origin reviewedOrigin) openDraft(t *testing.T, fault string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
+	t.Helper()
+	f, a, out := origin.f, origin.plan, origin.out
+	dir := a.directory()
+	hasFindings := out.Outcome == ownerFindingsOutcome
 	if hasFindings {
 		_, diag, code := runCollectCLI(t, f, a.JobID, "--for-draft")
 		if code != 0 {
