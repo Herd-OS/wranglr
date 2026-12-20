@@ -145,18 +145,23 @@ func (a *preDraftAcceptance) verify(ctx context.Context, p approvedPlan, importe
 	if a == nil {
 		return "acceptance_check", nil
 	}
-	missing := a.Required == nil || a.Additional == nil
-	if (!missing || a.Downstream != "") && !nonblank(a.Downstream) ||
-		a.DownstreamBlocker != "" && !nonblank(a.DownstreamBlocker) {
+	if a.DownstreamBlocker != "" && !nonblank(a.DownstreamBlocker) {
 		return "", errors.New("invalid downstream acceptance evidence")
 	}
+	completeDecision := a.Required != nil
 	required := make(map[string]bool, len(a.Required))
 	for _, name := range a.Required {
-		if !nonblank(name) || required[name] {
+		if !nonblank(name) {
+			completeDecision = false
+			continue
+		}
+		if required[name] {
 			return "", errors.New("required acceptance checks must have distinct names")
 		}
 		required[name] = true
 	}
+	hasNet := nonblank(a.Net)
+	missing := !completeDecision || a.Additional == nil || !hasNet || !nonblank(a.Downstream)
 	// The import replay verifies the frozen runner and ordered checks, including
 	// the approved command, exact candidate, exit and retained streams. Only
 	// receipts from that replay can satisfy an acceptance requirement.
@@ -175,19 +180,23 @@ func (a *preDraftAcceptance) verify(ctx context.Context, p approvedPlan, importe
 	digest := digestBytes(collection.rawReceipt)
 	seen := make(map[string]bool, len(a.Additional))
 	for _, check := range a.Additional {
-		// A missing receipt leaves the requirement unsatisfied. A supplied
-		// digest must match verified evidence regardless of the claimed result.
-		if !nonblank(check.Name) || seen[check.Name] || a.Required != nil && !required[check.Name] ||
-			check.Revision != imported.candidate ||
-			check.Evidence != "" && (!passing[check.Name] || check.Evidence != digest) {
+		hasName, hasRevision, hasDigest := nonblank(check.Name), nonblank(check.Revision), nonblank(check.Evidence)
+		// Verify each supplied claim even when another field is missing.
+		if hasName && (seen[check.Name] || completeDecision && !required[check.Name]) ||
+			hasRevision && check.Revision != imported.candidate ||
+			hasDigest && (check.Evidence != digest || hasName && !passing[check.Name]) {
 			return "", errors.New("acceptance check differs from the required decision or verified corrected-head receipt")
 		}
-		seen[check.Name] = true
-		if check.Passed && check.Evidence != "" {
-			delete(required, check.Name)
+		if hasName {
+			seen[check.Name] = true
 		}
+		if !hasName || !hasRevision || !hasDigest || !check.Passed {
+			missing = true
+			continue
+		}
+		delete(required, check.Name)
 	}
-	if !missing || a.Net != "" {
+	if hasNet {
 		net, err := preDraftNet(ctx, imported.store, p.BaseID, imported.candidate)
 		if err != nil || net != a.Net {
 			return "", errors.Join(err, errors.New("pre-draft acceptance differs from the outgoing net changes"))

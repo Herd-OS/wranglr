@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -213,8 +214,15 @@ func checkLocalDraftTemps(dir string) error {
 }
 
 func readLocalCandidateEvidence(dir string, out jobOutcome, imported inspectedDelivery, approvalBundle string) (localCandidateEvidence, error) {
+	raw, err := readBoundedJobFile(imported.collectionDir, "collected.json", true)
+	if err != nil {
+		return localCandidateEvidence{}, err
+	}
+	if !bytes.Equal(raw, imported.collection.rawReceipt) {
+		return localCandidateEvidence{}, errors.New("private collection receipt differs from the verified receipt")
+	}
 	e := localCandidateEvidence{Terminal: continuationDigest(out), ApprovalBundle: approvalBundle, CandidateBundle: imported.bundleSHA256,
-		Collection: digestBytes(imported.collection.rawReceipt)}
+		Collection: digestBytes(raw)}
 	for _, item := range []struct {
 		dir, file string
 		digest    *string

@@ -2302,6 +2302,10 @@ func runManagedNativeFixture() int {
 		}
 		if strings.Contains(prompt, "Assign only the reviewed continuation") {
 			jobDir := filepath.Dir(home)
+			if reviewFault == "rounds-private-final" {
+				p := fixtureValue(readSealedJob(jobDir))
+				fixtureOK(p.verifyRecordedContinuationClaim())
+			}
 			want := string(fixtureValue(os.ReadFile(filepath.Join(jobDir, "fixture-expected-start"))))
 			if git("rev-parse", "--verify", "HEAD") != want+"\n" {
 				panic("fresh continuation writer did not start at the original reviewed candidate")
