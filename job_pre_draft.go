@@ -35,7 +35,7 @@ const missingPrivateReceiptReason = "missing_check_receipt"
 
 // Only a missing required check artifact from terminal replay permits using the
 // previously pinned closure. Changed evidence still needs reconciliation.
-func missingPrivateCheckArtifact(p approvedPlan, r continuationReservation, replayErr error) bool {
+func missingPrivateCheckArtifact(ctx context.Context, p approvedPlan, r continuationReservation, replayErr error) bool {
 	var missing *missingRequiredCheckArtifact
 	if !p.RepairProof.PreDraft || len(p.RequiredChecks) == 0 || r.Closed == nil || r.Local.Candidate == nil ||
 		r.Claim != handoffDigest(p) || r.Closed.HandoffSHA256 != r.Claim ||
@@ -69,6 +69,15 @@ func missingPrivateCheckArtifact(p approvedPlan, r continuationReservation, repl
 	}
 	collect, err := jobEvidenceDirectory(attempt, "collect")
 	if err != nil || collect != missing.dir || requireAbsent(collect, missing.name) != nil {
+		return false
+	}
+	root, err := os.OpenRoot(collect)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	bundle, err := implementationFile(ctx, root, "candidate.bundle")
+	if err != nil || bundle.SHA256 != r.Local.Candidate.CandidateBundle {
 		return false
 	}
 	if missing.name == "collected.json" {

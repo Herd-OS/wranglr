@@ -684,7 +684,7 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 			!(inspection.Decision == roundAccept && inspection.Reason == "" ||
 				inspection.Decision == roundStop && inspection.Reason == "acceptance_check") ||
 			!inspection.Scope || !inspection.Exposure || !inspection.Checks || inspection.Patches == nil ||
-			!missingPrivateCheckArtifact(p, r, err) {
+			!missingPrivateCheckArtifact(ctx, p, r, err) {
 			return closed, err
 		}
 		if err := verifyLocalInspectionBinding(p, r, r.Closed.Revision, r.Closed.Consumption.ActiveSeconds, *inspection); err != nil {

@@ -291,6 +291,22 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 						if contents(t, journal) != saved {
 							t.Fatal("stale inspection changed the journal")
 						}
+						conflict := filepath.Join(filepath.Dir(stream), "candidate.bundle")
+						if scenario == "missing required stderr" {
+							conflict = filepath.Join(filepath.Dir(stream), implementationLog(1, "stdout"))
+						}
+						exact := contents(t, conflict)
+						write(t, conflict, exact+"changed retained evidence", 0600)
+						_, err := closeContinuationWithInspection(ctx, result.Child, &request)
+						write(t, conflict, exact, 0600)
+						if err == nil || scenario == "missing required stderr" &&
+							!strings.Contains(err.Error(), "does not match the recorded byte count and digest") {
+							t.Fatalf("missing artifact masked conflicting evidence in %s: %v", filepath.Base(conflict), err)
+						}
+						assertAbsent(t, pin)
+						if contents(t, journal) != saved {
+							t.Fatal("conflicting evidence changed the journal")
+						}
 					}
 					// Reset only the mutable inspection state between cases.
 					t.Cleanup(func() {
