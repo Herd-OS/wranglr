@@ -163,6 +163,8 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			return nil
 		})
 		fixtureOK(err)
+		stream := filepath.Join(out.EvidenceDir, "implementation-1", "collect", implementationLog(0, "stdout"))
+		savedStream := contents(t, stream)
 		t.Run("required acceptance evidence", func(t *testing.T) {
 			journal := filepath.Join(dir, continuationFile)
 			pin := filepath.Join(dir, localInspectionPin)
@@ -176,12 +178,24 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 				!strings.Contains(err.Error(), "verified corrected-head receipt") {
 				t.Fatalf("previous head's receipt was accepted: %v", err)
 			}
+			evidence.Additional[0] = inspection.PreDraft.Additional[0]
+			evidence.Additional[0].Revision = prior.Candidate
+			if _, err := closeContinuationWithInspection(ctx, result.Child, &request); err == nil ||
+				!strings.Contains(err.Error(), "verified corrected-head receipt") {
+				t.Fatalf("previous head was accepted with the corrected receipt digest: %v", err)
+			}
+			write(t, stream, savedStream+"changed check output", 0600)
+			_, err := closeContinuationWithInspection(ctx, result.Child, &inspection)
+			write(t, stream, savedStream, 0600)
+			if err == nil || !strings.Contains(err.Error(), "does not match the recorded byte count and digest") {
+				t.Fatalf("acceptance failed to refuse a changed check stream: %v", err)
+			}
 			assertAbsent(t, pin)
 			if contents(t, journal) != saved {
 				t.Fatal("conflicting evidence changed the inspection journal")
 			}
 
-			for _, scenario := range []string{"missing decision", "missing requirements", "missing receipts", "explicit failure"} {
+			for _, scenario := range []string{"missing decision", "missing requirements", "missing receipts", "omitted digest", "explicit failure"} {
 				t.Run(scenario, func(t *testing.T) {
 					request, evidence := inspection, *inspection.PreDraft
 					request.PreDraft = &evidence
@@ -192,6 +206,9 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 						evidence.Required = nil
 					case "missing receipts":
 						evidence.Additional = nil
+					case "omitted digest":
+						evidence.Additional = slices.Clone(evidence.Additional)
+						evidence.Additional[0].Evidence = ""
 					case "explicit failure":
 						evidence.Additional = slices.Clone(evidence.Additional)
 						evidence.Additional[0].Passed = false
@@ -232,13 +249,17 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 		}
 		checkLocalRemoteTripwire(t, "through acceptance and collection", log)
 		remote, input := initialDraftFixture(t, f, p, out, delivery.DeliveryGitDir)
+		if _, err := openManagedDraft(ctx, p.JobID, input, remote); err == nil ||
+			!strings.Contains(err.Error(), "requires the exact inspected payload") ||
+			remote.probes != 0 || remote.pushes != 0 || remote.creationCount != 0 {
+			t.Fatalf("first draft failed to refuse missing payload inspection before publication: %v", err)
+		}
+		assertAbsent(t, filepath.Join(dir, publicationFile))
 		body := input.Body + "\n\n" + approvedDraftLink(*p.DraftIntent, p.CommitID, p.SpecPath)
 		input.Payload = &draftPayloadInspection{digestBytes([]byte(input.Title)), digestBytes([]byte(body))}
-		stream := filepath.Join(out.EvidenceDir, "implementation-1", "collect", implementationLog(0, "stdout"))
-		saved := contents(t, stream)
-		write(t, stream, saved+"changed check output", 0600)
+		write(t, stream, savedStream+"changed check output", 0600)
 		_, err = openManagedDraft(ctx, p.JobID, input, remote)
-		write(t, stream, saved, 0600)
+		write(t, stream, savedStream, 0600)
 		if err == nil || !strings.Contains(err.Error(), "does not match the recorded byte count and digest") ||
 			remote.probes != 0 || remote.pushes != 0 || remote.creationCount != 0 {
 			t.Fatalf("first draft failed to reverify the check evidence before publication: %v", err)

@@ -175,15 +175,15 @@ func (a *preDraftAcceptance) verify(ctx context.Context, p approvedPlan, importe
 	digest := digestBytes(collection.rawReceipt)
 	seen := make(map[string]bool, len(a.Additional))
 	for _, check := range a.Additional {
-		// A failure can leave a requirement unsatisfied without claiming a
-		// receipt. If one is supplied, it still has to match verified evidence.
+		// A missing receipt leaves the requirement unsatisfied. A supplied
+		// digest must match verified evidence regardless of the claimed result.
 		if !nonblank(check.Name) || seen[check.Name] || a.Required != nil && !required[check.Name] ||
 			check.Revision != imported.candidate ||
-			(check.Passed || check.Evidence != "") && (!passing[check.Name] || check.Evidence != digest) {
+			check.Evidence != "" && (!passing[check.Name] || check.Evidence != digest) {
 			return "", errors.New("acceptance check differs from the required decision or verified corrected-head receipt")
 		}
 		seen[check.Name] = true
-		if check.Passed {
+		if check.Passed && check.Evidence != "" {
 			delete(required, check.Name)
 		}
 	}
