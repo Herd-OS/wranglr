@@ -448,11 +448,16 @@ func checkManagedReviewRecoveryFixture(t *testing.T, f fixture, a approvedPlan, 
 
 func newManagedReviewFixture(t *testing.T, fault, value string, seconds int64) (fixture, approvedPlan) {
 	t.Helper()
+	return newManagedReviewFixtureWithOwner(t, t, fault, value, seconds)
+}
+
+func newManagedReviewFixtureWithOwner(t, owner *testing.T, fault, value string, seconds int64) (fixture, approvedPlan) {
+	t.Helper()
 	checks := []string{"verify", "literal"}
 	if fault == "owner-findings-empty-checks" {
 		checks = []string{}
 	}
-	f, brief := managedPlanningFixtureWithReviews(t, true, checks)
+	f, brief := managedPlanningFixtureWithOwner(t, owner, true, checks)
 	a := approveImplementation(t, brief, seconds, 0)
 	write(t, filepath.Join(a.directory(), "fixture-candidate"), value, 0600)
 	write(t, filepath.Join(a.directory(), "fixture-review-fault"), fault, 0600)

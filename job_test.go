@@ -24,7 +24,12 @@ func readinessFixture(t *testing.T, version, behavior string) (fixture, planning
 
 func sandboxFixture(t *testing.T, version, behavior, extra string) (fixture, planningBrief) {
 	t.Helper()
-	f, brief := planningFixture(t, "")
+	return sandboxFixtureWithOwner(t, t, version, behavior, extra)
+}
+
+func sandboxFixtureWithOwner(t, owner *testing.T, version, behavior, extra string) (fixture, planningBrief) {
+	t.Helper()
+	f, brief := planningFixtureWithOwner(t, owner, "")
 	configOptions, tables, hasTables := strings.Cut(extra, "\n[[")
 	f.writeCookbook(t, f.p.personal, "job:"+behavior,
 		"stop_inputs = ['environment', 'recipe files/stop settings']\nspec_dir = 'private specs/job plans'\n"+configOptions)
@@ -44,15 +49,15 @@ func sandboxFixture(t *testing.T, version, behavior, extra string) (fixture, pla
 	write(t, filepath.Join(f.base, "live-recipe"), recipe, 0600)
 	mkdir(t, filepath.Join(f.base, "separate boundary"))
 	write(t, filepath.Join(f.base, "separate boundary", "shared-resource"), "owner infrastructure", 0600)
-	t.Setenv("WRANGLR_SELECTION", "personal")
+	owner.Setenv("WRANGLR_SELECTION", "personal")
 	expect(t, 0, "Verified personal", "setup")
 	// The job CLI must not rely on the calling directory or native Codex env.
-	t.Chdir(f.base)
-	t.Setenv("SSH_AUTH_SOCK", "/unavailable")
-	t.Setenv("CODEX_HOME", filepath.Join(f.base, "live-codex"))
-	t.Setenv("GITHUB_TOKEN", "fixture-must-not-propagate")
-	t.Setenv("OPENAI_API_KEY", "fixture-must-not-propagate")
-	t.Setenv("DOCKER_HOST", "fixture-must-not-propagate")
+	owner.Chdir(f.base)
+	owner.Setenv("SSH_AUTH_SOCK", "/unavailable")
+	owner.Setenv("CODEX_HOME", filepath.Join(f.base, "live-codex"))
+	owner.Setenv("GITHUB_TOKEN", "fixture-must-not-propagate")
+	owner.Setenv("OPENAI_API_KEY", "fixture-must-not-propagate")
+	owner.Setenv("DOCKER_HOST", "fixture-must-not-propagate")
 	liveSkill := filepath.Join(f.base, "live-codex", "plugins", "cache", "wranglr-local", "wranglr", pluginVersion,
 		"skills", executionSkillName, "SKILL.md")
 	mkdir(t, filepath.Dir(liveSkill))

@@ -179,20 +179,23 @@ func TestManagedDraftReviewRepairRounds(t *testing.T) {
 			if scenario == "validation-origin-zero" {
 				grant = "0"
 			}
-			testManagedDraftRoundScenario(t, scenario, runContinuationOrigin(t, "rounds-original", spec, grant))
+			testManagedDraftRoundScenario(t, scenario, runContinuationOrigin(t, t, "rounds-original", spec, grant))
 		})
 	}
 
 	// The remaining scenarios all start from the same reviewed job without a validation grant.
+	owner := t
 	var origin reviewedOrigin
 	var restore func(*testing.T)
-	if ownerFixtureSupported() {
-		origin = runContinuationOrigin(t, "rounds-original", spec, "")
-		restore = origin.f.seedManagedCases(t)
-	}
 	for _, scenario := range []string{"validation-origin-legacy", "second-round", "first-round", "nonprogress", "oscillation", "exhaustion", "rejected-review", "unchanged-tree", "earlier-tree", "active-limit", "optional-only", "deferred-follow-up", "partial-only", "dangling-claim"} {
 		t.Run(scenario, func(t *testing.T) {
 			requireOwnerFixtureHost(t)
+			if restore == nil {
+				origin = runContinuationOrigin(t, owner, "rounds-original", spec, "")
+				restore = origin.f.seedManagedCases(t, owner)
+			} else {
+				t.Cleanup(func() { origin.logCollectStderrOnFailure(t) })
+			}
 			restore(t)
 			testManagedDraftRoundScenario(t, scenario, origin)
 		})

@@ -12,27 +12,11 @@ import (
 
 func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 	requireLinuxAMD64ReviewFixture(t)
-	f, approved := newManagedReviewFixture(t, "", "final", 60)
-	job := approved.directory()
-	restoreApproved := f.seedManagedCases(t)
-	markDirty := func(t *testing.T) {
-		for _, marker := range []string{"fixture-retention-dirty", "fixture-refresh-auth", "fixture-lost-after-turn"} {
-			write(t, filepath.Join(job, marker), "", 0600)
-		}
-	}
-
-	// Preserve the two interrupted boundaries before any scenario-specific
-	// mutations. Automatic retention and ordinary destruction still run from seal.
-	restoreApproved(t)
-	markDirty(t)
-	seedReviewRetentionBoundary(t, approved, true, "")
-	restoreWriter := f.seedManagedCases(t)
-
-	restoreApproved(t)
+	owner := t
+	var f fixture
+	var approved approvedPlan
+	var restoreApproved, restoreWriter, restoreReview func(*testing.T)
 	const interruptedReview = "retention-review-reap"
-	write(t, filepath.Join(job, "fixture-review-fault"), interruptedReview, 0600)
-	seedReviewRetentionBoundary(t, approved, false, interruptedReview)
-	restoreReview := f.seedManagedCases(t)
 
 	for _, scenario := range []struct {
 		name, reviewFault string
@@ -84,21 +68,43 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 		{name: "ordinary-destroy"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			if restoreApproved == nil {
+				f, approved = newManagedReviewFixtureWithOwner(t, owner, "", "final", 60)
+				restoreApproved = f.seedManagedCases(t, owner)
+			}
+			job := approved.directory()
 			ownerDir, evidence := filepath.Join(job, "compose-owner"), filepath.Join(job, jobAttemptDir)
 			volume := filepath.Join(ownerDir, "fake-volume")
 			checkout := filepath.Join(volume, "checkout")
 			view := filepath.Join(volume, filepath.Base(composeReviewView))
 			login := filepath.Join(f.base, "isolated-native-login.json")
+			markDirty := func() {
+				for _, marker := range []string{"fixture-retention-dirty", "fixture-refresh-auth", "fixture-lost-after-turn"} {
+					write(t, filepath.Join(job, marker), "", 0600)
+				}
+			}
 			automatic := scenario.name == "automatic-pre-collection"
 			switch {
 			case scenario.name == "ordinary-destroy":
 				restoreApproved(t)
 			case automatic:
 				restoreApproved(t)
-				markDirty(t)
+				markDirty()
 			case scenario.dirty:
+				if restoreWriter == nil {
+					restoreApproved(t)
+					markDirty()
+					seedReviewRetentionBoundary(t, approved, true, "")
+					restoreWriter = f.seedManagedCases(t, owner)
+				}
 				restoreWriter(t)
 			case scenario.reviewFault == interruptedReview:
+				if restoreReview == nil {
+					restoreApproved(t)
+					write(t, filepath.Join(job, "fixture-review-fault"), interruptedReview, 0600)
+					seedReviewRetentionBoundary(t, approved, false, interruptedReview)
+					restoreReview = f.seedManagedCases(t, owner)
+				}
 				restoreReview(t)
 			default:
 				restoreApproved(t)

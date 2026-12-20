@@ -447,23 +447,33 @@ func canonicalTempDir(t *testing.T) string {
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
-	base := canonicalTempDir(t)
+	return newFixtureWithOwner(t, t)
+}
+
+// A serial table can keep fixture resources on its parent while the selected
+// case runs setup and reports its failures.
+func newFixtureWithOwner(t, owner *testing.T) fixture {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(owner.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	root := filepath.Join(base, "project with spaces")
 	mkdir(t, root)
-	t.Chdir(root)
+	owner.Chdir(root)
 	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_NAMESPACE",
 		"GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_TEMPLATE_DIR"} {
 		if value, ok := os.LookupEnv(key); ok {
-			t.Cleanup(func() { os.Setenv(key, value) })
+			owner.Cleanup(func() { os.Setenv(key, value) })
 			os.Unsetenv(key)
 		}
 	}
-	t.Setenv("GIT_CONFIG_COUNT", "0")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	owner.Setenv("GIT_CONFIG_COUNT", "0")
+	owner.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	owner.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	owner.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	owner.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
 	p, err := projectAt(root)
 	if err != nil {
 		t.Fatal(err)
@@ -479,8 +489,8 @@ func newFixture(t *testing.T) fixture {
 	}
 	log := filepath.Join(base, "codex.log")
 	write(t, filepath.Join(bin, "codex"), "#!/bin/sh\nexport WRANGLR_TEST_LOG="+shellArg(log)+"\nexec "+shellArg(tool)+" fixture-codex \"$@\"\n", 0700)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("WRANGLR_TEST_LOG", log)
+	owner.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	owner.Setenv("WRANGLR_TEST_LOG", log)
 	return fixture{base, root, log, tool, p}
 }
 
