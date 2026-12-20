@@ -99,6 +99,27 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if record.Implementation.LocalReviewRepair && (options.forDraft || options.acceptanceFile != "") {
 		return deliveryResult{}, errors.New("local repair permits only ordinary private collection")
 	}
+	if record.Outcome == ownerFindingsOutcome {
+		original, err := readSealedJob(dir)
+		if err != nil {
+			return deliveryResult{}, err
+		}
+		if original.hasPreDraftGrant() {
+			pending, err := preDraftPending(dir, original)
+			if err != nil {
+				return deliveryResult{}, err
+			}
+			if options.forDraft || options.acceptanceFile != "" || pending && options.triageFile != "" {
+				return deliveryResult{}, errors.New("the pre-draft grant forbids unresolved findings and alternate repair collection modes")
+			}
+			if pending {
+				ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+				defer cancel()
+				_, receipt, err := replayPrivateRepair(ctx, dir, original, true)
+				return receipt.Result, err
+			}
+		}
+	}
 	var triage *nonblockingTriage
 	var acceptance *ownerAcceptance
 	switch {

@@ -224,7 +224,7 @@ func (p preparedPlan) review() (reviewProposal, error) {
 			proposal.ValidationRepairScope = "One additional writer action per eligible job after the first verified deterministic required-check failure. Diagnose and repair only within the approved assignment, then rerun all checks. This may also cover the first candidate of a bounded reviewed continuation only when its exact approval covers the action."
 		}
 	}
-	if p.isLocalReviewRepair() {
+	if p.isLocalReviewRepair() && !p.RepairProof.PreDraft {
 		proposal.LocalRepair, err = p.localReview(proposal.Binding)
 		if err != nil {
 			return reviewProposal{}, err
@@ -235,6 +235,7 @@ func (p preparedPlan) review() (reviewProposal, error) {
 		if p.supportsDraftRounds() {
 			proposal.DraftReviewSHA256 = p.roundsDraftReviewDigest(proposal.Binding)
 			proposal.RoundPolicy = new(p.roundPolicy())
+			proposal.PreDraft = new(p.preDraftPolicy())
 		}
 	}
 	return proposal, nil
@@ -295,11 +296,11 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	}
 	if digest := approval.DraftReviewSHA256; digest != "" {
 		if p.DraftIntent == nil || (string(digest) != p.draftReviewDigest(binding) &&
-			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.roundsDraftReviewDigest(binding)) {
+			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.legacyRoundsDigest(binding) && string(digest) != p.roundsDraftReviewDigest(binding)) {
 			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
 		}
 	}
-	if approval.DraftOwnerResponse != "" &&
+	if (approval.DraftOwnerResponse != "" || approval.DraftReviewSHA256 != "" && string(approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(binding)) &&
 		(p.DraftIntent == nil || approval.DraftReviewSHA256 == "" || !p.Setup.hasBoundManagedRunner() ||
 			!exactDraftSelection(approval.DraftOwnerResponse, p.DraftIntent.Repository)) {
 		return errors.New("draft_owner_response must be the exact unrestricted standard draft choice")
@@ -318,7 +319,11 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	if p.isContinuation() && (*corrections != *p.RepairProof.Carried.Corrections || *seconds >= *p.Limits.ActiveSeconds) {
 		return errors.New("continuation permits no additional planning corrections and requires remaining active time")
 	}
-	if p.isLocalReviewRepair() {
+	if p.isLocalReviewRepair() && p.RepairProof.PreDraft {
+		if approval.LocalRepairSHA256 != "" || approval.Decision != p.RepairProof.Decision || *seconds != *p.RepairProof.Carried.ActiveSeconds {
+			return errors.New("pre-draft repair must retain the original decision and exact usage")
+		}
+	} else if p.isLocalReviewRepair() {
 		if approval.LocalRepairSHA256 != p.localReviewDigest(binding) || strings.TrimSpace(approval.Decision) == strings.TrimSpace(p.RepairProof.Decision) {
 			return errors.New("local repair needs a distinct owner decision for this exact private repair review")
 		}
@@ -349,7 +354,7 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 	if err := p.checkApproval(approval); err != nil {
 		return approvedPlan{}, err
 	}
-	if string(approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(approval.Binding) && !p.supportsDraftRounds() {
+	if (approvedPlan{preparedPlan: p, Approval: approval}).hasDraftRounds() && !p.supportsDraftRounds() {
 		return approvedPlan{}, errors.New("review no longer supports the automatic draft repair policy")
 	}
 	dir := p.directory()

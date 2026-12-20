@@ -253,6 +253,7 @@ func createContinuationPlan(dir string, original approvedPlan, book cookbook, se
 		SpecSHA256: original.Approval.Binding.SHA256, SpecMode: mode, Appendix: original.CommitID,
 		Decision: original.Approval.Decision, Carried: carried, Start: decision.Candidate, ReviewBaseline: baseline, ReviewTriage: triage}
 	proof.LocalReviewRepair = local
+	proof.PreDraft = local && original.hasPreDraftGrant()
 	return createPlan(filepath.Dir(dir), brief, original.Setup, book, seed, format, proof)
 }
 

@@ -150,11 +150,40 @@ func (p preparedPlan) roundPolicy() draftRoundPolicy {
 	return draftRoundPolicy{2, automaticRepairLimit, true, 1, 1, p.Limits.ValidationRepairs}
 }
 
-func (p preparedPlan) roundsDraftReviewDigest(binding proposalBinding) string {
+// Keep the original post-draft policy hash reproducible for older seals.
+func (p preparedPlan) legacyRoundsDigest(binding proposalBinding) string {
 	return continuationDigest(struct {
 		DraftReview string           `json:"draft_review_sha256"`
 		Policy      draftRoundPolicy `json:"policy"`
 	}{p.draftReviewDigest(binding), p.roundPolicy()})
+}
+
+type preDraftPolicy struct {
+	Slots         int    `json:"slots"`
+	Eligibility   string `json:"eligibility"`
+	Scope         string `json:"scope"`
+	ActiveSeconds int64  `json:"cumulative_active_seconds"`
+}
+
+func (p preparedPlan) preDraftPolicy() preDraftPolicy {
+	return preDraftPolicy{
+		Slots: 1, ActiveSeconds: *p.Limits.ActiveSeconds,
+		Eligibility: "First personal Linux amd64 Managed Compose v2 candidate with passing ordered checks, " +
+			"three complete independent reviews, no resolution or generic corrections, confirmed removal and no publication",
+		Scope: "One private writer for all verified in-scope blockers (1-3), then rerun all checks and focused reviews. " +
+			"Require Lead acceptance before initial push and draft. No further writer or publication of blockers.",
+	}
+}
+
+func (p preparedPlan) roundsDraftReviewDigest(binding proposalBinding) string {
+	return continuationDigest(struct {
+		Original string         `json:"original_draft_review_sha256"`
+		Repair   preDraftPolicy `json:"pre_draft_repair"`
+	}{p.legacyRoundsDigest(binding), p.preDraftPolicy()})
+}
+
+func (p approvedPlan) hasPreDraftGrant() bool {
+	return p.Approval.DraftReviewSHA256 != "" && string(p.Approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(p.Approval.Binding)
 }
 
 func (p preparedPlan) supportsDraftRounds() bool {
@@ -171,7 +200,7 @@ func (p preparedPlan) supportsDraftRounds() bool {
 }
 
 func (p approvedPlan) hasDraftRounds() bool {
-	return string(p.Approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(p.Approval.Binding)
+	return p.hasPreDraftGrant() || string(p.Approval.DraftReviewSHA256) == p.legacyRoundsDigest(p.Approval.Binding)
 }
 
 func (p approvedPlan) verifyRoundGrant(dir string) error {
@@ -210,6 +239,7 @@ type draftDecisionEvidence struct {
 	Destination    draftIntent       `json:"destination"`
 	Response       string            `json:"response"`
 	Effects        []draftEffect     `json:"effects"`
+	PreDraft       *preDraftPolicy   `json:"pre_draft_repair,omitempty"`
 	RoundPolicy    *draftRoundPolicy `json:"automatic_repair_policy,omitempty"`
 }
 
@@ -231,11 +261,15 @@ func (p approvedPlan) draftDecisionEvidence() draftDecisionEvidence {
 	if p.hasDraftRounds() {
 		policy = new(p.roundPolicy())
 	}
+	var pre *preDraftPolicy
+	if p.hasPreDraftGrant() {
+		pre = new(p.preDraftPolicy())
+	}
 	return draftDecisionEvidence{
 		HandoffSHA256: handoffDigest(p), Decision: p.Approval.Decision,
 		ReviewedSHA256: p.Approval.DraftReviewSHA256, Binding: p.Approval.Binding,
 		Destination: *p.DraftIntent, Response: p.Approval.DraftOwnerResponse,
-		Effects: effects, RoundPolicy: policy,
+		Effects: effects, RoundPolicy: policy, PreDraft: pre,
 	}
 }
 

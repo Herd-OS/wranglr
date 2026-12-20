@@ -44,7 +44,7 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		{"1. **Draft PR** — Reply `1`.", "2. **Local only**", []string{
 			"run the job", "push the scoped topic branch", "`github.example.invalid/team/project`",
 			"open one draft against `release`", "ordinary branch and pr description updates",
-			"up to 3 total private automatic repair attempts", "within scope",
+			"up to 3 total private automatic repair attempts", "within scope", "one private repair before the first draft",
 			"one final fast-forward of the same draft", "one body-only summary", "eligible safe stop",
 		}},
 		{"2. **Local only** — Reply `2`.", "3. **Cancel**", []string{"run the job locally", "without pushing"}},
@@ -230,7 +230,7 @@ done`)
 			if tc.omitDestination {
 				repository = ""
 			}
-			if review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, ""}) || review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
+			if review.PreDraft == nil || *review.PreDraft != job.preDraftPolicy() || review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, ""}) || review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
 				t.Fatal("example requires the exact reviewed policy v2")
 			}
 			// Simulate private links using disposable files for this exact review.
@@ -380,7 +380,7 @@ func leadEffectsExample(t *testing.T, planning string) string {
 		}
 		assertLeadPlanningContract(t, page, []string{
 			"push the topic branch", "`github.example.invalid/team/project`", "one draft against `release`",
-			"update the branch and pr description", "safe summaries", "verified, substantive findings", "within scope",
+			"update the branch and pr description", "one private repair", "one to three verified blockers", "within scope", "stop privately",
 			"stop if sharing", "up to 3 automatic repairs in total", "privately and within scope",
 			"fast-forward the same draft once", "eligible safe stop", "only the draft description once",
 			"marking the pr ready", "requesting reviews", "merging", "separate approval",
@@ -419,13 +419,21 @@ func exerciseLeadDelivery(t *testing.T, f fixture, a approvedPlan, draft bool, d
 	if draft {
 		write(t, filepath.Join(dir, "fixture-review-fault"), "draft-findings", 0600)
 		state = ownerFindingsOutcome
-		args = append(args, "--for-draft")
+
 	}
 	run := requireJobState(t, f, a.JobID, "run", 0, state, "removed", "--implement")
 	out := requireJobState(t, f, a.JobID, "status", 0, state, "removed")
 	if run.Kind != "implementation" || run.LastAttempt != 1 || run.Candidate != out.Candidate ||
 		!revisionPattern.MatchString(out.Candidate) || out.Candidate == a.CommitID || out.Validation != "passed" || len(out.Reviews) != 3 {
 		t.Fatal("missing checked implementation or focused reviews at the dispatched candidate")
+	}
+	if draft {
+		requireDraftCollectRefusal(t, f, a, "pre-draft grant")
+		triage := fixtureNonblockingTriage(a, out)
+		triage.Groups[0].Requirement = "Restore filters when reopening results and reset results on clear."
+		path := filepath.Join(f.base, "private-triage.json")
+		write(t, path, string(fixtureValue(json.Marshal(triage))), 0600)
+		args = append(args, "--nonblocking-triage", path)
 	}
 	raw, diag, code := runCollectCLI(t, f, args...)
 	if code != 0 {
@@ -468,12 +476,15 @@ func exerciseLeadDelivery(t *testing.T, f fixture, a approvedPlan, draft bool, d
 	if len(input.Findings) != 1 {
 		t.Fatal("expected one open test finding")
 	}
-	input.Findings[0].Summary = "The checks cover one value. A regression for other values could go unnoticed."
+	private := input.Findings[0].Summary
+	input.Findings = nil
+	body := input.Body + "\n\n" + approvedDraftLink(*a.DraftIntent, a.CommitID, a.SpecPath)
+	input.Payload = &draftPayloadInspection{digestBytes([]byte(input.Title)), digestBytes([]byte(body))}
 	opened, err := openManagedDraft(t.Context(), a.JobID, input, remote)
 	if err != nil || remote.probes != 4 || remote.pushes != 1 || remote.creationCount != 1 ||
 		opened.After.Refs.Draft != remote.observation.Draft || opened.After.Refs.GitTopic != out.Candidate ||
 		!strings.Contains(remote.body, approvedDraftLink(*a.DraftIntent, a.CommitID, a.SpecPath)) ||
-		!strings.Contains(remote.body, "Reviewed revision "+out.Candidate) || !strings.Contains(remote.body, input.Findings[0].Summary) ||
+		remote.body != body || strings.Contains(remote.body, private) ||
 		strings.Contains(remote.body, a.Approval.Decision) {
 		t.Fatalf("draft delivery: %v, probes %d, pushes %d, creates %d, body %q", err, remote.probes, remote.pushes, remote.creationCount, remote.body)
 	}

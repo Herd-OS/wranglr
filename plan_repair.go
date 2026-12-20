@@ -49,6 +49,7 @@ func (r repairInput) validate(publication bool) error {
 }
 
 type repairProof struct {
+	PreDraft          bool                `json:"pre_draft_repair,omitempty"`
 	LocalReviewRepair bool                `json:"local_review_repair,omitempty"`
 	IntentSHA256      string              `json:"intent_sha256"`
 	SpecPath          string              `json:"spec_path"`

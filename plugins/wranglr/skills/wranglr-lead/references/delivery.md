@@ -48,7 +48,86 @@ Collection preserves the raw outcome and reports. It grants no publication
 authority and cannot convert an owner-accepted import or a `--for-draft`
 collection. Use neither option with this file.
 
+### One private repair before the first draft
+
+When the exact original **Draft PR** choice includes `pre_draft_repair`,
+apply this section before any publication probe or collection with findings.
+Older reviews, local choices, reports and publication records grant no slot.
+Keep finding-free delivery and [verified nonblocking initial collection](#ordinary-collection-with-verified-nonblocking-findings)
+on their ordinary paths. Never use `--for-draft`, local acceptance or a
+different mode to publish blockers under this grant.
+
+1. Verify `wranglr job status ORIGINAL_JOB`, the original decision, handoff,
+   destination, spec and pinned base. Require the first candidate of a personal
+   Managed Compose v2 implementation on Linux amd64, zero generic corrections,
+   resolution off, passing ordered checks, complete independent complexity,
+   correctness and test coverage with findings, reconciled usage and confirmed
+   removal. Check locally for an unused slot and no prior or pending publication.
+   Do not query GitHub, credentials, remote refs or PRs. A failed initial
+   check belongs only to the separately sealed deterministic validation path.
+2. Apply [Lead triage](#lead-review-triage) against exact source, approved
+   requirements or authoritative checks. Group duplicates by behavior.
+   Prepare the private decision fields in [One private local repair](#one-private-local-repair)
+   through the bounded assignment, including every exact entry and one
+   representative for each of one to three material blockers. Add
+   `handoff_sha256` and the `reviews` map as for nonblocking collection,
+   including empty passes. Charge measured triage time in `planning_seconds`.
+   Omit `validation_repairs`. Stop on uncertainty, disputed or out-of-scope
+   blockers, or if all blockers cannot fit within 4096 bytes including
+   requirement and scope rationale.
+3. Run `wranglr job repair-before-draft ORIGINAL_JOB < decision.json`.
+   The original choice covers one private linked child with no publication
+   authority. The host claims it before dispatch, carries forward usage,
+   reruns the frozen checks in order offline and runs three read-only focused
+   follow-ups from the verified predecessor. A failed check ends this path.
+   Keep the returned `child_job`, `terminal` and `closure` private. Confirm
+   `wranglr job status CHILD_JOB`. If interrupted, inspect the retained claim
+   and evidence. Never dispatch a replacement.
+4. Before collection apply [Lead acceptance](#accept-the-implementation-and-reconcile-plans)
+   to this exact corrected head. Inspect both private bundles against the
+   approved history in a temporary private bare store. Check every outgoing
+   commit and net changes for scope, exposure, spec integrity, downstream
+   impact and preservation of tests and checks. Verify each material fix
+   directly and every additional required check at this head in the approved
+   environment. Use the local inspection fields below with the returned
+   `closure`, charging inspection time within the same cumulative limit.
+   For acceptance add `pre_draft_acceptance` with `downstream_impact` and
+   `net_sha256` over the raw bytes of
+   `git diff --binary --no-ext-diff --no-textconv --no-color B C --`
+   using the pinned base and corrected OIDs. Include `additional_checks`
+   in that object. Use an empty array only if none are required. For each
+   required check retain the approved environment receipt privately and
+   supply its `name`, corrected `revision`, `passed` set to true and receipt
+   `evidence_sha256`. Missing or failed checks stop acceptance.
+   Submit `wranglr job close-reviewed-continuation CHILD_JOB --inspect < inspection.json`.
+   Only accept complete finding-free follow-ups with passing checks and
+   confirmed removal. The one-attempt nonblocking initial gate cannot
+   dispose of follow-up findings.
+5. After verified acceptance run `wranglr job collect ORIGINAL_JOB`. Verify
+   the exact corrected head, installed store and receipt. Apply the
+   [public payload inspection](#push-and-verify-the-draft) used for nonblocking
+   delivery, including `payload_inspection` for the exact title and rendered
+   body with approved spec permalink and empty `open_findings`. Keep triage,
+   reasons and reports out of commits and public text. Proceed automatically
+   with `wranglr job open-managed-draft ORIGINAL_JOB < draft.json`.
+   Verify and report the accepted head and draft identity. This slot grants
+   no post-draft authority.
+
+Keep both candidates and all evidence private on any stop. Report the blocker
+and next action. Reconcile missing or conflicting evidence, seek fresh review
+for changed authority or scope and return exhausted allowance, nonprogress
+or failed acceptance for owner disposition. Preserve an interrupted publication
+journal and follow [recovery](recovery.md#reconcile-one-outstanding-effect)
+for the pending effect. Never replay a push or create blindly, including
+after a confirmed push without a create intent. If the installed workflow
+lacks this command, report the missing capability and wait for supported
+delivery. Do not install a release, bypass the host, delegate publication
+or manufacture receipts.
+
 ### Collect for a preauthorized draft
+
+The unresolved-finding procedure below applies only to earlier grants
+without `pre_draft_repair`.
 
 Verify the [sealed authority and owner decision](#verify-publication-authority)
 before draft collection. An exact grant to push the topic and open a draft covers

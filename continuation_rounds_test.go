@@ -27,6 +27,12 @@ func readFixtureRoundRemote(path string) continuationRemote {
 func fixtureRoundWriter(fault, dir string, git func(...string) string) {
 	fix := ""
 	switch fault {
+	case "rounds-private-final":
+		for _, id := range []string{"case-1", "case-2", "case-3"} {
+			path := id + ".txt"
+			fixtureOK(os.WriteFile(filepath.Join(dir, path), []byte("assert expected behavior for "+id+"\n"), 0600))
+			git("add", "--", path)
+		}
 	case "rounds-one", "rounds-one-with-note", "rounds-final-first", "rounds-partial", "rounds-local-final":
 		fix = "case-1"
 	case "rounds-two", "rounds-two-with-note", "rounds-final-second", "rounds-oscillate":
@@ -60,9 +66,19 @@ func fixtureRoundWriter(fault, dir string, git func(...string) string) {
 
 func fixtureRoundReport(report *reviewResult, fault, prompt, dir string) {
 	baseline := report.Candidate
+	if fault == "rounds-private-original" {
+		for i, pass := range reviewPasses {
+			if report.Pass == pass {
+				report.Findings = []reviewFinding{{
+					Location:    reviewLocation{"source", &report.Candidate, "application.txt", new("1")},
+					Observation: fmt.Sprintf("Missing assertion for case-%d", i+1), Impact: "An input regression can escape.", Suggestion: "Assert the approved input."}}
+			}
+		}
+		return
+	}
 	if fault != "rounds-original" {
 		baseline = string(fixtureValue(os.ReadFile(filepath.Join(dir, "fixture-expected-baseline"))))
-		if fault == "rounds-local-final" || fault == "rounds-local-rejected" || fault == "rounds-local-gap" || fault == "rounds-local-nonprogress" {
+		if fault == "rounds-private-final" || fault == "rounds-local-final" || fault == "rounds-local-rejected" || fault == "rounds-local-gap" || fault == "rounds-local-nonprogress" {
 			if !strings.Contains(prompt, "targeted follow-up from exact predecessor "+baseline) {
 				panic("local follow-up did not receive the exact predecessor")
 			}

@@ -22,6 +22,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job stop JOB_ID [--preserve]
        wranglr job collect JOB_ID [--owner-acceptance FILE | --for-draft]
        wranglr job collect JOB_ID --nonblocking-triage FILE
+       wranglr job repair-before-draft ORIGINAL_JOB < decision.json
        wranglr job open-managed-draft JOB_ID < draft.json
        wranglr job close-reviewed-continuation JOB_ID [--inspect]
        wranglr job update-reviewed-draft < inspection.json
@@ -47,6 +48,8 @@ func (c cli) job(args []string) int {
 		defer restore()
 	}
 	switch {
+	case len(args) == 2 && args[0] == "repair-before-draft":
+		return c.repairBeforeDraft(args[1], executeJobMode)
 	case len(args) == 2 && args[0] == "open-managed-draft":
 		return c.openManagedDraft(args[1], hostContinuationRemote{})
 	case len(args) == 2 && args[0] == "close-reviewed-continuation",

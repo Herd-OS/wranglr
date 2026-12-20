@@ -1,0 +1,253 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"syscall"
+)
+
+// The Lead identifies all passes, including those without a selected finding.
+// The host adds the verified bundles, receipts and usage to the reservation.
+type preDraftBinding struct {
+	Handoff string            `json:"handoff_sha256"`
+	Reviews map[string]string `json:"reviews"`
+}
+
+type preDraftDecision struct {
+	localContinuationDecision
+	preDraftBinding
+}
+
+func (d *preDraftDecision) UnmarshalJSON(data []byte) error {
+	type wire preDraftDecision
+	return decodeExactTriage(data, (*wire)(d))
+}
+
+const preDraftCollectionPin = "managed-pre-draft-collection.json"
+
+func unusedPrivateSlot(dir string) error {
+	return errors.Join(requireAbsent(dir, continuationFile), requireAbsent(dir, preDraftCollectionPin), requireAbsent(dir, localReservationPin),
+		requireAbsent(dir, localPreparedPin), requireAbsent(dir, localClaimPin),
+		requireAbsent(dir, localClosurePin), requireAbsent(dir, localInspectionPin))
+}
+
+func (b preDraftBinding) verify(dir string, p approvedPlan, d localContinuationDecision, out jobOutcome, book cookbook) error {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || book.Config.Version != jobAgreement ||
+		!p.hasPreDraftGrant() || p.JobID != d.OriginalJob || b.Handoff != handoffDigest(p) ||
+		d.ValidationRepairs != "" || out.Validation != "passed" || out.LastAttempt != 1 || len(b.Reviews) != len(reviewPasses) {
+		return errors.New("private pre-draft repair requires the original draft choice, first candidate and complete verified review set")
+	}
+	for _, r := range out.Reviews {
+		if b.Reviews[r.Pass] != r.EvidenceSHA256 {
+			return errors.New("private pre-draft review binding changed")
+		}
+	}
+	return errors.Join(modernDraftGrant(dir, p, draftInitialPush, draftCreate), checkLocalDraftTemps(dir),
+		checkContinuationTemps(dir), checkRoundEventPins(dir, nil), requireAbsent(dir, repairRecordFile),
+		requireAbsent(dir, publicationFile), requireAbsent(dir, publicationBlockerFile),
+		requireAbsent(dir, managedDraftStopSummaryFile), requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)))
+}
+
+type preDraftResult struct {
+	Child    string              `json:"child_job"`
+	Terminal jobOutcome          `json:"terminal"`
+	Closure  continuationClosure `json:"closure"`
+}
+
+func (c cli) repairBeforeDraft(id string, run func(context.Context, string, string, string) (jobOutcome, error)) int {
+	var d preDraftDecision
+	if err := decodePlanningInput(c.in, &d); err != nil {
+		return c.report(err)
+	}
+	if id != d.OriginalJob {
+		return c.report(errors.New("repair decision differs from original job"))
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	prepared, err := preparePrivateContinuation(ctx, d.localContinuationDecision, &d.preDraftBinding)
+	if err != nil {
+		return c.report(err)
+	}
+	result, err := runPrivateRepair(ctx, prepared, run)
+	if err != nil {
+		return c.report(fmt.Errorf("private repair %s stopped, inspect job status and reconcile the retained claim before owner disposition: %w", prepared.JobID, err))
+	}
+	return c.planResult(result, nil)
+}
+
+func runPrivateRepair(ctx context.Context, prepared preparedPlan, run func(context.Context, string, string, string) (jobOutcome, error)) (preDraftResult, error) {
+	result := preDraftResult{Child: prepared.JobID}
+	if err := sealPrivateRepair(prepared.JobID); err != nil {
+		return result, err
+	}
+	// The ordinary implementation path claims the slot under the original
+	// lock before staging the writer. Even a failed run may have a terminal.
+	out, runErr := run(ctx, "run", prepared.JobID, "--implement")
+	result.Terminal = out
+	closure, err := closeContinuation(ctx, prepared.JobID)
+	result.Closure = closure
+	return result, errors.Join(runErr, err)
+}
+
+func sealPrivateRepair(id string) error {
+	p, release, err := loadPlan(id)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if !p.isLocalReviewRepair() || !p.RepairProof.PreDraft {
+		return errors.New("expected a private pre-draft child")
+	}
+	review, err := p.review()
+	if err != nil {
+		return err
+	}
+	_, err = p.seal(planningApproval{Binding: review.Binding, Decision: p.RepairProof.Decision, Consumption: p.RepairProof.Carried})
+	return err
+}
+
+// The existing patch digests cover every commit. Bind the Lead's net review
+// and the additional acceptance decision to the same immutable head too.
+type preDraftAcceptance struct {
+	Net        string            `json:"net_sha256"`
+	Downstream string            `json:"downstream_impact"`
+	Additional []acceptanceCheck `json:"additional_checks"`
+}
+
+type acceptanceCheck struct {
+	Name     string `json:"name"`
+	Revision string `json:"revision"`
+	Passed   bool   `json:"passed"`
+	Evidence string `json:"evidence_sha256"`
+}
+
+func preDraftNet(ctx context.Context, store, base, candidate string) (string, error) {
+	h := sha256.New()
+	limit := &diffLimit{Writer: h, remaining: implementationByteLimit}
+	err := boundedImplementationGit(ctx, store, limit, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", base, candidate, "--")
+	return fmt.Sprintf("%x", h.Sum(nil)), err
+}
+
+func (a *preDraftAcceptance) verify(ctx context.Context, store, base, candidate string) error {
+	if a == nil || !nonblank(a.Downstream) || a.Additional == nil {
+		return errors.New("missing downstream impact or additional acceptance decision")
+	}
+	for _, check := range a.Additional {
+		if !nonblank(check.Name) || check.Revision != candidate || !check.Passed || !proposalDigest.MatchString(check.Evidence) {
+			return errors.New("additional acceptance check lacks passing evidence at the corrected head")
+		}
+	}
+	net, err := preDraftNet(ctx, store, base, candidate)
+	if err != nil || net != a.Net {
+		return errors.Join(err, errors.New("pre-draft acceptance differs from the outgoing net changes"))
+	}
+	return nil
+}
+
+// A torn reservation must fence every other collection and publication mode,
+// including an attempt to substitute a nonblocking disposition.
+func preDraftPending(dir string, p approvedPlan) (bool, error) {
+	if !p.hasPreDraftGrant() {
+		return false, requireAbsent(dir, continuationFile)
+	}
+	if err := errors.Join(checkContinuationTemps(dir), checkRoundEventPins(dir, nil), checkLocalDraftTemps(dir),
+		requireAbsent(dir, publicationFile), requireAbsent(dir, publicationBlockerFile), requireAbsent(dir, managedDraftStopSummaryFile)); err != nil {
+		return false, err
+	}
+	return unusedPrivateSlot(dir) != nil, nil
+}
+
+// Called with the original job locked. Re-import from the same verified bytes
+// for collection and publication. A private Git store alone is never evidence
+// of the Lead's decision.
+func replayPrivateRepair(ctx context.Context, dir string, original approvedPlan, install bool) (jobOutcome, continuationCollection, error) {
+	var out jobOutcome
+	var receipt continuationCollection
+	r, err := readOneOffContinuation(dir)
+	if err != nil {
+		return out, receipt, err
+	}
+	if r.Local == nil || r.Local.PreDraft == nil || r.Decision.OriginalJob != original.JobID ||
+		r.OriginalHandoff != handoffDigest(original) || r.Closed == nil || r.Local.Candidate == nil ||
+		r.Local.Inspection == nil || r.Local.Inspection.Decision != roundAccept {
+		return out, receipt, errors.New("private repair slot spent without acceptance, inspect the retained evidence for owner disposition")
+	}
+	childDir, release, err := lockJob(r.Job)
+	if err != nil {
+		return out, receipt, err
+	}
+	defer release()
+	p, err := readSealedJob(childDir)
+	if err != nil {
+		return out, receipt, err
+	}
+	if !p.isLocalReviewRepair() || !p.RepairProof.PreDraft || p.Repair.OriginalJob != original.JobID || r.Claim != handoffDigest(p) {
+		return out, receipt, errors.New("private repair does not match claimed handoff")
+	}
+	pinned, err := p.readOneOffClaim(dir)
+	if err != nil || !reflect.DeepEqual(pinned, r) {
+		return out, receipt, errors.Join(err, errors.New("private repair reservation changed"))
+	}
+	if err := errors.Join(checkContinuationTemps(childDir), requireAbsent(childDir, "delivery.git"), p.verifyLocalOriginBinding(ctx, dir, r)); err != nil {
+		return out, receipt, err
+	}
+	ctx, err = pinDeliveryGit(ctx)
+	if err != nil {
+		return out, receipt, err
+	}
+	_, _, err = localClosure(ctx, p, r, func(terminal jobOutcome, store string) error {
+		out = terminal
+		if err := verifyLocalInspection(ctx, p, r, out, store, *r.Local.Inspection); err != nil {
+			return err
+		}
+		destination := filepath.Join(dir, "delivery.git")
+		result := deliveryResult{JobID: original.JobID, DeliveryGitDir: destination, TopicRef: original.branchRef(), BaseID: original.BaseID,
+			SpecCommit: original.CommitID, SpecPath: original.SpecPath, SpecSHA256: original.Approval.Binding.SHA256,
+			Candidate: out.Candidate, Validation: out.Validation, Outcome: out.Outcome, EvidenceDir: out.EvidenceDir,
+			CollectionDir: filepath.Join(out.EvidenceDir, "implementation-1", "collect")}
+		if !install {
+			store = destination
+		}
+		identity, err := continuationStoreIdentity(store, destination)
+		if err != nil {
+			return err
+		}
+		receipt = continuationCollection{Mode: "pre-draft", Result: result, StoreIdentity: identity, RepairSHA256: continuationDigest(r)}
+		if install {
+			if err := requireAbsent(dir, preDraftCollectionPin); err != nil {
+				return fmt.Errorf("reconcile prior private installation: %w", err)
+			}
+			if err := replaceJSON(store, continuationCollectionFile, ".continuation-collection-", receipt, true); err != nil {
+				return err
+			}
+			// Pin the exact staged receipt outside the store before installation.
+			// A torn rename or later store substitution cannot authorize a push.
+			if err := replaceJSON(dir, preDraftCollectionPin, ".continuation-", continuationDigest(receipt), true); err != nil {
+				return err
+			}
+			selected := inspectedDelivery{candidate: out.Candidate, collectionDir: result.CollectionDir, bundleSHA256: r.Local.Candidate.CandidateBundle, store: store, validation: out.Validation}
+			return publishDeliveryStore(ctx, selected, result.TopicRef, destination, nil, hostOwnerAcceptanceStorage, true)
+		}
+		if err := errors.Join(verifyLocalPin(dir, preDraftCollectionPin, continuationDigest(receipt), true),
+			checkContinuationTemps(store), requireAbsent(store, ownerAcceptanceReceiptFile), requireAbsent(store, nonblockingCollectionPinFile)); err != nil {
+			return err
+		}
+		raw, err := readBoundedJobFile(store, continuationCollectionFile, true)
+		if err != nil {
+			return err
+		}
+		var saved continuationCollection
+		if err := decodeJobJSONWithKeys(raw, &saved, true); err != nil || saved != receipt {
+			return errors.Join(err, errors.New("collection differs from accepted private repair and installed store"))
+		}
+		return nil
+	})
+	return out, receipt, err
+}

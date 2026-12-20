@@ -73,6 +73,7 @@ type roundGateEvidence struct {
 }
 
 type roundInspection struct {
+	PreDraft        *preDraftAcceptance     `json:"pre_draft_acceptance,omitempty"`
 	NextAssignment  *roundAssignment        `json:"next_assignment,omitempty"`
 	Ordinal         int                     `json:"ordinal"`
 	Claim           string                  `json:"claim_sha256"`

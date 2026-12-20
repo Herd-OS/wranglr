@@ -119,7 +119,10 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	writeDraft(t, prepared, spec)
 	approval := reviewDraft(t, prepared)
 	approval.DraftOwnerResponse = "1"
-	if fault != "rounds-original" {
+	if fault == "rounds-original" {
+		// Exercise the existing post-draft policy with its original grant.
+		approval.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
+	} else if fault != "rounds-private-original" {
 		// Keep the one-off fixtures on the previously issued scope of authority.
 		approval.DraftReviewSHA256 = draftReviewHash(prepared.draftReviewDigest(approval.Binding))
 	}
@@ -138,7 +141,7 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
 	write(t, filepath.Join(dir, "fixture-review-fault"), fault, 0600)
 	outcome := "reviews_complete_no_findings"
-	hasFindings := fault == "rounds-original" || fault == "draft-findings" || fault == "automatic-draft-findings" || fault == "draft-findings-limit"
+	hasFindings := fault == "rounds-private-original" || fault == "rounds-original" || fault == "draft-findings" || fault == "automatic-draft-findings" || fault == "draft-findings-limit"
 	if hasFindings {
 		outcome = ownerFindingsOutcome
 	}
@@ -194,7 +197,7 @@ func (origin reviewedOrigin) openDraft(t *testing.T, fault string) (fixture, app
 	}
 	body := fixtureValue(input.inspectedBody(t.Context(), a, out, collection.Result.DeliveryGitDir))
 	appendix := "/blob/" + a.CommitID + "/" + strings.ReplaceAll(a.SpecPath, " ", "%20")
-	if !strings.Contains(body, appendix) || (len(input.Findings) != 0 && !strings.Contains(body, "Reviewed revision "+out.Candidate)) {
+	if remote.body != body || !strings.Contains(body, appendix) || (len(input.Findings) != 0 && (!strings.Contains(body, "Reviewed revision "+out.Candidate) || !strings.Contains(body, input.Findings[0].Summary))) {
 		t.Fatalf("draft body did not bind appendix and findings: %s", body)
 	}
 	remote.probes, remote.pushes = 0, 0
