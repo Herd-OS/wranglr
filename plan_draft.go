@@ -18,15 +18,14 @@ type reviewedDraft struct {
 	Digest  string          `json:"draft_review_sha256"`
 }
 
-func (p preparedPlan) checkFreshDraftReview(approval planningApproval) error {
+func (p preparedPlan) checkFreshDraftReview(approval planningApproval, draftRounds bool) error {
 	if approval.DraftReviewSHA256 == "" {
 		return nil // The local-only choice conveys no draft authority.
 	}
 	var review reviewedDraft
 	err := readJobJSON(p.directory(), draftReviewFile, &review)
-	freshPolicy := string(approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(approval.Binding)
-	if errors.Is(err, os.ErrNotExist) && !freshPolicy {
-		return nil // Pre-feature reviews did not pin this evidence.
+	if errors.Is(err, os.ErrNotExist) && !draftRounds {
+		return nil // This preparation does not support a pre-draft policy.
 	}
 	if err != nil || review != (reviewedDraft{approval.Binding, string(approval.DraftReviewSHA256)}) {
 		return errors.New("draft_review_sha256 must match the exact recorded draft review")
@@ -209,8 +208,14 @@ func (p approvedPlan) hasPreDraftGrant() bool {
 	return p.Approval.DraftReviewSHA256 != "" && string(p.Approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(p.Approval.Binding)
 }
 
-func (p preparedPlan) supportsDraftRounds() bool {
-	if !p.Setup.hasBoundManagedRunner() || p.Limits.CorrectionsPerCategory == nil || *p.Limits.CorrectionsPerCategory != 0 {
+func (p preparedPlan) supportsDraftRounds(config cookbookConfig) bool {
+	return p.Setup.hasBoundManagedRunner() && p.Limits.CorrectionsPerCategory != nil && *p.Limits.CorrectionsPerCategory == 0 &&
+		config.Version == jobAgreement && config.Runner == composeRunner &&
+		config.implementationEnabled() && config.ImplementationReviews && !config.ImplementationReviewResolution
+}
+
+func (p preparedPlan) canReviewDraftRounds() bool {
+	if p.Setup.Runner != composeRunner {
 		return false
 	}
 	project, err := projectAt(p.Source)
@@ -218,8 +223,7 @@ func (p preparedPlan) supportsDraftRounds() bool {
 		return false
 	}
 	book, err := project.match(p.Setup)
-	return err == nil && book.Config.Version == jobAgreement && book.Config.Runner == composeRunner &&
-		book.Config.implementationEnabled() && book.Config.ImplementationReviews && !book.Config.ImplementationReviewResolution
+	return err == nil && p.supportsDraftRounds(book.Config)
 }
 
 func (p approvedPlan) hasDraftRounds() bool {

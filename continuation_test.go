@@ -126,11 +126,9 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	approval.DraftOwnerResponse = "1"
 	if fault == "rounds-original" {
 		// Exercise the existing post-draft policy with its original grant.
-		fixtureOK(os.Remove(filepath.Join(prepared.directory(), draftReviewFile)))
 		approval.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
 	} else if fault != "rounds-private-original" {
 		// Keep the one-off fixtures on the previously issued scope of authority.
-		fixtureOK(os.Remove(filepath.Join(prepared.directory(), draftReviewFile)))
 		approval.DraftReviewSHA256 = draftReviewHash(prepared.draftReviewDigest(approval.Binding))
 	}
 	approval.Consumption = planningConsumption{new(int64(1)), new(int64(22))}
@@ -141,7 +139,15 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 		downgrade := approval
 		downgrade.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
 		planFails(t, downgrade, "exact recorded draft review", "seal", prepared.JobID)
+		path := filepath.Join(prepared.directory(), draftReviewFile)
+		pin := contents(t, path)
+		fixtureOK(os.Remove(path))
+		planFails(t, downgrade, "exact recorded draft review", "seal", prepared.JobID)
+		planFails(t, approval, "exact recorded draft review", "seal", prepared.JobID)
 		assertAbsent(t, filepath.Join(prepared.directory(), handoffFile))
+		write(t, path, pin, 0600)
+	} else {
+		seedHistoricalDraftSeal(t, prepared, approval)
 	}
 	var a approvedPlan
 	planSuccess(t, approval, &a, "seal", prepared.JobID)
@@ -161,6 +167,19 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	requireJobState(t, f, a.JobID, "run", 0, outcome, "removed", "--implement")
 	out := requireJobState(t, f, a.JobID, "status", 0, outcome, "removed")
 	return reviewedOrigin{f: f, plan: a, out: out, remoteLog: origin.remoteLog}
+}
+
+func seedHistoricalDraftSeal(t *testing.T, p preparedPlan, approval planningApproval) {
+	t.Helper()
+	// Reproduce the completed seal and decision files from before draft review
+	// pins existed. Callers then exercise the production verification paths.
+	fixtureOK(os.Remove(filepath.Join(p.directory(), draftReviewFile)))
+	fixtureOK(p.checkApproval(approval))
+	copyBytes := []byte(contents(t, p.proposalPath(approval.Binding.SHA256)))
+	sealed := fixtureValue(p.sealReviewed(approval, copyBytes))
+	if sealed.hasPreDraftGrant() {
+		t.Fatal("historical seal gained pre-draft authority")
+	}
 }
 
 // Collect separately for each case. The receipt pins the delivery directory's

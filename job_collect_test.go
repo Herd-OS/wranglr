@@ -462,9 +462,9 @@ func TestJobCollectForDraft(t *testing.T) {
 	planSuccess(t, brief, &prepared, "prepare")
 	writeDraft(t, prepared, fixtureSpec)
 	decision := reviewDraft(t, prepared)
-	fixtureOK(os.Remove(filepath.Join(prepared.directory(), draftReviewFile)))
 	decision.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(decision.Binding))
 	decision.Consumption = planningConsumption{new(int64(0)), new(int64(22))}
+	seedHistoricalDraftSeal(t, prepared, decision)
 	var a approvedPlan
 	planSuccess(t, decision, &a, "seal", prepared.JobID)
 	dir := a.directory()

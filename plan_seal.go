@@ -232,7 +232,7 @@ func (p preparedPlan) review() (reviewProposal, error) {
 	}
 	if p.DraftIntent != nil {
 		proposal.DraftReviewSHA256 = p.draftReviewDigest(proposal.Binding)
-		if p.supportsDraftRounds() {
+		if p.canReviewDraftRounds() {
 			proposal.DraftReviewSHA256 = p.roundsDraftReviewDigest(proposal.Binding)
 			proposal.RoundPolicy = new(p.roundPolicy())
 			proposal.PreDraft = new(p.preDraftPolicy())
@@ -347,6 +347,7 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 }
 
 func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
+	draftRounds := false
 	if p.Setup.Runner == composeRunner {
 		project, err := projectAt(p.Source)
 		if err != nil {
@@ -359,11 +360,12 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 		if err := book.Config.checkManagedPlan(p.planningBrief); err != nil {
 			return approvedPlan{}, err
 		}
+		draftRounds = p.supportsDraftRounds(book.Config)
 	}
 	if err := p.checkApproval(approval); err != nil {
 		return approvedPlan{}, err
 	}
-	if (approvedPlan{preparedPlan: p, Approval: approval}).hasDraftRounds() && !p.supportsDraftRounds() {
+	if (approvedPlan{preparedPlan: p, Approval: approval}).hasDraftRounds() && !draftRounds {
 		return approvedPlan{}, errors.New("review no longer supports the automatic draft repair policy")
 	}
 	dir := p.directory()
@@ -380,7 +382,7 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 	if err := p.requireUnsealed(); err != nil {
 		return approvedPlan{}, err
 	}
-	if err := p.checkFreshDraftReview(approval); err != nil {
+	if err := p.checkFreshDraftReview(approval, draftRounds); err != nil {
 		return approvedPlan{}, err
 	}
 	digest := approval.Binding.SHA256

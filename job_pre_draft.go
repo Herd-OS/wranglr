@@ -142,9 +142,13 @@ func preDraftNet(ctx context.Context, store, base, candidate string) (string, er
 }
 
 func (a *preDraftAcceptance) verify(ctx context.Context, p approvedPlan, imported inspectedDelivery) (string, error) {
-	if a == nil || !nonblank(a.Downstream) || a.Required == nil || a.Additional == nil ||
+	if a == nil {
+		return "acceptance_check", nil
+	}
+	missing := a.Required == nil || a.Additional == nil
+	if (!missing || a.Downstream != "") && !nonblank(a.Downstream) ||
 		a.DownstreamBlocker != "" && !nonblank(a.DownstreamBlocker) {
-		return "", errors.New("provide downstream impact and the explicit required acceptance check decision and evidence")
+		return "", errors.New("invalid downstream acceptance evidence")
 	}
 	required := make(map[string]bool, len(a.Required))
 	for _, name := range a.Required {
@@ -169,18 +173,27 @@ func (a *preDraftAcceptance) verify(ctx context.Context, p approvedPlan, importe
 		passing[check.Name] = true
 	}
 	digest := digestBytes(collection.rawReceipt)
+	seen := make(map[string]bool, len(a.Additional))
 	for _, check := range a.Additional {
-		if !required[check.Name] || !passing[check.Name] || check.Revision != imported.candidate ||
-			!check.Passed || check.Evidence != digest {
+		// A failure can leave a requirement unsatisfied without claiming a
+		// receipt. If one is supplied, it still has to match verified evidence.
+		if !nonblank(check.Name) || seen[check.Name] || a.Required != nil && !required[check.Name] ||
+			check.Revision != imported.candidate ||
+			(check.Passed || check.Evidence != "") && (!passing[check.Name] || check.Evidence != digest) {
 			return "", errors.New("acceptance check differs from the required decision or verified corrected-head receipt")
 		}
-		delete(required, check.Name)
+		seen[check.Name] = true
+		if check.Passed {
+			delete(required, check.Name)
+		}
 	}
-	net, err := preDraftNet(ctx, imported.store, p.BaseID, imported.candidate)
-	if err != nil || net != a.Net {
-		return "", errors.Join(err, errors.New("pre-draft acceptance differs from the outgoing net changes"))
+	if !missing || a.Net != "" {
+		net, err := preDraftNet(ctx, imported.store, p.BaseID, imported.candidate)
+		if err != nil || net != a.Net {
+			return "", errors.Join(err, errors.New("pre-draft acceptance differs from the outgoing net changes"))
+		}
 	}
-	if len(required) != 0 {
+	if missing || len(required) != 0 {
 		return "acceptance_check", nil
 	}
 	if a.DownstreamBlocker != "" {

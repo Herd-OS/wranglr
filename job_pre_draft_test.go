@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -180,32 +181,46 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 				t.Fatal("conflicting evidence changed the inspection journal")
 			}
 
-			// Save only the mutable inspection state so the positive case can
-			// reuse the same compact, closed candidate and its verified receipts.
-			t.Cleanup(func() {
-				if err := os.Remove(pin); err != nil && !os.IsNotExist(err) {
-					t.Error(err)
-				}
-				write(t, journal, saved, 0600)
-			})
-			evidence.Additional = []acceptanceCheck{}
-			stopped := fixtureValue(closeContinuationWithInspection(ctx, result.Child, &request))
-			retained := fixtureValue(child.readOneOffClaim(dir))
-			i := retained.Local.Inspection
-			if stopped.Local.Disposition != roundStop || stopped.Local.Reason != "acceptance_check" ||
-				i == nil || i.Decision != roundStop || i.Reason != "acceptance_check" ||
-				*i.PlanningSeconds != *request.PlanningSeconds || !slices.Equal(i.PreDraft.Required, evidence.Required) ||
-				len(i.PreDraft.Additional) != 0 {
-				t.Fatal("missing durable stop, charge or required check evidence")
+			for _, scenario := range []string{"missing decision", "missing requirements", "missing receipts", "explicit failure"} {
+				t.Run(scenario, func(t *testing.T) {
+					request, evidence := inspection, *inspection.PreDraft
+					request.PreDraft = &evidence
+					switch scenario {
+					case "missing decision":
+						request.PreDraft = nil
+					case "missing requirements":
+						evidence.Required = nil
+					case "missing receipts":
+						evidence.Additional = nil
+					case "explicit failure":
+						evidence.Additional = slices.Clone(evidence.Additional)
+						evidence.Additional[0].Passed = false
+					}
+					// Reset only the mutable inspection state between cases.
+					t.Cleanup(func() {
+						if err := os.Remove(pin); err != nil && !os.IsNotExist(err) {
+							t.Error(err)
+						}
+						write(t, journal, saved, 0600)
+					})
+					stopped := fixtureValue(closeContinuationWithInspection(ctx, result.Child, &request))
+					retained := fixtureValue(child.readOneOffClaim(dir))
+					i := retained.Local.Inspection
+					if stopped.Local.Disposition != roundStop || stopped.Local.Reason != "acceptance_check" ||
+						i == nil || i.Decision != roundStop || i.Reason != "acceptance_check" ||
+						*i.PlanningSeconds != *request.PlanningSeconds || !reflect.DeepEqual(i.PreDraft, request.PreDraft) {
+						t.Fatal("missing durable stop, charge or required check evidence")
+					}
+					if _, err := closeContinuationWithInspection(ctx, result.Child, &inspection); err == nil ||
+						!strings.Contains(err.Error(), "cannot be replaced") {
+						t.Fatalf("later acceptance replaced the stop: %v", err)
+					}
+					if _, err := collectJob(ctx, p.JobID, collectOptions{}); err == nil || !strings.Contains(err.Error(), "spent without acceptance") {
+						t.Fatalf("stopped repair was collectable: %v", err)
+					}
+					assertUnpublished(t)
+				})
 			}
-			if _, err := closeContinuationWithInspection(ctx, result.Child, &inspection); err == nil ||
-				!strings.Contains(err.Error(), "cannot be replaced") {
-				t.Fatalf("later acceptance replaced the stop: %v", err)
-			}
-			if _, err := collectJob(ctx, p.JobID, collectOptions{}); err == nil || !strings.Contains(err.Error(), "spent without acceptance") {
-				t.Fatalf("stopped repair was collectable: %v", err)
-			}
-			assertUnpublished(t)
 		})
 		accepted := fixtureValue(closeContinuationWithInspection(ctx, result.Child, &inspection))
 		if accepted.Local.Disposition != roundAccept || len(inspection.Fixes) != 3 {
