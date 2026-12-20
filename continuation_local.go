@@ -54,6 +54,7 @@ type localContinuationClosureView struct {
 	Patches      *roundPatchDigests `json:"patches,omitempty"`
 	GroupDigests map[string]string  `json:"group_sha256_by_id"`
 	Disposition  string             `json:"disposition,omitempty"`
+	Reason       string             `json:"reason,omitempty"`
 }
 
 type localContinuationReview struct {
@@ -212,14 +213,14 @@ func checkLocalDraftTemps(dir string) error {
 }
 
 func readLocalCandidateEvidence(dir string, out jobOutcome, imported inspectedDelivery, approvalBundle string) (localCandidateEvidence, error) {
-	e := localCandidateEvidence{Terminal: continuationDigest(out), ApprovalBundle: approvalBundle, CandidateBundle: imported.bundleSHA256}
+	e := localCandidateEvidence{Terminal: continuationDigest(out), ApprovalBundle: approvalBundle, CandidateBundle: imported.bundleSHA256,
+		Collection: digestBytes(imported.collection.rawReceipt)}
 	for _, item := range []struct {
 		dir, file string
 		digest    *string
 	}{
 		{dir, jobRecordFile, &e.Execution},
 		{dir, jobCleanupFile, &e.Cleanup},
-		{imported.collectionDir, "collected.json", &e.Collection},
 	} {
 		raw, err := readBoundedJobFile(item.dir, item.file, true)
 		if err != nil {
@@ -488,7 +489,7 @@ func (p approvedPlan) verifyLocalContinuation(dispatch, claimed bool) error {
 	return writeLocalContinuation(dir, localClaimPin, r.Claim, r)
 }
 
-func localClosure(ctx context.Context, p approvedPlan, r continuationReservation, inspect func(jobOutcome, string) error) (continuationClosure, *localCandidateEvidence, error) {
+func localClosure(ctx context.Context, p approvedPlan, r continuationReservation, inspect func(jobOutcome, inspectedDelivery) error) (continuationClosure, *localCandidateEvidence, error) {
 	terminal, out, err := roundTerminal(ctx, p)
 	if err != nil {
 		return terminal.Terminal, nil, err
@@ -497,14 +498,14 @@ func localClosure(ctx context.Context, p approvedPlan, r continuationReservation
 	closed.Revision = out.Candidate
 	// Compare the durable terminal and evidence before any inspection callback
 	// can install this import in the original job's delivery directory.
-	finish := func(evidence *localCandidateEvidence, store string) (continuationClosure, *localCandidateEvidence, error) {
+	finish := func(evidence *localCandidateEvidence, imported inspectedDelivery) (continuationClosure, *localCandidateEvidence, error) {
 		if r.Closed != nil && (!reflect.DeepEqual(*r.Closed, closed) || !reflect.DeepEqual(r.Local.Candidate, evidence)) {
 			return closed, nil, errors.New("recorded local repair closure differs from verified terminal evidence")
 		}
-		return closed, evidence, inspect(out, store)
+		return closed, evidence, inspect(out, imported)
 	}
 	if !roundCandidateEligible(out) {
-		return finish(nil, "")
+		return finish(nil, inspectedDelivery{})
 	}
 	if p.RepairProof.PreDraft && (out.LastAttempt != 1 || out.Candidate == p.RepairProof.Start) {
 		return closed, nil, errors.New("expected one advancing pre-draft attempt")
@@ -533,16 +534,17 @@ func localClosure(ctx context.Context, p approvedPlan, r continuationReservation
 	if err != nil {
 		return closed, nil, err
 	}
-	return finish(&evidence, imported.store)
+	return finish(&evidence, imported)
 }
 
-func verifyLocalInspection(ctx context.Context, p approvedPlan, r continuationReservation, out jobOutcome, store string, i roundInspection) error {
+func verifyLocalInspection(ctx context.Context, p approvedPlan, r continuationReservation, out jobOutcome, imported inspectedDelivery, i roundInspection) error {
 	if r.Closed == nil || i.Ordinal != 1 || i.Claim != r.Claim || i.Closure != continuationDigest(*r.Closed) ||
 		i.Predecessor != p.RepairProof.Start || i.Candidate != out.Candidate || i.PlanningSeconds == nil ||
 		*i.PlanningSeconds < 0 || *i.PlanningSeconds > *p.Limits.ActiveSeconds-*out.Consumption.ActiveSeconds ||
 		len(i.Selections) != 0 || i.NextAssignment != nil {
 		return errors.New("inspection requires the exact local claim, closure, revisions and known usage")
 	}
+	store := imported.store
 	if store == "" {
 		if i.Decision == roundStop && i.Reason == "ineligible_terminal" && i.Patches == nil &&
 			len(i.Groups)+len(i.Fixes)+len(i.GateEvidence) == 0 && !i.Scope && !i.Exposure && !i.Checks {
@@ -583,8 +585,14 @@ func verifyLocalInspection(ctx context.Context, p approvedPlan, r continuationRe
 	case *i.PlanningSeconds == *p.Limits.ActiveSeconds-*out.Consumption.ActiveSeconds:
 		reason = "active_limit"
 	}
-	if p.RepairProof.PreDraft && reason == "" && i.Decision == roundAccept && i.Reason == "" {
-		return i.PreDraft.verify(ctx, store, p.BaseID, i.Candidate)
+	if p.RepairProof.PreDraft && reason == "" {
+		reason, err = i.PreDraft.verify(ctx, p, imported)
+		if err != nil {
+			return err
+		}
+		if reason != "" && i.Decision == roundAccept && i.Reason == "" {
+			return preDraftAcceptanceStop(reason)
+		}
 	}
 	if reason == "" && i.Decision == roundAccept && i.Reason == "" ||
 		reason != "" && i.Decision == roundStop && i.Reason == reason {
@@ -621,7 +629,8 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 			view.GroupDigests[group.ID] = continuationDigest(group)
 		}
 	}
-	closed, evidence, err := localClosure(ctx, p, r, func(out jobOutcome, store string) error {
+	closed, evidence, err := localClosure(ctx, p, r, func(out jobOutcome, imported inspectedDelivery) error {
+		store := imported.store
 		if store != "" {
 			patches, err := roundPatches(ctx, store, p, view.Predecessor, out.Candidate)
 			if err != nil {
@@ -633,7 +642,20 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 			return nil
 		}
 		view.Disposition = check.Decision
-		return verifyLocalInspection(ctx, p, r, out, store, *check)
+		if p.RepairProof.PreDraft {
+			view.Reason = check.Reason
+		}
+		err := verifyLocalInspection(ctx, p, r, out, imported, *check)
+		var stop preDraftAcceptanceStop
+		if r.Local.Inspection == nil && errors.As(err, &stop) {
+			stopped := *check
+			stopped.Decision, stopped.Reason = roundStop, string(stop)
+			inspection = &stopped
+			view.Disposition = roundStop
+			view.Reason = stopped.Reason
+			return nil
+		}
+		return err
 	})
 	if err != nil {
 		return closed, err

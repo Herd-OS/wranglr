@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,12 +18,11 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 	if !strings.Contains(guide, "wranglr job repair-before-draft ORIGINAL_JOB") {
 		t.Fatal("Lead command missing")
 	}
-	git := fixtureValue(exec.LookPath("git"))
 	origin := runContinuationOrigin(t, t, "rounds-private-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair)
 	f, p, prior := origin.f, origin.plan, origin.out
 	ctx, dir := t.Context(), p.directory()
-	bin := filepath.Join(f.base, "bin")
-	log := installLocalRemoteTripwires(t, bin, git)
+	log := origin.remoteLog
+	checkLocalRemoteTripwire(t, "original candidate", log)
 	assertReviewed := func(t *testing.T, out jobOutcome) {
 		t.Helper()
 		receipt := fixtureValue(readCollectionReceipt(filepath.Join(out.EvidenceDir, "implementation-1", "collect")))
@@ -62,7 +60,6 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 	}
 	raw := fixtureValue(json.Marshal(d))
 	var stdout, stderr bytes.Buffer
-	command := cli{in: bytes.NewReader(raw), out: &stdout, err: &stderr}
 	writers := 0
 	run := func(ctx context.Context, op, id, mode string) (jobOutcome, error) {
 		writers++
@@ -80,7 +77,9 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 		}
 		return executeJobMode(ctx, op, id, mode)
 	}
-	if command.repairBeforeDraft(p.JobID, run) != 0 {
+	command := cli{in: bytes.NewReader(raw), out: &stdout, err: &stderr, preDraftWriter: run}
+	repair := []string{"job", "repair-before-draft", p.JobID}
+	if command.run(repair) != 0 {
 		t.Fatal(stderr.String())
 	}
 	var result preDraftResult
@@ -92,10 +91,28 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 	if writers != 1 || claim.Claim != handoffDigest(child) || claim.Local.Inspection != nil || view == nil || len(view.GroupDigests) != 3 || out.Candidate == prior.Candidate {
 		t.Fatal("missing claimed child and closure")
 	}
+	unacceptedRemote := new(fixtureContinuationRemote)
+	unacceptedInput := draftPublicationInput{
+		Candidate: out.Candidate, Title: "Fixture draft", Body: "Fixture implementation summary.", Creator: "fixture",
+	}
+	assertUnpublished := func(t *testing.T) {
+		t.Helper()
+		if _, err := openManagedDraft(ctx, p.JobID, unacceptedInput, unacceptedRemote); err == nil ||
+			!strings.Contains(err.Error(), "spent without acceptance") {
+			t.Fatalf("first draft did not refuse the unaccepted claim: %v", err)
+		}
+		if unacceptedRemote.probes != 0 || unacceptedRemote.pushes != 0 || unacceptedRemote.creationCount != 0 {
+			t.Fatal("unaccepted claim reached publication")
+		}
+		assertAbsent(t, filepath.Join(dir, publicationFile))
+		assertAbsent(t, filepath.Join(dir, "delivery.git"))
+		assertAbsent(t, filepath.Join(dir, preDraftCollectionPin))
+		checkLocalRemoteTripwire(t, t.Name(), log)
+	}
 	t.Run("spent slot", func(t *testing.T) {
 		stderr.Reset()
 		command.in = bytes.NewReader(raw)
-		if command.run([]string{"job", "repair-before-draft", p.JobID}) != 1 || !strings.Contains(stderr.String(), "slot spent") {
+		if command.run(repair) != 1 || !strings.Contains(stderr.String(), "slot spent") {
 			t.Fatalf("dispatch missed spent slot: %s", stderr.String())
 		}
 		after := fixtureValue(child.readOneOffClaim(dir))
@@ -107,9 +124,16 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		assertAbsent(t, filepath.Join(dir, publicationFile))
-		assertAbsent(t, filepath.Join(dir, "delivery.git"))
-		checkLocalRemoteTripwire(t, "spent slot", log)
+		for _, options := range []collectOptions{{}, {forDraft: true}, {acceptanceFile: "unused"}, {triageFile: "unused"}} {
+			want := "alternate repair collection modes"
+			if options == (collectOptions{}) {
+				want = "spent without acceptance"
+			}
+			if _, err := collectJob(ctx, p.JobID, options); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("unaccepted collection with %+v: %v", options, err)
+			}
+		}
+		assertUnpublished(t)
 	})
 	t.Run("three fixes and one draft", func(t *testing.T) {
 		inspection := roundInspection{
@@ -117,10 +141,14 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			Candidate: out.Candidate, Patches: view.Patches, Scope: true, Exposure: true, Checks: true,
 			Decision: roundAccept, PlanningSeconds: new(int64(1)),
 		}
-		_, _, err := localClosure(ctx, child, claim, func(_ jobOutcome, store string) error {
+		_, _, err := localClosure(ctx, child, claim, func(_ jobOutcome, imported inspectedDelivery) error {
+			store := imported.store
+			check := imported.collection.Checks[0]
 			inspection.PreDraft = &preDraftAcceptance{
 				Net:        fixtureValue(preDraftNet(ctx, store, p.BaseID, out.Candidate)),
-				Downstream: "Regression assertions only, no interface changes.", Additional: []acceptanceCheck{},
+				Downstream: "The corrected assertions cover the approved application inputs.",
+				Required:   []string{check.Name},
+				Additional: []acceptanceCheck{{check.Name, check.Revision, true, digestBytes(imported.collection.rawReceipt)}},
 			}
 			for _, group := range d.Groups {
 				path := group.RepairPaths[0]
@@ -134,6 +162,51 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			return nil
 		})
 		fixtureOK(err)
+		t.Run("required acceptance evidence", func(t *testing.T) {
+			journal := filepath.Join(dir, continuationFile)
+			pin := filepath.Join(dir, localInspectionPin)
+			saved := contents(t, journal)
+			request, evidence := inspection, *inspection.PreDraft
+			request.PreDraft = &evidence
+			evidence.Additional = slices.Clone(evidence.Additional)
+			originalReceipt := fixtureValue(readCollectionReceipt(filepath.Join(prior.EvidenceDir, "implementation-1", "collect")))
+			evidence.Additional[0].Evidence = digestBytes(originalReceipt.rawReceipt)
+			if _, err := closeContinuationWithInspection(ctx, result.Child, &request); err == nil ||
+				!strings.Contains(err.Error(), "verified corrected-head receipt") {
+				t.Fatalf("previous head's receipt was accepted: %v", err)
+			}
+			assertAbsent(t, pin)
+			if contents(t, journal) != saved {
+				t.Fatal("conflicting evidence changed the inspection journal")
+			}
+
+			// Save only the mutable inspection state so the positive case can
+			// reuse the same compact, closed candidate and its verified receipts.
+			t.Cleanup(func() {
+				if err := os.Remove(pin); err != nil && !os.IsNotExist(err) {
+					t.Error(err)
+				}
+				write(t, journal, saved, 0600)
+			})
+			evidence.Additional = []acceptanceCheck{}
+			stopped := fixtureValue(closeContinuationWithInspection(ctx, result.Child, &request))
+			retained := fixtureValue(child.readOneOffClaim(dir))
+			i := retained.Local.Inspection
+			if stopped.Local.Disposition != roundStop || stopped.Local.Reason != "acceptance_check" ||
+				i == nil || i.Decision != roundStop || i.Reason != "acceptance_check" ||
+				*i.PlanningSeconds != *request.PlanningSeconds || !slices.Equal(i.PreDraft.Required, evidence.Required) ||
+				len(i.PreDraft.Additional) != 0 {
+				t.Fatal("missing durable stop, charge or required check evidence")
+			}
+			if _, err := closeContinuationWithInspection(ctx, result.Child, &inspection); err == nil ||
+				!strings.Contains(err.Error(), "cannot be replaced") {
+				t.Fatalf("later acceptance replaced the stop: %v", err)
+			}
+			if _, err := collectJob(ctx, p.JobID, collectOptions{}); err == nil || !strings.Contains(err.Error(), "spent without acceptance") {
+				t.Fatalf("stopped repair was collectable: %v", err)
+			}
+			assertUnpublished(t)
+		})
 		accepted := fixtureValue(closeContinuationWithInspection(ctx, result.Child, &inspection))
 		if accepted.Local.Disposition != roundAccept || len(inspection.Fixes) != 3 {
 			t.Fatal("missing acceptance")
@@ -143,14 +216,27 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			t.Fatal("collected wrong candidate")
 		}
 		checkLocalRemoteTripwire(t, "through acceptance and collection", log)
-		fixtureOK(os.Remove(filepath.Join(bin, "git")))
 		remote, input := initialDraftFixture(t, f, p, out, delivery.DeliveryGitDir)
 		body := input.Body + "\n\n" + approvedDraftLink(*p.DraftIntent, p.CommitID, p.SpecPath)
 		input.Payload = &draftPayloadInspection{digestBytes([]byte(input.Title)), digestBytes([]byte(body))}
+		stream := filepath.Join(out.EvidenceDir, "implementation-1", "collect", implementationLog(0, "stdout"))
+		saved := contents(t, stream)
+		write(t, stream, saved+"changed check output", 0600)
+		_, err = openManagedDraft(ctx, p.JobID, input, remote)
+		write(t, stream, saved, 0600)
+		if err == nil || !strings.Contains(err.Error(), "does not match the recorded byte count and digest") ||
+			remote.probes != 0 || remote.pushes != 0 || remote.creationCount != 0 {
+			t.Fatalf("first draft failed to reverify the check evidence before publication: %v", err)
+		}
+		assertAbsent(t, filepath.Join(dir, publicationFile))
+		t.Setenv("WRANGLR_TEST_PRIVATE_DRAFT_ENDPOINT", remote.endpoint)
 		opened := fixtureValue(openManagedDraft(ctx, p.JobID, input, remote))
+		probes := remote.probes
 		if _, err := openManagedDraft(ctx, p.JobID, input, remote); err == nil || opened.After.Refs.GitTopic != out.Candidate || opened.After.Refs.Draft != remote.observation.Draft ||
-			remote.pushes != 1 || remote.creationCount != 1 || !slices.Equal(remote.oldValues, []string{""}) || remote.body != body {
+			probes == 0 || remote.probes != probes || remote.pushes != 1 || remote.creationCount != 1 ||
+			!slices.Equal(remote.oldValues, []string{""}) || remote.body != body {
 			t.Fatal("wrong publication or replay")
 		}
+		checkLocalRemoteTripwire(t, "publication and re-entry", log)
 	})
 }

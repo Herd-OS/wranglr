@@ -49,6 +49,7 @@ type deliveryImport struct {
 type inspectedDelivery struct {
 	candidate, collectionDir, bundleSHA256 string
 	store, validation                      string
+	collection                             implementationCollection
 }
 
 type collectOptions struct {
@@ -283,7 +284,10 @@ func (d *deliveryImport) inspect(ctx context.Context, evidence, dir string, appr
 	}
 	return inspectImplementationStore(ctx, store, d.approvalBundle, transfer, approved, previous, collection.Candidate, func(store, mode string) error {
 		// A verified correction may replace this selection while replaying resolution.
-		d.selected = inspectedDelivery{collection.Candidate, dir, collection.BundleSHA256, store, validation}
+		d.selected = inspectedDelivery{
+			candidate: collection.Candidate, collectionDir: dir, bundleSHA256: collection.BundleSHA256,
+			store: store, validation: validation, collection: collection,
+		}
 		return inspect(store, mode)
 	})
 }

@@ -4,12 +4,35 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
 )
 
 const draftPreparationFile = "draft-prepared.json"
+const draftReviewFile = "draft-reviewed.json"
+
+type reviewedDraft struct {
+	Binding proposalBinding `json:"binding"`
+	Digest  string          `json:"draft_review_sha256"`
+}
+
+func (p preparedPlan) checkFreshDraftReview(approval planningApproval) error {
+	if approval.DraftReviewSHA256 == "" {
+		return nil // The local-only choice conveys no draft authority.
+	}
+	var review reviewedDraft
+	err := readJobJSON(p.directory(), draftReviewFile, &review)
+	freshPolicy := string(approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(approval.Binding)
+	if errors.Is(err, os.ErrNotExist) && !freshPolicy {
+		return nil // Pre-feature reviews did not pin this evidence.
+	}
+	if err != nil || review != (reviewedDraft{approval.Binding, string(approval.DraftReviewSHA256)}) {
+		return errors.New("draft_review_sha256 must match the exact recorded draft review")
+	}
+	return nil
+}
 
 type draftIntent struct {
 	Repository   string `json:"repository"`

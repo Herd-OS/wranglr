@@ -124,6 +124,9 @@ evidence through [delivery](references/delivery.md), including its
 candidate-specific local findings acceptance, draft eligibility and final-head
 rules. Apply [Lead review triage](references/delivery.md#lead-review-triage)
 before draft creation and before choosing and dispatching each follow-up.
+When the original draft choice includes a private repair slot, follow
+[one private repair before the first draft](references/delivery.md#one-private-repair-before-the-first-draft)
+before collecting or attempting publication with verified blockers.
 Use the shared review and stopping rules for Managed Compose and an already
 authorized standalone sandboxed fallback. After ordinary Managed Compose
 draft creation, follow [automatic Lead-directed review repair](references/delivery.md#automatic-lead-directed-review-repair)

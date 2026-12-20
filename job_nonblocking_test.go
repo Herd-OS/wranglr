@@ -301,6 +301,7 @@ func TestJobCollectNonblockingRefusesValidationRepair(t *testing.T) {
 			writeDraft(t, prepared, validationFixtureSpec)
 			approval := reviewDraft(t, prepared)
 			// Legacy delivery modes remain available on the prior grant.
+			fixtureOK(os.Remove(filepath.Join(prepared.directory(), draftReviewFile)))
 			approval.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
 			approval.DraftOwnerResponse = "1"
 			approval.Consumption = planningConsumption{new(int64(1)), new(int64(22))}

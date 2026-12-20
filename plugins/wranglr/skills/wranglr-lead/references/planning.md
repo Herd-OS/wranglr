@@ -209,8 +209,9 @@ a clickable link to the exact returned review copy.
 1. **Draft PR** — Reply `1`. Run the job, push the scoped topic branch to
    `github.example.invalid/team/project` and open one draft against `release`.
    If checks pass and reviews find blockers, I can make one private repair
-   before the first draft within the approved time. I’ll rerun checks and reviews
-   and stop privately if blockers remain.
+   before the first draft within the approved time. I’ll rerun checks and
+   reviews, accept the corrected revision and inspect the exact draft text
+   before publishing. I’ll stop privately if acceptance is blocked.
    After publication this covers ordinary branch and PR description updates, up to 3 total
    private automatic repair attempts within scope, one final fast-forward
    of the same draft and one body-only summary on an eligible safe stop.
@@ -330,7 +331,9 @@ known consumption in this form.
 ```
 
 For **Draft PR**, also pass the exact returned
-`draft_review_sha256` as a top-level string. For **Local only**, seal the same
+`draft_review_sha256` as a top-level string. If the review includes
+`pre_draft_repair`, keep the exact review and scope evidence with the
+owner's choice and use its digest at seal time. For **Local only**, seal the same
 job without that field. Omit it for local
 implementation and spec-only approval as well.
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -98,6 +99,7 @@ type reviewedOrigin struct {
 	plan          approvedPlan
 	out           jobOutcome
 	collectStderr []byte
+	remoteLog     string
 }
 
 func (origin reviewedOrigin) logCollectStderrOnFailure(t *testing.T) {
@@ -112,6 +114,9 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	requireOwnerFixtureHost(t)
 	t.Cleanup(func() { origin.logCollectStderrOnFailure(t) })
 	f, brief := managedPlanningFixtureWithOwner(t, owner, true, []string{"verify", "literal"})
+	if fault == "rounds-private-original" {
+		origin.remoteLog = installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), fixtureValue(exec.LookPath("git")))
+	}
 	brief.DraftIntent = fixtureDraftIntent(brief)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(142)), allowance}
 	var prepared preparedPlan
@@ -121,15 +126,23 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	approval.DraftOwnerResponse = "1"
 	if fault == "rounds-original" {
 		// Exercise the existing post-draft policy with its original grant.
+		fixtureOK(os.Remove(filepath.Join(prepared.directory(), draftReviewFile)))
 		approval.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
 	} else if fault != "rounds-private-original" {
 		// Keep the one-off fixtures on the previously issued scope of authority.
+		fixtureOK(os.Remove(filepath.Join(prepared.directory(), draftReviewFile)))
 		approval.DraftReviewSHA256 = draftReviewHash(prepared.draftReviewDigest(approval.Binding))
 	}
 	approval.Consumption = planningConsumption{new(int64(1)), new(int64(22))}
 	restricted := approval
 	restricted.DraftOwnerResponse = "1, but do not push any follow-up"
 	planFails(t, restricted, "exact unrestricted standard draft choice", "seal", prepared.JobID)
+	if fault == "rounds-private-original" {
+		downgrade := approval
+		downgrade.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
+		planFails(t, downgrade, "exact recorded draft review", "seal", prepared.JobID)
+		assertAbsent(t, filepath.Join(prepared.directory(), handoffFile))
+	}
 	var a approvedPlan
 	planSuccess(t, approval, &a, "seal", prepared.JobID)
 	dir := a.directory()
@@ -147,7 +160,7 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	}
 	requireJobState(t, f, a.JobID, "run", 0, outcome, "removed", "--implement")
 	out := requireJobState(t, f, a.JobID, "status", 0, outcome, "removed")
-	return reviewedOrigin{f: f, plan: a, out: out}
+	return reviewedOrigin{f: f, plan: a, out: out, remoteLog: origin.remoteLog}
 }
 
 // Collect separately for each case. The receipt pins the delivery directory's

@@ -237,6 +237,15 @@ func (p preparedPlan) review() (reviewProposal, error) {
 			proposal.RoundPolicy = new(p.roundPolicy())
 			proposal.PreDraft = new(p.preDraftPolicy())
 		}
+		// Once this job emits the pre-draft policy, pin every subsequent
+		// review, including a review after eligibility changes.
+		dir := p.directory()
+		if proposal.PreDraft != nil || requireAbsent(dir, draftReviewFile) != nil {
+			review := reviewedDraft{proposal.Binding, proposal.DraftReviewSHA256}
+			if err := replaceJSON(dir, draftReviewFile, ".draft-reviewed-", review, true); err != nil {
+				return reviewProposal{}, err
+			}
+		}
 	}
 	return proposal, nil
 }
@@ -369,6 +378,9 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 		return approvedPlan{}, err
 	}
 	if err := p.requireUnsealed(); err != nil {
+		return approvedPlan{}, err
+	}
+	if err := p.checkFreshDraftReview(approval); err != nil {
 		return approvedPlan{}, err
 	}
 	digest := approval.Binding.SHA256

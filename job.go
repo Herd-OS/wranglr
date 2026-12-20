@@ -49,7 +49,11 @@ func (c cli) job(args []string) int {
 	}
 	switch {
 	case len(args) == 2 && args[0] == "repair-before-draft":
-		return c.repairBeforeDraft(args[1], executeJobMode)
+		run := c.preDraftWriter
+		if run == nil {
+			run = executeJobMode
+		}
+		return c.repairBeforeDraft(args[1], run)
 	case len(args) == 2 && args[0] == "open-managed-draft":
 		return c.openManagedDraft(args[1], hostContinuationRemote{})
 	case len(args) == 2 && args[0] == "close-reviewed-continuation",

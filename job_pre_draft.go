@@ -77,7 +77,7 @@ func (c cli) repairBeforeDraft(id string, run func(context.Context, string, stri
 	}
 	result, err := runPrivateRepair(ctx, prepared, run)
 	if err != nil {
-		return c.report(fmt.Errorf("private repair %s stopped, inspect job status and reconcile the retained claim before owner disposition: %w", prepared.JobID, err))
+		return c.report(fmt.Errorf("private repair stopped, inspect job status and reconcile the retained claim before owner disposition: %w", err))
 	}
 	return c.planResult(result, nil)
 }
@@ -116,10 +116,16 @@ func sealPrivateRepair(id string) error {
 // The existing patch digests cover every commit. Bind the Lead's net review
 // and the additional acceptance decision to the same immutable head too.
 type preDraftAcceptance struct {
-	Net        string            `json:"net_sha256"`
-	Downstream string            `json:"downstream_impact"`
-	Additional []acceptanceCheck `json:"additional_checks"`
+	Net               string            `json:"net_sha256"`
+	Downstream        string            `json:"downstream_impact"`
+	DownstreamBlocker string            `json:"downstream_blocker,omitempty"`
+	Required          []string          `json:"required_additional_checks"`
+	Additional        []acceptanceCheck `json:"additional_checks"`
 }
+
+type preDraftAcceptanceStop string
+
+func (s preDraftAcceptanceStop) Error() string { return string(s) }
 
 type acceptanceCheck struct {
 	Name     string `json:"name"`
@@ -135,20 +141,52 @@ func preDraftNet(ctx context.Context, store, base, candidate string) (string, er
 	return fmt.Sprintf("%x", h.Sum(nil)), err
 }
 
-func (a *preDraftAcceptance) verify(ctx context.Context, store, base, candidate string) error {
-	if a == nil || !nonblank(a.Downstream) || a.Additional == nil {
-		return errors.New("missing downstream impact or additional acceptance decision")
+func (a *preDraftAcceptance) verify(ctx context.Context, p approvedPlan, imported inspectedDelivery) (string, error) {
+	if a == nil || !nonblank(a.Downstream) || a.Required == nil || a.Additional == nil ||
+		a.DownstreamBlocker != "" && !nonblank(a.DownstreamBlocker) {
+		return "", errors.New("provide downstream impact and the explicit required acceptance check decision and evidence")
 	}
-	for _, check := range a.Additional {
-		if !nonblank(check.Name) || check.Revision != candidate || !check.Passed || !proposalDigest.MatchString(check.Evidence) {
-			return errors.New("additional acceptance check lacks passing evidence at the corrected head")
+	required := make(map[string]bool, len(a.Required))
+	for _, name := range a.Required {
+		if !nonblank(name) || required[name] {
+			return "", errors.New("required acceptance checks must have distinct names")
 		}
+		required[name] = true
 	}
-	net, err := preDraftNet(ctx, store, base, candidate)
+	// The import replay verifies the frozen runner and ordered checks, including
+	// the approved command, exact candidate, exit and retained streams. Only
+	// receipts from that replay can satisfy an acceptance requirement.
+	collection := imported.collection
+	passing := make(map[string]bool, len(collection.Checks))
+	if imported.validation != "passed" || collection.Candidate != imported.candidate ||
+		len(collection.Checks) != len(p.RequiredChecks) || len(collection.rawReceipt) == 0 {
+		return "", errors.New("corrected candidate lacks its verified ordered check receipt")
+	}
+	for i, check := range collection.Checks {
+		if check.Name != p.RequiredChecks[i] || check.Revision != imported.candidate {
+			return "", errors.New("ordered check receipt differs from the approved checks or corrected head")
+		}
+		passing[check.Name] = true
+	}
+	digest := digestBytes(collection.rawReceipt)
+	for _, check := range a.Additional {
+		if !required[check.Name] || !passing[check.Name] || check.Revision != imported.candidate ||
+			!check.Passed || check.Evidence != digest {
+			return "", errors.New("acceptance check differs from the required decision or verified corrected-head receipt")
+		}
+		delete(required, check.Name)
+	}
+	net, err := preDraftNet(ctx, imported.store, p.BaseID, imported.candidate)
 	if err != nil || net != a.Net {
-		return errors.Join(err, errors.New("pre-draft acceptance differs from the outgoing net changes"))
+		return "", errors.Join(err, errors.New("pre-draft acceptance differs from the outgoing net changes"))
 	}
-	return nil
+	if len(required) != 0 {
+		return "acceptance_check", nil
+	}
+	if a.DownstreamBlocker != "" {
+		return "downstream_blocker", nil
+	}
+	return "", nil
 }
 
 // A torn reservation must fence every other collection and publication mode,
@@ -202,11 +240,12 @@ func replayPrivateRepair(ctx context.Context, dir string, original approvedPlan,
 	if err != nil {
 		return out, receipt, err
 	}
-	_, _, err = localClosure(ctx, p, r, func(terminal jobOutcome, store string) error {
+	_, _, err = localClosure(ctx, p, r, func(terminal jobOutcome, imported inspectedDelivery) error {
 		out = terminal
-		if err := verifyLocalInspection(ctx, p, r, out, store, *r.Local.Inspection); err != nil {
+		if err := verifyLocalInspection(ctx, p, r, out, imported, *r.Local.Inspection); err != nil {
 			return err
 		}
+		store := imported.store
 		destination := filepath.Join(dir, "delivery.git")
 		result := deliveryResult{JobID: original.JobID, DeliveryGitDir: destination, TopicRef: original.branchRef(), BaseID: original.BaseID,
 			SpecCommit: original.CommitID, SpecPath: original.SpecPath, SpecSHA256: original.Approval.Binding.SHA256,
