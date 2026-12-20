@@ -12,6 +12,12 @@ import (
 
 func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 	requireLinuxAMD64ReviewFixture(t)
+	owner := t
+	var f fixture
+	var approved approvedPlan
+	var restoreApproved, restoreWriter, restoreReview func(*testing.T)
+	const interruptedReview = "retention-review-reap"
+
 	for _, scenario := range []struct {
 		name, reviewFault string
 		dirty, unresolved bool
@@ -62,17 +68,48 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 		{name: "ordinary-destroy"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			f, approved := newManagedReviewFixture(t, scenario.reviewFault, "final", 60)
+			if restoreApproved == nil {
+				f, approved = newManagedReviewFixtureWithOwner(t, owner, "", "final", 60)
+				restoreApproved = f.seedManagedCases(t, owner)
+			}
 			job := approved.directory()
 			ownerDir, evidence := filepath.Join(job, "compose-owner"), filepath.Join(job, jobAttemptDir)
 			volume := filepath.Join(ownerDir, "fake-volume")
 			checkout := filepath.Join(volume, "checkout")
 			view := filepath.Join(volume, filepath.Base(composeReviewView))
 			login := filepath.Join(f.base, "isolated-native-login.json")
-			if scenario.dirty {
+			markDirty := func() {
 				for _, marker := range []string{"fixture-retention-dirty", "fixture-refresh-auth", "fixture-lost-after-turn"} {
 					write(t, filepath.Join(job, marker), "", 0600)
 				}
+			}
+			automatic := scenario.name == "automatic-pre-collection"
+			switch {
+			case scenario.name == "ordinary-destroy":
+				restoreApproved(t)
+			case automatic:
+				restoreApproved(t)
+				markDirty()
+			case scenario.dirty:
+				if restoreWriter == nil {
+					restoreApproved(t)
+					markDirty()
+					seedReviewRetentionBoundary(t, approved, true, "")
+					restoreWriter = f.seedManagedCases(t, owner)
+				}
+				restoreWriter(t)
+			case scenario.reviewFault == interruptedReview:
+				if restoreReview == nil {
+					restoreApproved(t)
+					write(t, filepath.Join(job, "fixture-review-fault"), interruptedReview, 0600)
+					seedReviewRetentionBoundary(t, approved, false, interruptedReview)
+					restoreReview = f.seedManagedCases(t, owner)
+				}
+				restoreReview(t)
+			default:
+				restoreApproved(t)
+				write(t, filepath.Join(job, "fixture-review-fault"), scenario.reviewFault, 0600)
+				seedReviewRetentionBoundary(t, approved, false, scenario.reviewFault)
 			}
 
 			if scenario.name == "ordinary-destroy" {
@@ -95,7 +132,6 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 				return
 			}
 
-			automatic := scenario.name == "automatic-pre-collection"
 			var record jobExecution
 			var out jobOutcome
 			var before map[string]retentionFixtureFile
@@ -129,7 +165,7 @@ func TestManagedComposeReviewEnabledRetention(t *testing.T) {
 				fixtureOK(readJobJSON(job, jobRecordFile, &record))
 				fixtureOK(readJSON(ownerDir, "fixture-retention-volume.json", &volumeObject))
 			} else {
-				record = seedReviewRetentionBoundary(t, approved, scenario.dirty, scenario.reviewFault)
+				fixtureOK(readJobJSON(job, jobRecordFile, &record))
 				assertAbsent(t, filepath.Join(job, jobCleanupFile))
 				assertAbsent(t, stopPath)
 				var owner composeOwner
@@ -927,7 +963,7 @@ func assertReviewRetentionCleanup(t *testing.T, dir string, claim composeClaim, 
 
 // Run the real wrapper stages up to the controller's terminal action. The
 // persisted job and boundary are then available to a separate stop command.
-func seedReviewRetentionBoundary(t *testing.T, a approvedPlan, dirty bool, reviewFault string) jobExecution {
+func seedReviewRetentionBoundary(t *testing.T, a approvedPlan, dirty bool, reviewFault string) {
 	t.Helper()
 	ctx, job := t.Context(), a.directory()
 	evidence := filepath.Join(job, jobAttemptDir)
@@ -964,8 +1000,6 @@ func seedReviewRetentionBoundary(t *testing.T, a approvedPlan, dirty bool, revie
 			t.Fatalf("expected completed reviews, got %s %s %v", step, outcome, err)
 		}
 	}
-	fixtureOK(readJobJSON(job, jobRecordFile, &record))
-	return record
 }
 
 func assertReviewRetentionReaped(t *testing.T, dir string, claim composeClaim) {

@@ -15,18 +15,46 @@ import (
 )
 
 func TestManagedLocalReviewRepair(t *testing.T) {
-	for _, scenario := range []string{"validation-repair", "validation-omitted", "validation-denied", "validation-origin-legacy", "validation-origin-zero", "validation-origin-changed", "delivery", "local-choice-with-draft-intent", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
-		"incomplete-origin", "missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal", "child-draft-authority-after-seal",
+	for _, scenario := range []string{"validation-repair", "validation-omitted", "validation-denied", "validation-origin-zero", "validation-origin-changed", "local-choice-with-draft-intent", "incomplete-origin"} {
+		t.Run(scenario, func(t *testing.T) {
+			requireOwnerFixtureHost(t)
+			git := fixtureValue(exec.LookPath("git"))
+			f, original, prior := setupLocalReviewOrigin(t, t, scenario, git)
+			if scenario != "local-choice-with-draft-intent" && scenario != "incomplete-origin" {
+				testLocalReviewRepair(t, scenario, f, original, prior, git)
+			}
+		})
+	}
+
+	owner := t
+	var f fixture
+	var original approvedPlan
+	var prior jobOutcome
+	var git string
+	var restore func(*testing.T)
+	for _, scenario := range []string{"validation-origin-legacy", "delivery", "bundle-before-prepare", "bundle-after-seal", "report-before-prepare", "report-after-seal",
+		"missing-removal", "scope-changed", "draft-authority-before-prepare", "draft-authority-after-seal", "child-draft-authority-after-seal",
 		"claim-interruption", "torn-closure", "torn-inspection", "rejected-review", "incomplete-followup", "nonmaterial"} {
-		t.Run(scenario, func(t *testing.T) { testLocalReviewRepair(t, scenario) })
+		t.Run(scenario, func(t *testing.T) {
+			requireOwnerFixtureHost(t)
+			if restore == nil {
+				if git == "" {
+					git = fixtureValue(exec.LookPath("git"))
+				}
+				f, original, prior = setupLocalReviewOrigin(t, owner, "", git)
+				restore = f.seedManagedCases(t, owner)
+			}
+			restore(t)
+			testLocalReviewRepair(t, scenario, f, original, prior, git)
+		})
 	}
 }
 
-func testLocalReviewRepair(t *testing.T, scenario string) {
-	requireOwnerFixtureHost(t)
-	ctx := t.Context()
-	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
-	installLocalRemoteTripwires(t, f)
+func setupLocalReviewOrigin(t, owner *testing.T, scenario, git string) (fixture, approvedPlan, jobOutcome) {
+	t.Helper()
+	f, brief := managedPlanningFixtureWithOwner(t, owner, true, []string{"verify", "literal"})
+	log := installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), git)
+	defer checkLocalRemoteTripwire(t, "original job", log)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(14400)), ""}
 	switch scenario {
 	case "validation-repair", "validation-denied", "validation-omitted", "validation-origin-changed":
@@ -55,7 +83,7 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		d := localContinuationDecision{continuationDecision: continuationDecision{OriginalJob: original.JobID, Candidate: original.CommitID, PlanningSeconds: new(int64(1))}}
 		planFails(t, d, "original local implementation", "prepare", "--managed-local-review-repair")
 		assertAbsent(t, filepath.Join(dir, continuationFile))
-		return
+		return f, original, jobOutcome{}
 	}
 	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
 	if scenario == "incomplete-origin" {
@@ -66,7 +94,7 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		}}
 		planFails(t, d, "completely reviewed", "prepare", "--managed-local-review-repair")
 		assertAbsent(t, filepath.Join(dir, continuationFile))
-		return
+		return f, original, jobOutcome{}
 	}
 	write(t, filepath.Join(dir, "fixture-review-fault"), "rounds-original", 0600)
 	requireJobState(t, f, original.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
@@ -75,6 +103,14 @@ func testLocalReviewRepair(t *testing.T, scenario string) {
 		t.Fatal("finding-bearing original was collected")
 	}
 	assertAbsent(t, filepath.Join(dir, "delivery.git"))
+	return f, original, prior
+}
+
+func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original approvedPlan, prior jobOutcome, git string) {
+	log := installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), git)
+	t.Cleanup(func() { checkLocalRemoteTripwire(t, "local repair", log) })
+	ctx := t.Context()
+	dir := original.directory()
 	groups := fixtureRoundGroups(prior, "case-1")
 	groups[0].Disposition, groups[0].Triage = "blocker", &roundTriage{Priority: "P2", Relation: roundConcernNew}
 	a := fixtureRoundAssignment("case-1")
@@ -433,11 +469,11 @@ func localFixtureCLI(f fixture, input, output any, args ...string) error {
 	return nil
 }
 
-func installLocalRemoteTripwires(t *testing.T, f fixture) {
+func installLocalRemoteTripwires(t *testing.T, bin, git string) string {
 	t.Helper()
-	git := fixtureValue(exec.LookPath("git"))
-	bin := filepath.Join(f.base, "bin")
-	log := filepath.Join(f.base, "unexpected-remote-effects")
+	// The parent keeps the shims on PATH. Each invocation sends their output
+	// to a fresh log owned by the original run or the selected repair case.
+	log := filepath.Join(t.TempDir(), "unexpected-remote-effects")
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
 	write(t, filepath.Join(bin, "git"), fmt.Sprintf(`#!/bin/sh
 for arg do
@@ -454,9 +490,34 @@ exec %s "$@"
 printf 'GitHub access\n' >> %s
 exit 97
 `, quote(log)), 0700)
-	t.Cleanup(func() {
-		if data, err := os.ReadFile(log); !os.IsNotExist(err) {
-			t.Errorf("expected zero GitHub and remote Git operations, got %q (%v)", data, err)
+	return log
+}
+
+func checkLocalRemoteTripwire(t *testing.T, phase, log string) {
+	t.Helper()
+	if data, err := os.ReadFile(log); !os.IsNotExist(err) {
+		t.Errorf("%s: expected zero GitHub and remote Git operations, got %q (%v)", phase, data, err)
+	}
+}
+
+func TestLocalRemoteTripwireLogsAreIsolated(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	bin := t.TempDir()
+	runTripwire := func(tool string, args ...string) {
+		t.Helper()
+		err := exec.CommandContext(t.Context(), filepath.Join(bin, tool), args...).Run()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 97 {
+			t.Fatalf("%s tripwire returned %v, want exit 97", tool, err)
 		}
-	})
+	}
+	unexpectedGit := filepath.Join(bin, "no-fallback-git")
+	originalLog := installLocalRemoteTripwires(t, bin, unexpectedGit)
+	runTripwire("git", "ls-remote")
+	repairLog := installLocalRemoteTripwires(t, bin, unexpectedGit)
+	assertAbsent(t, repairLog)
+	runTripwire("gh")
+	if original, repair := contents(t, originalLog), contents(t, repairLog); original != "git ls-remote\n" || repair != "GitHub access\n" {
+		t.Fatalf("unexpected tripwire logs: original %q, repair %q", original, repair)
+	}
 }

@@ -16,7 +16,12 @@ import (
 
 func planningFixture(t *testing.T, config string) (fixture, planningBrief) {
 	t.Helper()
-	f := newFixture(t)
+	return planningFixtureWithOwner(t, t, config)
+}
+
+func planningFixtureWithOwner(t, owner *testing.T, config string) (fixture, planningBrief) {
+	t.Helper()
+	f := newFixtureWithOwner(t, owner)
 	git(t, f.root, "branch", "-M", "main")
 	git(t, f.root, "switch", "-qc", "release")
 	write(t, filepath.Join(f.root, ".gitignore"), "*.ignored\n", 0600)

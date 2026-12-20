@@ -90,13 +90,28 @@ func setupContinuationFixture(t *testing.T, fault string) (fixture, approvedPlan
 
 func setupContinuationFixtureWithSpec(t *testing.T, fault, spec string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
 	t.Helper()
-	return setupContinuationFixtureWithGrant(t, fault, spec, "")
+	return runContinuationOrigin(t, t, fault, spec, "").openDraft(t, fault)
 }
 
-func setupContinuationFixtureWithGrant(t *testing.T, fault, spec string, allowance validationAllowance) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
+type reviewedOrigin struct {
+	f             fixture
+	plan          approvedPlan
+	out           jobOutcome
+	collectStderr []byte
+}
+
+func (origin reviewedOrigin) logCollectStderrOnFailure(t *testing.T) {
+	t.Helper()
+	if t.Failed() {
+		t.Logf("original fixture collect stderr: %s", origin.collectStderr)
+	}
+}
+
+func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance validationAllowance) (origin reviewedOrigin) {
 	t.Helper()
 	requireOwnerFixtureHost(t)
-	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+	t.Cleanup(func() { origin.logCollectStderrOnFailure(t) })
+	f, brief := managedPlanningFixtureWithOwner(t, owner, true, []string{"verify", "literal"})
 	brief.DraftIntent = fixtureDraftIntent(brief)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(142)), allowance}
 	var prepared preparedPlan
@@ -115,12 +130,11 @@ func setupContinuationFixtureWithGrant(t *testing.T, fault, spec string, allowan
 	var a approvedPlan
 	planSuccess(t, approval, &a, "seal", prepared.JobID)
 	dir := a.directory()
-	t.Cleanup(func() {
-		if t.Failed() {
-			data, _ := os.ReadFile(filepath.Join(dir, jobAttemptDir, "implementation-1", "collect", "stderr"))
-			t.Logf("original fixture collect stderr: %s", data)
-		}
-	})
+	// Capture diagnostics during setup, including when it aborts. The original
+	// trees may be moved into the seed or removed before failure logging.
+	defer func() {
+		origin.collectStderr, _ = os.ReadFile(filepath.Join(dir, jobAttemptDir, "implementation-1", "collect", "stderr"))
+	}()
 	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
 	write(t, filepath.Join(dir, "fixture-review-fault"), fault, 0600)
 	outcome := "reviews_complete_no_findings"
@@ -130,6 +144,16 @@ func setupContinuationFixtureWithGrant(t *testing.T, fault, spec string, allowan
 	}
 	requireJobState(t, f, a.JobID, "run", 0, outcome, "removed", "--implement")
 	out := requireJobState(t, f, a.JobID, "status", 0, outcome, "removed")
+	return reviewedOrigin{f: f, plan: a, out: out}
+}
+
+// Collect separately for each case. The receipt pins the delivery directory's
+// device and inode, and each simulated publication needs its own bare remote.
+func (origin reviewedOrigin) openDraft(t *testing.T, fault string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
+	t.Helper()
+	f, a, out := origin.f, origin.plan, origin.out
+	dir := a.directory()
+	hasFindings := out.Outcome == ownerFindingsOutcome
 	if hasFindings {
 		_, diag, code := runCollectCLI(t, f, a.JobID, "--for-draft")
 		if code != 0 {

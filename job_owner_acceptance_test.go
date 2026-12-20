@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,8 +18,13 @@ import (
 
 func newOwnerFindingsJob(t *testing.T, fault string) (fixture, approvedPlan, jobOutcome, ownerAcceptance) {
 	t.Helper()
+	return newOwnerFindingsJobWithOwner(t, t, fault)
+}
+
+func newOwnerFindingsJobWithOwner(t, owner *testing.T, fault string) (fixture, approvedPlan, jobOutcome, ownerAcceptance) {
+	t.Helper()
 	requireOwnerFixtureHost(t)
-	f, a := newManagedReviewFixture(t, fault, "final", 60)
+	f, a := newManagedReviewFixtureWithOwner(t, owner, fault, "final", 60)
 	requireJobState(t, f, a.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
 	status := requireJobState(t, f, a.JobID, "status", 0, ownerFindingsOutcome, "removed")
 	assertOwnerFixtureStatus(t, status)
@@ -188,10 +194,22 @@ func TestOwnerAcceptanceCollect(t *testing.T) {
 }
 
 func TestOwnerAcceptanceWrongDecision(t *testing.T) {
+	owner := t
+	var f fixture
+	var a approvedPlan
+	var valid ownerAcceptance
+	var restore func(*testing.T)
 	check := func(t *testing.T, diagnostic string, edit func(ownerAcceptance) string) {
 		t.Helper()
-		f, a, _, decision := newOwnerFindingsJob(t, "owner-findings")
-		path := filepath.Join(f.base, "invalid.json")
+		requireOwnerFixtureHost(t)
+		if restore == nil {
+			f, a, _, valid = newOwnerFindingsJobWithOwner(t, owner, "owner-findings")
+			restore = f.seedManagedCases(t, owner)
+		}
+		restore(t)
+		decision := valid
+		decision.Reviews = maps.Clone(valid.Reviews)
+		path := filepath.Join(t.TempDir(), "invalid.json")
 		write(t, path, edit(decision), 0600)
 		assertCollectIsolation(t, f, a)
 		assertOwnerFixtureEvidenceUnchanged(t, a)

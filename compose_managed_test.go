@@ -874,7 +874,12 @@ func managedPlanningFixture(t *testing.T) (fixture, planningBrief) {
 
 func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []string) (fixture, planningBrief) {
 	t.Helper()
-	f, brief := implementationFixture(t)
+	return managedPlanningFixtureWithOwner(t, t, reviews, checks)
+}
+
+func managedPlanningFixtureWithOwner(t, owner *testing.T, reviews bool, checks []string) (fixture, planningBrief) {
+	t.Helper()
+	f, brief := sandboxFixtureWithOwner(t, owner, "2", "success", implementationFixtureConfig)
 	brief.RequiredChecks = checks
 	p, err := projectAt(f.root)
 	if err != nil {
@@ -889,7 +894,7 @@ func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []stri
 		settings.Checks = repairCheckPlan
 		settings.SetupCheck = "offline-go"
 	}
-	f.provisionComposeLogin(t, settings.AuthFile)
+	f.provisionComposeLogin(owner, settings.AuthFile)
 	raw, err := toml.Marshal(settings)
 	if err != nil {
 		t.Fatal(err)
@@ -927,6 +932,41 @@ func managedPlanningFixtureWithReviews(t *testing.T, reviews bool, checks []stri
 	}
 	installManagedDockerStub(t, filepath.Join(f.base, "bin"))
 	return f, brief
+}
+
+// Managed evidence binds absolute paths. Keep the original trees outside
+// those paths and give each serial subtest independent files at the sealed
+// locations. The parent owns the environment, cwd (f.base), tools and pinned
+// login. Only snapshot quiescent fixtures after their subprocesses have exited.
+func (f fixture) seedManagedCases(t, owner *testing.T) func(*testing.T) {
+	t.Helper()
+	trees := []string{f.root, filepath.Join(f.base, "state"), filepath.Join(f.base, "config")}
+	seed := owner.TempDir()
+	// Preserve private modes, symlinks and Git object permissions regardless
+	// of the caller's umask. Never hard-link back to the seed.
+	args := []string{"-a"}
+	for _, path := range trees {
+		saved := filepath.Join(seed, filepath.Base(path))
+		if err := os.Rename(path, saved); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, saved)
+	}
+	args = append(args, f.base)
+	return func(t *testing.T) {
+		t.Helper()
+		for _, path := range trees {
+			assertAbsent(t, path)
+			t.Cleanup(func() {
+				if err := os.RemoveAll(path); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		if out, err := exec.CommandContext(t.Context(), "cp", args...).CombinedOutput(); err != nil {
+			t.Fatalf("copy managed fixture: %v: %s", err, out)
+		}
+	}
 }
 
 const composeFixtureBaseEnv = "WRANGLR_TEST_COMPOSE_BASE"

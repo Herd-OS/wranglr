@@ -349,6 +349,17 @@ From the repository root, run the Go formatting, vet, test, and build checks.
 ./scripts/check-cli
 ```
 
+To time the suite without reusing test results, run
+`time go test -count=1 -timeout 30m ./...`. For a cold build, also set
+`GOCACHE` to a fresh empty directory for each run. Compare passing runs on
+the same idle machine with the same toolchain and cache policy.
+
+Use the smallest fixture that catches the failure. Test a decision directly
+when its inputs suffice. Keep a real CLI, Git repository, filesystem or
+subprocess where the behavior depends on it. For a materially expensive new
+or expanded case, report its uncached timing, the failure it catches and
+why a cheaper fixture would miss it.
+
 Managed Compose runs this same suite offline before focused review. In
 Wranglr’s separately approved project setup, keep `setup_check = "offline-go"`
 and register the full suite as follows.
