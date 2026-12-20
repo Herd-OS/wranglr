@@ -456,7 +456,17 @@ func TestJobCollectForDraft(t *testing.T) {
 	requireOwnerFixtureHost(t)
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 	brief.DraftIntent = fixtureDraftIntent(brief)
-	a := approveImplementation(t, brief, 60, 0)
+	// Replay a grant issued before private pre-draft repair.
+	brief.Limits = planningLimits{new(int64(0)), new(int64(82)), ""}
+	var prepared preparedPlan
+	planSuccess(t, brief, &prepared, "prepare")
+	writeDraft(t, prepared, fixtureSpec)
+	decision := reviewDraft(t, prepared)
+	decision.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(decision.Binding))
+	decision.Consumption = planningConsumption{new(int64(0)), new(int64(22))}
+	seedHistoricalDraftSeal(t, prepared, decision)
+	var a approvedPlan
+	planSuccess(t, decision, &a, "seal", prepared.JobID)
 	dir := a.directory()
 	store := filepath.Join(dir, "delivery.git")
 	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)

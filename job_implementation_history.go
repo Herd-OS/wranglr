@@ -285,7 +285,10 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal i
 		return nil
 	}
 	observation, validation, err := r.readImplementationCollection(ctx, collect, req, status)
-	if err != nil {
+	var missing *missingRequiredCheckArtifact
+	// A missing stream can be reported only after the available receipt still
+	// matches the saved validation result and exact collection evidence.
+	if err != nil && (len(observation.rawReceipt) == 0 || !errors.As(err, &missing)) {
 		return err
 	}
 	failed := 0
@@ -307,6 +310,9 @@ func (r jobExecution) verifyImplementationAttempt(ctx context.Context, ordinal i
 	digest, err := observation.digest(ctx, collect)
 	if err != nil || digest != attempt.CollectionSHA256 {
 		return errors.New("candidate or check evidence changed")
+	}
+	if missing != nil {
+		return missing
 	}
 	return nil
 }

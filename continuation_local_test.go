@@ -281,7 +281,7 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 	}
 	if scenario == "torn-closure" {
 		r := fixtureValue(sealed.readOneOffClaim(dir))
-		closed, evidence, err := localClosure(ctx, sealed, r, func(jobOutcome, string) error { return nil })
+		closed, evidence, err := localClosure(ctx, sealed, r, func(jobOutcome, inspectedDelivery) error { return nil })
 		fixtureOK(err)
 		r.Closed, r.Local.Candidate = &closed, evidence
 		assertLocalTornTransition(t, f, dir, child, out, localClosurePin, r.closurePin(), nil)
@@ -413,7 +413,8 @@ func assertLocalRunRefused(t *testing.T, f fixture, id string) {
 }
 
 func localFixtureFix(ctx context.Context, p approvedPlan, r continuationReservation, out jobOutcome, i *roundInspection, material bool) error {
-	_, _, err := localClosure(ctx, p, r, func(_ jobOutcome, store string) error {
+	_, _, err := localClosure(ctx, p, r, func(_ jobOutcome, imported inspectedDelivery) error {
+		store := imported.store
 		patches, err := roundPatches(ctx, store, p, i.Predecessor, i.Candidate)
 		if err != nil {
 			return err
@@ -476,16 +477,32 @@ func installLocalRemoteTripwires(t *testing.T, bin, git string) string {
 	log := filepath.Join(t.TempDir(), "unexpected-remote-effects")
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
 	write(t, filepath.Join(bin, "git"), fmt.Sprintf(`#!/bin/sh
+effect=
+local_endpoint=
 for arg do
 	case "$arg" in
 		ls-remote|push|fetch|https://*|http://*|ssh://*|git@*)
-			printf 'git %%s\n' "$arg" >> %s
-			exit 97
+			effect="$arg"
+			;;
+		"${WRANGLR_TEST_PRIVATE_DRAFT_ENDPOINT:-}")
+			local_endpoint="$arg"
 			;;
 	esac
 done
+case "$effect" in
+	'') ;;
+	ls-remote|push)
+		if test -n "$local_endpoint"; then exec %s "$@"; fi
+		printf 'git %%s\n' "$effect" >> %s
+		exit 97
+		;;
+	*)
+		printf 'git %%s\n' "$effect" >> %s
+		exit 97
+		;;
+esac
 exec %s "$@"
-`, quote(log), quote(git)), 0700)
+`, quote(git), quote(log), quote(log), quote(git)), 0700)
 	write(t, filepath.Join(bin, "gh"), fmt.Sprintf(`#!/bin/sh
 printf 'GitHub access\n' >> %s
 exit 97

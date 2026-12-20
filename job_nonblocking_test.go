@@ -300,8 +300,11 @@ func TestJobCollectNonblockingRefusesValidationRepair(t *testing.T) {
 			planSuccess(t, brief, &prepared, "prepare")
 			writeDraft(t, prepared, validationFixtureSpec)
 			approval := reviewDraft(t, prepared)
+			// Legacy delivery modes remain available on the prior grant.
+			approval.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
 			approval.DraftOwnerResponse = "1"
 			approval.Consumption = planningConsumption{new(int64(1)), new(int64(22))}
+			seedHistoricalDraftSeal(t, prepared, approval)
 			var p approvedPlan
 			planSuccess(t, approval, &p, "seal", prepared.JobID)
 			dir := p.directory()

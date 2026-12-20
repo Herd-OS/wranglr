@@ -58,6 +58,7 @@ func (o continuationObservation) check(draft continuationDraft, dest draftIntent
 }
 
 type continuationCollection struct {
+	RepairSHA256  string              `json:"pre_draft_repair_sha256,omitempty"`
 	Nonblocking   *nonblockingReceipt `json:"nonblocking,omitempty"`
 	Mode          string              `json:"mode"`
 	Result        deliveryResult      `json:"result"`
@@ -380,7 +381,7 @@ func verifyCollectionReceipt(dir string, p approvedPlan, out jobOutcome, initial
 	}
 	r := receipt.Result
 	identity, err := continuationStoreIdentityWithConfig(store, store, config)
-	if err != nil || receipt.Mode != mode || identity != receipt.StoreIdentity ||
+	if err != nil || receipt.RepairSHA256 != "" || receipt.Mode != mode || identity != receipt.StoreIdentity ||
 		r.JobID != p.JobID || r.DeliveryGitDir != store ||
 		r.TopicRef != p.branchRef() || r.Candidate != out.Candidate || r.Outcome != out.Outcome ||
 		r.BaseID != p.BaseID || r.SpecCommit != p.CommitID || r.SpecPath != p.SpecPath ||

@@ -352,7 +352,7 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	}
 	defer release()
 	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, publicationFile),
-		requireAbsent(dir, managedDraftStopSummaryFile), requireAbsent(dir, continuationFile), checkRoundEventPins(dir, nil)); err != nil {
+		requireAbsent(dir, managedDraftStopSummaryFile), checkRoundEventPins(dir, nil)); err != nil {
 		return result, err
 	}
 	p, err := readSealedJob(dir)
@@ -365,13 +365,32 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	if !nonblank(input.Title) || !nonblank(input.Body) || !nonblank(input.Creator) {
 		return result, errors.New("initial draft requires inspected title, body and expected creator")
 	}
-	out, err := verifiedContinuationTerminal(ctx, dir, p, input.Candidate)
+	pending, err := preDraftPending(dir, p)
 	if err != nil {
 		return result, err
 	}
-	collection, _, err := verifyCollectionReceipt(dir, p, out, true)
-	if err != nil {
-		return result, err
+	var out jobOutcome
+	var collection continuationCollection
+	if pending {
+		out, collection, err = replayPrivateRepair(ctx, dir, p, false)
+		if err != nil {
+			return result, err
+		}
+		if out.Candidate != input.Candidate || input.Payload == nil || len(input.Findings) != 0 {
+			return result, errors.New("accepted repair requires the exact inspected payload without public findings")
+		}
+	} else {
+		out, err = verifiedContinuationTerminal(ctx, dir, p, input.Candidate)
+		if err != nil {
+			return result, err
+		}
+		collection, _, err = verifyCollectionReceipt(dir, p, out, true)
+		if err != nil {
+			return result, err
+		}
+		if p.hasPreDraftGrant() && out.Outcome == ownerFindingsOutcome && collection.Nonblocking == nil {
+			return result, errors.New("pre-draft grant cannot publish unresolved findings")
+		}
 	}
 	store := planningGit{dir: collection.Result.DeliveryGitDir, bare: true}
 	entry, err := verifyContinuationDelivery(ctx, store, p, input.Candidate)
@@ -387,7 +406,7 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 		}
 		// Only the renderer's local copy omits the privately classified reports.
 		out.Reviews = nil
-	} else if input.Payload != nil {
+	} else if !pending && input.Payload != nil {
 		return result, errors.New("unexpected nonblocking draft inspection")
 	}
 	body, err := input.inspectedBody(ctx, p, out, store.dir)

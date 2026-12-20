@@ -65,11 +65,27 @@ func openCheckedEvidenceFile(root *os.Root, name string, info os.FileInfo) (*os.
 }
 
 func implementationFile(ctx context.Context, root *os.Root, name string) (implementationStream, error) {
+	return readImplementationStream(ctx, root, name, false)
+}
+
+func readImplementationStream(ctx context.Context, root *os.Root, name string, private bool) (implementationStream, error) {
 	file, size, err := openImplementationFile(root, name)
 	if err != nil {
 		return implementationStream{}, err
 	}
 	defer file.Close()
+	if private {
+		info, err := file.Stat()
+		if err != nil {
+			return implementationStream{}, err
+		}
+		if info.Mode().Perm()&0077 != 0 {
+			return implementationStream{}, fmt.Errorf("%s must be private (no group or other permissions)", name)
+		}
+		if info.Mode().Perm()&0400 == 0 {
+			return implementationStream{}, fmt.Errorf("%s must be readable by its owner", name)
+		}
+	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(contextReader{ctx, file}, size+1))
 	if err != nil || n != size {

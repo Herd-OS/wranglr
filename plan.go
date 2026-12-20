@@ -105,6 +105,7 @@ type reviewProposal struct {
 	Binding               proposalBinding          `json:"binding"`
 	Copy                  string                   `json:"copy"`
 	DraftReviewSHA256     string                   `json:"draft_review_sha256,omitempty"`
+	PreDraft              *preDraftPolicy          `json:"pre_draft_repair,omitempty"`
 	RoundPolicy           *draftRoundPolicy        `json:"automatic_repair_policy,omitempty"`
 }
 
@@ -449,6 +450,9 @@ func (p *preparedPlan) validatePreparedPlan(dir string) error {
 	if p.isContinuation() && (!p.Setup.hasBoundManagedRunner() || !revisionPattern.MatchString(p.RepairProof.Start) ||
 		len(p.RepairProof.Start) != len(p.BaseID) || p.RepairProof.Start == p.RepairProof.Appendix || p.RepairProof.Start == p.BaseID) {
 		return errors.New("invalid continuation start or Managed Compose setup")
+	}
+	if p.RepairProof != nil && p.RepairProof.PreDraft && (!p.isLocalReviewRepair() || p.Limits.ValidationRepairs != "") {
+		return errors.New("invalid pre-draft repair purpose or allowance")
 	}
 	if p.isLocalReviewRepair() && (!p.isContinuation() || p.DraftIntent != nil || p.PublicationAuthorized ||
 		p.RepairProof.ReviewBaseline != "" || p.RepairProof.ReviewTriage == "" || *p.Limits.CorrectionsPerCategory != 0) {

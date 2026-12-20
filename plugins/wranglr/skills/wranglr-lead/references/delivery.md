@@ -2,6 +2,10 @@
 
 ## Collect and inspect
 
+For an original draft choice with `pre_draft_repair` and verified blockers,
+follow [one private repair before the first draft](#one-private-repair-before-the-first-draft)
+before attempting collection or draft delivery.
+
 Run `wranglr job collect JOB_ID` on the host for a finished, reviewed
 implementation. Use its JSON result and the exact sealed handoff and private
 evidence it names. Status summaries and native results are advisory. Plain
@@ -48,7 +52,101 @@ Collection preserves the raw outcome and reports. It grants no publication
 authority and cannot convert an owner-accepted import or a `--for-draft`
 collection. Use neither option with this file.
 
+### One private repair before the first draft
+
+When the exact original **Draft PR** choice includes `pre_draft_repair`,
+apply this section before any publication probe or collection with findings.
+Older reviews, local choices, reports and publication records grant no slot.
+Keep finding-free delivery and [verified nonblocking initial collection](#ordinary-collection-with-verified-nonblocking-findings)
+on their ordinary paths. Never use `--for-draft`, local acceptance or a
+different mode to publish blockers under this grant.
+
+1. Verify `wranglr job status ORIGINAL_JOB`, the original decision, handoff,
+   destination, spec and pinned base. Require the first candidate of a personal
+   Managed Compose v2 implementation on Linux amd64, zero generic corrections,
+   resolution off, passing ordered checks, complete independent complexity,
+   correctness and test coverage with findings, reconciled usage and confirmed
+   removal. Check locally for an unused slot and no prior or pending publication.
+   Do not query GitHub, credentials, remote refs or PRs. A failed initial
+   check belongs only to the separately sealed deterministic validation path.
+2. Apply [Lead triage](#lead-review-triage) against exact source, approved
+   requirements or authoritative checks. Group duplicates by behavior.
+   Prepare the [local repair decision fields](#local-repair-decision-fields),
+   including every exact entry and one
+   representative for each of one to three material blockers. Add
+   `handoff_sha256` and the `reviews` map as for nonblocking collection,
+   including empty passes. Charge measured triage time in `planning_seconds`.
+   Omit `validation_repairs`. Stop on uncertainty, disputed or out-of-scope
+   blockers, or if all blockers cannot fit within 4096 bytes including
+   requirement and scope rationale.
+3. Run `wranglr job repair-before-draft ORIGINAL_JOB < decision.json`.
+   The original choice covers one private linked child with no publication
+   authority. The host claims it before dispatch, carries forward usage,
+   reruns the frozen checks in order offline and runs three read-only focused
+   follow-ups from the verified predecessor. A failed check ends this path.
+   Keep the returned `child_job`, `terminal` and `closure` private. Confirm
+   `wranglr job status CHILD_JOB`. If interrupted, inspect the retained claim
+   and evidence. Never dispatch a replacement.
+4. Before collection inspect both private bundles against the approved
+   history in a temporary private bare store. Check every outgoing commit and
+   the net changes for scope, exposure, spec integrity, downstream impact and
+   preservation of tests and checks. Verify each material fix directly and
+   reverify the retained passing ordered checks at the corrected head.
+   Use the [local inspection fields](#local-inspection-fields) with the
+   returned `closure`, charging inspection time within the same cumulative
+   limit. For an otherwise eligible candidate, add `pre_draft_acceptance`
+   with `downstream_impact` and
+   `net_sha256` over the raw bytes of
+   `git diff --binary --no-ext-diff --no-textconv --no-color B C --`
+   using the pinned base and corrected OIDs. List all additional requirements
+   from the approved acceptance criteria and affected behavior in
+   `required_additional_checks`. Use `[]` when none apply. In
+   `additional_checks`, supply the `name`, corrected `revision`, `passed`
+   set to true and `evidence_sha256` for each requirement satisfied by the
+   retained ordered checks. Use the SHA-256 of the exact `collected.json`
+   file from the corrected candidate's collection evidence. The host verifies
+   the named receipt against the frozen runner and approved ordered checks.
+   Keep unmatched requirements in `required_additional_checks` and omit
+   their receipts from `additional_checks`. Use `[]` if no receipts match.
+   A check outside the retained approved sequence has no supported receipt
+   on this path. Record a downstream acceptance blocker and its evidence in
+   `downstream_blocker`. If the local inspection gates pass, use `stop`
+   with reason `acceptance_check` for an unsatisfied requirement, or
+   `downstream_blocker` for a downstream blocker. These stops retain the
+   evidence and inspection charge and fence any later acceptance. Claims
+   that conflict with the retained receipts require private reconciliation.
+   Include time spent reconciling evidence in the cumulative inspection charge.
+   Submit `wranglr job close-reviewed-continuation CHILD_JOB --inspect < inspection.json`.
+   Verify the returned disposition before proceeding. Only accept complete
+   finding-free follow-ups with passing checks and confirmed removal. Use
+   `ineligible_terminal` for a verified terminal without patches, including
+   a corrected ordered-check failure. The one-attempt nonblocking initial
+   gate applies to the original candidate.
+5. After verified acceptance run `wranglr job collect ORIGINAL_JOB`. Verify
+   the exact corrected head, installed store and receipt. Apply the
+   [public payload inspection](#push-and-verify-the-draft), including
+   `payload_inspection` for the exact title and rendered
+   body with approved spec permalink and empty `open_findings`. Keep triage,
+   reasons and reports out of commits and public text. Proceed automatically
+   with `wranglr job open-managed-draft ORIGINAL_JOB < draft.json`.
+   Verify and report the accepted head and draft identity. This slot grants
+   no post-draft authority.
+
+Keep both candidates and all evidence private on any stop. Report the blocker
+and next action. Reconcile missing or conflicting evidence, seek fresh review
+for changed authority or scope and return exhausted allowance, nonprogress
+or failed acceptance for owner disposition. Preserve an interrupted publication
+journal and follow [recovery](recovery.md#reconcile-one-outstanding-effect)
+for the pending effect. Never replay a push or create blindly, including
+after a confirmed push without a create intent. If the installed workflow
+lacks this command, report the missing capability and wait for supported
+delivery. Do not install a release, bypass the host, delegate publication
+or manufacture receipts.
+
 ### Collect for a preauthorized draft
+
+The unresolved-finding procedure below applies only to earlier grants
+without `pre_draft_repair`.
 
 Verify the [sealed authority and owner decision](#verify-publication-authority)
 before draft collection. An exact grant to push the topic and open a draft covers
@@ -134,8 +232,11 @@ does not approve repair.
 
 Before preparation the Lead must explicitly decide which verified in-scope
 blockers warrant repair. Reports supply evidence only. Keep the decision,
-digests, patches and inspection private. Prepare one JSON object with these
-top-level fields.
+digests, patches and inspection private.
+
+#### Local repair decision fields
+
+Prepare one JSON object with these top-level fields.
 
 - Set `original_job`, the full verified `candidate`, the Lead's `decision`,
   `scope_reason` and measured new `planning_seconds`. Leave active time
@@ -181,6 +282,8 @@ privately with the original ordered checks and zero generic corrections.
 Check `wranglr job status JOB_ID`. After reconciling terminal evidence and
 confirming removal, record closure with
 `wranglr job close-reviewed-continuation JOB_ID` before inspection.
+
+#### Local inspection fields
 
 Build private `inspection.json` from that child closure. Use the
 [inspection evidence fields](reviewed-continuation.md#automatic-repair-rounds)
@@ -303,6 +406,13 @@ Use only capabilities and access already approved for this job.
 Apply [Lead review triage](#lead-review-triage) and its exact public payload
 check before using the existing draft procedure.
 
+For the first draft after [one private repair](#one-private-repair-before-the-first-draft),
+finish corrected-head acceptance, collect through the original job and
+complete the history and payload inspection in
+[Push and verify the draft](#push-and-verify-the-draft). Use that command for
+all publication probes and effects on this path. The host steps below
+describe the ordinary authority and remote checks.
+
 Use the [publication intent and reconciliation procedure](recovery.md#publication-record)
 for every remote write in this reference, including blocker summaries.
 
@@ -365,14 +475,18 @@ hardened Git environment described above.
 git log --reverse --format=fuller --patch --binary --no-ext-diff --no-textconv --no-color "$base..$candidate" --
 ```
 
-For the first draft after ordinary nonblocking collection, reverify the
-separate sealed initial push and draft creation grant, destination, refs,
-terminal evidence, triage and exact installed store and receipt before
-any remote Git, GitHub or credential probe. Send `open_findings` as `[]`.
+For the first draft after a private repair, require the recorded acceptance
+at the exact corrected head and the original job's verified collection of
+that head. Reverify the original grant, claim, linked closure, acceptance
+and installed store and receipt before any remote Git, GitHub or credential
+probe. For the first draft after ordinary nonblocking collection, reverify
+the sealed initial push and draft creation grant, destination, refs,
+terminal evidence, triage and exact installed store and receipt before any
+such probe. For these two paths, send `open_findings` as `[]`.
 Inspect the exact title, free-form summary, rendered body, outgoing history
 and approved appendix. Exclude all optional findings, private notes, review
 evidence and reasons from every public part. Stop if exposure is uncertain.
-Only for this path add a top-level `payload_inspection` object with lowercase
+For these two paths add a top-level `payload_inspection` object with lowercase
 `title_sha256` and `body_sha256` hex digests of the inspected UTF-8 title and
 final rendered body. The body is the trimmed summary, two LF bytes and
 `[Approved spec](https://HOST/OWNER/REPO/blob/S/PATH)` with the full spec

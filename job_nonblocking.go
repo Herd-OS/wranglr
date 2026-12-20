@@ -20,12 +20,15 @@ type nonblockingTriage struct {
 }
 
 func (t *nonblockingTriage) UnmarshalJSON(raw []byte) error {
+	type wire nonblockingTriage
+	return decodeExactTriage(raw, (*wire)(t))
+}
+
+func decodeExactTriage(raw []byte, value any) error {
 	// Require explicit zero indices too. Ordinary Go decoding treats missing
 	// and null integer fields as zero. Compare JSON values ignoring key order.
-	type wire nonblockingTriage
-	var value wire
 	invalid := errors.New("invalid private triage fields")
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := json.Unmarshal(raw, value); err != nil {
 		return invalid
 	}
 	encoded, err := json.Marshal(value)
@@ -33,7 +36,6 @@ func (t *nonblockingTriage) UnmarshalJSON(raw []byte) error {
 	if err != nil || input.Canonicalize() != nil || expected.Canonicalize() != nil || !bytes.Equal(input, expected) {
 		return invalid
 	}
-	*t = nonblockingTriage(value)
 	return nil
 }
 

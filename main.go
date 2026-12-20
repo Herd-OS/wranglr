@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,7 @@ type cli struct {
 	in             io.Reader
 	out, err       io.Writer
 	setupAuthOwner composeAuthOwner
+	preDraftWriter func(context.Context, string, string, string) (jobOutcome, error)
 }
 
 func (c cli) run(args []string) int {

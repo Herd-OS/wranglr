@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -98,6 +99,7 @@ type reviewedOrigin struct {
 	plan          approvedPlan
 	out           jobOutcome
 	collectStderr []byte
+	remoteLog     string
 }
 
 func (origin reviewedOrigin) logCollectStderrOnFailure(t *testing.T) {
@@ -112,6 +114,9 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	requireOwnerFixtureHost(t)
 	t.Cleanup(func() { origin.logCollectStderrOnFailure(t) })
 	f, brief := managedPlanningFixtureWithOwner(t, owner, true, []string{"verify", "literal"})
+	if fault == "rounds-private-original" {
+		origin.remoteLog = installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), fixtureValue(exec.LookPath("git")))
+	}
 	brief.DraftIntent = fixtureDraftIntent(brief)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(142)), allowance}
 	var prepared preparedPlan
@@ -119,7 +124,10 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	writeDraft(t, prepared, spec)
 	approval := reviewDraft(t, prepared)
 	approval.DraftOwnerResponse = "1"
-	if fault != "rounds-original" {
+	if fault == "rounds-original" {
+		// Exercise the existing post-draft policy with its original grant.
+		approval.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
+	} else if fault != "rounds-private-original" {
 		// Keep the one-off fixtures on the previously issued scope of authority.
 		approval.DraftReviewSHA256 = draftReviewHash(prepared.draftReviewDigest(approval.Binding))
 	}
@@ -127,6 +135,20 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	restricted := approval
 	restricted.DraftOwnerResponse = "1, but do not push any follow-up"
 	planFails(t, restricted, "exact unrestricted standard draft choice", "seal", prepared.JobID)
+	if fault == "rounds-private-original" {
+		downgrade := approval
+		downgrade.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
+		planFails(t, downgrade, "exact recorded draft review", "seal", prepared.JobID)
+		path := filepath.Join(prepared.directory(), draftReviewFile)
+		pin := contents(t, path)
+		fixtureOK(os.Remove(path))
+		planFails(t, downgrade, "exact recorded draft review", "seal", prepared.JobID)
+		planFails(t, approval, "exact recorded draft review", "seal", prepared.JobID)
+		assertAbsent(t, filepath.Join(prepared.directory(), handoffFile))
+		write(t, path, pin, 0600)
+	} else {
+		seedHistoricalDraftSeal(t, prepared, approval)
+	}
 	var a approvedPlan
 	planSuccess(t, approval, &a, "seal", prepared.JobID)
 	dir := a.directory()
@@ -138,13 +160,26 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	write(t, filepath.Join(dir, "fixture-candidate"), "final", 0600)
 	write(t, filepath.Join(dir, "fixture-review-fault"), fault, 0600)
 	outcome := "reviews_complete_no_findings"
-	hasFindings := fault == "rounds-original" || fault == "draft-findings" || fault == "automatic-draft-findings" || fault == "draft-findings-limit"
+	hasFindings := fault == "rounds-private-original" || fault == "rounds-original" || fault == "draft-findings" || fault == "automatic-draft-findings" || fault == "draft-findings-limit"
 	if hasFindings {
 		outcome = ownerFindingsOutcome
 	}
 	requireJobState(t, f, a.JobID, "run", 0, outcome, "removed", "--implement")
 	out := requireJobState(t, f, a.JobID, "status", 0, outcome, "removed")
-	return reviewedOrigin{f: f, plan: a, out: out}
+	return reviewedOrigin{f: f, plan: a, out: out, remoteLog: origin.remoteLog}
+}
+
+func seedHistoricalDraftSeal(t *testing.T, p preparedPlan, approval planningApproval) {
+	t.Helper()
+	// Reproduce the completed seal and decision files from before draft review
+	// pins existed. Callers then exercise the production verification paths.
+	fixtureOK(os.Remove(filepath.Join(p.directory(), draftReviewFile)))
+	fixtureOK(p.checkApproval(approval))
+	copyBytes := []byte(contents(t, p.proposalPath(approval.Binding.SHA256)))
+	sealed := fixtureValue(p.sealReviewed(approval, copyBytes))
+	if sealed.hasPreDraftGrant() {
+		t.Fatal("historical seal gained pre-draft authority")
+	}
 }
 
 // Collect separately for each case. The receipt pins the delivery directory's
@@ -194,7 +229,7 @@ func (origin reviewedOrigin) openDraft(t *testing.T, fault string) (fixture, app
 	}
 	body := fixtureValue(input.inspectedBody(t.Context(), a, out, collection.Result.DeliveryGitDir))
 	appendix := "/blob/" + a.CommitID + "/" + strings.ReplaceAll(a.SpecPath, " ", "%20")
-	if !strings.Contains(body, appendix) || (len(input.Findings) != 0 && !strings.Contains(body, "Reviewed revision "+out.Candidate)) {
+	if remote.body != body || !strings.Contains(body, appendix) || (len(input.Findings) != 0 && (!strings.Contains(body, "Reviewed revision "+out.Candidate) || !strings.Contains(body, input.Findings[0].Summary))) {
 		t.Fatalf("draft body did not bind appendix and findings: %s", body)
 	}
 	remote.probes, remote.pushes = 0, 0

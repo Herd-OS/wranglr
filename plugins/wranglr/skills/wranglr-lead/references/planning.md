@@ -190,7 +190,10 @@ of the prompt. Explain any material consequence the owner needs to decide.
 With reviewed draft intent, name the destination by GitHub host, owner and
 repository and always name the base branch. Explain the scoped topic push,
 single draft and ordinary branch and description updates. Link the exact
-reviewed effects and limits. Explain there that verified, safe substantive
+reviewed effects and limits. If review returns `pre_draft_repair`, show the
+conditional slot in choice 1 and link its exact eligibility, scope, single
+writer limit and cumulative active time. Keep blockers private. Omit this slot
+when absent. Only for older grants explain there that verified, safe substantive
 findings within scope may appear in the draft under the unrestricted grant
 after the [disclosure checks](delivery.md#unresolved-review-findings).
 Readiness, review requests, merging, expanded repair and extra permissions
@@ -205,7 +208,11 @@ a clickable link to the exact returned review copy.
 
 1. **Draft PR** — Reply `1`. Run the job, push the scoped topic branch to
    `github.example.invalid/team/project` and open one draft against `release`.
-   This covers ordinary branch and PR description updates, up to 3 total
+   If checks pass and reviews find blockers, I can make one private repair
+   before the first draft within the approved time. I’ll rerun checks and
+   reviews, accept the corrected revision and inspect the exact draft text
+   before publishing. I’ll stop privately if acceptance is blocked.
+   After publication this covers ordinary branch and PR description updates, up to 3 total
    private automatic repair attempts within scope, one final fast-forward
    of the same draft and one body-only summary on an eligible safe stop.
 2. **Local only** — Reply `2`. Run the job locally without pushing.
@@ -225,10 +232,12 @@ privately to the reviewed spec, draft review and actual owner reply.
 >
 > I’ll push the topic branch to `github.example.invalid/team/project` and
 > open one draft against `release`. I may update the branch and PR description.
-> The draft may include safe summaries of verified, substantive findings
-> within scope. I’ll stop if sharing them could expose private details.
+> After the first checks pass and all three reviews finish, I can make one
+> private repair for one to three verified blockers within scope. Checks
+> and reviews must pass again within the same four hours. I’ll stop privately
+> if any blocker remains. I’ll stop if sharing could expose private details.
 >
-> I can try up to 3 automatic repairs in total, privately and within scope.
+> After opening the draft I can try up to 3 automatic repairs in total, privately and within scope.
 > I can fast-forward the same draft once at the end. On an eligible safe stop,
 > I can update only the draft description once to explain what remains.
 >
@@ -322,7 +331,9 @@ known consumption in this form.
 ```
 
 For **Draft PR**, also pass the exact returned
-`draft_review_sha256` as a top-level string. For **Local only**, seal the same
+`draft_review_sha256` as a top-level string. If the review includes
+`pre_draft_repair`, keep the exact review and scope evidence with the
+owner's choice and use its digest at seal time. For **Local only**, seal the same
 job without that field. Omit it for local
 implementation and spec-only approval as well.
 
