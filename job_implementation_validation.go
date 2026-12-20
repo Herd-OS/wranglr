@@ -6,9 +6,29 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 )
+
+// Only reads of the collection receipt and retained check streams produce this
+// error. The collection directory binds the artifact to the exact attempt.
+type missingRequiredCheckArtifact struct {
+	dir, name string
+	cause     error
+}
+
+func (e *missingRequiredCheckArtifact) Error() string { return e.cause.Error() }
+func (e *missingRequiredCheckArtifact) Unwrap() error { return e.cause }
+
+func requiredCheckReadError(dir, name string, err error) error {
+	var path *os.PathError
+	if errors.As(err, &path) && errors.Is(path, os.ErrNotExist) &&
+		(path.Path == name || path.Path == filepath.Join(dir, name)) && requireAbsent(dir, name) == nil {
+		return &missingRequiredCheckArtifact{dir, name, err}
+	}
+	return err
+}
 
 func (r jobExecution) readImplementationCollection(ctx context.Context, dir string, req jobRequest, status jobProcessStatus) (implementationCollection, string, error) {
 	var result implementationCollection
@@ -17,6 +37,9 @@ func (r jobExecution) readImplementationCollection(ctx context.Context, dir stri
 	}
 	result, err := readCollectionReceipt(dir)
 	if err != nil {
+		if status.successful() && r.Implementation != nil && len(r.Implementation.Checks) != 0 {
+			err = requiredCheckReadError(dir, "collected.json", err)
+		}
 		return result, "", err
 	}
 	limit := *req.Implementation.CheckSeconds
@@ -48,6 +71,7 @@ func (r jobExecution) readImplementationCollection(ctx context.Context, dir stri
 		return result, "", errors.New("check receipt does not account for the approved check sequence")
 	}
 	validation := "passed"
+	var missing *missingRequiredCheckArtifact
 	for i, receipt := range result.Checks {
 		check := plan[i]
 		if validation != "passed" || receipt.Name != check.Name || !reflect.DeepEqual(receipt.Argv, check.Argv) ||
@@ -56,7 +80,9 @@ func (r jobExecution) readImplementationCollection(ctx context.Context, dir stri
 		}
 		validation, err = verifyImplementationCheck(ctx, root, i, check, receipt)
 		if err != nil {
-			return result, "", err
+			if !errors.As(err, &missing) {
+				return result, "", err
+			}
 		}
 	}
 	for i, name := range result.Unrun {
@@ -67,10 +93,14 @@ func (r jobExecution) readImplementationCollection(ctx context.Context, dir stri
 	if validation != "timeout" && *result.ElapsedMS > limit*1000 {
 		return result, "", errors.New("observed checks exceeded the authorized execution deadline")
 	}
+	if missing != nil {
+		return result, validation, missing
+	}
 	return result, validation, nil
 }
 
 func verifyImplementationCheck(ctx context.Context, root *os.Root, i int, check implementationCheck, receipt implementationCheckReceipt) (string, error) {
+	var missing *missingRequiredCheckArtifact
 	for _, stream := range []struct {
 		name string
 		want implementationStream
@@ -78,7 +108,11 @@ func verifyImplementationCheck(ctx context.Context, root *os.Root, i int, check 
 		name := implementationLog(i, stream.name)
 		actual, err := implementationFile(ctx, root, name)
 		if err != nil {
-			return "", err
+			err = requiredCheckReadError(root.Name(), name, err)
+			if !errors.As(err, &missing) {
+				return "", err
+			}
+			continue
 		}
 		if !reflect.DeepEqual(actual, stream.want) {
 			return "", fmt.Errorf("%s does not match the recorded byte count and digest", name)
@@ -89,20 +123,26 @@ func verifyImplementationCheck(ctx context.Context, root *os.Root, i int, check 
 	if err != nil {
 		return "", fmt.Errorf("check %d has invalid exit evidence: %w", i+1, err)
 	}
+	var validation string
 	switch {
 	case receipt.Status == "exit" && exit != nil:
-		if *exit == 0 {
-			return "passed", nil
+		switch {
+		case *exit == 0:
+			validation = "passed"
+		case slices.Contains(check.FailureExits, *exit):
+			validation = "check_failed"
+		default:
+			validation = fmt.Sprintf("unclassified_exit_%d", *exit)
 		}
-		if slices.Contains(check.FailureExits, *exit) {
-			return "check_failed", nil
-		}
-		return fmt.Sprintf("unclassified_exit_%d", *exit), nil
 	case exit == nil && slices.Contains([]string{"launch", "signal", "timeout"}, receipt.Status):
-		return receipt.Status, nil
+		validation = receipt.Status
 	default:
 		return "", fmt.Errorf("check %d has an invalid process status or numeric exit", i+1)
 	}
+	if missing != nil {
+		return validation, missing
+	}
+	return validation, nil
 }
 
 func readCollectionReceipt(dir string) (implementationCollection, error) {

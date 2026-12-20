@@ -33,21 +33,26 @@ func (d *preDraftDecision) UnmarshalJSON(data []byte) error {
 const preDraftCollectionPin = "managed-pre-draft-collection.json"
 const missingPrivateReceiptReason = "missing_check_receipt"
 
-// Only the expected missing receipt from terminal replay permits using the
+// Only a missing required check artifact from terminal replay permits using the
 // previously pinned closure. Changed evidence still needs reconciliation.
-func missingPrivateCheckReceipt(p approvedPlan, r continuationReservation, replayErr error) bool {
-	var missing *os.PathError
+func missingPrivateCheckArtifact(p approvedPlan, r continuationReservation, replayErr error) bool {
+	var missing *missingRequiredCheckArtifact
 	if !p.RepairProof.PreDraft || len(p.RequiredChecks) == 0 || r.Closed == nil || r.Local.Candidate == nil ||
 		r.Claim != handoffDigest(p) || r.Closed.HandoffSHA256 != r.Claim ||
 		r.Closed.TerminalSHA256 != r.Local.Candidate.Terminal || r.Closed.Boundary != "removed" ||
 		r.Closed.Outcome != "reviews_complete_no_findings" ||
-		!errors.As(replayErr, &missing) || !errors.Is(missing, os.ErrNotExist) || filepath.Base(missing.Path) != "collected.json" {
+		!errors.As(replayErr, &missing) {
 		return false
 	}
 	dir := p.directory()
 	raw, err := readBoundedJobFile(dir, jobRecordFile, true)
 	var record jobExecution
 	if err != nil || digestBytes(raw) != r.Local.Candidate.Execution || decodeJobJSON(raw, &record) != nil {
+		return false
+	}
+	if record.Implementation == nil || len(record.Implementation.Attempts) != 1 ||
+		record.Implementation.Attempts[0].Candidate != r.Closed.Revision ||
+		record.Implementation.Attempts[0].Validation != "passed" {
 		return false
 	}
 	cleanup, err := record.readCleanup(dir)
@@ -63,7 +68,14 @@ func missingPrivateCheckReceipt(p approvedPlan, r continuationReservation, repla
 		return false
 	}
 	collect, err := jobEvidenceDirectory(attempt, "collect")
-	return err == nil && requireAbsent(collect, "collected.json") == nil
+	if err != nil || collect != missing.dir || requireAbsent(collect, missing.name) != nil {
+		return false
+	}
+	if missing.name == "collected.json" {
+		return true
+	}
+	raw, err = readBoundedJobFile(collect, "collected.json", true)
+	return err == nil && digestBytes(raw) == r.Local.Candidate.Collection
 }
 
 func unusedPrivateSlot(dir string) error {

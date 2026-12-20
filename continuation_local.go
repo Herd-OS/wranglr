@@ -680,9 +680,11 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 		return err
 	})
 	if err != nil {
-		if inspection == nil || r.Local.Inspection != nil || inspection.Decision != roundAccept || inspection.Reason != "" ||
+		if inspection == nil || r.Local.Inspection != nil ||
+			!(inspection.Decision == roundAccept && inspection.Reason == "" ||
+				inspection.Decision == roundStop && inspection.Reason == "acceptance_check") ||
 			!inspection.Scope || !inspection.Exposure || !inspection.Checks || inspection.Patches == nil ||
-			!missingPrivateCheckReceipt(p, r, err) {
+			!missingPrivateCheckArtifact(p, r, err) {
 			return closed, err
 		}
 		if err := verifyLocalInspectionBinding(p, r, r.Closed.Revision, r.Closed.Consumption.ActiveSeconds, *inspection); err != nil {

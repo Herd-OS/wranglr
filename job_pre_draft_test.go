@@ -251,7 +251,7 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 				t.Fatal("conflicting evidence changed the inspection journal")
 			}
 
-			for _, scenario := range []string{"missing decision", "explicit failure", "missing retained receipt"} {
+			for _, scenario := range []string{"missing decision", "explicit failure", "missing retained receipt", "missing required stderr"} {
 				t.Run(scenario, func(t *testing.T) {
 					request, evidence := inspection, *inspection.PreDraft
 					request.PreDraft = &evidence
@@ -263,16 +263,34 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 					case "explicit failure":
 						evidence.Additional = slices.Clone(evidence.Additional)
 						evidence.Additional[0].Passed = false
-					case "missing retained receipt":
+					case "missing retained receipt", "missing required stderr":
 						wantReason = missingPrivateReceiptReason
-						backup := filepath.Join(t.TempDir(), "collected.json")
-						fixtureOK(os.Rename(receiptPath, backup))
-						restoreReceipt = func() { fixtureOK(os.Rename(backup, receiptPath)) }
+						artifact := receiptPath
+						stale := request
+						if scenario == "missing required stderr" {
+							artifact = filepath.Join(filepath.Dir(stream), implementationLog(0, "stderr"))
+							request.Decision, request.Reason = roundStop, "acceptance_check"
+							stale = request
+							stale.Candidate = prior.Candidate
+						} else {
+							stale.Closure = digestBytes([]byte("different closure"))
+						}
+						backup := filepath.Join(t.TempDir(), filepath.Base(artifact))
+						fixtureOK(os.Rename(artifact, backup))
+						restoreReceipt = func() { fixtureOK(os.Rename(backup, artifact)) }
 						defer func() {
 							if restoreReceipt != nil {
 								restoreReceipt()
 							}
 						}()
+						if _, err := closeContinuationWithInspection(ctx, result.Child, &stale); err == nil ||
+							!strings.Contains(err.Error(), "exact local claim, closure, revisions and known usage") {
+							t.Fatalf("missing artifact consumed a stale inspection: %v", err)
+						}
+						assertAbsent(t, pin)
+						if contents(t, journal) != saved {
+							t.Fatal("stale inspection changed the journal")
+						}
 					}
 					// Reset only the mutable inspection state between cases.
 					t.Cleanup(func() {
@@ -292,11 +310,11 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 					}
 					if restoreReceipt != nil {
 						if i.PreDraft != nil || i.Patches != nil || stopped.Local.Patches != nil {
-							t.Fatal("stop certified inspection evidence despite the missing receipt")
+							t.Fatal("stop certified inspection evidence despite the missing artifact")
 						}
 						replayed := fixtureValue(closeContinuationWithInspection(ctx, result.Child, nil))
 						if replayed.Local.Disposition != roundStop || replayed.Local.Reason != wantReason {
-							t.Fatal("replay lost the stop while the receipt was missing")
+							t.Fatal("replay lost the stop while the artifact was missing")
 						}
 						restoreReceipt()
 						restoreReceipt = nil
