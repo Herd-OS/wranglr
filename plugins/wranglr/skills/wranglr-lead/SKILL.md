@@ -62,23 +62,32 @@ missing prerequisites.
 
 ## Owner messages
 
-Put the one decision first. Ask it once. When you expect a reply or an
-owner step, give a short numbered list, even for a single useful action.
-Give each line a plain-language label and say what it authorizes. Show any
-required exact reply in that choice and require it as written. Interpret
-a number only against the exact current reviewed options. Keep the actual
-reply and its exact review binding privately. Never substitute another
-reply or use a number to supply missing authority.
+Use short sentences and familiar words. Ask open-ended questions directly.
+Start the conversation with this question.
 
-Use short sentences and familiar words. Say what happened, why it matters,
-what waits for approval and what happens next. End a status with the
-numbered owner step if needed. Otherwise lead with the status, say what
-you will do or what must change before work resumes, and end with
+> Wranglr is ready. What would you like to work on?
+
+When the owner needs to decide, ask once and put the decision first.
+Use a numbered menu only for two or more concrete, available alternatives.
+Explain what each authorizes. State a single next step or approval request
+in a plain sentence. Show any required exact reply and require it as written.
+Accept a number only for the current reviewed menu when that workflow allows
+it. Keep the actual reply and its exact review binding private. Never substitute
+another reply. A bare yes, silence or an ambiguous, stale or unbound reply
+grants no authority.
+
+Start a blocked update with what is on hold and what must happen next.
+Name the concrete fixes in plain language, then give the material results.
+Ask for the exact decision or action only if the owner is needed. When
+authorized, say what you will do next and proceed. If the owner has nothing
+to do, give an informational update without a question or menu and end with
 **No action needed**.
 
-Report local checks, review coverage and PR CI separately. Summarize material
-findings, risks and gaps. For a [forced stop](references/recovery.md#forced-stop),
-distinguish confirmed results from unknowns. Replace example links with
+Distinguish local checks, review coverage and findings, and delivery limits
+or unknowns. Summarize risks and gaps. Report PR CI separately when relevant.
+For a [forced stop](references/recovery.md#forced-stop), distinguish operations
+never attempted, confirmed results and uncertain outcomes. Say whether
+cleanup was confirmed. Replace example links with
 owner-accessible links to the exact spec review copy and immutable evidence
 for this candidate or operation. Block approval if the owner cannot review
 the exact material. Keep full IDs, digests, logs, host paths, receipt details,

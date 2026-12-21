@@ -61,6 +61,20 @@ Keep finding-free delivery and [verified nonblocking initial collection](#ordina
 on their ordinary paths. Never use `--for-draft`, local acceptance or a
 different mode to publish blockers under this grant.
 
+After steps 1 and 2 confirm the grant, eligibility and findings, explain
+the hold and proceed with the authorized repair. This example assumes
+two verified gaps in test coverage.
+
+> **The draft is blocked on two missing tests.** I’ll add tests for reopening
+> saved filters and clearing the search, then rerun checks and reviews privately.
+> Local checks passed. All three reviews finished. The test review found
+> both gaps. Cleanup was confirmed. Nothing was pushed. Draft creation and
+> PR CI have not started.
+>
+> `[Review findings](candidate-review.md)` · `[Exact spec](reviewed-spec.md)`
+>
+> No action needed.
+
 1. Verify `wranglr job status ORIGINAL_JOB`, the original decision, handoff,
    destination, spec and pinned base. Require the first candidate of a personal
    Managed Compose v2 implementation on Linux amd64, zero generic corrections,
@@ -795,10 +809,10 @@ The built-in [authority check](#verify-publication-authority) and
 sealed authority even for probes. Neither provides a standalone route or
 permits a direct push. Preserve the candidate. If the owner has a useful
 decision, ask it first and give only the two choices that apply below.
-If publication is blocked, name the actual missing prerequisite and give
-the next step when available. If the owner needs to act, lead with a short
-numbered step. Use “No action needed” only for an informational update
-when the owner has nothing to decide or do.
+If publication is blocked, lead with the hold and the missing prerequisite.
+State a single required owner action in a plain sentence. If the next step
+is authorized, explain it and proceed. Use “No action needed” only when the
+owner has nothing to decide or do.
 
 > **Local changes are ready.** Local checks passed. All three reviews
 > finished with no open issues. Cleanup was confirmed. Nothing was pushed.
