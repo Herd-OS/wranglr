@@ -198,10 +198,12 @@ type leadTranscriptPR struct {
 	BodyAppendix   string `json:"body_appendix"`
 }
 
+var leadListMarker = regexp.MustCompile(`(?m)^([0-9]+[.)]|[-*+])\s`)
+
 // Check each effect within its own choice, allowing Markdown line wrapping.
 func assertLeadChoices(t *testing.T, message string, choices ...[]string) {
 	t.Helper()
-	items := regexp.MustCompile(`(?m)^([0-9]+[.)]|[-*+]) `).FindAllStringIndex(message, -1)
+	items := leadListMarker.FindAllStringIndex(message, -1)
 	if len(items) != len(choices) {
 		t.Fatalf("expected %d choices in %q", len(choices), message)
 	}
@@ -238,6 +240,12 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	if !strings.Contains(skill, "(references/delivery.md)") || strings.Contains(skill, "gh pr create") {
 		t.Fatal("Lead skill must delegate the delivery workflow to its reference")
 	}
+	_, owner, _ := strings.Cut(skill, "## Owner messages")
+	owner, _, _ = strings.Cut(owner, "## Sandbox implementation")
+	examples := leadQuotedMessages(owner)
+	if len(examples) == 0 || examples[0] != "Wranglr is ready. What would you like to work on?" {
+		t.Fatal("expected a plain startup question")
+	}
 	planner := contents(t, "plugins/wranglr/skills/wranglr-lead/templates/planner.md")
 	assertLeadPlanningContract(t, planner, []string{
 		"write the complete public implementation contract, even for local work",
@@ -245,6 +253,18 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 		"exclude them from the tracked spec, commit messages and pr description",
 	})
 	guide := contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")
+	_, repair, _ := strings.Cut(guide, "### One private repair before the first draft")
+	repair, _, _ = strings.Cut(repair, "### Collect for a preauthorized draft")
+	blocked := leadQuotedMessages(repair)
+	if len(blocked) != 1 || !strings.HasPrefix(blocked[0], "**The draft is blocked on two missing tests.") {
+		t.Fatal("expected the update to lead with the draft hold")
+	}
+	assertLeadChoices(t, blocked[0])
+	assertLeadPlanningContract(t, blocked[0], []string{
+		"add tests for reopening saved filters and clearing the search", "rerun checks and reviews privately",
+		"local checks passed", "all three reviews finished", "the test review found both gaps",
+		"cleanup was confirmed", "nothing was pushed", "draft creation and pr ci have not started",
+	})
 	_, local, _ := strings.Cut(guide, "### Collect with explicit local acceptance")
 	local, _, _ = strings.Cut(local, "### Inspect the private delivery")
 	messages := leadQuotedMessages(local)

@@ -82,17 +82,37 @@ func TestLeadApprovalPrompt(t *testing.T) {
 	if len(local) != 2 {
 		t.Fatal("expected local implementation and spec-only examples")
 	}
-	assertLeadChoices(t, local[0], []string{"Run locally", "Reply `Run locally`", "seal and run without pushing"})
-	assertLeadChoices(t, local[1], []string{"Seal locally", "Reply `Seal locally`", "without running a job"})
+	for i, request := range []string{
+		"Reply `Run locally` to seal this spec and run without pushing.",
+		"Reply `Seal locally` to seal this spec without running a job.",
+	} {
+		message := local[i]
+		if !strings.HasPrefix(message, request) || leadListMarker.MatchString(message) ||
+			strings.Contains(message, "?") || strings.Count(message, "Reply") != 1 {
+			t.Fatalf("expected one plain approval request starting with %q, got %q", request, message)
+		}
+		assertLeadPlanningContract(t, message, []string{
+			"[exact spec](reviewed-spec.md)", "checks verify", "reopening results restores your filters", "clearing them resets the results",
+		})
+	}
+	if strings.Contains(strings.ToLower(strings.Join(strings.Fields(planning), " ")), "in one approval turn, start with a short, change-specific question") {
+		t.Error("only a menu should require a question first")
+	}
 	assertLeadPlanningContract(t, planning, []string{
 		"before requesting owner approval, review the exact tracked copy returned as `copy` for publishability and completeness, even for local work",
 		"resolve it through the revision flow below before asking for approval, sealing or committing",
 		"bind the publishability decision and supporting evidence to the exact spec sha-256",
 		"present the full reviewed contract through the exact-copy link for every approval",
+		"only for a menu of two or more available actions, start with a short, change-specific question",
+		"for a single approval, start with the applicable plain sentence showing the exact required reply",
+		"in every approval turn, include a plain-language summary of planned behavior and what validation will prove, and a clickable, owner-accessible link to the exact returned review copy",
 		"commit the exact approved contract before implementation begins",
 		"in the owner-facing prompt, render the markdown with a clickable link to the exact returned review copy",
 		"use the snapshot itself, never the live draft or a mutable branch",
-		"a number or clear plain-language answer that selects one action on the current review is sufficient",
+		"wait for the exact reply before sealing or starting work",
+		"numbers apply only to the current reviewed menu and only where the workflow accepts them",
+		"a number or clear plain-language answer that selects one action on the current review is sufficient only where the menu permits that response",
+		"keep the stricter managed compose draft requirements below",
 		"do not reconfirm a clear choice",
 		"a bare `yes` does not select an action on the three-choice prompt",
 		"authorizes no seal, dispatch or publication",

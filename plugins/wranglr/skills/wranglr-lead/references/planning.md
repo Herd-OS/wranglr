@@ -177,9 +177,12 @@ SHA-256. Keep this assessment and all digest checks private.
 
 Present the full reviewed contract through the exact-copy link for every
 approval. A summary alone is insufficient.
-In one approval turn, start with a short, change-specific question. Include a
-plain-language summary of planned behavior and what validation will prove,
-and a clickable, owner-accessible link to the exact returned review copy.
+Only for a menu of two or more available actions, start with a short,
+change-specific question. For a single approval, start with the applicable
+plain sentence showing the exact required reply. In every approval turn,
+include a plain-language summary of planned behavior and what validation
+will prove, and a clickable, owner-accessible link to the exact returned
+review copy.
 Use the snapshot itself, never the live draft or a mutable branch. Surface
 concrete exceptions, meaningful validation gaps and open decisions. Block
 approval when a required route is unavailable, including access to the exact
@@ -251,23 +254,28 @@ recorded effects and attempt limit. A seal that predates this policy keeps
 its original authority. If its automatic repair stops with a new review finding,
 disclose the original body-only summary authority when that effect is covered.
 
-Without reviewed draft intent, offer no draft action. Start with only the
-applicable question. Include the summary, checks and exact-copy link.
+Without reviewed draft intent, offer no draft action. Use only the
+applicable request with the scope, checks and exact-copy link. Render the
+example links below as clickable links to the reviewed snapshot.
 
-> **Do you approve this exact spec for local implementation?**
->
-> 1. **Run locally** — Reply `Run locally` to seal and run without pushing.
+> Reply `Run locally` to seal this spec and run without pushing.
+> The search fix restores saved filters. Checks verify that reopening results
+> restores your filters and clearing them resets the results.
+> `[Exact spec](reviewed-spec.md)`
 
-Use this question for a spec-only review.
+For a spec-only review, ask only for permission to seal.
 
-> **Do you approve sealing this exact spec locally?**
->
-> 1. **Seal locally** — Reply `Seal locally` to seal without running a job.
+> Reply `Seal locally` to seal this spec without running a job.
+> The spec covers restoring saved search filters. Its planned checks verify
+> that reopening results restores your filters and clearing them resets the results.
+> `[Exact spec](reviewed-spec.md)`
 
-Wait for approval before sealing or starting work.
+Wait for the exact reply before sealing or starting work. Numbers apply
+only to the current reviewed menu and only where the workflow accepts them.
 
 A number or clear plain-language answer that selects one action on the
-current review is sufficient within the response limits below. Do not
+current review is sufficient only where the menu permits that response.
+Keep the stricter Managed Compose draft requirements below. Do not
 reconfirm a clear choice. A bare `yes` does not select an action on the
 three-choice prompt. On any prompt, a bare yes, silence, cancellation, an
 incomplete review or an ambiguous, conflicting, stale or unbound reply
