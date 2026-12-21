@@ -177,9 +177,12 @@ SHA-256. Keep this assessment and all digest checks private.
 
 Present the full reviewed contract through the exact-copy link for every
 approval. A summary alone is insufficient.
-In one approval turn, start with a short, change-specific question. Include a
-plain-language summary of planned behavior and what validation will prove,
-and a clickable, owner-accessible link to the exact returned review copy.
+Only for a menu of two or more available actions, start with a short,
+change-specific question. For a single approval, start with the applicable
+plain sentence showing the exact required reply. In every approval turn,
+include a plain-language summary of planned behavior and what validation
+will prove, and a clickable, owner-accessible link to the exact returned
+review copy.
 Use the snapshot itself, never the live draft or a mutable branch. Surface
 concrete exceptions, meaningful validation gaps and open decisions. Block
 approval when a required route is unavailable, including access to the exact
@@ -268,7 +271,7 @@ For a spec-only review, ask only for permission to seal.
 > `[Exact spec](reviewed-spec.md)`
 
 Wait for the exact reply before sealing or starting work. Numbers apply
-only to the current reviewed menu where the workflow accepts them.
+only to the current reviewed menu and only where the workflow accepts them.
 
 A number or clear plain-language answer that selects one action on the
 current review is sufficient only where the menu permits that response.
