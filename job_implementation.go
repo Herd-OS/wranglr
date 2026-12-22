@@ -61,6 +61,11 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 	if err != nil {
 		return outcome, err
 	}
+	if approved.isLocalReviewRepair() && approved.RepairProof.PreDraft {
+		if err := requirePreDraftPlan(book.Config, checks); err != nil {
+			return outcome, err
+		}
+	}
 	if *approved.Limits.ActiveSeconds > maxImplementationSeconds {
 		return outcome, errors.New("approved active time exceeds the implementation deadline range")
 	}

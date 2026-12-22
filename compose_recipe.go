@@ -545,7 +545,7 @@ func (e *composeEngine) collectImplementation(ctx context.Context, wire composeG
 	remaining := *d.CheckSeconds * 1000
 	for i, check := range *d.Checks {
 		if remaining <= 0 {
-			return errors.New("check budget exhausted before the remaining literal checks could start")
+			return fmt.Errorf("check budget exhausted before %q at %s", check.Name, result.Candidate)
 		}
 		wire.Check, wire.Position, wire.BudgetMS = check, i, remaining
 		dir, err := os.MkdirTemp(e.dir, "check-")
@@ -555,7 +555,10 @@ func (e *composeEngine) collectImplementation(ctx context.Context, wire composeG
 		checkResult, elapsed, err := e.runCheck(ctx, wire, dir, artifact, &bytesLeft)
 		cleanup := os.RemoveAll(dir)
 		if err := errors.Join(err, cleanup); err != nil {
-			return err
+			return fmt.Errorf("check %q at %s: %w", check.Name, result.Candidate, err)
+		}
+		if checkResult.Revision != result.Candidate || checkResult.Name != check.Name || !reflect.DeepEqual(checkResult.Argv, check.Argv) || !checkResult.InputsVerified || elapsed < 0 {
+			return fmt.Errorf("invalid receipt for %q at %s", check.Name, result.Candidate)
 		}
 		*result.ElapsedMS += elapsed
 		remaining -= elapsed

@@ -63,7 +63,7 @@ whenever a pending effect would affect the observed binding.
    cannot establish the join. Discard checks from `C`, older heads, pushes or
    another PR. Compare every nonempty run/suite association against the recorded
    PR, repository, refs and OIDs. Contradictory association metadata blocks.
-4. For each of the three bound `Checks` jobs, locate the pinned checkout step
+4. For every named and required gate, including each bound `Checks` job, locate the pinned checkout step
    in the exact job's attempt data and log. Verify the checkout pin and inputs
    against the approved workflow and revision in use. Use the checkout action's
    own Git revision output within that step, before project steps, as evidence
@@ -74,14 +74,24 @@ whenever a pending effect would affect the observed binding.
    redirect use a fresh, credential-free HTTPS request to the authorized log
    destination with further redirects disabled. Keep redirect tokens out of
    evidence and command output. If the transport cannot separate these hops,
-   the log is unavailable. Require the same tested merge OID across the three
-   jobs. Read the exact Git object or `repos/OWNER/REPO/git/commits/OID` and
-   verify its full ID and exactly two ordered parents `T, F`. This chain also
-   binds jobs when both association arrays are empty. Record the tested merge
-   OID as a merge revision. A separate required check of the topic requires its
-   own revision-bound evidence at `F`.
+   the log is unavailable. Record source `F` and the tested OID separately
+   per job. Respect the approved checkout inputs. Admit a direct checkout of
+   `F`, including a same-run `release-candidate` job selecting the PR head.
+   For a merge checkout, read the actual Git object or
+   `repos/OWNER/REPO/git/commits/OID` and verify its full ID and exactly two
+   ordered parents `T, F` (`B, F` for the first repaired draft). Require one
+   consistent merge OID among merge-tested jobs. Reject a predecessor such
+   as `C` presented as a merge, an unexpected checkout kind or contradictory
+   checkout outputs. The entire chain must hold even with empty association
+   arrays. For other approved workflows repeat the full numbered-draft,
+   repository, refs, source, app, workflow, check-run, suite, run, current
+   attempt, job membership and checkout joins independently. Never borrow
+   the Checks attempt or checkout result for a separate run.
 5. Pass only when every named and required gate is bound, complete and
-   successful. Missing, starting, queued or running gates are pending when
+   successful. Compare explicit post-deletion requirements with the actual
+   approved workflow steps. Name each uncovered gate and withhold completion.
+   Local receipts at `C` cannot establish coverage at `F`.
+   Missing, starting, queued or running gates are pending when
    their precise status is observable. Use bounded foreground reads or hand
    back pending. Distinguish missing or inaccessible evidence, ambiguous
    provenance, stale or changed state, capacity or billing, cancellation,

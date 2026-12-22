@@ -1,0 +1,554 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"reflect"
+	"strings"
+)
+
+const repairedRequestFile = "repaired-draft-request.json"
+const legacyDraftHold = "delivery unfinished: existing draft lacks the verified finalization binding"
+const legacyDraftAction = "Decide how to handle this existing draft outside Wranglr’s finalization workflow using the retained delivery record."
+const reconcileCleanup = "Reconcile the recorded cleanup push by observation only. Do not push again."
+const reconcileDraft = "Reconcile the conflicting evidence against the retained delivery record before continuing."
+
+// The enclosing intent binds the grant, destination, store, entry and outgoing diff.
+// Keep the sealed spec distinct from the permanent public locator.
+type draftFinalization struct {
+	Version   int                    `json:"version"`
+	Original  string                 `json:"original_candidate"`
+	Candidate string                 `json:"candidate"`
+	Locator   string                 `json:"appendix_parent"`
+	Receipt   string                 `json:"collection_sha256"`
+	Repair    string                 `json:"repair_sha256"`
+	Request   string                 `json:"request_sha256"`
+	Payload   draftPayloadInspection `json:"payload_inspection"`
+}
+
+func (i publicationIntent) locator() string {
+	if i.Finalization != nil {
+		return i.Finalization.Locator
+	}
+	return i.SpecCommit
+}
+
+type preparedCleanup struct {
+	Binding string `json:"binding_sha256"`
+	Parent  string `json:"parent"`
+	Final   string `json:"final_head"`
+}
+
+type finalizationResult struct {
+	Stage      string                  `json:"stage"`
+	Reason     string                  `json:"reason,omitempty"`
+	NextAction string                  `json:"next_action"`
+	Draft      continuationDraft       `json:"draft"`
+	Base       string                  `json:"base"`
+	Spec       string                  `json:"spec_commit"`
+	Original   string                  `json:"original_candidate"`
+	Candidate  string                  `json:"candidate"`
+	Appendix   string                  `json:"appendix"`
+	Digest     string                  `json:"spec_sha256"`
+	Final      string                  `json:"final_head"`
+	Absent     bool                    `json:"spec_absent"`
+	Effect     *publicationDisposition `json:"cleanup_push,omitempty"`
+}
+
+type verifiedDraftHistory struct {
+	digest, original, candidate, entry string
+}
+
+// No caller before creation can substitute a publication journal for absence.
+func (h *verifiedDraftHistory) checkPublication(dir string, p approvedPlan, original string) error {
+	if h == nil {
+		return requireAbsent(dir, publicationFile)
+	}
+	data, err := readBoundedJobFile(dir, publicationFile, true)
+	if err != nil || h.digest != digestBytes(data) || original != h.original || dir != p.directory() {
+		return errors.Join(err, errors.New("authenticated draft history changed during replay"))
+	}
+	return nil
+}
+
+func (j publicationJournal) cleanupBinding(final string) string {
+	return continuationDigest([]string{continuationDigest(j.Effects[:2]), final})
+}
+
+func (j publicationJournal) cleanupIntent() publicationIntent {
+	i := j.Effects[1].Intent
+	i.Kind, i.Old, i.New = "cleanup", i.New, j.Prepared.Final
+	i.Before = j.Effects[1].Disposition.After
+	i.Before.MatchingPRs = nil // The pinned numbered PR is read directly after creation.
+	return i
+}
+
+func (i publicationIntent) checkCleanupObservation(o publicationObservation, head string) error {
+	if err := o.Refs.check(i.Before.Refs.Draft, i.Destination, i.Base, head); err != nil {
+		return err
+	}
+	if o.Refs.DefaultRef != i.Before.Refs.DefaultRef || o.Title != i.Create.Title || o.BodySHA256 != i.Create.BodySHA256 || o.AppendixSHA256 != i.SpecSHA256 || o.Creator != i.Before.Creator || !o.Created.Equal(i.Before.Created) {
+		return errors.New("draft metadata, default branch, body or historical appendix changed")
+	}
+	return nil
+}
+
+type finalizationRemote interface {
+	push(context.Context, draftIntent, planningGit, string, string) error
+	observeBoundDraft(context.Context, publicationIntent) (publicationObservation, error)
+}
+
+func (hostContinuationRemote) observeBoundDraft(ctx context.Context, i publicationIntent) (publicationObservation, error) {
+	refs, pr, err := observePublicationDraft(ctx, i.Destination, i.Before.Refs.Draft)
+	o := publicationObservation{Refs: refs, Title: pr.Title, Creator: pr.User.Login, Created: pr.Created}
+	if err != nil {
+		return o, err
+	}
+	if pr.Body == nil || !strings.HasSuffix(*pr.Body, "\n\n"+approvedDraftLink(i.Destination, i.locator(), i.SpecPath)) {
+		return o, errors.New("draft lacks the immutable repaired appendix link")
+	}
+	o.BodySHA256 = digestBytes([]byte(*pr.Body))
+	o.AppendixSHA256, err = verifyPublishedAppendix(ctx, i)
+	return o, err
+}
+
+func (j publicationJournal) verifyCleanupRecord() error {
+	if len(j.Reconciliations) != 0 && len(j.Effects) != 3 {
+		return errors.New("cleanup observations lack a push intent")
+	}
+	if j.Prepared == nil {
+		if len(j.Effects) != 2 {
+			return errors.New("cleanup push lacks its prepared commit")
+		}
+		return nil
+	}
+	f := j.Prepared
+	if f.Binding != j.cleanupBinding(f.Final) || f.Parent != j.Effects[0].Intent.New || !revisionPattern.MatchString(f.Final) || f.Final == f.Parent {
+		return errors.New("prepared cleanup differs from the confirmed delivery")
+	}
+	if len(j.Effects) == 2 {
+		return nil
+	}
+	e := j.Effects[2]
+	if continuationDigest(e.Intent) != continuationDigest(j.cleanupIntent()) {
+		return errors.New("cleanup intent differs from the prepared delivery")
+	}
+	if err := e.Intent.checkBefore(); err != nil {
+		return err
+	}
+	if d := e.Disposition; d != nil {
+		if d.Outcome == "confirmed" {
+			if len(j.Reconciliations) != 0 {
+				return errors.New("confirmed push cannot have reconciliation evidence")
+			}
+			return e.verify()
+		}
+		if d.Outcome != "unresolved" || d.IntentSHA256 != continuationDigest(e.Intent) || !nonblank(d.Reason) {
+			return errors.New("invalid original cleanup disposition")
+		}
+	}
+	for n, o := range j.Reconciliations {
+		want := j.cleanupObservation(n, o.Result.After, o.ReadError)
+		if !reflect.DeepEqual(o, want) || n+1 < len(j.Reconciliations) && o.Result.Outcome == "confirmed" {
+			return errors.New("invalid cleanup observation order, binding or result")
+		}
+	}
+	return nil
+}
+
+// The first link includes the original disposition (including its absence).
+// A read failure can accompany apparently matching, but incomplete, metadata.
+type cleanupObservation struct {
+	Sequence  int                    `json:"sequence"`
+	Previous  string                 `json:"previous_sha256"`
+	ReadError string                 `json:"read_error,omitempty"`
+	Result    publicationDisposition `json:"result"`
+	Digest    string                 `json:"observation_sha256"`
+}
+
+func (j publicationJournal) cleanupObservation(n int, after publicationObservation, readError string) cleanupObservation {
+	e := j.Effects[2]
+	previous := continuationDigest(e)
+	if n > 0 {
+		previous = j.Reconciliations[n-1].Digest
+	}
+	d := publicationDisposition{IntentSHA256: continuationDigest(e.Intent), After: after, Outcome: "confirmed"}
+	if readError != "" {
+		d.Outcome, d.Reason = "unresolved", readError
+	} else if err := e.Intent.checkAfter(after); err != nil {
+		d.Outcome, d.Reason = "unresolved", err.Error()
+	}
+	o := cleanupObservation{Sequence: n + 1, Previous: previous, ReadError: readError, Result: d}
+	o.Digest = continuationDigest(o)
+	return o
+}
+
+func (j publicationJournal) reconcile(ctx context.Context, dir string, remote finalizationRemote, result *finalizationResult) error {
+	e := j.Effects[2]
+	result.Effect = e.Disposition
+	n := len(j.Reconciliations)
+	if n > 0 {
+		result.Effect = &j.Reconciliations[n-1].Result
+	}
+	after, err := remote.observeBoundDraft(ctx, e.Intent)
+	if result.Effect != nil && result.Effect.Outcome == "confirmed" {
+		return errors.Join(err, e.Intent.checkAfter(after), syncDirectory(dir))
+	}
+	var failure string
+	if err != nil {
+		failure = fmt.Sprintf("cleanup observation failed: %v", err)
+	}
+	o := j.cleanupObservation(n, after, failure)
+	j.Reconciliations = append(j.Reconciliations, o)
+	if err := replaceJSON(dir, publicationFile, ".publication-", j, true); err != nil {
+		return fmt.Errorf("cleanup reconciliation save is uncertain: %w", err)
+	}
+	result.Effect = &o.Result
+	if o.Result.Outcome != "confirmed" {
+		return errors.New(o.Result.Reason)
+	}
+	return nil
+}
+
+func readFinalizationHistory(ctx context.Context, dir string, p approvedPlan, r *finalizationResult, confirmedOnly bool) (publicationJournal, *verifiedDraftHistory, error) {
+	var j publicationJournal
+	raw, err := readBoundedJobFile(dir, publicationFile, true)
+	if err != nil {
+		return j, nil, err
+	}
+	if err := decodeJobJSONWithKeys(raw, &j, true); err != nil {
+		return j, nil, err
+	}
+	if len(j.Effects) < 2 || len(j.Effects) > 3 {
+		return j, nil, errors.New("recover the initial publication before finalization")
+	}
+	push, create := j.Effects[0].Intent, j.Effects[1].Intent
+	_, draft, _, err := j.confirmedPair(p, push.New, digestBytes(raw))
+	if err != nil {
+		return j, nil, err
+	}
+	r.Draft, r.Candidate = draft, push.New
+	b := push.Finalization
+	if b == nil && create.Finalization == nil {
+		if confirmedOnly {
+			return j, nil, errors.New(legacyDraftHold)
+		}
+		r.NextAction = legacyDraftAction
+		hold := errors.New(legacyDraftHold)
+		// A modern grant also permits ordinary collection. Never leave a
+		// finalization blocker on an unrelated ordinary delivery.
+		if requireAbsent(dir, preDraftCollectionPin) == nil {
+			return j, nil, hold
+		}
+		if err := requireAbsent(dir, publicationBlockerFile); err == nil {
+			return j, nil, errors.Join(hold, savePublicationBlocker(dir, j.Effects[1].Disposition.After.Refs, hold))
+		}
+		return j, nil, hold
+	}
+	if b == nil || create.Finalization == nil || *b != *create.Finalization || b.Version != 1 || b.Locator != push.New || b.Candidate != push.New ||
+		!revisionPattern.MatchString(b.Original) || b.Original == b.Candidate || !proposalDigest.MatchString(b.Repair) ||
+		b.Payload.TitleSHA256 != digestBytes([]byte(create.Create.Title)) || b.Payload.BodySHA256 != create.Create.BodySHA256 {
+		return j, nil, errors.New("initial effects disagree on the repaired draft binding")
+	}
+	if err := j.verifyCleanupRecord(); err != nil {
+		return j, nil, err
+	}
+	if confirmedOnly {
+		if len(j.Effects) != 3 {
+			return j, nil, errors.New("cleanup push not recorded")
+		}
+		d := j.Effects[2].Disposition
+		if n := len(j.Reconciliations); n > 0 {
+			d = &j.Reconciliations[n-1].Result
+		}
+		if d == nil || d.Outcome != "confirmed" {
+			return j, nil, errors.New("cleanup push not confirmed")
+		}
+	}
+	store := filepath.Join(dir, "delivery.git")
+	var receipt continuationCollection
+	data, err := readBoundedJobFile(store, continuationCollectionFile, true)
+	if err != nil {
+		return j, nil, err
+	}
+	if err := decodeJobJSONWithKeys(data, &receipt, true); err != nil {
+		return j, nil, err
+	}
+	identity, err := continuationStoreIdentity(store, store)
+	if err != nil || receipt.Mode != "pre-draft" || receipt.Nonblocking != nil || receipt.Result.DeliveryGitDir != store || receipt.Result.Candidate != b.Candidate || receipt.RepairSHA256 != b.Repair || receipt.StoreIdentity != identity || push.StoreIdentity != identity || continuationDigest(receipt) != b.Receipt {
+		return j, nil, errors.Join(err, errors.New("draft binding differs from the installed repaired collection"))
+	}
+	if err := verifyLocalPin(dir, preDraftCollectionPin, b.Receipt, true); err != nil {
+		return j, nil, err
+	}
+	g := planningGit{dir: store, bare: true}
+	if err := g.checkPrivateObjectStore(composeObjectFormat(b.Candidate)); err != nil {
+		return j, nil, err
+	}
+	for _, revision := range []string{p.CommitID, b.Locator} {
+		entry, err := composeSpecEntry(ctx, store, p.binding(), revision)
+		if err != nil || entry != push.SpecEntry {
+			return j, nil, errors.Join(err, errors.New("initial effects differ from the sealed or repaired spec entry"))
+		}
+	}
+	var request draftPublicationInput
+	data, err = readBoundedJobFile(dir, repairedRequestFile, true)
+	if err != nil {
+		return j, nil, err
+	}
+	if err := decodeJobJSONWithKeys(data, &request, true); err != nil {
+		return j, nil, err
+	}
+	if request.Payload == nil || *request.Payload != b.Payload || request.Candidate != b.Candidate || request.Outgoing != *push.Outgoing || len(request.Findings) != 0 || request.Title != create.Create.Title || request.Creator != create.Create.Creator || continuationDigest(request) != b.Request {
+		return j, nil, errors.New("retained inspected request differs from the initial effects")
+	}
+	var accepted jobOutcome
+	accepted.Candidate = b.Candidate
+	body, err := request.inspectedBodyAt(ctx, p, accepted, store, b.Locator)
+	if err != nil || digestBytes([]byte(body)) != b.Payload.BodySHA256 {
+		return j, nil, errors.Join(err, errors.New("retained request does not render the confirmed repaired appendix"))
+	}
+	r.Original, r.Appendix = b.Original, approvedDraftLink(push.Destination, b.Locator, p.SpecPath)
+	return j, &verifiedDraftHistory{digest: digestBytes(raw), original: b.Original, candidate: b.Candidate, entry: push.SpecEntry}, nil
+}
+
+func finalizeManagedDraft(ctx context.Context, id string, remote finalizationRemote) (finalizationResult, error) {
+	return finalizeDraft(ctx, id, remote, false)
+}
+
+func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, confirmedOnly bool) (result finalizationResult, problem error) {
+	result.Stage, result.NextAction = "authority", reconcileDraft
+	defer func() {
+		if problem != nil {
+			result.Reason = problem.Error()
+		}
+	}()
+	dir, release, err := lockJob(id)
+	if err != nil {
+		return result, err
+	}
+	defer release()
+	p, err := readSealedJob(dir)
+	if err != nil {
+		return result, err
+	}
+	if !p.hasPreDraftGrant() {
+		return result, errors.New("finalization requires the original pre-draft grant")
+	}
+	if err := errors.Join(modernDraftGrant(dir, p, draftInitialPush, draftCreate, draftFastForward), checkContinuationTemps(dir), checkLocalDraftTemps(dir)); err != nil {
+		return result, err
+	}
+	result.Base, result.Spec, result.Digest = p.BaseID, p.CommitID, p.Approval.Binding.SHA256
+	result.Stage = "publication_history"
+	j, history, err := readFinalizationHistory(ctx, dir, p, &result, confirmedOnly)
+	if err != nil {
+		return result, err
+	}
+	result.Stage = "repair_evidence"
+	_, receipt, err := verifyPrivateRepair(ctx, dir, p, false, history)
+	if err != nil {
+		return result, err
+	}
+	if continuationDigest(receipt) != j.Effects[0].Intent.Finalization.Receipt {
+		return result, errors.New("replayed repair differs from the published collection")
+	}
+	g := planningGit{dir: receipt.Result.DeliveryGitDir, bare: true}
+	c := history.candidate
+	result.Stage = "local_delivery"
+	entry, err := composeSpecEntry(ctx, g.dir, p.binding(), c)
+	if err != nil {
+		return result, err
+	}
+	if err := j.checkDelivery(ctx, receipt, entry); err != nil {
+		return result, err
+	}
+	live, err := g.directDeliveryHead(p)
+	if err != nil {
+		return result, err
+	}
+	if j.Prepared != nil {
+		result.Final = j.Prepared.Final
+		if err := g.verifyCleanup(p, c, result.Final, entry); err != nil {
+			return result, err
+		}
+	}
+	if live != c && live != result.Final || len(j.Effects) == 3 && live != result.Final {
+		return result, errors.New("local topic moved outside the recorded cleanup stage")
+	}
+	if live != c {
+		if err := boundedImplementationGit(ctx, g.dir, io.Discard, "fsck", "--strict", "--full", "--no-reflogs", "--no-dangling", live); err != nil {
+			return result, err
+		}
+	}
+	if live == c {
+		if _, err := verifyContinuationDelivery(ctx, g, p, c); err != nil {
+			return result, err
+		}
+	}
+	// The creation observation pins the draft and metadata, even when reconciling
+	// an interrupted push. Only the exact desired observation can confirm it.
+	probe := j.Effects[1].Intent
+	probe.Before = j.Effects[1].Disposition.After
+	observe := func(head string) (publicationObservation, error) {
+		o, err := remote.observeBoundDraft(ctx, probe)
+		return o, errors.Join(err, probe.checkCleanupObservation(o, head))
+	}
+	if len(j.Effects) == 2 {
+		result.Stage = "draft_preconditions"
+		if _, err := observe(c); err != nil {
+			return result, err
+		}
+	}
+	if j.Prepared == nil {
+		result.Stage = "prepare_cleanup"
+		result.Final, err = g.createCleanup(p, c)
+		if err != nil {
+			return result, err
+		}
+		if err := g.verifyCleanup(p, c, result.Final, entry); err != nil {
+			return result, err
+		}
+	}
+	if len(j.Effects) == 3 {
+		result.Stage, result.NextAction = "reconcile_cleanup", reconcileCleanup
+		if err := j.reconcile(ctx, dir, remote, &result); err != nil {
+			return result, err
+		}
+	} else {
+		if j.Prepared == nil {
+			if err := syncEvidence(g.dir); err != nil {
+				return result, err
+			}
+			j.Prepared = &preparedCleanup{j.cleanupBinding(result.Final), c, result.Final}
+			if err := replaceJSON(dir, publicationFile, ".publication-", j, true); err != nil {
+				return result, err
+			}
+		}
+		result.Stage = "advance_topic"
+		if live == c {
+			plan := p.preparedPlan
+			plan.Checkout, plan.BaseID = g.dir, c
+			if err := plan.advanceTopic(result.Final); err != nil {
+				return result, err
+			}
+		}
+		if err := g.requireFinal(p, c, result.Final, entry); err != nil {
+			return result, err
+		}
+		result.Stage, result.NextAction = "cleanup_preconditions", reconcileDraft
+		before, err := observe(c)
+		if err != nil {
+			return result, err
+		}
+		if err := g.requireFinal(p, c, result.Final, entry); err != nil {
+			return result, err
+		}
+		// The remote observation can outlive local evidence. Reopen and
+		// authenticate the journal, frozen run and collection before intent.
+		saved, fresh, err := readFinalizationHistory(ctx, dir, p, &result, false)
+		if err != nil || continuationDigest(saved) != continuationDigest(j) {
+			return result, errors.Join(err, errors.New("prepared delivery changed before cleanup push"))
+		}
+		_, replay, err := verifyPrivateRepair(ctx, dir, p, false, fresh)
+		if err != nil || replay != receipt {
+			return result, errors.Join(err, errors.New("accepted repair changed before cleanup push"))
+		}
+		if err := g.requireFinal(p, c, result.Final, entry); err != nil {
+			return result, err
+		}
+		intent := j.cleanupIntent()
+		intent.Before = before
+		result.Stage = "cleanup_push"
+		result.NextAction = reconcileCleanup
+		disposition, err := j.perform(dir, intent, func() (publicationObservation, error) {
+			if err := g.requireFinal(p, c, result.Final, entry); err != nil {
+				return publicationObservation{}, err
+			}
+			pushErr := remote.push(ctx, intent.Destination, g, c, result.Final)
+			after, observeErr := observe(result.Final)
+			return after, errors.Join(pushErr, observeErr)
+		})
+		result.Effect = &disposition
+		if err != nil {
+			return result, err
+		}
+	}
+	if err := g.requireFinal(p, c, result.Final, entry); err != nil {
+		return result, err
+	}
+	result.Absent = true
+	result.Stage = "ci_pending"
+	result.NextAction = "Verify every named and required PR check at the final head, then recheck the same draft and appendix before handoff."
+	return result, nil
+}
+
+func (g planningGit) directDeliveryHead(p approvedPlan) (string, error) {
+	refs, err := g.output("for-each-ref", "--format=%(objectname) %(refname) %(symref)")
+	head, headErr := g.output("symbolic-ref", "--no-recurse", "HEAD")
+	oid, _, _ := strings.Cut(refs, " ")
+	if err != nil || headErr != nil || head != p.branchRef()+"\n" || !revisionPattern.MatchString(oid) || refs != oid+" "+p.branchRef()+" \n" {
+		return "", errors.New("delivery requires one direct topic and its symbolic HEAD")
+	}
+	return oid, nil
+}
+
+const cleanupMessage = "Remove the approved proposal from the final tree\n"
+
+func (g planningGit) createCleanup(p approvedPlan, parent string) (string, error) {
+	indexed, remove, err := g.temporaryIndex()
+	if err != nil {
+		return "", err
+	}
+	defer remove()
+	indexed.bare = true
+	if _, err := indexed.output("read-tree", parent); err != nil {
+		return "", err
+	}
+	if _, err := indexed.input("0 "+strings.Repeat("0", len(parent))+"\t"+p.SpecPath+"\x00", nil, "update-index", "-z", "--index-info"); err != nil {
+		return "", err
+	}
+	tree, err := indexed.output("write-tree")
+	if err != nil {
+		return "", err
+	}
+	oid, err := g.input(cleanupMessage, p.GitIdentity.environment(), "commit-tree", strings.TrimSpace(tree), "-p", parent)
+	return strings.TrimSpace(oid), err
+}
+
+func (g planningGit) requireFinal(p approvedPlan, parent, final, entry string) error {
+	head, err := g.directDeliveryHead(p)
+	if err != nil || head != final {
+		return errors.Join(err, errors.New("local topic is not at the prepared final head"))
+	}
+	return g.verifyCleanup(p, parent, final, entry)
+}
+
+func (g planningGit) verifyCleanup(p approvedPlan, parent, final, entry string) error {
+	if !revisionPattern.MatchString(final) || final == parent {
+		return errors.New("invalid final head")
+	}
+	ids := p.GitIdentity.identities()
+	record, err := g.output("log", "-1", "--format=format:%H %P%n%an <%ae>%n%cn <%ce>%n%B", final)
+	if err != nil || record != final+" "+parent+"\n"+ids[0]+"\n"+ids[1]+"\n"+cleanupMessage {
+		return errors.New("cleanup requires the sole appendix parent and recorded Git identities")
+	}
+	if _, err := g.output("merge-base", "--is-ancestor", parent, final); err != nil {
+		return err
+	}
+	parentEntry, err := g.output("ls-tree", "-z", parent, "--", p.SpecPath)
+	header, name, ok := strings.Cut(entry, "\t")
+	fields := strings.Fields(header)
+	if err != nil || parentEntry != entry || !ok || name != p.SpecPath+"\x00" || len(fields) != 3 || fields[1] != "blob" || fields[0] != "100644" && fields[0] != "100755" {
+		return errors.New("invalid approved entry")
+	}
+	want := fmt.Sprintf(":%s 000000 %s %s D\x00%s\x00", fields[0], fields[2], strings.Repeat("0", len(parent)), p.SpecPath)
+	diff, err := g.output("diff-tree", "--raw", "--no-abbrev", "--no-renames", "--no-commit-id", "-r", "-z", parent, final)
+	absent, absentErr := g.output("ls-tree", "-z", final, "--", p.SpecPath)
+	if err != nil || absentErr != nil || diff != want || absent != "" {
+		return errors.New("cleanup must delete only the literal approved spec")
+	}
+	return nil
+}

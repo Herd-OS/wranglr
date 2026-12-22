@@ -32,6 +32,8 @@ var cliVersion = "wranglr 0.0.0-dev"
 const forkUsage = "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n"
 
 type cli struct {
+	finalRemote    finalizationRemote
+	confirmedOnly  bool
 	in             io.Reader
 	out, err       io.Writer
 	setupAuthOwner composeAuthOwner

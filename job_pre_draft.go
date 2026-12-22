@@ -34,6 +34,38 @@ func (d *preDraftDecision) UnmarshalJSON(data []byte) error {
 const preDraftCollectionPin = "managed-pre-draft-collection.json"
 const missingPrivateReceiptReason = "missing_check_receipt"
 
+var preDraftPlan = []implementationCheck{
+	{"offline-go", []string{"/usr/local/bin/wranglr-go-check", "probe"}, []int{}},
+	{"status-collection", []string{"/usr/local/bin/wranglr-go-check", "status-collection"}, []int{}},
+	{"plugin-check", []string{"/usr/local/bin/wranglr-plugin-check"}, []int{1}},
+	{"check-cli", []string{"./scripts/check-cli-offline"}, []int{1}},
+}
+
+func requirePreDraftPlan(c cookbookConfig, checks []implementationCheck) error {
+	if c.Runner != composeRunner || !c.implementationEnabled() || !c.ImplementationReviews || c.ImplementationReviewResolution || !reflect.DeepEqual(checks, preDraftPlan) {
+		return errors.New("private pre-draft repair requires Managed Compose v2 with focused reviews, resolution disabled and the four frozen checks")
+	}
+	return nil
+}
+
+func (record jobExecution) verifyPreDraftChecks(ctx context.Context, names []string) error {
+	book, err := record.verifyFrozenCookbook(false, boundedInputs(ctx))
+	if err != nil {
+		return err
+	}
+	settings, err := book.boundComposeSettings()
+	if err != nil {
+		return err
+	}
+	if requirePreDraftPlan(book.Config, record.Implementation.Checks) != nil || record.Setup.Runner != composeRunner ||
+		!reflect.DeepEqual(book.Config.ImplementationChecks, settings.Checks) ||
+		checkImplementationPlan(book.Config, names, record.Implementation.Checks) != nil {
+		return errors.New("repair checks differ from the authenticated managed runner")
+	}
+	_, err = record.frozenIdentity(book.Dir, composeEntry)
+	return err
+}
+
 func readPreDraftCandidateRecord(dir, candidate, digest string) (jobExecution, error) {
 	var record jobExecution
 	raw, err := readBoundedJobFile(dir, jobRecordFile, true)
@@ -148,11 +180,18 @@ func unusedPrivateSlot(dir string) error {
 		requireAbsent(dir, localClosurePin), requireAbsent(dir, localInspectionPin))
 }
 
-func (b preDraftBinding) verify(dir string, p approvedPlan, d localContinuationDecision, out jobOutcome, book cookbook) error {
+func (b preDraftBinding) verify(dir string, p approvedPlan, d localContinuationDecision, out jobOutcome, book cookbook, published *verifiedDraftHistory) error {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || book.Config.Version != jobAgreement ||
 		!p.hasPreDraftGrant() || p.JobID != d.OriginalJob || b.Handoff != handoffDigest(p) ||
 		d.ValidationRepairs != "" || out.Validation != "passed" || out.LastAttempt != 1 || len(b.Reviews) != len(reviewPasses) {
 		return errors.New("private pre-draft repair requires the original draft choice, first candidate and complete verified review set")
+	}
+	checks, err := book.Config.resolveImplementationChecks(p.RequiredChecks)
+	if err != nil {
+		return err
+	}
+	if err := requirePreDraftPlan(book.Config, checks); err != nil {
+		return err
 	}
 	for _, r := range out.Reviews {
 		if b.Reviews[r.Pass] != r.EvidenceSHA256 {
@@ -161,7 +200,7 @@ func (b preDraftBinding) verify(dir string, p approvedPlan, d localContinuationD
 	}
 	return errors.Join(modernDraftGrant(dir, p, draftInitialPush, draftCreate), checkLocalDraftTemps(dir),
 		checkContinuationTemps(dir), checkRoundEventPins(dir, nil), requireAbsent(dir, repairRecordFile),
-		requireAbsent(dir, publicationFile), requireAbsent(dir, publicationBlockerFile),
+		published.checkPublication(dir, p, d.Candidate), requireAbsent(dir, publicationBlockerFile),
 		requireAbsent(dir, managedDraftStopSummaryFile), requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)))
 }
 
@@ -338,6 +377,10 @@ func preDraftPending(dir string, p approvedPlan) (bool, error) {
 // for collection and publication. A private Git store alone is never evidence
 // of the Lead's decision.
 func replayPrivateRepair(ctx context.Context, dir string, original approvedPlan, install bool) (jobOutcome, continuationCollection, error) {
+	return verifyPrivateRepair(ctx, dir, original, install, nil)
+}
+
+func verifyPrivateRepair(ctx context.Context, dir string, original approvedPlan, install bool, published *verifiedDraftHistory) (jobOutcome, continuationCollection, error) {
 	var out jobOutcome
 	var receipt continuationCollection
 	r, err := readOneOffContinuation(dir)
@@ -365,7 +408,7 @@ func replayPrivateRepair(ctx context.Context, dir string, original approvedPlan,
 	if err != nil || !reflect.DeepEqual(pinned, r) {
 		return out, receipt, errors.Join(err, errors.New("private repair reservation changed"))
 	}
-	if err := errors.Join(checkContinuationTemps(childDir), requireAbsent(childDir, "delivery.git"), p.verifyLocalOriginBinding(ctx, dir, r)); err != nil {
+	if err := errors.Join(checkContinuationTemps(childDir), requireAbsent(childDir, "delivery.git"), p.verifyLocalHistory(ctx, dir, r, published)); err != nil {
 		return out, receipt, err
 	}
 	ctx, err = pinDeliveryGit(ctx)
@@ -377,6 +420,25 @@ func replayPrivateRepair(ctx context.Context, dir string, original approvedPlan,
 		if err := verifyLocalInspection(ctx, p, r, out, imported, *r.Local.Inspection); err != nil {
 			return err
 		}
+		record, err := readPreDraftCandidateRecord(childDir, imported.candidate, r.Local.Candidate.Execution)
+		if err != nil {
+			return err
+		}
+		if err := record.verifyPreDraftChecks(ctx, original.RequiredChecks); err != nil {
+			return err
+		}
+		if published != nil {
+			if install || r.Decision.Candidate != published.original || out.Candidate != published.candidate {
+				return errors.New("published repair revisions changed")
+			}
+			if err := prepareDeliveryRefs(ctx, imported, original.branchRef()); err != nil {
+				return err
+			}
+			entry, err := verifyContinuationDelivery(ctx, planningGit{dir: imported.store, bare: true}, original, out.Candidate)
+			if err != nil || entry != published.entry {
+				return errors.Join(err, errors.New("imported repair differs from the published candidate"))
+			}
+		}
 		store := imported.store
 		destination := filepath.Join(dir, "delivery.git")
 		result := deliveryResult{JobID: original.JobID, DeliveryGitDir: destination, TopicRef: original.branchRef(), BaseID: original.BaseID,
@@ -385,6 +447,10 @@ func replayPrivateRepair(ctx context.Context, dir string, original approvedPlan,
 			CollectionDir: filepath.Join(out.EvidenceDir, "implementation-1", "collect")}
 		if !install {
 			store = destination
+			git := planningGit{dir: store, bare: true}
+			if err := git.checkPrivateObjectStore(composeObjectFormat(out.Candidate)); err != nil {
+				return err
+			}
 		}
 		identity, err := continuationStoreIdentity(store, destination)
 		if err != nil {

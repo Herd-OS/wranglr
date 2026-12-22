@@ -14,12 +14,26 @@ import (
 )
 
 func TestManagedPrivatePreDraftRepair(t *testing.T) {
+	plan := repairCheckPlan
 	requireOwnerFixtureHost(t)
+	transcript := contents(t, "testdata/lead-delivery-transcript.json")
 	guide := contents(t, filepath.Join(leadDraftReferences(), "delivery.md"))
-	if !strings.Contains(guide, "wranglr job repair-before-draft ORIGINAL_JOB") {
+	if !strings.Contains(guide, "wranglr job repair-before-draft ORIGINAL_JOB") ||
+		!strings.Contains(guide, "wranglr job finalize-managed-draft ORIGINAL_JOB") ||
+		!strings.Contains(guide, "[Approved spec](https://HOST/OWNER/REPO/blob/P/PATH)") ||
+		!strings.Contains(guide, "final-head.md#bind-the-check-evidence") {
 		t.Fatal("Lead command missing")
 	}
-	origin := runContinuationOrigin(t, t, "rounds-private-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair)
+	_, branch, found := strings.Cut(guide, "### Finish the first draft after private repair")
+	branch, _, end := strings.Cut(branch, "### Other delivery paths")
+	if !found || !end || !strings.Contains(branch, "wranglr job verify-managed-draft-handoff ORIGINAL_JOB < handoff.json") {
+		t.Fatal("missing production handoff command")
+	}
+	var names []string
+	for _, def := range plan {
+		names = append(names, def.Name)
+	}
+	origin := runOriginWithChecks(t, t, "rounds-private-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, names)
 	f, p, prior := origin.f, origin.plan, origin.out
 	ctx, dir := t.Context(), p.directory()
 	log := origin.remoteLog
@@ -89,6 +103,19 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 	child := fixtureValue(readSealedJob(filepath.Join(filepath.Dir(dir), result.Child)))
 	claim := fixtureValue(child.readOneOffClaim(dir))
 	assertReviewed(t, out)
+	collectionDir := filepath.Join(out.EvidenceDir, "implementation-1", "collect")
+	collected := fixtureValue(readCollectionReceipt(collectionDir))
+	assertAbsent(t, filepath.Join(collectionDir, "final.bundle"))
+	assertAbsent(t, filepath.Join(collectionDir, implementationLog(len(plan), "stdout")))
+	for i, def := range plan {
+		check := collected.Checks[i]
+		if check.Name != def.Name || check.Revision != out.Candidate || !reflect.DeepEqual(check.Argv, def.Argv) || !check.InputsVerified || check.Status != "exit" || string(check.Exit) != "0" {
+			t.Fatal("wrong candidate receipt")
+		}
+		if !strings.Contains(contents(t, filepath.Join(collectionDir, implementationLog(i, "stdout"))), out.Candidate) {
+			t.Fatalf("%q did not observe %s", def.Name, out.Candidate)
+		}
+	}
 	trace := filepath.Join(child.directory(), "compose-owner", "docker-trace")
 	writerTrace := contents(t, trace)
 	if writers != 1 || claim.Claim != handoffDigest(child) || claim.Local.Inspection != nil || view == nil || len(view.GroupDigests) != 3 || out.Candidate == prior.Candidate {
@@ -236,7 +263,7 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			}
 			settingsPath := filepath.Join(out.EvidenceDir, "cookbook", composeSettingsFile)
 			settings := contents(t, settingsPath)
-			changed := strings.Replace(settings, "literal ; $argument with spaces", "changed check argument", 1)
+			changed := strings.Replace(settings, "./scripts/check-cli-offline", "changed check argument", 1)
 			if changed == settings {
 				t.Fatal("fixture lacks the frozen literal check input")
 			}
@@ -245,6 +272,16 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			write(t, settingsPath, settings, 0600)
 			if err == nil || !strings.Contains(err.Error(), `cookbook input "compose.toml" changed`) {
 				t.Fatalf("acceptance failed to refuse a changed frozen check argument: %v", err)
+			}
+			for _, name := range []string{"candidate.bundle", implementationLog(len(plan)-1, "stderr")} {
+				path := filepath.Join(collectionDir, name)
+				before := contents(t, path)
+				write(t, path, before+"changed", 0600)
+				_, err := closeContinuationWithInspection(ctx, result.Child, &inspection)
+				write(t, path, before, 0600)
+				if err == nil {
+					t.Fatalf("accepted changed %s", name)
+				}
 			}
 			assertAbsent(t, pin)
 			if contents(t, journal) != saved {
@@ -296,9 +333,9 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 						if contents(t, journal) != saved {
 							t.Fatal("stale inspection changed the journal")
 						}
-						conflicts := []string{"candidate.bundle", "candidate.diff", implementationLog(1, "stdout")}
+						conflicts := []string{"candidate.bundle", "candidate.diff", implementationLog(min(1, len(plan)-1), "stdout")}
 						if scenario == "missing required stderr" {
-							conflicts = []string{implementationLog(1, "stdout")}
+							conflicts = []string{implementationLog(min(1, len(plan)-1), "stdout")}
 						}
 						for _, name := range conflicts {
 							conflict := filepath.Join(filepath.Dir(stream), name)
@@ -372,7 +409,7 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			t.Fatalf("first draft failed to refuse missing payload inspection before publication: %v", err)
 		}
 		assertAbsent(t, filepath.Join(dir, publicationFile))
-		body := input.Body + "\n\n" + approvedDraftLink(*p.DraftIntent, p.CommitID, p.SpecPath)
+		body := input.Body + "\n\n" + approvedDraftLink(*p.DraftIntent, out.Candidate, p.SpecPath)
 		input.Payload = &draftPayloadInspection{digestBytes([]byte(input.Title)), digestBytes([]byte(body))}
 		for _, mismatch := range []struct {
 			part    string
@@ -398,6 +435,9 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			t.Fatalf("first draft failed to reverify the check evidence before publication: %v", err)
 		}
 		assertAbsent(t, filepath.Join(dir, publicationFile))
+		t.Run("refuse unsafe finalization", func(t *testing.T) {
+			testFinalizationRefusals(t, f, p, out, delivery.DeliveryGitDir, input, stream, log)
+		})
 		t.Setenv("WRANGLR_TEST_PRIVATE_DRAFT_ENDPOINT", remote.endpoint)
 		opened := fixtureValue(openManagedDraft(ctx, p.JobID, input, remote))
 		probes := remote.probes
@@ -406,9 +446,372 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			!slices.Equal(remote.oldValues, []string{""}) || remote.body != body {
 			t.Fatal("wrong publication or replay")
 		}
+		saved := contents(t, filepath.Join(dir, publicationFile))
+		if err := (cli{finalRemote: remote}).confirmDraft(p.JobID, finalizationResult{}); err == nil || remote.probes != probes || remote.pushes != 1 || contents(t, filepath.Join(dir, publicationFile)) != saved {
+			t.Fatal("handoff re-entry started unconfirmed cleanup")
+		}
+		var final finalizationResult
+		var output, diagnostic bytes.Buffer
+		dispatch := cli{finalRemote: remote, out: &output, err: &diagnostic}
+		if dispatch.run([]string{"job", "finalize-managed-draft", p.JobID}) != 0 {
+			t.Fatal(diagnostic.String())
+		}
+		fixtureOK(decodeJobJSON(output.Bytes(), &final))
+		if final.Stage != "ci_pending" || !final.Absent || final.Candidate != out.Candidate || final.Original != prior.Candidate || final.Draft != opened.After.Refs.Draft || final.Effect.Outcome != "confirmed" || final.Effect.After.AppendixSHA256 != p.Approval.Binding.SHA256 || final.Effect.After.BodySHA256 != input.Payload.BodySHA256 {
+			t.Fatalf("wrong cleanup: %+v", final)
+		}
+		store := delivery.DeliveryGitDir
+		if len(map[string]bool{p.CommitID: true, prior.Candidate: true, out.Candidate: true, final.Final: true}) != 4 ||
+			leadFixtureGit(t, store, "rev-list", "--parents", "-n", "1", final.Final) != final.Final+" "+out.Candidate+"\n" ||
+			leadFixtureGit(t, store, "diff-tree", "-r", "--no-commit-id", "--no-renames", "--name-status", "-z", out.Candidate, final.Final) != "D\x00"+p.SpecPath+"\x00" {
+			t.Fatal("cleanup did not advance the repaired candidate by just the spec deletion")
+		}
+		var journal publicationJournal
+		fixtureOK(readJobJSON(dir, publicationFile, &journal))
+		if len(journal.Effects) != 3 || journal.Effects[0].Intent.Old != "" || journal.Effects[1].Intent.Kind != "create" || journal.Effects[2].Intent.Old != out.Candidate || journal.Effects[2].Intent.New != final.Final || journal.Prepared.Final != final.Final {
+			t.Fatal("wrong cleanup history")
+		}
+		if journal.Prepared.Parent != out.Candidate || journal.Prepared.Binding != journal.cleanupBinding(final.Final) {
+			t.Fatal("prepared cleanup differs from the accepted candidate and confirmed draft")
+		}
+		for _, e := range journal.Effects {
+			fixtureOK(e.verify())
+			if e.Intent.SpecCommit != p.CommitID || e.Intent.locator() != out.Candidate {
+				t.Fatal("wrong historical locator")
+			}
+		}
+		var retained continuationCollection
+		fixtureOK(readJobJSON(store, continuationCollectionFile, &retained))
+		if retained.Result.Candidate != out.Candidate || retained.Mode != "pre-draft" || continuationDigest(retained) != journal.Effects[0].Intent.Finalization.Receipt {
+			t.Fatal("repaired receipt changed")
+		}
+		assertReviewed(t, out)
+		testRepairedDraftCI(t, p, store, final, transcript, remote)
+		again := fixtureValue(finalizeManagedDraft(ctx, p.JobID, remote))
+		if again.Final != final.Final || remote.creationCount != 1 || !slices.Equal(remote.oldValues, []string{"", out.Candidate}) || remote.body != body {
+			t.Fatal("re-entry changed publication")
+		}
 		checkLocalRemoteTripwire(t, "publication and re-entry", log)
 		if writers != 1 || contents(t, trace) != writerTrace {
 			t.Fatal("acceptance and publication changed the native writer trace")
 		}
 	})
+}
+
+// Share the expensive closed repair, but give every case its own bare endpoint,
+// publication journal, simulated PR and credentials tripwire observations.
+func testFinalizationRefusals(t *testing.T, f fixture, p approvedPlan, out jobOutcome, store string, input draftPublicationInput, stream, log string) {
+	t.Helper()
+	dir := p.directory()
+	for _, tc := range []struct {
+		name, stage, reason string
+		probes              int
+	}{
+		{"coverage", "authority", "unexpected publication effects", 0},
+		{"binding", "publication_history", "initial effects disagree on the repaired draft binding", 0},
+		{"legacy", "publication_history", legacyDraftHold, 0},
+		{"repair", "repair_evidence", "does not match the recorded byte count and digest", 0},
+		{"stale preparation", "publication_history", "prepared cleanup differs", 0},
+		{"candidate evidence drift", "cleanup_preconditions", "accepted repair changed before cleanup push", 2},
+		{"body", "draft_preconditions", "draft metadata, default branch, body or historical appendix changed", 1},
+		{"appendix", "draft_preconditions", "draft metadata, default branch, body or historical appendix changed", 1},
+		{"draft", "draft_preconditions", "Git and GitHub must agree", 1},
+		{"head", "cleanup_preconditions", "Git and GitHub must agree", 2},
+		{"uncertain", "cleanup_push", "publication effect is fenced", 3},
+		{"observed later", "cleanup_push", "publication effect is fenced", 3},
+		{"local drift", "cleanup_preconditions", "local topic is not at the prepared final head", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			remote, _ := initialDraftFixture(t, f, p, out, store)
+			t.Setenv("WRANGLR_TEST_PRIVATE_DRAFT_ENDPOINT", remote.endpoint)
+			for _, path := range []string{filepath.Join(dir, draftDecisionFile), filepath.Join(dir, continuationFile), stream} {
+				original := contents(t, path)
+				t.Cleanup(func() { write(t, path, original, 0600) })
+			}
+			t.Cleanup(func() {
+				for _, name := range []string{publicationFile, publicationBlockerFile, repairedRequestFile} {
+					if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+				}
+				if head := strings.TrimSpace(git(t, store, "rev-parse", "HEAD")); head != out.Candidate {
+					git(t, store, "update-ref", p.branchRef(), out.Candidate, head)
+				}
+			})
+			if tc.name == "coverage" {
+				evidence := p.draftDecisionEvidence()
+				evidence.Effects = slices.DeleteFunc(evidence.Effects, func(effect draftEffect) bool { return effect == draftFastForward })
+				fixtureOK(replaceJSON(dir, draftDecisionFile, draftDecisionTemp, evidence, true))
+				if _, err := openManagedDraft(ctx, p.JobID, input, remote); err == nil || !strings.Contains(err.Error(), tc.reason) || remote.probes+remote.creationCount+remote.pushes != 0 {
+					t.Fatalf("published without fast-forward coverage: %v", err)
+				}
+				checkLocalRemoteTripwire(t, tc.name, log)
+				return
+			}
+			fixtureValue(openManagedDraft(ctx, p.JobID, input, remote))
+			before := remote.probes
+			var journal publicationJournal
+			fixtureOK(readJobJSON(dir, publicationFile, &journal))
+			switch tc.name {
+			case "legacy", "binding":
+				// A malformed reservation makes entry into repair replay observable.
+				write(t, filepath.Join(dir, continuationFile), "replay tripwire", 0600)
+				if tc.name == "legacy" {
+					remote.body = input.Body + "\n\n" + approvedDraftLink(*p.DraftIntent, p.CommitID, p.SpecPath)
+					journal.Effects[0].Intent.Finalization = nil
+					journal.Effects[1].Intent.Finalization = nil
+					digest := digestBytes([]byte(remote.body))
+					journal.Effects[1].Intent.Create.BodySHA256 = digest
+					journal.Effects[1].Disposition.After.BodySHA256 = digest
+					fixtureOK(os.Remove(filepath.Join(dir, repairedRequestFile)))
+				} else {
+					journal.Effects[1].Intent.Finalization.Locator = p.CommitID
+				}
+				for _, e := range journal.Effects {
+					e.Disposition.IntentSHA256 = continuationDigest(e.Intent)
+					fixtureOK(e.verify())
+				}
+				fixtureOK(replaceJSON(dir, publicationFile, ".publication-", &journal, true))
+			case "stale preparation":
+				journal.Prepared = &preparedCleanup{journal.cleanupBinding(p.CommitID), out.Candidate, p.BaseID}
+				fixtureOK(replaceJSON(dir, publicationFile, ".publication-", journal, true))
+			case "candidate evidence drift":
+				path := filepath.Join(filepath.Dir(stream), implementationLog(len(repairCheckPlan)-1, "stdout"))
+				saved := contents(t, path)
+				t.Cleanup(func() { write(t, path, saved, 0600) })
+				remote.drift = func(*publicationObservation) {
+					if remote.probes == before+2 {
+						write(t, path, saved+"changed", 0600)
+					}
+				}
+			case "repair":
+				write(t, stream, contents(t, stream)+"changed", 0600)
+			case "body":
+				remote.body += "changed"
+			case "draft":
+				remote.observation.IsDraft = false
+			case "appendix":
+				remote.drift = func(o *publicationObservation) { o.AppendixSHA256 = "" }
+			case "head":
+				remote.drift = func(o *publicationObservation) {
+					if remote.probes == before+2 {
+						o.Refs.Topic = p.CommitID
+					}
+				}
+			case "local drift":
+				remote.drift = func(*publicationObservation) {
+					if remote.probes == before+2 {
+						git(t, store, "update-ref", p.branchRef(), p.CommitID, strings.TrimSpace(git(t, store, "rev-parse", "HEAD")))
+					}
+				}
+			case "observed later":
+				remote.drift = func(o *publicationObservation) {
+					if remote.probes == before+3 || remote.probes == before+4 {
+						o.AppendixSHA256 = ""
+					}
+				}
+			case "uncertain":
+				remote.beforePush = func(g planningGit) { fixtureValue(g.output("update-ref", p.branchRef(), p.CommitID, out.Candidate)) }
+			}
+			body := remote.body
+			got, err := finalizeManagedDraft(ctx, p.JobID, remote)
+			action := reconcileDraft
+			if tc.name == "legacy" {
+				action = legacyDraftAction
+				if got.Draft != remote.observation.Draft || !strings.Contains(contents(t, filepath.Join(dir, publicationBlockerFile)), legacyDraftHold) || !remote.observation.IsDraft {
+					t.Fatal("missing legacy draft handoff")
+				}
+			}
+			pushes := 1
+			if tc.name == "uncertain" || tc.name == "observed later" {
+				pushes++
+				action = "Reconcile the recorded cleanup push by observation only. Do not push again."
+			}
+			if err == nil || got.Stage != tc.stage || !strings.Contains(got.Reason, tc.reason) || got.NextAction != action || remote.probes-before != tc.probes {
+				t.Fatalf("unexpected refusal %+v, probes %d", got, remote.probes-before)
+			}
+			if tc.name == "uncertain" {
+				git(t, remote.endpoint, "update-ref", p.branchRef(), out.Candidate, p.CommitID)
+				retry, err := finalizeManagedDraft(ctx, p.JobID, remote)
+				if err == nil || retry.Stage != "reconcile_cleanup" || retry.NextAction != action || retry.Effect.Outcome != "unresolved" {
+					t.Fatalf("old ref cleared uncertainty: %+v", retry)
+				}
+			}
+			if tc.name == "observed later" {
+				var original publicationJournal
+				fixtureOK(readJobJSON(dir, publicationFile, &original))
+				if got.Effect.Outcome != "unresolved" || got.Effect.Reason == "" {
+					t.Fatal("missing original uncertainty")
+				}
+				if retry, err := finalizeManagedDraft(ctx, p.JobID, remote); err == nil || retry.Stage != "reconcile_cleanup" {
+					t.Fatalf("conflicting observation confirmed push: %+v", retry)
+				}
+				for range 2 {
+					resumed := fixtureValue(finalizeManagedDraft(ctx, p.JobID, remote))
+					if resumed.Stage != "ci_pending" || resumed.Effect.Outcome != "confirmed" || resumed.Final != got.Final {
+						t.Fatalf("missing observed recovery: %+v", resumed)
+					}
+				}
+				var saved publicationJournal
+				fixtureOK(readJobJSON(dir, publicationFile, &saved))
+				if !reflect.DeepEqual(original.Effects, saved.Effects) || len(saved.Reconciliations) != 2 || saved.Reconciliations[0].Result.Reason == "" || saved.Reconciliations[1].Result.Outcome != "confirmed" {
+					t.Fatal("lost original intent, uncertainty or observation history")
+				}
+				fixtureOK(saved.verifyCleanupRecord())
+				original.Effects[2].Disposition = nil
+				original.Reconciliations = saved.Reconciliations
+				if original.verifyCleanupRecord() == nil {
+					t.Fatal("transplanted unresolved observations onto interrupted push")
+				}
+				original.Reconciliations = []cleanupObservation{original.cleanupObservation(0, saved.Reconciliations[1].Result.After, "")}
+				fixtureOK(original.verifyCleanupRecord())
+				if original.Effects[2].Disposition != nil {
+					t.Fatal("interrupted push acquired an original disposition")
+				}
+				saved.Reconciliations[0], saved.Reconciliations[1] = saved.Reconciliations[1], saved.Reconciliations[0]
+				if saved.verifyCleanupRecord() == nil {
+					t.Fatal("accepted reordered cleanup observations")
+				}
+			}
+			if remote.pushes != pushes || remote.creationCount != 1 || remote.body != body {
+				t.Fatal("unexpected publication effect")
+			}
+			checkLocalRemoteTripwire(t, tc.name, log)
+		})
+	}
+}
+
+func testRepairedDraftCI(t *testing.T, p approvedPlan, store string, result finalizationResult, raw string, remote *fixtureContinuationRemote) {
+	t.Helper()
+	var transcript map[string][]leadTranscriptEvent
+	fixtureOK(decodeJobJSON([]byte(raw), &transcript))
+	rows := transcript["final head"]
+	g := planningGit{dir: store, bare: true}
+	tree := strings.TrimSpace(fixtureValue(g.output("rev-parse", result.Final+"^{tree}")))
+	merge := strings.TrimSpace(fixtureValue(g.input("Test merge\n", p.GitIdentity.environment(), "commit-tree", tree, "-p", p.BaseID, "-p", result.Final)))
+	f := leadDeliveryFixture{store: store, oid: map[string]string{"B": p.BaseID, "C": result.Candidate, "F": result.Final, "M": merge}}
+	repository := int(result.Draft.RepositoryID)
+	pr := leadTranscriptPR{Number: int(result.Draft.Number), BaseRef: p.DraftIntent.BaseRef, HeadRef: p.branchRef()}
+
+	for _, tc := range []struct {
+		row          int
+		source, want string
+		drift        int
+		complete     bool
+		checkout     string
+		wrongSuite   bool
+	}{
+		{0, "F", "passed", 1, false, "M", false},
+		{0, "F", "passed", 2, false, "M", false},
+		{0, "C", "unbound", 0, false, "M", false},
+		{0, "F", "unbound", 0, false, "C", false},
+		{1, "F", "actionable", 0, false, "M", false},
+		{0, "F", "passed", 0, true, "M", false},
+		{0, "F", "passed", 0, true, "F", false},
+		{0, "F", "unbound", 0, false, "M", true},
+	} {
+		ci := *rows[tc.row].CI
+		ci.RepositoryID, ci.Source = repository, tc.source
+		ci.Gates = slices.Clone(ci.Gates)
+		for n := range ci.Gates {
+			ci.Gates[n].Source = tc.source
+			ci.Gates[n].Checkout, ci.Gates[n].CheckoutStep.Output = tc.checkout, tc.checkout
+		}
+		if tc.row == 0 && tc.source == "F" {
+			addReleaseGate(&ci, "F")
+		}
+		if tc.wrongSuite {
+			// All gates passed, but one check belongs to another run's suite.
+			ci.Gates[0].Suite = rows[1].CI.Suite
+		}
+		ci.RunPRs = []leadCIAssociation{{pr.Number, repository, repository, pr.BaseRef, pr.HeadRef, "B", tc.source}}
+		ci.SuitePRs = slices.Clone(ci.RunPRs)
+		start := remote.probes
+		remote.drift = func(o *publicationObservation) {
+			if remote.probes-start == tc.drift {
+				o.Refs.Draft.Number++
+			}
+		}
+		state := fixtureCheckEvidence(t, f, "B", "F", pr, ci, repository)
+		h := draftHandoff{Initial: result, Observation: result.Effect.After, Appendix: result.Appendix, Source: f.oid[ci.Source], Disposition: state}
+		var output, diagnostic bytes.Buffer
+		command := cli{in: bytes.NewReader(fixtureValue(json.Marshal(h))), out: &output, err: &diagnostic, finalRemote: remote}
+		code := command.run([]string{"job", "verify-managed-draft-handoff", p.JobID})
+		remote.drift = nil
+		var decision struct {
+			Eligible bool `json:"eligible"`
+		}
+		fixtureOK(decodeJobJSON(output.Bytes(), &decision))
+		complete := decision.Eligible
+		wantReads := 1
+		if state == "passed" && tc.drift != 1 {
+			wantReads++
+		}
+		t.Logf("source %s classification %s drift at read %d eligible %t: %s", tc.source, state, tc.drift, complete, diagnostic.String())
+		if tc.drift > 0 && !strings.Contains(diagnostic.String(), []string{"", "post-CI observation", "immediate handoff observation"}[tc.drift]) {
+			t.Fatal("drift missed its command re-entry", diagnostic.String())
+		}
+		if tc.complete {
+			testBoundHandoffChanges(t, h)
+		}
+		if complete != (code == 0) {
+			t.Fatal("command outcome disagrees with eligibility")
+		}
+		if state != tc.want || complete != tc.complete || remote.probes-start != wantReads {
+			t.Fatalf("draft %d, source %s, drift %d: CI %s, handoff %t", pr.Number, tc.source, tc.drift, state, complete)
+		}
+	}
+}
+
+// Even a positive Lead classification cannot override contradictory fields.
+func testBoundHandoffChanges(t *testing.T, valid draftHandoff) {
+	t.Helper()
+	for name, change := range map[string]func(*draftHandoff){
+		"changed PR":   func(h *draftHandoff) { h.Observation.Refs.Draft.Number++ },
+		"changed body": func(h *draftHandoff) { h.Observation.BodySHA256 = h.Initial.Digest },
+		"changed link": func(h *draftHandoff) { h.Appendix += "changed" },
+		"stale source": func(h *draftHandoff) { h.Source = h.Initial.Candidate },
+		"unbound":      func(h *draftHandoff) { h.Disposition = "unbound" },
+		"failed":       func(h *draftHandoff) { h.Disposition = "failed" },
+		"pending":      func(h *draftHandoff) { h.Disposition = "pending" },
+	} {
+		h := valid
+		change(&h)
+		if h.verifyCI() == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+// Use the ordered managed check plan. The image stubs only prove invocation.
+// Keep the local application assertion in the executable fixture.
+func seedPrivateCheckInputs(t *testing.T, f fixture, brief *planningBrief) {
+	t.Helper()
+	git(t, f.root, "switch", "-q", "release")
+	files := map[string]string{
+		"go.mod": "module example.invalid/fixture\n", "go.sum": "",
+		"main.go":      "package main\nfunc main() {}\n",
+		"main_test.go": "package main\n",
+		"README.md":    "[Guide](reviewed-spec.md)\n", "reviewed-spec.md": "# Guide\n",
+		"plugins/.agents/plugins/marketplace.json": "{}", "plugins/wranglr/.codex-plugin/plugin.json": "{}",
+		"plugins/wranglr/skills/example/SKILL.md": "# Fixture\n",
+		"scripts/plugin-check/check.mjs":          "// fixture\n", "scripts/plugin-check/package.json": "{}", "scripts/plugin-check/package-lock.json": "{}",
+		"scripts/check-cli-offline": "#!/bin/sh\ngit rev-parse HEAD || exit 19\nexec ./scripts/check-cli\n",
+		"scripts/check-cli":         "#!/bin/sh\n" + managedTestSettings("").Checks[0].Argv[2] + "\n",
+	}
+	var names []string
+	for name, data := range files {
+		path := filepath.Join(f.root, name)
+		fixtureOK(os.MkdirAll(filepath.Dir(path), 0700))
+		mode := os.FileMode(0600)
+		if strings.HasPrefix(name, "scripts/check-cli") {
+			mode = 0700
+		}
+		write(t, path, data, mode)
+		names = append(names, name)
+	}
+	commitPlanningFixture(t, f.root, "Tracked check inputs", names...)
+	brief.BaseID = strings.TrimSpace(git(t, f.root, "rev-parse", "HEAD"))
+	git(t, f.root, "switch", "-q", "main")
 }

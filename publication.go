@@ -16,7 +16,9 @@ import (
 const publicationFile = "publication.json"
 
 type publicationJournal struct {
-	Effects []publicationEffect `json:"effects"`
+	Effects         []publicationEffect  `json:"effects"`
+	Prepared        *preparedCleanup     `json:"prepared_cleanup,omitempty"`
+	Reconciliations []cleanupObservation `json:"cleanup_observations,omitempty"`
 }
 
 type publicationEffect struct {
@@ -25,6 +27,7 @@ type publicationEffect struct {
 }
 
 type publicationIntent struct {
+	Finalization      *draftFinalization      `json:"finalization,omitempty"`
 	Kind              string                  `json:"kind"`
 	JobID             string                  `json:"job_id"`
 	HandoffSHA256     string                  `json:"handoff_sha256"`
@@ -111,11 +114,15 @@ func readOriginalDraft(dir string, p approvedPlan, candidate string) (publicatio
 	}
 	// This path starts from the draft initially opened at the unchanged
 	// original candidate. A later write or outstanding intent is a blocker.
-	if len(journal.Effects) != 2 {
+	if len(journal.Effects) != 2 || journal.Prepared != nil || len(journal.Reconciliations) != 0 || journal.Effects[0].Intent.Finalization != nil || journal.Effects[1].Intent.Finalization != nil {
 		return journal, continuationDraft{}, "", errors.New("continuation requires only the confirmed original push and draft creation")
 	}
+	return journal.confirmedPair(p, candidate, digestBytes(data))
+}
+
+func (journal publicationJournal) confirmedPair(p approvedPlan, candidate, digest string) (publicationJournal, continuationDraft, string, error) {
 	push, create := journal.Effects[0], journal.Effects[1]
-	for _, effect := range journal.Effects {
+	for _, effect := range journal.Effects[:2] {
 		intent := effect.Intent
 		if intent.JobID != p.JobID || intent.HandoffSHA256 != handoffDigest(p) ||
 			intent.Decision != p.Approval.Decision || intent.DraftReviewSHA256 != p.Approval.DraftReviewSHA256 ||
@@ -134,7 +141,7 @@ func readOriginalDraft(dir string, p approvedPlan, candidate string) (publicatio
 		push.Disposition.After.Refs != create.Intent.Before.Refs {
 		return journal, continuationDraft{}, "", errors.New("ref push and draft creation do not form one confirmed original delivery")
 	}
-	return journal, create.Disposition.After.Refs.Draft, digestBytes(data), nil
+	return journal, create.Disposition.After.Refs.Draft, digest, nil
 }
 
 func (j publicationJournal) checkDelivery(ctx context.Context, collection continuationCollection, entry string) error {
@@ -163,6 +170,12 @@ func (o publicationObservation) checkUnopened(d draftIntent, repo int64, base, t
 }
 
 func (i publicationIntent) checkBefore() error {
+	if i.Kind == "cleanup" {
+		if i.Finalization == nil || i.Old != i.Finalization.Candidate || !revisionPattern.MatchString(i.New) || i.New == i.Old || i.Create == nil || i.Continuation != nil {
+			return errors.New("invalid cleanup push intent")
+		}
+		return i.checkCleanupObservation(i.Before, i.Old)
+	}
 	if !revisionPattern.MatchString(i.New) || i.New == i.Old || i.Kind == "create" {
 		if i.Kind != "create" || i.Create == nil || i.Old != i.New || !revisionPattern.MatchString(i.New) ||
 			!nonblank(i.Create.Title) || !proposalDigest.MatchString(i.Create.BodySHA256) ||
@@ -188,6 +201,12 @@ func (i publicationIntent) checkBefore() error {
 }
 
 func (i publicationIntent) checkAfter(o publicationObservation) error {
+	if i.Finalization != nil && o.Refs.DefaultRef != i.Before.Refs.DefaultRef {
+		return errors.New("default branch changed during publication")
+	}
+	if i.Kind == "cleanup" {
+		return i.checkCleanupObservation(o, i.New)
+	}
 	repo := i.Before.Refs.Draft.RepositoryID
 	switch {
 	case i.Kind == "push" && i.Old == "":
@@ -289,6 +308,10 @@ type draftFinding struct {
 }
 
 func (i draftPublicationInput) inspectedBody(ctx context.Context, p approvedPlan, out jobOutcome, store string) (string, error) {
+	return i.inspectedBodyAt(ctx, p, out, store, p.CommitID)
+}
+
+func (i draftPublicationInput) inspectedBodyAt(ctx context.Context, p approvedPlan, out jobOutcome, store, locator string) (string, error) {
 	inspection := i.Outgoing
 	if inspection.Candidate != out.Candidate || !inspection.ScopeVerified || !inspection.ExposureVerified ||
 		!nonblank(inspection.InspectionDecision) {
@@ -301,7 +324,7 @@ func (i draftPublicationInput) inspectedBody(ctx context.Context, p approvedPlan
 	if strings.Contains(i.Body, draftFindingsHeading) || strings.Contains(i.Body, "[Approved spec](") {
 		return "", errors.New("send draft summary separately from the verified appendix and findings")
 	}
-	body := strings.TrimSpace(i.Body) + "\n\n" + approvedDraftLink(*p.DraftIntent, p.CommitID, p.SpecPath)
+	body := strings.TrimSpace(i.Body) + "\n\n" + approvedDraftLink(*p.DraftIntent, locator, p.SpecPath)
 	var findings []string
 	for _, report := range out.Reviews {
 		for index := range report.Report.Findings {
@@ -372,6 +395,9 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	var out jobOutcome
 	var collection continuationCollection
 	if pending {
+		if err := modernDraftGrant(dir, p, draftInitialPush, draftCreate, draftFastForward); err != nil {
+			return result, err
+		}
 		out, collection, err = replayPrivateRepair(ctx, dir, p, false)
 		if err != nil {
 			return result, err
@@ -409,7 +435,15 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	} else if !pending && input.Payload != nil {
 		return result, errors.New("unexpected nonblocking draft inspection")
 	}
-	body, err := input.inspectedBody(ctx, p, out, store.dir)
+	locator := p.CommitID
+	if pending {
+		locator = out.Candidate
+		actual, err := composeSpecEntry(ctx, store.dir, p.binding(), locator)
+		if err != nil || actual != entry {
+			return result, errors.Join(err, errors.New("repaired appendix differs from the approved entry"))
+		}
+	}
+	body, err := input.inspectedBodyAt(ctx, p, out, store.dir, locator)
 	if err != nil {
 		return result, err
 	}
@@ -419,6 +453,16 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	journal := publicationJournal{}
 	intent := originalPublicationIntent(p, collection, entry)
 	intent.Kind, intent.New, intent.Outgoing = "push", input.Candidate, &input.Outgoing
+	if pending {
+		repair, err := readOneOffContinuation(dir)
+		if err != nil || continuationDigest(repair) != collection.RepairSHA256 {
+			return result, errors.Join(err, errors.New("private repair changed before publication"))
+		}
+		intent.Finalization = &draftFinalization{Original: repair.Decision.Candidate, Version: 1, Candidate: out.Candidate, Locator: locator, Receipt: continuationDigest(collection), Repair: collection.RepairSHA256, Request: continuationDigest(input), Payload: *input.Payload}
+		if err := replaceJSON(dir, repairedRequestFile, ".publication-", input, true); err != nil {
+			return result, err
+		}
+	}
 	intent.Before, err = remote.observeInitial(ctx, intent)
 	if err != nil {
 		return result, err
@@ -487,7 +531,7 @@ func matchingPublicationPulls(ctx context.Context, destination draftIntent) ([]p
 }
 
 func verifyPublishedAppendix(ctx context.Context, i publicationIntent) (string, error) {
-	digest, err := observePublishedAppendix(ctx, i, continuationAPI, false)
+	digest, err := observePublishedAppendixAt(ctx, i, i.locator(), continuationAPI, i.Finalization != nil)
 	if err != nil {
 		return "", err
 	}
@@ -510,6 +554,10 @@ func (c *publicationAppendixContent) UnmarshalJSON(data []byte) error {
 }
 
 func observePublishedAppendix(ctx context.Context, i publicationIntent, read publicationRead, requireContent bool) (string, error) {
+	return observePublishedAppendixAt(ctx, i, i.SpecCommit, read, requireContent)
+}
+
+func observePublishedAppendixAt(ctx context.Context, i publicationIntent, locator string, read publicationRead, requireContent bool) (string, error) {
 	host, repo, _ := strings.Cut(i.Destination.Repository, "/")
 	var blob struct {
 		SHA      string                     `json:"sha"`
@@ -521,7 +569,7 @@ func observePublishedAppendix(ctx context.Context, i publicationIntent, read pub
 	for n, part := range parts {
 		parts[n] = url.PathEscape(part)
 	}
-	err := read(ctx, host, "repos/"+repo+"/contents/"+strings.Join(parts, "/")+"?ref="+i.SpecCommit, &blob)
+	err := read(ctx, host, "repos/"+repo+"/contents/"+strings.Join(parts, "/")+"?ref="+locator, &blob)
 	if err == nil && requireContent && !blob.Content.present {
 		return "", errors.New("published appendix response is missing its content")
 	}
@@ -601,6 +649,9 @@ func (hostContinuationRemote) create(ctx context.Context, i publicationIntent, b
 	var bodyBytes []byte
 	if detail.Body != nil {
 		bodyBytes = []byte(*detail.Body)
+	}
+	if i.Finalization != nil && !strings.HasSuffix(string(bodyBytes), "\n\n"+approvedDraftLink(d, i.locator(), i.SpecPath)) {
+		return out, errors.Join(createErr, err, errors.New("draft lacks the repaired appendix permalink"))
 	}
 	out.MatchingPRs, out.Title, out.BodySHA256 = new(len(matches)), detail.Title, digestBytes(bodyBytes)
 	out.Creator, out.Created = detail.User.Login, detail.Created

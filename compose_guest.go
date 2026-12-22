@@ -543,7 +543,7 @@ func composeIndexFlags(ctx context.Context, dir string) error {
 func composeSpecEntry(ctx context.Context, dir string, binding jobBinding, head string) (string, error) {
 	entry, err := composeGitOutput(ctx, dir, "ls-tree", "-z", head, "--", binding.SpecPath)
 	if err != nil || (!strings.HasPrefix(entry, "100644 blob ") && !strings.HasPrefix(entry, "100755 blob ")) ||
-		strings.Count(entry, "\x00") != 1 {
+		!strings.HasSuffix(entry, "\t"+binding.SpecPath+"\x00") || strings.Count(entry, "\x00") != 1 {
 		return "", errors.New("approved spec is not one regular Git blob")
 	}
 	hash := sha256.New()

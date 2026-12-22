@@ -66,6 +66,15 @@ func runManagedReviewFixture(args []string) int {
 		if len(manifest.Checks) != 0 || len(manifest.Unrun) != 0 {
 			panic("empty sealed plan supplied check rows")
 		}
+	} else if fault == "rounds-private-original" || fault == "rounds-private-final" {
+		plan := fixtureValue(readSealedJob(filepath.Dir(f.home)))
+		if slices.Equal(plan.RequiredChecks, []string{"check-cli"}) {
+			if !slices.Equal(reviewCheckNames(manifest), plan.RequiredChecks) || !slices.Equal(manifest.Checks[0].Argv, repairCheckPlan[3].Argv) || manifest.Checks[0].Revision != candidate || string(manifest.Checks[0].Exit) != "0" {
+				panic("bounded application review lost the checked candidate")
+			}
+		} else if !slices.Equal(reviewCheckNames(manifest), repairCheckNames) || string(fixtureValue(os.ReadFile(filepath.Join(view, "checks", "check-0002.stdout")))) != "/usr/local/bin/wranglr-go-check status-collection "+candidate+"\n" {
+			panic("private repair review lost ordered check evidence at the candidate")
+		}
 	} else if fault == "validation-repair" || fault == "validation-repair-findings" {
 		if !slices.Equal(reviewCheckNames(manifest), repairCheckNames) {
 			panic("repaired review lost check order")

@@ -251,7 +251,7 @@ type verifiedLocalOrigin struct {
 	evidence localCandidateEvidence
 }
 
-func verifyLocalOrigin(ctx context.Context, dir, scratch string, p approvedPlan, d localContinuationDecision, pre *preDraftBinding) (verifiedLocalOrigin, error) {
+func verifyLocalOrigin(ctx context.Context, dir, scratch string, p approvedPlan, d localContinuationDecision, pre *preDraftBinding, published *verifiedDraftHistory) (verifiedLocalOrigin, error) {
 	var origin verifiedLocalOrigin
 	var err error
 	if p.Repair != nil || p.PublicationAuthorized || pre == nil && (p.DraftIntent != nil || p.Approval.DraftReviewSHA256 != "" ||
@@ -272,7 +272,7 @@ func verifyLocalOrigin(ctx context.Context, dir, scratch string, p approvedPlan,
 		return origin, errors.Join(err, errors.New("local repair requires verified findings and a destructively removed original job"))
 	}
 	if pre != nil {
-		if err := pre.verify(dir, p, d, origin.out, origin.book); err != nil {
+		if err := pre.verify(dir, p, d, origin.out, origin.book, published); err != nil {
 			return origin, err
 		}
 	}
@@ -361,7 +361,7 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 		return preparedPlan{}, err
 	}
 	defer os.RemoveAll(scratch)
-	origin, err := verifyLocalOrigin(ctx, dir, scratch, p, d, pre)
+	origin, err := verifyLocalOrigin(ctx, dir, scratch, p, d, pre, nil)
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -403,6 +403,10 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 }
 
 func (p approvedPlan) verifyLocalOriginBinding(ctx context.Context, dir string, r continuationReservation) error {
+	return p.verifyLocalHistory(ctx, dir, r, nil)
+}
+
+func (p approvedPlan) verifyLocalHistory(ctx context.Context, dir string, r continuationReservation, published *verifiedDraftHistory) error {
 	if !p.RepairProof.PreDraft {
 		if err := requireLocalOrigin(dir); err != nil {
 			return err
@@ -439,7 +443,7 @@ func (p approvedPlan) verifyLocalOriginBinding(ctx context.Context, dir string, 
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	replayed, err := verifyLocalOrigin(ctx, dir, scratch, original, localContinuationDecision{r.Decision, r.Local.Groups}, r.Local.PreDraft)
+	replayed, err := verifyLocalOrigin(ctx, dir, scratch, original, localContinuationDecision{r.Decision, r.Local.Groups}, r.Local.PreDraft, published)
 	if err != nil {
 		return err
 	}

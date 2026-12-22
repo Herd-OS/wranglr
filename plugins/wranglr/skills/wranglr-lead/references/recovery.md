@@ -111,6 +111,26 @@ applicable. Record raw observations or private evidence locators and their
 identities with each disposition. Keep repair intent, claim and spending in
 the original repair record.
 
+### First draft after private repair
+
+Keep `B/S/C0/C/P/F`, the repaired receipt pinned at `C`, inspected request,
+binding, initial push and creation with the original decision. Use ordinary
+recovery for unfinished initial effects. For a confirmed bound pair resume
+only with `wranglr job finalize-managed-draft ORIGINAL_JOB`. Require the
+recorded prepared object before resuming local advancement or cleanup.
+An outstanding cleanup push permits bounded observation of the exact desired
+result only. Seeing the old head cannot clear it. Fence further effects on
+unknown saves, conflicts and unresolved intents. A confirmed cleanup permits
+read-only reverification. Continue [final-head observation](delivery.md#finish-the-first-draft-after-private-repair)
+after releasing the lock. Never repeat creation, edit the body or start repair.
+
+For a v0.2.27 draft without the binding, retain the private blocker, existing
+draft URL and delivery evidence. Upgrading or approving again cannot supply
+that binding. Offer no migration, manual publication, rerun or replacement.
+
+> **Delivery is unfinished.** This draft lacks the verified finalization binding.
+> Decide how to handle this existing draft outside Wranglr’s finalization workflow using the retained delivery record.
+
 ## Reconcile one outstanding effect
 
 Match the recorded intent, including the handoff digest and `S`, to the

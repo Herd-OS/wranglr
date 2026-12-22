@@ -22,6 +22,7 @@ type leadCIObservation struct {
 	Source       string              `json:"source"`
 	RunPRs       []leadCIAssociation `json:"run_pull_requests"`
 	SuitePRs     []leadCIAssociation `json:"suite_pull_requests"`
+	Named        []string            `json:"named,omitempty"`
 	Required     []string            `json:"required"`
 	Gates        []leadCIGate        `json:"gates"`
 }
@@ -37,6 +38,13 @@ type leadCIAssociation struct {
 }
 
 type leadCIGate struct {
+	AttemptJob   int `json:"attempt_job"`
+	CheckoutStep struct {
+		Job     int    `json:"job"`
+		Attempt int    `json:"attempt"`
+		Pin     string `json:"pin"`
+		Output  string `json:"output"`
+	} `json:"checkout_step"`
 	Name       string `json:"name"`
 	RollupJob  int    `json:"rollup_job"`
 	Job        int    `json:"job"`
@@ -81,8 +89,13 @@ func observeFixtureCIAtState(t *testing.T, f leadDeliveryFixture, base, head str
 	if before != after || !fixturePRAt(t, f, base, head, before, draft) || bareTopic(t, f.store) != f.oid[head] {
 		return "changed"
 	}
-	if ci.Workflow != ".github/workflows/checks.yml" || ci.WorkflowID != 9 || ci.App != "github-actions" ||
-		ci.Event != "pull_request" || ci.RepositoryID != 99 || ci.Source != head || ci.Suite <= 0 || ci.Run <= 0 ||
+	return fixtureCheckEvidence(t, f, base, head, before, ci, 99)
+}
+
+func fixtureCheckEvidence(t *testing.T, f leadDeliveryFixture, base, head string, before leadTranscriptPR, ci leadCIObservation, repository int) string {
+	t.Helper()
+	if ci.Required == nil || ci.RunPRs == nil || ci.SuitePRs == nil || ci.Workflow != ".github/workflows/checks.yml" || ci.WorkflowID != 9 || ci.App != "github-actions" ||
+		ci.Event != "pull_request" || ci.RepositoryID != repository || ci.Source != head || ci.Suite <= 0 || ci.Run <= 0 ||
 		ci.Attempt <= 0 || ci.Attempt != ci.AfterAttempt {
 		return "unbound"
 	}
@@ -95,9 +108,19 @@ func observeFixtureCIAtState(t *testing.T, f leadDeliveryFixture, base, head str
 	}
 
 	gates := []string{"go (ubuntu-latest)", "go (macos-latest)", "plugin-check"}
-	for _, required := range ci.Required {
-		if !slices.Contains(gates, required) {
-			return "unbound required gate"
+	for _, group := range [][]string{ci.Named, ci.Required} {
+		inventory := map[string]bool{}
+		for _, required := range group {
+			if !nonblank(required) || inventory[required] {
+				return "unbound"
+			}
+			inventory[required] = true
+			if !slices.Contains(gates, required) {
+				if !slices.ContainsFunc(ci.Gates, func(g leadCIGate) bool { return g.Name == required }) {
+					return "unbound required gate"
+				}
+				gates = append(gates, required)
+			}
 		}
 	}
 	seen := make(map[string]bool)
@@ -106,7 +129,7 @@ func observeFixtureCIAtState(t *testing.T, f leadDeliveryFixture, base, head str
 	var pending, defect, infrastructure bool
 	for _, gate := range ci.Gates {
 		if !slices.Contains(gates, gate.Name) || seen[gate.Name] || jobs[gate.Job] || checks[gate.Check] ||
-			gate.Job <= 0 || gate.RollupJob != gate.Job || gate.Check <= 0 || gate.JobCheck != gate.Check ||
+			gate.Job <= 0 || gate.AttemptJob != gate.Job || gate.RollupJob != gate.Job || gate.Check <= 0 || gate.JobCheck != gate.Check ||
 			gate.Suite != ci.Suite || gate.Run != ci.Run || gate.Attempt != ci.Attempt || gate.Source != head {
 			return "unbound"
 		}
@@ -124,10 +147,16 @@ func observeFixtureCIAtState(t *testing.T, f leadDeliveryFixture, base, head str
 			infrastructure = true
 			continue
 		}
-		if gate.Checkout == "" || f.oid[gate.Checkout] == "" || (revision != "" && revision != gate.Checkout) {
+		step := gate.CheckoutStep
+		if step.Job != gate.Job || step.Attempt != ci.Attempt || step.Pin != "1af3b93b6815bc44a9784bd300feb67ff0d1eeb3" || step.Output != gate.Checkout || gate.Checkout == "" || f.oid[gate.Checkout] == "" {
 			return "unbound"
 		}
-		revision = gate.Checkout
+		if gate.Checkout != head {
+			if gate.Checkout == base || revision != "" && revision != gate.Checkout || strings.HasPrefix(gate.Name, "release-candidate (") {
+				return "unbound"
+			}
+			revision = gate.Checkout
+		}
 		switch gate.Conclusion {
 		case "success":
 		case "failure":
@@ -156,6 +185,16 @@ func observeFixtureCIAtState(t *testing.T, f leadDeliveryFixture, base, head str
 	default:
 		return "passed"
 	}
+}
+
+func addReleaseGate(c *leadCIObservation, checkout string) {
+	g := c.Gates[0]
+	g.Name = "release-candidate (ubuntu-latest, linux_amd64)"
+	g.Job, g.RollupJob, g.Check, g.JobCheck = 91001, 91001, 92001, 92001
+	g.AttemptJob, g.CheckoutStep.Job = g.Job, g.Job
+	g.Checkout, g.CheckoutStep.Output = checkout, checkout
+	c.Required = append(slices.Clone(c.Required), g.Name)
+	c.Gates = append(c.Gates, g)
 }
 
 func TestLeadFinalHeadTranscript(t *testing.T) {
@@ -191,6 +230,29 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 		edit       func(*leadCIObservation, *leadTranscriptPR)
 	}{
 		{"complete empty associations", "passed", func(*leadCIObservation, *leadTranscriptPR) {}},
+		{"direct source", "passed", func(c *leadCIObservation, _ *leadTranscriptPR) {
+			for i := range c.Gates {
+				c.Gates[i].Checkout, c.Gates[i].CheckoutStep.Output = "F", "F"
+			}
+		}},
+		{"same run release candidate", "passed", func(c *leadCIObservation, _ *leadTranscriptPR) { addReleaseGate(c, "F") }},
+		{"release checkout contradicts workflow", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { addReleaseGate(c, "M") }},
+		{"predecessor as merge", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) {
+			for i := range c.Gates {
+				c.Gates[i].Checkout, c.Gates[i].CheckoutStep.Output = "C", "C"
+			}
+		}},
+		{"missing named", "unbound required gate", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Named = []string{"security"} }},
+		{"changed workflow", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.WorkflowID++ }},
+		{"duplicate gate", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates = append(c.Gates, c.Gates[0]) }},
+		{"missing attempt membership", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[1].AttemptJob = 0 }},
+		{"another job checkout", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[1].CheckoutStep.Job++ }},
+		{"another attempt checkout", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[1].CheckoutStep.Attempt++ }},
+		{"contradictory checkout", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[1].CheckoutStep.Output = "F" }},
+		{"wrong checkout pin", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[1].CheckoutStep.Pin = "unapproved" }},
+		{"wrong suite", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[1].Suite++ }},
+		{"wrong run", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[1].Run++ }},
+		{"wrong rollup", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[1].RollupJob++ }},
 		{"pending", "pending", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[0].Status = "queued" }},
 		{"missing", "pending", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates = c.Gates[:2] }},
 		{"no checkout evidence", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[0].Checkout = "" }},
@@ -200,7 +262,7 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 		{"wrong head", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) { c.Gates[2].Source = "C" }},
 		{"wrong parents", "unbound", func(c *leadCIObservation, _ *leadTranscriptPR) {
 			for i := range c.Gates {
-				c.Gates[i].Checkout = "wrong merge"
+				c.Gates[i].Checkout, c.Gates[i].CheckoutStep.Output = "wrong merge", "wrong merge"
 			}
 		}},
 		{"contradictory suite association", "unbound", func(c *leadCIObservation, p *leadTranscriptPR) {
@@ -475,9 +537,9 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 		f.oid["follow-up merge"] = makeCommit(g, "Follow-up synthetic merge", tree(g, "follow-up"), f.oid["T"], f.oid["follow-up"])
 		ci := *rows[2].CI
 		ci.Source, ci.Gates = "follow-up", slices.Clone(ci.Gates)
-		ci.RunPRs, ci.SuitePRs = nil, nil
+		ci.RunPRs, ci.SuitePRs = []leadCIAssociation{}, []leadCIAssociation{}
 		for i := range ci.Gates {
-			ci.Gates[i].Source, ci.Gates[i].Checkout = "follow-up", "follow-up merge"
+			ci.Gates[i].Source, ci.Gates[i].Checkout, ci.Gates[i].CheckoutStep.Output = "follow-up", "follow-up merge", "follow-up merge"
 		}
 		if got := observeFixtureCIAtState(t, f, "T", "follow-up", ready, ready, ci, false); got != "passed" {
 			t.Fatalf("exact ready follow-up checks did not bind: %s", got)
