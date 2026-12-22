@@ -199,3 +199,54 @@ func TestPlanLegacyDraftWireDigest(t *testing.T) {
 		t.Fatalf("legacy handoff digest changed: %s", got)
 	}
 }
+
+func TestPlanDraftMenuSeal(t *testing.T) {
+	_, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+	brief.Limits = planningLimits{new(int64(0)), new(int64(14400)), ""}
+	const spec = "# Search filters\nRestore saved filters.\n"
+	const reply = "Open a draft PR"
+	for _, prepared := range []bool{false, true} {
+		if prepared {
+			brief.DraftIntent = fixtureDraftIntent(brief)
+		}
+		var job preparedPlan
+		planSuccess(t, brief, &job, "prepare")
+		writeDraft(t, job, spec)
+		binding := proposalBinding{job.JobID, job.SpecPath, job.BaseID, digestBytes([]byte(spec)), job.Limits.ValidationRepairs}
+		approval := planningApproval{
+			Binding: binding, Decision: "simulated draft selection",
+			Consumption:        planningConsumption{new(int64(0)), new(int64(17))},
+			DraftOwnerResponse: reply,
+		}
+		if !prepared {
+			planFails(t, approval, "draft_owner_response", "seal", job.JobID)
+			assertAbsent(t, filepath.Join(job.directory(), handoffFile))
+			continue
+		}
+		approval.DraftReviewSHA256 = draftReviewHash(job.roundsDraftReviewDigest(binding))
+		planFails(t, approval, "exact recorded draft review", "seal", job.JobID)
+		var review reviewProposal
+		planSuccess(t, nil, &review, "review", job.JobID)
+		if review.Binding != binding || review.DraftReviewSHA256 != string(approval.DraftReviewSHA256) {
+			t.Fatal("review changed the expected binding or effects")
+		}
+		for _, invalid := range []string{"", "yes", "maybe", "1 and 2", "Open a draft PR but skip repairs",
+			"Open a draft PR ", "open a draft PR", "Run the job and open a draft PR (in fixture.invalid/team/other)"} {
+			bad := approval
+			bad.DraftOwnerResponse = invalid
+			planFails(t, bad, "draft_owner_response", "seal", job.JobID)
+		}
+		assertAbsent(t, filepath.Join(job.directory(), handoffFile))
+		assertAbsent(t, filepath.Join(job.directory(), draftDecisionFile))
+		planSuccess(t, approval, nil, "seal", job.JobID)
+		handoff := fixtureValue(readSealedJob(job.directory()))
+		var evidence draftDecisionEvidence
+		fixtureOK(readJobJSON(job.directory(), draftDecisionFile, &evidence))
+		if handoff.Approval.DraftOwnerResponse != reply || evidence.Response != reply ||
+			evidence.Binding != review.Binding || evidence.Destination != *brief.DraftIntent ||
+			string(evidence.ReviewedSHA256) != review.DraftReviewSHA256 {
+			t.Fatal("draft seal or decision evidence changed the reply or reviewed route")
+		}
+		fixtureOK(handoff.verifyDraftDecisionEvidence(job.directory(), draftInitialPush, draftCreate, draftFastForward, draftStopSummary))
+	}
+}

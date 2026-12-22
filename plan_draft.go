@@ -271,6 +271,10 @@ type draftDecisionEvidence struct {
 }
 
 func exactDraftSelection(response, repository string) bool {
+	if response == "Start implementation and open a draft PR" || response == "Open a draft PR" {
+		return true
+	}
+	// Preserve whitespace handling for previously accepted selections.
 	switch strings.TrimSpace(response) {
 	case "1", "Run the job and open a draft PR", "Run the job and open a draft PR (in " + repository + ")":
 		return true

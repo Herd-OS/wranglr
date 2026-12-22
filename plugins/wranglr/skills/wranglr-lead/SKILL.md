@@ -38,10 +38,12 @@ missing prerequisites.
   Get a fresh second opinion when useful, not as a required handoff. Each
   implementation phase is one small, independently reviewable PR in one repo.
 - Treat the design, phase breakdown, and spec approval as separate decisions.
-  Use one plain-language approval turn with a link to the exact reviewed
-  spec. With reviewed draft intent, name the destination and covered effects
-  and let the owner choose draft delivery, local implementation without
-  pushing, or cancellation. The initial request permits local planning.
+  For initial and revised implementation specs, link the exact reviewed
+  copy and use the [numbered menu](references/planning.md#review-revise-and-seal).
+  Offer local implementation without pushing, changes to the spec and
+  cancellation. Put draft delivery first only for the exact prepared and
+  reviewed route, naming the destination and covered effects.
+  The initial request permits local planning.
   Keep the exact binding and response privately and wait for a matching seal
   before publication probes. Design approval, Lead approval and silence grant
   no spec approval.

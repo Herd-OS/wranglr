@@ -182,7 +182,7 @@ change-specific question. For a single approval, start with the applicable
 plain sentence showing the exact required reply. In every approval turn,
 include a plain-language summary of planned behavior and what validation
 will prove, and a clickable, owner-accessible link to the exact returned
-review copy.
+review copy. Check that every link is current and accessible before approval.
 Use the snapshot itself, never the live draft or a mutable branch. Surface
 concrete exceptions, meaningful validation gaps and open decisions. Block
 approval when a required route is unavailable, including access to the exact
@@ -190,6 +190,8 @@ copy. Keep routine runner version, readiness and settings, scripts and
 arguments, digests, job ID and Git endpoint, transport and ref metadata out
 of the prompt. Explain any material consequence the owner needs to decide.
 
+Use the same numbered menu for initial and revised implementation reviews.
+Offer draft delivery only when the exact route is both prepared and reviewed.
 With reviewed draft intent, name the destination by GitHub host, owner and
 repository and always name the base branch. Explain the scoped topic push,
 single draft and ordinary branch and description updates. Link the exact
@@ -202,14 +204,14 @@ after the [disclosure checks](delivery.md#unresolved-review-findings).
 Readiness, review requests, merging, expanded repair and extra permissions
 remain outside that choice. Block approval if either link is inaccessible
 or stale. Adapt both links, behavior, checks, destination and effects below
-to the actual review. Offer the three choices in this order.
+to the actual review. Offer the four choices in this order.
 In the owner-facing prompt, render the Markdown with
 a clickable link to the exact returned review copy.
 
 ```markdown
 **How should I deliver the search filter fix?**
 
-1. **Draft PR** — Reply `1`. Run the job, push the scoped topic branch to
+1. **Start implementation and open a draft PR** — Run the job, push the scoped topic branch to
    `github.example.invalid/team/project` and open one draft against `release`.
    If checks pass and reviews find blockers, I can make one private repair
    before the first draft within the approved time. I’ll rerun checks and
@@ -218,10 +220,11 @@ a clickable link to the exact returned review copy.
    After publication this covers ordinary branch and PR description updates, up to 3 total
    private automatic repair attempts within scope, one final fast-forward
    of the same draft and one body-only summary on an eligible safe stop.
-2. **Local only** — Reply `2`. Run the job locally without pushing.
-3. **Cancel** — Reply `3`. End the proposal without sealing or running the job.
+2. **Start implementation without pushing** — Run the job locally without pushing.
+3. **Request changes to the spec** — Send feedback to the planner for a fresh review.
+4. **Cancel** — End the proposal without sealing or running the job.
 
-I’ll wait for your choice before sealing or starting work. The checks verify
+The fix restores saved filters. Checks verify
 that reopening results restores your filters and clearing them resets the results.
 
 [Exact spec](reviewed-spec.md) · [Reviewed effects and limits](draft-review.md)
@@ -254,14 +257,22 @@ recorded effects and attempt limit. A seal that predates this policy keeps
 its original authority. If its automatic repair stops with a new review finding,
 disclose the original body-only summary authority when that effect is covered.
 
-Without reviewed draft intent, offer no draft action. Use only the
-applicable request with the scope, checks and exact-copy link. Render the
-example links below as clickable links to the reviewed snapshot.
+Without reviewed draft intent, offer no draft action. Renumber the
+remaining choices as shown. Replace the example link with a current,
+owner-accessible link to the returned snapshot before asking.
 
-> Reply `Run locally` to seal this spec and run without pushing.
-> The search fix restores saved filters. Checks verify that reopening results
-> restores your filters and clearing them resets the results.
-> `[Exact spec](reviewed-spec.md)`
+```markdown
+**How should I proceed with the search filter fix?**
+
+1. **Start implementation without pushing** — Run the job locally without pushing.
+2. **Request changes to the spec** — Send feedback to the planner for a fresh review.
+3. **Cancel** — End the proposal without sealing or running the job.
+
+The fix restores saved filters. Checks verify that reopening results
+restores your filters and clearing them resets the results.
+
+[Exact spec](reviewed-spec.md)
+```
 
 For a spec-only review, ask only for permission to seal.
 
@@ -270,27 +281,30 @@ For a spec-only review, ask only for permission to seal.
 > that reopening results restores your filters and clearing them resets the results.
 > `[Exact spec](reviewed-spec.md)`
 
-Wait for the exact reply before sealing or starting work. Numbers apply
-only to the current reviewed menu and only where the workflow accepts them.
+For spec-only sealing, wait for the exact reply before sealing or starting
+work. Numbers apply only to the current reviewed menu and only where the workflow accepts them.
 
 A number or clear plain-language answer that selects one action on the
 current review is sufficient only where the menu permits that response.
 Keep the stricter Managed Compose draft requirements below. Do not
-reconfirm a clear choice. A bare `yes` does not select an action on the
-three-choice prompt. On any prompt, a bare yes, silence, cancellation, an
+reconfirm a clear choice. A bare `yes` does not select an action on either
+menu. On any prompt, a bare yes, silence, cancellation, an
 incomplete review or an ambiguous, conflicting, stale or unbound reply
 authorizes no seal, dispatch or publication. A draft choice on a review that
-omits the destination grants no publication authority. Clarify only the
-unresolved decision. The owner can take as long as needed.
+omits the destination grants no publication authority. Ask only for the
+unresolved selection on the current menu.
+Do not require a fixed phrase for an implementation choice. The owner
+can take as long as needed.
 
-Privately retain the exact copy, the returned binding (job ID, spec path,
-pinned base and spec SHA-256), the draft review digest, the full destination
+Privately retain the approved scope, the exact copy, the returned binding
+(job ID, spec path, pinned base and spec SHA-256), the draft review digest, the full destination
 and covered effects, the exact validation plan above, and applicable limits
 and consumption. Keep the prompt, exact owner response and decision reference
 together with the specific review they concern.
 
-Send in-scope revisions through the same preparation, planner assignment and
-native handle. Changes to the destination or other immutable inputs require a
+**Request changes to the spec** leaves the proposal unsealed and starts
+no implementation. Send in-scope revisions through the same preparation,
+planner assignment and native handle. Changes to the destination or other immutable inputs require a
 fresh preparation and review. Keep the original brief intact and obtain
 fresh approval on the replacement job. For each revision, quiesce the planner
 again, run review on the new bytes, and Lead-review them. Changed spec bytes
@@ -298,7 +312,8 @@ require a fresh exact review and approval. For every amendment or other
 byte change, repeat the publishability review and evidence binding and
 obtain exact owner authorization for the new bytes before sealing or
 committing them. Link the new returned copy in a
-new approval turn using the same plain-language format and bind that turn
+new approval turn using the same numbered implementation menu (or the
+spec-only request) and bind that turn
 and decision to the new review privately. Count each dispatched correction
 assignment once, even if unsuccessful; the initial
 planning turn is not a correction. Sum active planning time, including
@@ -311,8 +326,9 @@ planner ledger.
 On exact approval, close the planner with native lifecycle controls where
 available. Otherwise explicitly end the assignment and verify there is no
 outstanding writer. Verify quiescence before sealing and send no further work
-to that handle. Follow the same closure on cancellation, preserving the draft
-and any review copies. A declined or cancelled proposal ends without sealing
+to that handle. **Cancel** closes the proposal.
+Follow the same planner closure and quiescence steps on cancellation,
+preserving the draft and all review copies privately. A declined or cancelled proposal ends without sealing
 or dispatch.
 
 Before sealing or committing, verify that the tracked bytes still match
@@ -338,18 +354,23 @@ known consumption in this form.
 }
 ```
 
-For **Draft PR**, also pass the exact returned
+For **Start implementation without pushing** and spec-only approval, omit
+both `draft_review_sha256` and `draft_owner_response`. A local seal grants
+no publication authority even when the job carries prepared draft intent.
+
+For **Start implementation and open a draft PR**, pass the exact returned
 `draft_review_sha256` as a top-level string. If the review includes
 `pre_draft_repair`, keep the exact review and scope evidence with the
-owner's choice and use its digest at seal time. For **Local only**, seal the same
-job without that field. Omit it for local
-implementation and spec-only approval as well.
+owner's choice and use its digest at seal time.
 
-For the ordinary Managed Compose draft path, also pass the exact unrestricted
-standard draft response as `draft_owner_response`. The seal accepts the exact
-choice `1`, `Run the job and open a draft PR` or
-`Run the job and open a draft PR (in HOST/OWNER/REPO)` with the actual
-reviewed repository. Never translate a custom reply into a standard one.
+For the ordinary Managed Compose draft path, pass the original reply unchanged
+as `draft_owner_response` only for the current menu offering that reviewed route.
+The seal accepts `1`, `Start implementation and open a draft PR`,
+`Open a draft PR`, `Run the job and open a draft PR` or
+`Run the job and open a draft PR (in HOST/OWNER/REPO)` with the exact
+reviewed repository. If a clear draft reply falls outside these verified
+inputs, explain the limits and ask only for the unresolved choice on the
+current menu. Never translate a custom or qualified reply into a standard grant.
 Use the actual owner response and its native message reference. Preserve the
 private decision evidence emitted by the seal. The current review digest
 binds the Managed Draft Stop Summary body-only effect. Disclose this effect
