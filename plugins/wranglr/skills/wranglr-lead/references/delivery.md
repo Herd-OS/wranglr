@@ -96,16 +96,20 @@ two verified gaps in test coverage.
 3. Run `wranglr job repair-before-draft ORIGINAL_JOB < decision.json`.
    The original choice covers one private linked child with no publication
    authority. The host claims it before dispatch, carries forward usage,
-   reruns the frozen checks in order offline and runs three read-only focused
-   follow-ups from the verified predecessor. A failed check ends this path.
+   runs the frozen checks in order offline at corrected `C`, then runs three
+   independent read-only focused follow-ups at that same revision. A failed
+   check ends this path.
    Keep the returned `child_job`, `terminal` and `closure` private. Confirm
    `wranglr job status CHILD_JOB`. If interrupted, inspect the retained claim
    and evidence. Never dispatch a replacement.
-4. Before collection inspect both private bundles against the approved
+4. Before collection inspect the private candidate bundle against the approved
    history in a temporary private bare store. Check every outgoing commit and
    the net changes for scope, exposure, spec integrity, downstream impact and
    preservation of tests and checks. Verify each material fix directly and
-   reverify the retained passing ordered checks at the corrected head.
+   reverify the retained passing ordered checks at `C`. Match the candidate
+   bundle and each receipt in `collected.json` to the authenticated collection,
+   including stream lengths and digests. Record the verified source paths,
+   affected interfaces and any exact blockers in the private review copy.
    Use the [local inspection fields](#local-inspection-fields) with the
    returned `closure`, charging inspection time within the same cumulative
    limit. For an otherwise eligible candidate, add `pre_draft_acceptance`
@@ -143,8 +147,10 @@ two verified gaps in test coverage.
    body with approved spec permalink and empty `open_findings`. Keep triage,
    reasons and reports out of commits and public text. Proceed automatically
    with `wranglr job open-managed-draft ORIGINAL_JOB < draft.json`.
-   Verify and report the accepted head and draft identity. This slot grants
-   no post-draft authority.
+   Verify the accepted head and draft identity. Continue automatically with
+   [finalization of this repaired draft](#finish-the-first-draft-after-private-repair).
+   The private repair slot is spent. Use the original delivery grant without
+   asking again.
 
 Keep both candidates and all evidence private on any stop. Report the blocker
 and next action. Reconcile missing or conflicting evidence, seek fresh review
@@ -423,8 +429,8 @@ check before using the existing draft procedure.
 For the first draft after [one private repair](#one-private-repair-before-the-first-draft),
 finish corrected-head acceptance, collect through the original job and
 complete the history and payload inspection in
-[Push and verify the draft](#push-and-verify-the-draft). Use that command for
-all publication probes and effects on this path. The host steps below
+[Push and verify the draft](#push-and-verify-the-draft). Use the managed
+opening and finalization commands for publication on this path. The host steps below
 describe the ordinary authority and remote checks.
 
 Use the [publication intent and reconciliation procedure](recovery.md#publication-record)
@@ -491,7 +497,10 @@ git log --reverse --format=fuller --patch --binary --no-ext-diff --no-textconv -
 
 For the first draft after a private repair, require the recorded acceptance
 at the exact corrected head and the original job's verified collection of
-that head. Reverify the original grant, claim, linked closure, acceptance
+that head. Before access require the original decision to cover the initial
+push, creation, same-topic fast-forward and destination-scoped observations
+including final-head CI. Missing coverage blocks this delivery. Reverify
+the original grant, claim, linked closure, acceptance
 and installed store and receipt before any remote Git, GitHub or credential
 probe. For the first draft after ordinary nonblocking collection, reverify
 the sealed initial push and draft creation grant, destination, refs,
@@ -502,10 +511,18 @@ and approved appendix. Exclude all optional findings, private notes, review
 evidence and reasons from every public part. Stop if exposure is uncertain.
 For these two paths add a top-level `payload_inspection` object with lowercase
 `title_sha256` and `body_sha256` hex digests of the inspected UTF-8 title and
-final rendered body. The body is the trimmed summary, two LF bytes and
-`[Approved spec](https://HOST/OWNER/REPO/blob/S/PATH)` with the full spec
-commit and each path segment URL-escaped, without a trailing newline or
-unresolved-findings section. Repeat inspection after any edit.
+final rendered body. Use the trimmed summary, two LF bytes and one link
+line, without a trailing newline or unresolved-findings section. Percent-encode
+each path segment and use full commit IDs. Repeat inspection after any edit.
+
+- After private repair use `[Approved spec](https://HOST/OWNER/REPO/blob/P/PATH)`.
+  Here `P = C`, the accepted corrected head. Verify its literal regular blob,
+  mode and raw digest against the sealed spec at `S`. Report executed checks
+  at `C` and mark PR CI pending. Keep the inspected request privately. Wranglr
+  derives `P` itself and verifies the published file there before and after
+  creation. The same link and body stay on this draft.
+- After ordinary nonblocking collection use
+  `[Approved spec](https://HOST/OWNER/REPO/blob/S/PATH)` at the sealed spec commit.
 
 For `--for-draft`, in `open_findings` give each verified finding in report order by `pass`,
 zero-based `finding`, `report_sha256` and a safe one-line `summary`. The command
@@ -749,6 +766,71 @@ assumptions as stale. Revised contents and renewed explicit approval are
 required before dispatch. Escalate if affected work is already running.
 
 ## Finalize and hand off
+
+### Finish the first draft after private repair
+
+For a confirmed bound creation, use this branch exclusively. The original
+publication decision must cover the accepted candidate and exact outbound
+history. Exclude private amendments, findings and evidence from that history
+and public text. Verify the sealed Managed Compose v2 repair used focused
+complexity, correctness and tests reviews at `C` with resolution disabled.
+Require passing receipts at that exact candidate in this order.
+
+| Check | Literal argv | Deterministic failure exits |
+| --- | --- | --- |
+| `offline-go` | `["/usr/local/bin/wranglr-go-check","probe"]` | `[]` |
+| `status-collection` | `["/usr/local/bin/wranglr-go-check","status-collection"]` | `[]` |
+| `plugin-check` | `["/usr/local/bin/wranglr-plugin-check"]` | `[1]` |
+| `check-cli` | `["./scripts/check-cli-offline"]` | `[1]` |
+
+Verify the frozen cookbook, actual argv, revision, exit status, zero exit code
+and both streams. Reuse verified evidence only for `C`. Require confirmed
+quiescent, permanently fenced removal and Lead acceptance before creation.
+Hold privately at the exact missing or failed gate. Never run project checks
+on the host or reopen the removed boundary.
+
+Run `wranglr job finalize-managed-draft ORIGINAL_JOB` automatically. Use the
+same command to resume a supported bound draft. If unavailable, hold delivery
+for a supported command. The host replays the accepted repair and collection,
+checks the same open draft at `C` and creates `F` in the private bare delivery
+store. It verifies the sole parent `P = C` and the raw, NUL-delimited delta
+with renames disabled. Only the literal approved regular file may be deleted.
+The host records `F` before advancing the direct topic from `C`, rechecks the
+draft and candidate evidence and pushes only `F` with an exact lease for `C`.
+Verify the confirmed disposition, unchanged draft identity, creation metadata,
+title, body and raw historical appendix, and spec absence at `F`.
+Preserve all three effects. Skip ordinary body edits, stop summaries, further
+repair and the general procedure below. Follow [recovery](recovery.md#publication-record)
+on a hold and lead with the blocker and available next action.
+
+After the command releases the lock, `ci_pending` means delivery remains
+unfinished. Follow only [Bind the check evidence](final-head.md#bind-the-check-evidence)
+on this numbered open draft at `B` and `F`. Require the approved Checks workflow,
+current attempt, `go (ubuntu-latest)`, `go (macos-latest)`, `plugin-check` and
+all additional required gates. Verify each direct checkout or actual merge with ordered
+parents `B, F` under that policy. Retain source and tested revisions separately. Run
+`wranglr job verify-managed-draft-handoff ORIGINAL_JOB < handoff.json`.
+Construct that private JSON object from the Lead's verified results.
+
+- Keep the command's complete JSON as `initial`. Record the independent
+  draft observation in `observation` using the same fields as
+  `initial.cleanup_push.after`, plus the verbatim historical link in
+  `appendix`. Include exact creation metadata and raw appendix digest.
+- Supply the full `source` OID and the Lead's `disposition`. Only `passed`
+  can qualify. Keep the complete per-gate and checkout evidence in the
+  private Lead observation described in the policy. The command checks
+  the binding and repeats the draft reads. It cannot qualify CI itself.
+
+The adapter repeats confirmed finalization read-only after CI reads and
+immediately at handoff. Require exit zero and `{"eligible":true}`. Keep pending results
+pending. Missing, ambiguous, stale or failed evidence or drift blocks completion.
+Report completion only when all gates succeed. Report the open draft URL,
+accepted `C`, appendix at `P` and digest, `F` without the tracked spec, and
+the four local results at `C` separately from GitHub results for source `F`
+and each actual tested revision. Keep evidence private. Leave readiness,
+review requests and merge to the owner.
+
+### Other delivery paths
 
 Keep the spec through reconciliation. At the last topic tip `P`, use the
 exact approval record to identify the latest approved raw spec digest. Check

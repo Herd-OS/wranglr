@@ -20,6 +20,8 @@ type fixtureContinuationRemote struct {
 	created        bool
 	creationCount  int
 	originalInput  draftPublicationInput
+	metadata       draftCreation
+	drift          func(*publicationObservation)
 	body           string
 	beforePush     func(planningGit)
 	afterPush      func(*continuationObservation)
@@ -69,7 +71,13 @@ func (f *fixtureContinuationRemote) observeInitial(ctx context.Context, i public
 	destination := i.Destination
 	destination.PushEndpoint, destination.Transport = f.endpoint, "file"
 	err := observeContinuationGit(ctx, destination, &refs)
-	return publicationObservation{Refs: refs, MatchingPRs: &count, AppendixSHA256: i.SpecSHA256}, err
+	o := publicationObservation{Refs: refs, MatchingPRs: &count}
+	if i.Kind == "create" {
+		var readErr error
+		o.AppendixSHA256, readErr = f.readAppendix(ctx, i)
+		err = errors.Join(err, readErr)
+	}
+	return o, err
 }
 
 func (f *fixtureContinuationRemote) create(ctx context.Context, i publicationIntent, body string) (publicationObservation, error) {
@@ -77,11 +85,30 @@ func (f *fixtureContinuationRemote) create(ctx context.Context, i publicationInt
 	f.creationCount++
 	f.body = body
 	f.observation.Topic = i.New
+	f.metadata = *i.Create
+	o, err := f.observeBoundDraft(ctx, i)
+	o.MatchingPRs = new(1)
+	return o, err
+}
+
+func (f *fixtureContinuationRemote) readAppendix(ctx context.Context, i publicationIntent) (string, error) {
+	spec := i.locator() + ":" + i.SpecPath
+	blob, err := implementationGitOutput(ctx, f.endpoint, "rev-parse", spec)
+	if err != nil || strings.TrimSpace(blob) != strings.Fields(i.SpecEntry)[2] {
+		return "", errors.New("wrong historical blob")
+	}
+	raw, err := implementationGitOutput(ctx, f.endpoint, "cat-file", "blob", spec)
+	return digestBytes([]byte(raw)), err
+}
+
+func (f *fixtureContinuationRemote) observeBoundDraft(ctx context.Context, i publicationIntent) (publicationObservation, error) {
 	refs, err := f.observe(ctx, i.Destination, f.observation.Draft)
-	return publicationObservation{
-		Refs: refs, MatchingPRs: new(1), Title: i.Create.Title, BodySHA256: digestBytes([]byte(body)),
-		AppendixSHA256: i.SpecSHA256, Creator: i.Create.Creator, Created: i.Create.Started,
-	}, err
+	digest, readErr := f.readAppendix(ctx, i)
+	o := publicationObservation{Refs: refs, Title: f.metadata.Title, BodySHA256: digestBytes([]byte(f.body)), Creator: f.metadata.Creator, Created: f.metadata.Started, AppendixSHA256: digest}
+	if f.drift != nil {
+		f.drift(&o)
+	}
+	return o, errors.Join(err, readErr)
 }
 
 func setupContinuationFixture(t *testing.T, fault string) (fixture, approvedPlan, jobOutcome, continuationDecision, publicationJournal, *fixtureContinuationRemote) {
@@ -109,12 +136,23 @@ func (origin reviewedOrigin) logCollectStderrOnFailure(t *testing.T) {
 	}
 }
 
-func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance validationAllowance) (origin reviewedOrigin) {
+func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance validationAllowance) reviewedOrigin {
+	t.Helper()
+	return runOriginWithChecks(t, owner, fault, spec, allowance, repairCheckNames)
+}
+
+func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance validationAllowance, privateChecks []string) (origin reviewedOrigin) {
 	t.Helper()
 	requireOwnerFixtureHost(t)
 	t.Cleanup(func() { origin.logCollectStderrOnFailure(t) })
-	f, brief := managedPlanningFixtureWithOwner(t, owner, true, []string{"verify", "literal"})
+	checks := []string{"verify", "literal"}
 	if fault == "rounds-private-original" {
+		checks = repairCheckNames
+	}
+	f, brief := managedPlanningFixtureWithOwner(t, owner, true, checks)
+	if fault == "rounds-private-original" {
+		seedPrivateCheckInputs(t, f, &brief)
+		brief.RequiredChecks = privateChecks
 		origin.remoteLog = installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), fixtureValue(exec.LookPath("git")))
 	}
 	brief.DraftIntent = fixtureDraftIntent(brief)
