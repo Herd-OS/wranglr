@@ -14,7 +14,7 @@ import (
 // stream receipts without an image. The process stand-in only records Git.
 func TestPrivateCandidateChecks(t *testing.T) {
 	ctx := t.Context()
-	dir := t.TempDir()
+	dir := canonicalTempDir(t)
 	g := composeGuestRun{dir: dir, action: "check", in: filepath.Join(dir, "in"), out: filepath.Join(dir, "out"), authSource: filepath.Join(dir, "absent"), chown: func(string, int) error { return nil }}
 	for _, path := range []string{g.in, g.out, g.private(), g.checkout()} {
 		fixtureOK(os.Mkdir(path, 0700))
