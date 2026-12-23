@@ -1057,6 +1057,91 @@ func installManagedDockerStub(t *testing.T, bin string) {
 	}
 }
 
+func TestManagedComposeNetworkCreateStartFailure(t *testing.T) {
+	dir := canonicalTempDir(t)
+	e := composeEngine{dir: dir, docker: filepath.Join(dir, "private-missing-docker")}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		ctx    context.Context
+		cause  error
+		status string
+	}{
+		{t.Context(), os.ErrNotExist, "process could not start"},
+		{ctx, context.Canceled, "process canceled"},
+	} {
+		_, err := e.dockerOutput(tc.ctx, "network", "create")
+		if !errors.Is(err, tc.cause) || err.Error() != "Docker network create failed: "+tc.status+", Docker stderr omitted" {
+			t.Fatalf("unexpected start failure: %v", err)
+		}
+	}
+}
+
+func TestManagedComposeNetworkCreateOutput(t *testing.T) {
+	const known = "Error response from daemon: all predefined address pools have been fully subnetted\n"
+	const hostile = "/private/fixture-path token=fixture-secret\x1b[31m\r\n"
+	const omitted = "Docker stderr omitted"
+	const truncated = "Docker stderr truncated and omitted"
+	large := strings.Repeat(hostile, 8*limitedOutputBytes/len(hostile)+1)
+	for _, tc := range []struct {
+		name, stderr, stdout, finish, want string
+	}{
+		{"daemon", known, "", "exit 1", "exit status 1, Docker reported address pool exhaustion"},
+		{"unknown", known + hostile, "", "exit 27", "exit status 27, " + omitted},
+		{"signal", hostile, "", "kill -KILL $$", "process terminated by signal, " + omitted},
+		{"at limit", hostile + strings.Repeat("x", limitedOutputBytes-len(hostile)), "", "exit 1", "exit status 1, " + omitted},
+		{"oversize", known + large, "", "exit 1", "exit status 1, " + truncated},
+		{"stdout overflow", hostile, strings.Repeat("x", limitedOutputBytes+1), "exit 0", "exit status 0, stdout exceeded output limit, " + omitted},
+		{"success", "", "  network-id\n", "exit 0", ""},
+		{"success with stderr", hostile, "  network-id\n", "exit 0", ""},
+		{"success with overflow", large, "  network-id\n", "exit 0", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := canonicalTempDir(t)
+			installManagedDockerStub(t, dir)
+			e := composeEngine{
+				dir: dir, docker: filepath.Join(dir, "docker"), owner: composeOwner{Name: "fixture"},
+				settings:  managedTestSettings(filepath.Join(dir, "login.json")),
+				authOwner: func(string, syscall.Stat_t) uint32 { return 0 },
+			}
+			write(t, e.settings.AuthFile, composeFixtureAuth, 0600)
+			write(t, filepath.Join(dir, "create-out"), tc.stdout, 0600)
+			write(t, filepath.Join(dir, "create-err"), tc.stderr, 0600)
+			shim := `#!/bin/sh
+echo "$5 $6" >> "$HOME/calls"
+if [ "$5 $6" = "network create" ]; then
+    cat "$HOME/create-out"
+    cat "$HOME/create-err" >&2
+    ` + tc.finish + `
+fi
+`
+			write(t, e.docker, shim+strings.TrimPrefix(contents(t, e.docker), "#!/bin/sh\n"), 0700)
+			if tc.want == "" {
+				got, err := e.dockerOutput(t.Context(), "network", "create", "--label", composeOwnerLabel+"=fixture", "--driver", "bridge", "fixture-network")
+				if err != nil || got != "network-id" {
+					t.Fatalf("network create returned %q, %v", got, err)
+				}
+				return
+			}
+			err := e.run(t.Context(), "turn", nil, io.Discard)
+			var stderr bytes.Buffer
+			c := cli{err: &stderr}
+			if c.composeRecipeStatus(err) != 1 || stderr.String() != "Docker network create failed: "+tc.want+"\n" {
+				t.Fatalf("unexpected recipe stderr: %q", stderr.String())
+			}
+			if tc.finish != "exit 0" {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) {
+					t.Fatalf("lost exit cause: %v", err)
+				}
+			}
+			if calls := contents(t, filepath.Join(dir, "calls")); !strings.HasSuffix(calls, "network ls\nnetwork create\n") {
+				t.Fatalf("unexpected Docker calls: %s", calls)
+			}
+		})
+	}
+}
+
 func TestManagedComposeWriterGitIdentity(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("host runtime fixture exercises Linux amd64 only")
