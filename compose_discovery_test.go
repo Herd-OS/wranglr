@@ -102,6 +102,7 @@ func TestComposeDiscoveryVerifiesNativeReplies(t *testing.T) {
 		change     func(*composeNativeConfig, *[]nativeSkill)
 	}{
 		{"pinned", "", func(*composeNativeConfig, *[]nativeSkill) {}},
+		{"case-sensitive user layer keys", "", func(*composeNativeConfig, *[]nativeSkill) {}},
 		{"redirected selector", "effective native role selector", func(c *composeNativeConfig, _ *[]nativeSkill) {
 			c.Config.Agents[composeSelector].(map[string]any)["config_file"] = "/other-role.toml"
 		}},
@@ -123,6 +124,10 @@ func TestComposeDiscoveryVerifiesNativeReplies(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			p := testComposeDiscovery(t)
+			if test.name == "case-sensitive user layer keys" {
+				p.files["codex/config.toml"] = append(p.files["codex/config.toml"],
+					"\n[case_sensitive_keys]\nExample = true\nexample = false\n"...)
+			}
 			config := testComposeNativeConfig(t, p)
 			skills := []nativeSkill{{Name: executionSkillName, Path: filepath.Join(p.dir, composeSkillPath), Enabled: true}}
 			test.change(&config, &skills)

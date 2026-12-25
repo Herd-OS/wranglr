@@ -47,7 +47,7 @@ func (c cli) setup(interactive bool) (setupErr error) {
 	if err != nil {
 		return err
 	}
-	restore, err := exportScratchForProject(root)
+	restore, err := exportScratchForProject(root, true)
 	if err != nil {
 		return err
 	}

@@ -342,8 +342,47 @@ func (c cli) interactive(root string, args ...string) error {
 	cmd := exec.Command("codex", args...)
 	cmd.Dir = root
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.in, c.out, c.err
+	if c.pluginHome.anchor != nil {
+		if err := c.pluginHome.bind(cmd); err != nil {
+			return c.pluginHome.recovery(pluginStep("Lead handoff", err))
+		}
+	}
 	if err := cmd.Run(); err != nil {
+		if c.pluginHome.anchor != nil {
+			return c.pluginHome.recovery(pluginStep("Lead handoff", fmt.Errorf("Codex session ended: %w", err)))
+		}
 		return fmt.Errorf("Codex session ended: %w", err)
 	}
 	return nil
+}
+
+func nativeRPC(encoder *json.Encoder, out io.Reader) func(int, string, any, any) error {
+	reader := bufio.NewScanner(out)
+	reader.Buffer(make([]byte, 4096), 8<<20)
+	return func(id int, method string, params any, target any) error {
+		if err := encoder.Encode(map[string]any{"id": id, "method": method, "params": params}); err != nil {
+			return err
+		}
+		for reader.Scan() {
+			var message struct {
+				ID     int
+				Error  json.RawMessage
+				Result json.RawMessage
+			}
+			if err := json.Unmarshal(reader.Bytes(), &message); err != nil {
+				return err
+			}
+			if err := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(reader.Bytes()))); err != nil {
+				return err
+			}
+			if message.ID != id {
+				continue
+			}
+			if len(message.Error) != 0 || len(message.Result) == 0 {
+				return fmt.Errorf("%s did not return a result", method)
+			}
+			return json.Unmarshal(message.Result, target)
+		}
+		return fmt.Errorf("%s response missing: %w", method, errors.Join(io.ErrUnexpectedEOF, reader.Err()))
+	}
 }

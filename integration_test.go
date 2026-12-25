@@ -128,6 +128,8 @@ func fakeCodex(args []string) int {
 		return fakeSetupLogin(filepath.Dir(path), args)
 	}
 	switch args[0] {
+	case "plugin":
+		return fixturePluginCommand(args[1:])
 	case "--version":
 		if !slices.Equal(args, []string{"--version"}) {
 			panic("unexpected native version arguments")
@@ -144,6 +146,7 @@ func fakeCodex(args []string) int {
 		decoder := json.NewDecoder(os.Stdin)
 		for {
 			var request struct {
+				ID     int
 				Method string
 				Params struct {
 					Cwds        []string
@@ -158,7 +161,13 @@ func fakeCodex(args []string) int {
 			log.Encode([]string{"rpc:" + request.Method})
 			switch request.Method {
 			case "initialize":
-				fmt.Println(`{"id":1,"result":{}}`)
+				home := os.Getenv("CODEX_HOME")
+				if os.Getenv("WRANGLR_FIRST_INSTALL") == "wrong-home" {
+					home += "/wrong"
+				}
+				fmt.Printf(`{"id":1,"result":{"codexHome":%q}}`+"\n", home)
+			case "config/read":
+				fixturePluginConfig()
 			case "initialized":
 			case "skills/list":
 				root, _ := os.Getwd()
@@ -173,12 +182,19 @@ func fakeCodex(args []string) int {
 				case "wrong-project":
 					root = filepath.Dir(root)
 				case "malformed":
-					fmt.Println(`{"id":2,"result":{}}`)
+					fmt.Printf(`{"id":%d,"result":{}}`+"\n", request.ID)
 					continue
 				}
 				version := pluginVersion
 				if status == "old" {
 					version = "0.0.0-m1.2"
+				}
+				base := filepath.Join(root, "installed")
+				if request.ID == 3 {
+					base = filepath.Join(os.Getenv("CODEX_HOME"), "plugins/cache/wranglr-local/wranglr")
+					if _, installed := fixturePluginState(); !installed || os.Getenv("WRANGLR_FIRST_INSTALL") == "discovery-fail" {
+						status = "missing"
+					}
 				}
 				for _, name := range []string{"wranglr-lead", "wranglr-setup"} {
 					if status == "missing" || status == "missing-"+name {
@@ -189,9 +205,12 @@ func fakeCodex(args []string) int {
 						plugin = "wranglr@different-marketplace"
 					}
 					skills = append(skills, map[string]any{"name": "wranglr:" + name, "pluginId": plugin, "enabled": status != "disabled",
-						"path": filepath.Join(root, "installed", version, "skills", name, "SKILL.md")})
+						"path": filepath.Join(base, version, "skills", name, "SKILL.md")})
 				}
-				fmt.Printf(`{"id":2,"result":{"data":[{"cwd":%q,"skills":`, root)
+				if request.ID == 3 {
+					fixtureLatePluginChange()
+				}
+				fmt.Printf(`{"id":%d,"result":{"data":[{"cwd":%q,"skills":`, request.ID, root)
 				data, _ := json.Marshal(skills)
 				fmt.Printf("%s}]}}\n", data)
 			default:
@@ -199,6 +218,9 @@ func fakeCodex(args []string) int {
 			}
 		}
 	case "--cd":
+		if os.Getenv("WRANGLR_FIRST_INSTALL") == "success" && os.Getenv("CODEX_HOME") != filepath.Join(filepath.Dir(path), "host-codex") {
+			panic("Lead launched with wrong CODEX_HOME")
+		}
 		checkFixtureLaunchDir(args[1])
 		if len(args) == 4 && strings.HasPrefix(args[3], "$wranglr:wranglr-setup\n") {
 			if scenario := os.Getenv("WRANGLR_MANAGED_SETUP_TRANSCRIPT"); scenario != "" {
@@ -745,6 +767,7 @@ func checkPrompt(t *testing.T, args, prefix []string, start string, phrases ...s
 
 func TestSetupSelectionAndLaunch(t *testing.T) {
 	f := newFixture(t)
+	fixturePluginHome(t, f)
 	t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", "")
 	fixtureOK(os.Unsetenv("WRANGLR_CODEX_AUTO_REVIEW"))
 	repo := filepath.Join(f.root, ".wranglr")
@@ -789,7 +812,7 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	launchDir := filepath.Join(f.root, "subdirectory")
 	mkdir(t, launchDir)
 	t.Chdir(launchDir)
-	calls, _ = f.checkCalls(t, nil, "", 0, "", setupCalls, f.p.personal, "readiness")
+	calls, _ = f.checkCalls(t, nil, "", 0, "", leadCalls, f.p.personal, "readiness")
 	leadLaunch := calls[len(calls)-1]
 	checkPrompt(t, leadLaunch, launchPrefix,
 		"$wranglr:wranglr-lead\n", f.root, f.p.personal, "planning/live specs")
@@ -808,7 +831,7 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 		t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", "0")
 		calls, _ := f.checkCalls(t, setupArgs, "", 0, "Verified personal cookbook", setupCalls, f.p.personal, proof...)
 		checkPrompt(t, calls[len(calls)-1], []string{"--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", f.p.personal)
-		calls, _ = f.checkCalls(t, nil, "", 0, "", setupCalls, f.p.personal, "readiness")
+		calls, _ = f.checkCalls(t, nil, "", 0, "", leadCalls, f.p.personal, "readiness")
 		if got, want := calls[len(calls)-1], leadLaunch[2:]; !slices.Equal(got, want) {
 			t.Fatalf("opt-out Lead argv = %q, want %q", got, want)
 		}
@@ -821,7 +844,7 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	t.Run("other values keep the override", func(t *testing.T) {
 		for _, value := range []string{"", "false", " 0"} {
 			t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", value)
-			calls, _ := f.checkCalls(t, nil, "", 0, "", setupCalls, f.p.personal, "readiness")
+			calls, _ := f.checkCalls(t, nil, "", 0, "", leadCalls, f.p.personal, "readiness")
 			if got := calls[len(calls)-1]; !slices.Equal(got, leadLaunch) {
 				t.Fatalf("Lead argv with %q = %q, want %q", value, got, leadLaunch)
 			}
@@ -1147,6 +1170,7 @@ func TestProofRefusesAbandonedAttempt(t *testing.T) {
 
 func TestMissingToolsDisabledSkillsAndReadiness(t *testing.T) {
 	f := newFixture(t)
+	fixturePluginHome(t, f)
 	f.writeCookbook(t, f.p.personal, "", "")
 	t.Setenv("WRANGLR_SELECTION", "personal")
 	expect(t, 0, "Verified personal", "setup")
@@ -1155,12 +1179,16 @@ func TestMissingToolsDisabledSkillsAndReadiness(t *testing.T) {
 		{"disabled", "enable Codex skill"}, {"old", "install version"},
 	} {
 		t.Setenv("WRANGLR_SKILL", state.value)
-		f.checkCalls(t, nil, "", 1, state.message, modelFreeCalls, "")
+		calls := pluginDiscoveryCalls
+		if state.value == "missing" {
+			calls = pluginInspectCalls
+		}
+		f.checkCalls(t, nil, "", 1, state.message, calls, "")
 		f.checkCalls(t, []string{"setup"}, "", 1, state.message, modelFreeCalls, "")
 		f.checkCalls(t, []string{"doctor"}, "", 1, state.message, modelFreeCalls, f.p.personal, "readiness")
 	}
 	t.Setenv("WRANGLR_SKILL", "missing-wranglr-lead")
-	f.checkCalls(t, nil, "", 1, "$wranglr:wranglr-lead", modelFreeCalls, "")
+	f.checkCalls(t, nil, "", 1, "$wranglr:wranglr-lead", pluginInspectCalls, "")
 	f.checkCalls(t, []string{"doctor"}, "", 1, "$wranglr:wranglr-lead", modelFreeCalls, f.p.personal, "readiness")
 	t.Setenv("WRANGLR_SKILL", "missing-wranglr-setup")
 	f.checkCalls(t, []string{"setup"}, "", 1, "$wranglr:wranglr-setup", modelFreeCalls, "")
