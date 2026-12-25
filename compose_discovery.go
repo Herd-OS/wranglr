@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -230,8 +231,32 @@ func (p composeDiscovery) discover(ctx context.Context) error {
 }
 
 func (p composeDiscovery) readDiscovery(in io.Writer, out io.Reader) error {
+	reader := bufio.NewScanner(out)
+	reader.Buffer(make([]byte, 4096), 8<<20)
 	encoder := json.NewEncoder(in)
-	call := nativeRPC(encoder, out)
+	call := func(id int, method string, params any, target any) error {
+		if err := encoder.Encode(map[string]any{"id": id, "method": method, "params": params}); err != nil {
+			return err
+		}
+		for reader.Scan() {
+			var message struct {
+				ID     int
+				Error  json.RawMessage
+				Result json.RawMessage
+			}
+			if err := json.Unmarshal(reader.Bytes(), &message); err != nil {
+				return err
+			}
+			if message.ID != id {
+				continue
+			}
+			if len(message.Error) != 0 || len(message.Result) == 0 {
+				return fmt.Errorf("%s did not return a result", method)
+			}
+			return json.Unmarshal(message.Result, target)
+		}
+		return fmt.Errorf("%s response missing: %w", method, errors.Join(io.ErrUnexpectedEOF, reader.Err()))
+	}
 	var startup struct{ CodexHome string }
 	if err := call(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "wranglr-discovery", "version": "1"}}, &startup); err != nil {
 		return err
