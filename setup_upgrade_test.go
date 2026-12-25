@@ -294,6 +294,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 
 func TestManagedLaunchPreflightOrder(t *testing.T) {
 	f, _, _, old := verifiedOldManagedKit(t, false)
+	fixturePluginHome(t, f)
 	recordPath := filepath.Join(f.p.state, "verified.json")
 	saved := contents(t, recordPath)
 	trace := filepath.Join(f.base, "calls")
@@ -367,7 +368,7 @@ func TestManagedLaunchPreflightOrder(t *testing.T) {
 	write(t, docker, "#!/bin/sh\nif [ \"$5\" = image ]; then printf changed >>"+shellArg(filepath.Join(f.p.personal, "cookbook.md"))+"; fi\n"+
 		strings.TrimPrefix(dockerShim, "#!/bin/sh\n"), 0700)
 	expect(t, 1, "setup --interactive")
-	if got := contents(t, trace); got != "codex --version\ncodex app-server --listen stdio://\n" {
+	if got := contents(t, trace); got != "codex --version\ncodex app-server --listen stdio://\ncodex plugin marketplace list --json\ncodex plugin list --json\n" {
 		t.Fatalf("Lead opened after readiness changed the verified files: %s", got)
 	}
 }

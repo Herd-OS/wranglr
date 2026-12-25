@@ -20,10 +20,10 @@ var (
 )
 
 func hostScratch() (string, error) {
-	return hostScratchForProject("")
+	return hostScratchForProject("", true)
 }
 
-func hostScratchForProject(root string) (string, error) {
+func hostScratchForProject(root string, create bool) (string, error) {
 	dir := os.Getenv("TMPDIR")
 	if dir == "" {
 		state, err := xdgPath("XDG_STATE_HOME", ".local/state")
@@ -69,6 +69,9 @@ func hostScratchForProject(root string) (string, error) {
 	}
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
+		if !create {
+			return dir, nil
+		}
 		if err = os.MkdirAll(dir, 0700); err != nil {
 			return "", fmt.Errorf("%w: create default %q: %w", errScratch, dir, err)
 		}
@@ -93,13 +96,13 @@ func hostScratchForProject(root string) (string, error) {
 // Run once at the host CLI boundary. Child processes inherit the selection,
 // and each Wranglr allocation rechecks the original policy.
 func exportScratch() (func(), error) {
-	return exportScratchForProject("")
+	return exportScratchForProject("", true)
 }
 
-func exportScratchForProject(root string) (func(), error) {
+func exportScratchForProject(root string, create bool) (func(), error) {
 	old, had := os.LookupEnv("TMPDIR")
 	marker, marked := os.LookupEnv(defaultScratchEnv)
-	dir, err := hostScratchForProject(root)
+	dir, err := hostScratchForProject(root, create)
 	if err != nil {
 		return nil, err
 	}

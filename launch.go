@@ -124,7 +124,11 @@ func (c cli) checkLine(label, value string, err error) {
 }
 
 func (c cli) lead(sessionID string) error {
-	root, record, err := leadProject()
+	root, record, err := c.leadProject(sessionID == "")
+	// Selection can succeed even when a later project readiness check fails.
+	if c.pluginHome.anchor != nil {
+		defer c.pluginHome.anchor.Close()
+	}
 	if err != nil {
 		return err
 	}
@@ -137,7 +141,7 @@ func (c cli) lead(sessionID string) error {
 	return c.interactive(root, "fork", "--cd", root, "--", sessionID, prompt)
 }
 
-func leadProject() (string, verification, error) {
+func (c *cli) leadProject(bare bool) (string, verification, error) {
 	if _, err := checkGit(); err != nil {
 		return "", verification{}, err
 	}
@@ -161,11 +165,21 @@ func leadProject() (string, verification, error) {
 	if err := book.prerequisites(); err != nil {
 		return "", verification{}, err
 	}
-	if _, err := checkCodex(); err != nil {
-		return "", verification{}, err
-	}
-	if err := checkSkills(root, leadSkill); err != nil {
-		return "", verification{}, err
+	if bare {
+		c.pluginHome, err = resolvePluginClient(root)
+		if err == nil {
+			err = c.ensurePlugin(&c.pluginHome, true)
+		}
+		if err != nil {
+			return "", verification{}, err
+		}
+	} else {
+		if _, err := checkCodex(); err != nil {
+			return "", verification{}, err
+		}
+		if err := checkSkills(root, leadSkill); err != nil {
+			return "", verification{}, err
+		}
 	}
 	if err := book.ready(root); err != nil {
 		return "", verification{}, err

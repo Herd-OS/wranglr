@@ -26,7 +26,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: ./scripts/check-cli
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
+      - run: PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli
 
   plugin-check:
     runs-on: ubuntu-latest

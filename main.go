@@ -14,6 +14,7 @@ const usage = `Usage: wranglr [command]
 
 Commands:
   (none)             Start a fresh Lead for the verified project.
+  plugin install     Install the matching Wranglr plugin in Codex.
   setup [--interactive]  Set up, upgrade, or repair the project.
   fork SESSION_ID    Fork a Lead by source Codex conversation UUID.
   doctor             Check local prerequisites and verified project readiness.
@@ -32,6 +33,7 @@ var cliVersion = "wranglr 0.0.0-dev"
 const forkUsage = "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n"
 
 type cli struct {
+	pluginHome     pluginClient
 	finalRemote    finalizationRemote
 	confirmedOnly  bool
 	in             io.Reader
@@ -46,7 +48,9 @@ func (c cli) run(args []string) int {
 	// discovering its target checkout.
 	hostCommands := []string{"setup-proof", "setup-compose", "doctor", "fork"}
 	if len(args) == 0 || slices.Contains(hostCommands, args[0]) {
-		restore, err := exportScratch()
+		// Bare startup selects and validates scratch without creating it.
+		// Recipe readiness allocates it only after the Lead is enabled.
+		restore, err := exportScratchForProject("", len(args) != 0)
 		if err != nil {
 			return c.report(err)
 		}
@@ -59,6 +63,8 @@ func (c cli) run(args []string) int {
 	case len(args) == 1 && args[0] == "--version":
 		fmt.Fprintln(c.out, cliVersion)
 		return 0
+	case slices.Equal(args, []string{"plugin", "install"}):
+		return c.report(c.pluginInstall())
 	case len(args) == 1 && args[0] == "doctor":
 		return c.doctor()
 	case len(args) == 1 && args[0] == "setup":

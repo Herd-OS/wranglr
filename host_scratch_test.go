@@ -31,6 +31,7 @@ func requireEmptyScratch(t *testing.T, dir string) {
 
 func TestHostScratchLaunch(t *testing.T) {
 	f := newFixture(t)
+	fixturePluginHome(t, f)
 	unsetTemp(t)
 	t.Setenv("WRANGLR_SELECTION", "repository")
 	repo := filepath.Join(f.root, ".wranglr")

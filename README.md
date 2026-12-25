@@ -55,6 +55,27 @@ Verify that `--version` prints `wranglr X.Y.Z` for the selected tag.
 
 ### Codex plugin
 
+With Codex CLI 0.172.0 or newer on PATH, run `wranglr plugin install`.
+It downloads the matching release archive and checksums, verifies the package,
+and registers a persistent private directory under your Codex home. Keep
+that directory. Installation needs no login, GitHub CLI, or root access.
+An enabled matching installation needs no download. Bare interactive startup
+can also offer this step for an already verified project.
+
+Use the same Codex home throughout. Leave `CODEX_HOME` unset for the default,
+or export an absolute path to the intended existing directory. If the home is
+missing, run Codex once to initialize it, then retry `wranglr plugin install`.
+If installation stops, verify the original home before inspecting
+`codex plugin marketplace list --json` and `codex plugin list --json` there.
+If only the intended marketplace was added,
+confirm its root matches the retained verified source and that no conflicting
+plugin or explicit setting exists, then run
+`codex plugin add --json wranglr@wranglr-local`. If the source changed or
+the records disagree, inspect the effective project and user settings and
+resolve the conflict before proceeding. Never delete the whole Codex home.
+
+#### Manual install and upgrade
+
 Download `wranglr-plugin_vX.Y.Z.tar.gz` from the same release as the binary.
 From the download directory, verify it with the release's `SHA256SUMS`, then
 extract it to a persistent location. Codex CLI 0.172.0 is used to test the
@@ -343,7 +364,9 @@ repair path. See the
 
 ## Run the checks locally
 
-From the repository root, run the Go formatting, vet, test, and build checks.
+From the repository root, run the Go formatting, vet, test, build and
+first-install checks. Put Codex CLI 0.172.0 or newer on PATH. The smoke test
+uses a disposable home and a local release fixture without login or inference.
 
 ```sh
 ./scripts/check-cli

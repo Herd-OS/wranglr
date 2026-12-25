@@ -9,6 +9,7 @@ fi
 go vet ./...
 # The subprocess-heavy suite can exceed Go's default timeout on hosted macOS.
 go test -timeout 20m ./...
+WRANGLR_PLUGIN_SMOKE=1 go test -count=1 -run '^TestPluginInstallSmoke$' .
 out=$(mktemp -d /tmp/wranglr-cli.XXXXXXXX)
 trap 'rm -rf "$out"' EXIT
 go build -o "$out/wranglr" .
