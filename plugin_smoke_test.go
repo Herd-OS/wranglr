@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -62,12 +63,14 @@ func TestPluginInstallSmoke(t *testing.T) {
 	data := pluginFixture(t, nil)
 	write(t, filepath.Join(dir, "SHA256SUMS"), fmt.Sprintf("%x  %s\n", sha256.Sum256(data), name), 0600)
 	path := filepath.Join(dir, "transport.go")
+	fetchLog := filepath.Join(dir, "release-request")
 	write(t, path, fmt.Sprintf(`package main
  import "os"
  func fetchPluginAsset(tag,name string,limit int64)([]byte,error){
+ if err:=os.WriteFile(%q,[]byte(name),0600);err!=nil{panic(err)}
  if tag!=%q||(name!=%q&&name!="SHA256SUMS"){panic("wrong release request")}
  return os.ReadFile(%q+"/"+name)
- }`, tag, name, dir), 0600)
+ }`, fetchLog, tag, name, dir), 0600)
 	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{"plugin_fetch.go": path}})
 	fixtureOK(err)
 	overlayPath := filepath.Join(dir, "overlay.json")
@@ -108,6 +111,78 @@ func TestPluginInstallSmoke(t *testing.T) {
 			if err := checkSkills(cwd, leadSkill); err != nil {
 				t.Fatal(err)
 			}
+			if selection == "explicit" {
+				t.Run("disabled-setup", func(t *testing.T) {
+					fixtureOK(os.Remove(fetchLog))
+					checkDisabledSetupStartup(t, binary, codex, fetchLog)
+				})
+			}
 		})
+	}
+}
+
+func checkDisabledSetupStartup(t *testing.T, binary, codex, fetchLog string) {
+	t.Helper()
+	home := os.Getenv("CODEX_HOME")
+	// The fixture simulates the Setup conversation and cookbook proof to
+	// verify a disposable project before disabling the installed skill.
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", "0")
+	expect(t, 0, "Verified personal", "setup")
+
+	config := filepath.Join(home, "config.toml")
+	cache := filepath.Join(home, "plugins/cache/wranglr-local/wranglr", pluginVersion, "skills")
+	setupPath := filepath.Join(cache, "wranglr-setup", "SKILL.md")
+	disabledConfig := contents(t, config) + fmt.Sprintf("\n[[skills.config]]\npath = %q\nenabled = false\n", setupPath)
+	write(t, config, disabledConfig, 0600)
+
+	// Discovery and listing use real Codex. The wrapper records unexpected
+	// calls and uses the fake launch observer only for the final handoff.
+	blocked := filepath.Join(f.base, "unexpected-codex-call")
+	write(t, filepath.Join(f.base, "bin", "codex"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  '--version'|'app-server --listen stdio://'|'plugin marketplace list --json'|'plugin list --json')
+    exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" CODEX_HOME="$CODEX_HOME" %s "$@";;
+esac
+if [ "$1" = --cd ] && [ "$CODEX_HOME" = %s ]; then
+  exec %s fixture-codex "$@"
+fi
+printf '%%s\n' "$*" >> %s
+exit 1
+`, shellArg(codex), shellArg(home), shellArg(f.tool), shellArg(blocked)), 0700)
+
+	client := fixtureValue(resolvePluginClient(f.root))
+	defer client.anchor.Close()
+	var evidence pluginEvidence
+	fixtureOK(client.discovery(&evidence, true))
+	for _, want := range []nativeSkill{
+		{Name: setupSkill, Path: setupPath, Plugin: pluginID, Enabled: false},
+		{Name: leadSkill, Path: filepath.Join(cache, "wranglr-lead", "SKILL.md"), Plugin: pluginID, Enabled: true},
+	} {
+		if !slices.Contains(evidence.skills, want) {
+			t.Fatalf("native discovery lacked %+v: %+v", want, evidence.skills)
+		}
+	}
+
+	before := len(fixtureCalls(t, f.codexLog))
+	for _, args := range [][]string{{"plugin", "install"}, nil} {
+		out, err := exec.Command(binary, args...).CombinedOutput()
+		if err != nil || strings.Contains(string(out), "[y/N]") ||
+			len(args) != 0 && !strings.Contains(string(out), pluginID+" version "+pluginVersion+" is enabled") {
+			t.Errorf("wranglr %q: %v %s", args, err, out)
+		}
+	}
+	calls := fixtureCalls(t, f.codexLog)[before:]
+	if len(calls) != 1 {
+		t.Errorf("expected one final Codex handoff, got %q", calls)
+	} else {
+		checkPrompt(t, calls[0], []string{"--cd", f.root, "--"}, "$"+leadSkill+"\n", f.root, f.p.personal)
+	}
+	assertAbsent(t, fetchLog)
+	assertAbsent(t, blocked)
+	if contents(t, config) != disabledConfig {
+		t.Fatal("CLI changed the selected Codex configuration")
 	}
 }

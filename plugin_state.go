@@ -326,9 +326,9 @@ func (p pluginClient) listings(e *pluginEvidence) error {
 	return nil
 }
 
-func (p pluginClient) inspect(expected string) (bool, error) {
+func (p pluginClient) inspect(expected string, allowDisabledSetup bool) (bool, error) {
 	var e pluginEvidence
-	names, err := p.discoveredNames(&e)
+	names, err := p.discoveredNames(&e, allowDisabledSetup)
 	if err != nil {
 		return false, err
 	}
@@ -341,7 +341,7 @@ func (p pluginClient) inspect(expected string) (bool, error) {
 	return e.classify(expected, p.home, names)
 }
 
-func (p pluginClient) discoveredNames(e *pluginEvidence) (map[string]bool, error) {
+func (p pluginClient) discoveredNames(e *pluginEvidence, allowDisabledSetup bool) (map[string]bool, error) {
 	if err := p.discovery(e, true); err != nil {
 		return nil, err
 	}
@@ -357,13 +357,16 @@ func (p pluginClient) discoveredNames(e *pluginEvidence) (map[string]bool, error
 		if skill.Plugin != pluginID || names[skill.Name] || !strings.HasPrefix(skill.Name, "wranglr:") {
 			return nil, errors.New("ambiguous Wranglr discovery; install or enable only the intended Lead")
 		}
-		if err := requireSkill([]nativeSkill{skill}, skill.Name); err != nil {
-			return nil, fmt.Errorf("%w; follow manual upgrade or enable instructions", err)
+		if skill.Enabled || skill.Name != setupSkill || !allowDisabledSetup {
+			if err := requireSkill([]nativeSkill{skill}, skill.Name); err != nil {
+				return nil, fmt.Errorf("%w; follow manual upgrade or enable instructions", err)
+			}
 		}
 		name := strings.TrimPrefix(skill.Name, "wranglr:")
 		if !fs.ValidPath(name) || strings.Contains(name, "/") || skill.Path != filepath.Join(cache, pluginVersion, "skills", name, "SKILL.md") {
 			return nil, errors.New("unexpected Wranglr skill path")
 		}
+		// A disabled Setup still counts as present for duplicate and partial-state checks.
 		names[skill.Name] = true
 	}
 	return names, nil

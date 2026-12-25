@@ -50,7 +50,7 @@ func (c cli) ensurePlugin(p *pluginClient, offer bool) (err error) {
 	if err := p.checkVersion(); err != nil {
 		return err
 	}
-	current, err := p.inspect("")
+	current, err := p.inspect("", true)
 	if err != nil {
 		return pluginStep("inspect Wranglr plugin", err)
 	}
@@ -145,7 +145,7 @@ func (p pluginClient) beforeAdd(stage pluginStage, expected string) error {
 	if err := p.checkHome(); err != nil {
 		return err
 	}
-	current, err := p.inspect(expected)
+	current, err := p.inspect(expected, false)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,7 @@ func (p pluginClient) beforeAdd(stage pluginStage, expected string) error {
 	if err := p.listings(&fresh); err != nil {
 		return err
 	}
-	names, err := p.discoveredNames(&fresh)
+	names, err := p.discoveredNames(&fresh, false)
 	if err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ func (p pluginClient) addPlugin(stage pluginStage) error {
 	if installed.PluginID != pluginID || installed.Name != "wranglr" || installed.MarketplaceName != localMarket || installed.Version != pluginVersion || installed.InstalledPath != filepath.Join(p.home, "plugins/cache/wranglr-local/wranglr", pluginVersion) {
 		return pluginStep("plugin add", errors.New("returned an unexpected installation"))
 	}
-	current, err := p.inspect(stage.path)
+	current, err := p.inspect(stage.path, false)
 	if err != nil {
 		return pluginStep("verify installed Lead", err)
 	}
