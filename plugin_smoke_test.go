@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func pluginFixture(t *testing.T, change func(*tar.Header, []byte) []byte) []byte {
@@ -139,19 +143,28 @@ func checkDisabledSetupStartup(t *testing.T, binary, codex, fetchLog string) {
 	write(t, config, disabledConfig, 0600)
 
 	// Discovery and listing use real Codex. The wrapper records unexpected
-	// calls and uses the fake launch observer only for the final handoff.
+	// calls and labels the simulated final session.
+	const finalSession = "TEST ONLY: simulated final Codex session"
 	blocked := filepath.Join(f.base, "unexpected-codex-call")
 	write(t, filepath.Join(f.base, "bin", "codex"), fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  'app-server --listen stdio://')
+    if [ -n "$WRANGLR_TEST_PLUGIN_DISCOVERY" ]; then
+      exec /bin/sh "$WRANGLR_TEST_PLUGIN_DISCOVERY"
+    fi;;
+esac
 case "$*" in
   '--version'|'app-server --listen stdio://'|'plugin marketplace list --json'|'plugin list --json')
     exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" CODEX_HOME="$CODEX_HOME" %s "$@";;
 esac
-if [ "$1" = --cd ] && [ "$CODEX_HOME" = %s ]; then
+if [ "$1" = --cd ] && [ "$CODEX_HOME" = %s ] && [ "$PWD" = %s ]; then
+  printf '%%s\n' %s
   exec %s fixture-codex "$@"
 fi
 printf '%%s\n' "$*" >> %s
 exit 1
-`, shellArg(codex), shellArg(home), shellArg(f.tool), shellArg(blocked)), 0700)
+`, shellArg(codex), shellArg(home), shellArg(f.root), shellArg(finalSession), shellArg(f.tool), shellArg(blocked)), 0700)
+	t.Setenv("WRANGLR_TEST_PLUGIN_DISCOVERY", "")
 
 	client := fixtureValue(resolvePluginClient(f.root))
 	defer client.anchor.Close()
@@ -161,28 +174,119 @@ exit 1
 		{Name: setupSkill, Path: setupPath, Plugin: pluginID, Enabled: false},
 		{Name: leadSkill, Path: filepath.Join(cache, "wranglr-lead", "SKILL.md"), Plugin: pluginID, Enabled: true},
 	} {
-		if !slices.Contains(evidence.skills, want) {
+		if !slices.ContainsFunc(evidence.skills, func(got pluginSkill) bool {
+			return got.Name == want.Name && got.Path == want.Path && got.Plugin == want.Plugin &&
+				got.Enabled != nil && *got.Enabled == want.Enabled
+		}) {
 			t.Fatalf("native discovery lacked %+v: %+v", want, evidence.skills)
 		}
 	}
 
-	before := len(fixtureCalls(t, f.codexLog))
-	for _, args := range [][]string{{"plugin", "install"}, nil} {
-		out, err := exec.Command(binary, args...).CombinedOutput()
-		if err != nil || strings.Contains(string(out), "[y/N]") ||
-			len(args) != 0 && !strings.Contains(string(out), pluginID+" version "+pluginVersion+" is enabled") {
-			t.Errorf("wranglr %q: %v %s", args, err, out)
+	stagingEntries := func(t *testing.T) []string {
+		t.Helper()
+		var entries []string
+		for _, entry := range fixtureValue(os.ReadDir(home)) {
+			if strings.HasPrefix(entry.Name(), "wranglr-v") {
+				entries = append(entries, entry.Name())
+			}
 		}
+		return entries
 	}
-	calls := fixtureCalls(t, f.codexLog)[before:]
-	if len(calls) != 1 {
-		t.Errorf("expected one final Codex handoff, got %q", calls)
-	} else {
-		checkPrompt(t, calls[0], []string{"--cd", f.root, "--"}, "$"+leadSkill+"\n", f.root, f.p.personal)
+	staged := stagingEntries(t)
+	if len(staged) == 0 {
+		t.Fatal("missing staging entries from the real first install")
 	}
-	assertAbsent(t, fetchLog)
-	assertAbsent(t, blocked)
-	if contents(t, config) != disabledConfig {
-		t.Fatal("CLI changed the selected Codex configuration")
+
+	for _, scenario := range []string{"real-discovery", "test-only-omitted", "test-only-null"} {
+		t.Run(scenario, func(t *testing.T) {
+			refuse := scenario != "real-discovery"
+			if refuse {
+				setup := map[string]any{"name": setupSkill, "path": setupPath, "pluginId": pluginID}
+				if scenario == "test-only-null" {
+					setup["enabled"] = nil
+				}
+				lead := map[string]any{"name": leadSkill, "path": filepath.Join(cache, "wranglr-lead", "SKILL.md"), "pluginId": pluginID, "enabled": true}
+				path := filepath.Join(t.TempDir(), "discovery.sh")
+				writePluginDiscoveryFixture(t, path, home, f.root, evidence.config, []map[string]any{setup, lead})
+				t.Setenv("WRANGLR_TEST_PLUGIN_DISCOVERY", path)
+			}
+			for _, entry := range []struct {
+				name string
+				args []string
+			}{
+				{"explicit-install", []string{"plugin", "install"}},
+				{"bare-startup", nil},
+			} {
+				t.Run(entry.name, func(t *testing.T) {
+					before := len(fixtureCalls(t, f.codexLog))
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					cmd := boundedCommand(ctx, f.root, binary, entry.args...)
+					bare := len(entry.args) == 0
+					if bare {
+						master, terminal := pluginTerminal(t, true)
+						if _, err := unix.IoctlGetWinsize(int(terminal.Fd()), unix.TIOCGWINSZ); err != nil {
+							t.Fatalf("bare startup stdin is not a terminal: %v", err)
+						}
+						_, err := fmt.Fprintln(master, "no")
+						fixtureOK(err)
+						cmd.Stdin = terminal
+					}
+					out, err := cmd.CombinedOutput()
+					output := string(out)
+					if strings.Contains(output, "[y/N]") {
+						t.Errorf("unexpected install prompt: %s", output)
+					}
+					if refuse {
+						exit, ok := err.(*exec.ExitError)
+						if !ok || exit.ExitCode() != 1 || !strings.Contains(output, "enable Codex skill $"+setupSkill) {
+							t.Errorf("expected Setup enablement refusal: %v %s", err, output)
+						}
+					} else if err != nil || !bare && !strings.Contains(output, pluginID+" version "+pluginVersion+" is enabled") {
+						t.Errorf("expected success: %v %s", err, output)
+					}
+					wantSessions := 0
+					if bare && !refuse {
+						wantSessions = 1
+					}
+					calls := fixtureCalls(t, f.codexLog)[before:]
+					if len(calls) != wantSessions || strings.Count(output, finalSession) != wantSessions {
+						t.Errorf("expected %d labeled final sessions, got %q: %s", wantSessions, calls, output)
+					} else if wantSessions == 1 {
+						checkPrompt(t, calls[0], []string{"--cd", f.root, "--"}, "$"+leadSkill+"\n", f.root, f.p.personal)
+					}
+					assertAbsent(t, fetchLog)
+					assertAbsent(t, blocked)
+					if contents(t, config) != disabledConfig {
+						t.Error("CLI changed the selected Codex configuration")
+					}
+					if got := stagingEntries(t); !slices.Equal(got, staged) {
+						t.Errorf("staging entries changed: got %q, want %q", got, staged)
+					}
+				})
+			}
+		})
 	}
+}
+
+// Only the omitted/null cases use these test-only app-server replies.
+func writePluginDiscoveryFixture(t *testing.T, path, home, cwd string, config pluginConfig, skills []map[string]any) {
+	t.Helper()
+	reply := func(id int, result any) string {
+		data, err := json.Marshal(map[string]any{"id": id, "result": result})
+		fixtureOK(err)
+		return shellArg(string(data))
+	}
+	write(t, path, fmt.Sprintf(`
+while IFS= read -r request; do
+  case "$request" in
+    *'"method":"initialize"'*) printf '%%s\n' %s;;
+    *'"method":"initialized"'*) ;;
+    *'"method":"config/read"'*) printf '%%s\n' %s;;
+    *'"method":"skills/list"'*) printf '%%s\n' %s;;
+    *) exit 1;;
+  esac
+done
+`, reply(1, map[string]any{"codexHome": home}), reply(2, map[string]any{"config": config}),
+		reply(3, map[string]any{"data": []any{map[string]any{"cwd": cwd, "skills": skills}}})), 0600)
 }

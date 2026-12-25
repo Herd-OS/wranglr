@@ -101,7 +101,7 @@ func TestPluginMissingHome(t *testing.T) {
 			}
 			check(invoke("", "plugin", "install"))
 			check(invoke("yes\n"))
-			master, terminal := pluginTerminal(t)
+			master, terminal := pluginTerminal(t, false)
 			_, err := fmt.Fprintln(master, "yes")
 			fixtureOK(err)
 			var output bytes.Buffer
@@ -111,10 +111,13 @@ func TestPluginMissingHome(t *testing.T) {
 	}
 }
 
-func pluginTerminal(t *testing.T) (*os.File, *os.File) {
+func pluginTerminal(t *testing.T, required bool) (*os.File, *os.File) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
+		if required {
+			t.Fatalf("no pseudo-terminal: %v", err)
+		}
 		t.Skipf("no pseudo-terminal: %v", err)
 	}
 	t.Cleanup(func() { master.Close() })
@@ -127,7 +130,7 @@ func pluginTerminal(t *testing.T) (*os.File, *os.File) {
 
 func exercisePluginConsent(t *testing.T, scratch, home string, downloads *int, unchanged func()) {
 	t.Helper()
-	master, terminal := pluginTerminal(t)
+	master, terminal := pluginTerminal(t, false)
 	for _, answer := range []string{"no", "yes"} {
 		var output bytes.Buffer
 		_, err := fmt.Fprintln(master, answer)

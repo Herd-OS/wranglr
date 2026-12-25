@@ -180,9 +180,15 @@ type pluginConfig struct {
 	Marketplaces map[string]json.RawMessage
 }
 
+type pluginSkill struct {
+	Name, Path string
+	Plugin     string `json:"pluginId"`
+	Enabled    *bool
+}
+
 type pluginEvidence struct {
 	config    pluginConfig
-	skills    []nativeSkill
+	skills    []pluginSkill
 	market    string
 	installed bool
 }
@@ -242,7 +248,7 @@ func (p pluginClient) discovery(e *pluginEvidence, includeSkills bool) (err erro
 	var list struct {
 		Data []struct {
 			Cwd    string
-			Skills []nativeSkill
+			Skills []pluginSkill
 			Errors []json.RawMessage
 		}
 	}
@@ -357,8 +363,10 @@ func (p pluginClient) discoveredNames(e *pluginEvidence, allowDisabledSetup bool
 		if skill.Plugin != pluginID || names[skill.Name] || !strings.HasPrefix(skill.Name, "wranglr:") {
 			return nil, errors.New("ambiguous Wranglr discovery; install or enable only the intended Lead")
 		}
-		if skill.Enabled || skill.Name != setupSkill || !allowDisabledSetup {
-			if err := requireSkill([]nativeSkill{skill}, skill.Name); err != nil {
+		enabled := skill.Enabled != nil && *skill.Enabled
+		if !allowDisabledSetup || skill.Name != setupSkill || skill.Enabled == nil || enabled {
+			native := nativeSkill{Name: skill.Name, Path: skill.Path, Plugin: skill.Plugin, Enabled: enabled}
+			if err := requireSkill([]nativeSkill{native}, skill.Name); err != nil {
 				return nil, fmt.Errorf("%w; follow manual upgrade or enable instructions", err)
 			}
 		}
