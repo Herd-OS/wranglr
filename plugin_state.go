@@ -164,6 +164,9 @@ func (p pluginClient) plugin(result any, args ...string) error {
 	}
 	data, err := p.output(ctx, append([]string{"plugin"}, args...)...)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, errPluginHomeChanged) {
+			err = context.DeadlineExceeded
+		}
 		return pluginStep("codex plugin "+operation, err)
 	}
 	if err := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(data))); err != nil {
@@ -302,7 +305,7 @@ func (p pluginClient) listings(e *pluginEvidence) error {
 		e.market = m.Root
 	}
 	var plugins struct{ Installed, Available []pluginListing }
-	if err := p.plugin(&plugins, "list", "--json"); err != nil {
+	if err := p.plugin(&plugins, "list", "--marketplace", localMarket, "--json"); err != nil {
 		return err
 	}
 	if plugins.Installed == nil || plugins.Available == nil {
@@ -381,6 +384,11 @@ func (p pluginClient) discoveredNames(e *pluginEvidence, allowDisabledSetup bool
 }
 
 func (e pluginEvidence) classify(expected, home string, names map[string]bool) (bool, error) {
+	for id := range e.config.Plugins {
+		if name, _, ok := strings.Cut(id, "@"); ok && name == "wranglr" && id != pluginID {
+			return false, errors.New("conflicting Wranglr plugin in effective configuration")
+		}
+	}
 	market, configured := e.config.Marketplaces[localMarket]
 	if configured {
 		var m struct {

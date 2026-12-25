@@ -154,7 +154,7 @@ case "$*" in
     fi;;
 esac
 case "$*" in
-  '--version'|'app-server --listen stdio://'|'plugin marketplace list --json'|'plugin list --json')
+  '--version'|'app-server --listen stdio://'|'plugin marketplace list --json'|'plugin list --marketplace wranglr-local --json')
     exec env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMPDIR" CODEX_HOME="$CODEX_HOME" %s "$@";;
 esac
 if [ "$1" = --cd ] && [ "$CODEX_HOME" = %s ] && [ "$PWD" = %s ]; then

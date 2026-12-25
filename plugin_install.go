@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -93,7 +94,10 @@ func (p pluginClient) recovery(err error) error {
 		return fmt.Errorf("%s. Original Codex home selection: %s. Verify the original Codex home before manual recovery.", strings.Join(steps, ": "), selected)
 	}
 	detail := pluginDisplay(err.Error())
-	return fmt.Errorf("%s. Intended Codex home: %s. Inspect 'codex plugin marketplace list --json' and 'codex plugin list --json', then follow the README manual install, upgrade or recovery steps.", detail, selected)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s. Codex did not respond in time; retry the command.", detail)
+	}
+	return fmt.Errorf("%s. Intended Codex home: %s. Inspect 'codex plugin marketplace list --json' and 'codex plugin list --marketplace %s --json', then follow the README manual install, upgrade or recovery steps.", detail, selected, localMarket)
 }
 
 func (p pluginClient) install() error {
