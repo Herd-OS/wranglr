@@ -122,12 +122,69 @@ func (e composeEngine) dockerCommand(ctx context.Context, args ...string) *exec.
 
 func (e composeEngine) dockerOutput(ctx context.Context, args ...string) (string, error) {
 	cmd := e.dockerCommand(ctx, args...)
-	var out limitedOutput
+	var out, stderr limitedOutput
 	cmd.Stdout = &out
+	networkCreate := len(args) >= 2 && args[0] == "network" && args[1] == "create"
+	if networkCreate {
+		cmd.Stderr = &stderr
+	}
 	if err := cmd.Run(); err != nil || out.truncated {
+		if networkCreate {
+			return "", &networkCreateError{
+				status: networkCreateStatus(cmd, err), stdoutOverflow: out.truncated,
+				detail: networkCreateDetail(&stderr), cause: errors.Join(err, ctx.Err()),
+			}
+		}
 		return "", fmt.Errorf("Docker %s failed or returned unbounded output: %w", args[0], errors.Join(err, ctx.Err()))
 	}
 	return strings.TrimSpace(out.buffer.String()), nil
+}
+
+type networkCreateError struct {
+	status, detail string
+	stdoutOverflow bool
+	cause          error
+}
+
+func (e *networkCreateError) Unwrap() error { return e.cause }
+
+func (e *networkCreateError) Error() string {
+	message := "Docker network create failed: " + e.status
+	if e.stdoutOverflow {
+		message += ", stdout exceeded output limit"
+	}
+	return message + ", " + e.detail
+}
+
+func networkCreateStatus(cmd *exec.Cmd, err error) string {
+	if state := cmd.ProcessState; state != nil {
+		if code := state.ExitCode(); code >= 0 {
+			return fmt.Sprintf("exit status %d", code)
+		}
+		if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return "process terminated by signal"
+		}
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "process canceled"
+	}
+	if cmd.Process == nil {
+		return "process could not start"
+	}
+	return "process wait failed"
+}
+
+func networkCreateDetail(stderr *limitedOutput) string {
+	if stderr.truncated {
+		return "Docker stderr truncated and omitted"
+	}
+	switch strings.TrimSuffix(stderr.buffer.String(), "\n") {
+	case "Error response from daemon: all predefined address pools have been fully subnetted",
+		"Error response from daemon: could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network":
+		return "Docker reported address pool exhaustion"
+	default:
+		return "Docker stderr omitted"
+	}
 }
 
 func (e composeEngine) readiness(ctx context.Context) error {
