@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -55,6 +56,9 @@ func fixturePluginConfig() {
 	if installed || mode == "disabled" || mode == "explicit" || mode == "competing" && market != "" {
 		plugins[pluginID] = map[string]bool{"enabled": mode != "disabled"}
 	}
+	if os.Getenv("WRANGLR_CONFLICTING_PLUGIN") != "" {
+		plugins["wranglr@other"] = map[string]bool{"enabled": true}
+	}
 	fixtureOK(json.NewEncoder(os.Stdout).Encode(map[string]any{"id": 2, "result": map[string]any{"config": map[string]any{"plugins": plugins, "marketplaces": markets}}}))
 }
 
@@ -77,7 +81,11 @@ func fixturePluginCommand(args []string) int {
 			}
 		}
 		fixtureOK(json.NewEncoder(os.Stdout).Encode(map[string]any{"marketplaces": rows}))
-	case slices.Equal(args, []string{"list", "--json"}):
+	case slices.Equal(args, []string{"list", "--marketplace", localMarket, "--json"}):
+		if os.Getenv("WRANGLR_SCOPED_LIST_FAIL") != "" {
+			fmt.Println("{}")
+			return 0
+		}
 		rows := []any{}
 		if installed {
 			rows = append(rows, map[string]any{"name": "wranglr", "pluginId": pluginID, "marketplaceName": localMarket, "version": pluginVersion, "installed": true, "enabled": true, "source": map[string]string{"source": "local", "path": market + "/wranglr"}, "marketplaceSource": pluginSource{"local", market}})
@@ -321,6 +329,36 @@ func pluginInterleave(t *testing.T, path, action string) {
 	write(t, path, "#!/bin/sh\nset -e\n"+action+"\n"+contents(t, path), 0700)
 }
 
+func TestPluginInspectionUsesLocalMarketplace(t *testing.T) {
+	f := newFixture(t)
+	fixturePluginHome(t, f)
+	f.writeCookbook(t, f.p.personal, "", "")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	expect(t, 0, "Verified personal", "setup")
+	fixtureRelease(t, nil, func() { t.Fatal("unexpected release download") })
+	pluginInterleave(t, f.base+"/bin/codex", `if test "$*" = 'plugin list --json'; then
+  echo 'remote plugin list is unavailable' >&2
+  exit 1
+fi`)
+	f.checkCalls(t, nil, "", 0, "", leadCalls, f.p.personal, "readiness")
+	f.checkCalls(t, []string{"plugin", "install"}, "", 0, "is enabled", pluginInspectCalls, "")
+
+	t.Setenv("WRANGLR_CONFLICTING_PLUGIN", "1")
+	f.checkCalls(t, nil, "", 1, "conflicting Wranglr plugin", pluginInspectCalls, "")
+	t.Setenv("WRANGLR_CONFLICTING_PLUGIN", "")
+	t.Setenv("WRANGLR_SCOPED_LIST_FAIL", "1")
+	f.checkCalls(t, nil, "", 1, "incomplete native plugin listing", pluginInspectCalls, "")
+	f.checkCalls(t, []string{"plugin", "install"}, "", 1, "incomplete native plugin listing", pluginInspectCalls, "")
+
+	p, err := resolvePluginClient(f.root)
+	fixtureOK(err)
+	defer p.anchor.Close()
+	message := p.recovery(pluginStep("codex plugin list", context.DeadlineExceeded)).Error()
+	if !strings.Contains(message, "Codex did not respond in time") || strings.Contains(message, "manual install") {
+		t.Fatal(message)
+	}
+}
+
 func TestPluginAddInterleaving(t *testing.T) {
 	for _, boundary := range []string{"marketplace", "plugin"} {
 		for _, change := range []string{"disabled", "registration"} {
@@ -342,7 +380,7 @@ func TestPluginAddInterleaving(t *testing.T) {
 				// The listing follows config/read and marketplace list. Inject
 				// once, after staging, while the earlier snapshots still agree.
 				pluginInterleave(t, f.base+"/bin/codex", `
-if test "$*" = 'plugin list --json' && test -f "$CODEX_HOME/intervene" && `+condition+`; then
+if test "$*" = 'plugin list --marketplace wranglr-local --json' && test -f "$CODEX_HOME/intervene" && `+condition+`; then
   rm "$CODEX_HOME/intervene"
   `+action+`
 fi
@@ -418,7 +456,7 @@ rmdir "$HOME/host-codex" && mkdir "$HOME/host-codex"`
 					write(t, f.base+"/armed", "", 0600)
 				} else if action != "" {
 					// Replace the selected directory before opening the install lock.
-					pluginInterleave(t, f.base+"/bin/codex", `if test "$*" = 'plugin list --json'; then `+action+`; fi`)
+					pluginInterleave(t, f.base+"/bin/codex", `if test "$*" = 'plugin list --marketplace wranglr-local --json'; then `+action+`; fi`)
 				}
 				// Require every child, including version and launch, to see the
 				// selected physical directory even with CODEX_HOME unset.

@@ -66,7 +66,8 @@ Use the same Codex home throughout. Leave `CODEX_HOME` unset for the default,
 or export an absolute path to the intended existing directory. If the home is
 missing, run Codex once to initialize it, then retry `wranglr plugin install`.
 If installation stops, verify the original home before inspecting
-`codex plugin marketplace list --json` and `codex plugin list --json` there.
+`codex plugin marketplace list --json` and
+`codex plugin list --marketplace wranglr-local --json` there.
 If only the intended marketplace was added,
 confirm its root matches the retained verified source and that no conflicting
 plugin or explicit setting exists, then run
