@@ -262,7 +262,7 @@ func TestPluginHomeBinding(t *testing.T) {
 }
 
 func TestPluginArchiveContract(t *testing.T) {
-	home := fixtureValue(os.OpenRoot(t.TempDir()))
+	home := fixtureValue(os.OpenRoot(canonicalTempDir(t)))
 	defer home.Close()
 	valid := pluginFixture(t, nil)
 	name := "wranglr-plugin_v" + pluginVersion + ".tar.gz"
