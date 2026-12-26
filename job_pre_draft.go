@@ -48,7 +48,7 @@ func requirePreDraftPlan(c cookbookConfig, checks []implementationCheck) error {
 	return nil
 }
 
-func (record jobExecution) verifyPreDraftChecks(ctx context.Context, names []string) error {
+func (record jobExecution) verifyPreDraftChecks(ctx context.Context, original approvedPlan) error {
 	book, err := record.verifyFrozenCookbook(false, boundedInputs(ctx))
 	if err != nil {
 		return err
@@ -57,9 +57,9 @@ func (record jobExecution) verifyPreDraftChecks(ctx context.Context, names []str
 	if err != nil {
 		return err
 	}
-	if requirePreDraftPlan(book.Config, record.Implementation.Checks) != nil || record.Setup.Runner != composeRunner ||
+	if original.preDraftChecks(book.Config, record.Implementation.Checks) != nil || record.Setup.Runner != composeRunner ||
 		!reflect.DeepEqual(book.Config.ImplementationChecks, settings.Checks) ||
-		checkImplementationPlan(book.Config, names, record.Implementation.Checks) != nil {
+		checkImplementationPlan(book.Config, original.RequiredChecks, record.Implementation.Checks) != nil {
 		return errors.New("repair checks differ from the authenticated managed runner")
 	}
 	_, err = record.frozenIdentity(book.Dir, composeEntry)
@@ -190,7 +190,7 @@ func (b preDraftBinding) verify(dir string, p approvedPlan, d localContinuationD
 	if err != nil {
 		return err
 	}
-	if err := requirePreDraftPlan(book.Config, checks); err != nil {
+	if err := p.preDraftChecks(book.Config, checks); err != nil {
 		return err
 	}
 	for _, r := range out.Reviews {
@@ -330,6 +330,9 @@ func (a *preDraftAcceptance) verify(ctx context.Context, p approvedPlan, importe
 	seen := make(map[string]bool, len(a.Additional))
 	for _, check := range a.Additional {
 		hasName, hasRevision, hasDigest := nonblank(check.Name), nonblank(check.Revision), nonblank(check.Evidence)
+		if slices.Contains(p.FinalChecks, check.Name) {
+			return "", errors.New("final checks must be named in requirements without a supplied pass claim")
+		}
 		// Verify each supplied claim even when another field is missing.
 		if hasName && (seen[check.Name] || completeDecision && !required[check.Name]) ||
 			hasRevision && check.Revision != imported.candidate ||
@@ -350,6 +353,9 @@ func (a *preDraftAcceptance) verify(ctx context.Context, p approvedPlan, importe
 		if err != nil || net != a.Net {
 			return "", errors.Join(err, errors.New("pre-draft acceptance differs from the outgoing net changes"))
 		}
+	}
+	for _, name := range p.FinalChecks {
+		delete(required, name)
 	}
 	if missing || len(required) != 0 {
 		return "acceptance_check", nil
@@ -420,11 +426,14 @@ func verifyPrivateRepair(ctx context.Context, dir string, original approvedPlan,
 		if err := verifyLocalInspection(ctx, p, r, out, imported, *r.Local.Inspection); err != nil {
 			return err
 		}
+		if _, err := inspectPrivateFinal(ctx, dir, p, r, out, imported, *r.Local.Inspection, false); err != nil {
+			return err
+		}
 		record, err := readPreDraftCandidateRecord(childDir, imported.candidate, r.Local.Candidate.Execution)
 		if err != nil {
 			return err
 		}
-		if err := record.verifyPreDraftChecks(ctx, original.RequiredChecks); err != nil {
+		if err := record.verifyPreDraftChecks(ctx, original); err != nil {
 			return err
 		}
 		if published != nil {
@@ -445,6 +454,9 @@ func verifyPrivateRepair(ctx context.Context, dir string, original approvedPlan,
 			SpecCommit: original.CommitID, SpecPath: original.SpecPath, SpecSHA256: original.Approval.Binding.SHA256,
 			Candidate: out.Candidate, Validation: out.Validation, Outcome: out.Outcome, EvidenceDir: out.EvidenceDir,
 			CollectionDir: filepath.Join(out.EvidenceDir, "implementation-1", "collect")}
+		if p.Stages != nil {
+			result.Focused, result.Final = out.Validation, "passed"
+		}
 		if !install {
 			store = destination
 			git := planningGit{dir: store, bare: true}

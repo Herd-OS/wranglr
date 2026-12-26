@@ -74,6 +74,30 @@ focused Lead validation at `C` separately from runner receipts and follow the
 agreed effects need no new approval. Setup, credential, boundary and other
 authorization gates still apply.
 
+### Optional staged validation
+
+On a supported Managed Compose v2 kit with focused reviews enabled and
+resolution disabled, merge these ordered selections into the brief for a
+local job or managed draft.
+
+```json
+{
+  "required_checks": ["offline-go", "status-collection", "plugin-check", "check-cli-focused"],
+  "final_checks": ["check-cli"]
+}
+```
+
+Use `wranglr plan prepare < brief.json`. After the planner is quiescent,
+run `wranglr plan review JOB_ID`. Review both nonempty, disjoint mappings,
+literal argv, failure exits and frozen cookbook identity with the spec.
+Use the returned binding verbatim in `wranglr plan seal JOB_ID < approval.json`
+with the approval reference and known consumption. Changes to stage, order,
+mapping or runner require a freshly prepared and approved job. Linked work
+inherits both lists. Ordinary test selection, additions and renames within
+scope need no reseal. An absent `final_checks` retains single-list behavior,
+including an empty collection list. A local plan grants no publication.
+Adopt the registry through the reviewed setup workflow in the cookbook.
+
 For personal Managed Compose (`Runner: "compose-v2"`), include the runner
 version and set `limits.corrections_per_category: 0` explicitly in the
 preparation brief. Include the optional integer `limits.validation_repairs`

@@ -25,6 +25,8 @@ const (
 )
 
 type composeGuestState struct {
+	FinalRepair     string `json:",omitempty"`
+	StagesSHA256    string `json:",omitempty"`
 	ValidationGrant string
 	ValidationProof string
 	Owner           string
@@ -261,6 +263,9 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 		return err
 	}
 	req := g.req.Job
+	if req.Mode == finalMode {
+		return g.prepareFinal(ctx)
+	}
 	g.state.Owner = g.req.Owner
 	binding := req.jobBinding
 	if g.req.Version == 1 {
@@ -272,7 +277,12 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 	} else if err := validateComposeBinding(binding); err != nil {
 		return err
 	}
-	if err := g.importBundle(ctx, binding, req.Implementation); err != nil {
+	seed := binding
+	if req.Implementation != nil && req.Implementation.FinalRepair != nil {
+		seed.Start = req.Implementation.FinalRepair.Head
+		g.state.FinalRepair = continuationDigest(req.Implementation.FinalRepair)
+	}
+	if err := g.importBundle(ctx, seed, req.Implementation); err != nil {
 		return err
 	}
 	if err := g.prepareNative(ctx); err != nil {
@@ -289,7 +299,7 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 	if specErr != nil {
 		return specErr
 	}
-	if err := g.verifyCheckout(ctx, g.checkout(), binding.executionStart(), true); err != nil {
+	if err := g.verifyCheckout(ctx, g.checkout(), seed.executionStart(), true); err != nil {
 		return err
 	}
 	prepared := jobPrepared{
@@ -299,9 +309,10 @@ func (g *composeGuestRun) prepare(ctx context.Context) error {
 	g.state.Prepared = prepared
 	if req.Implementation != nil {
 		expected := req.Implementation
+		g.state.StagesSHA256 = expected.StagesSHA256
 		g.state.ValidationGrant = expected.Grant
 		role := g.composeRole()
-		if expected.Head != binding.executionStart() || expected.Role != role {
+		if expected.Head != seed.executionStart() || expected.Role != role {
 			return errors.New("prepared implementation differs from the approved head or role")
 		}
 		if err := os.Mkdir(filepath.Join(g.private(), "checks"), 0700); err != nil {
@@ -676,7 +687,16 @@ func (g composeGuestRun) checkTurnBinding(turn bool) error {
 	}
 	p := g.state.Implementation
 	d := req.Implementation
-	if d.Grant != g.state.ValidationGrant {
+	head := req.executionStart()
+	if d.FinalRepair != nil {
+		if g.state.FinalRepair != continuationDigest(d.FinalRepair) {
+			return errors.New("final repair binding changed")
+		}
+		head = d.FinalRepair.Head
+	} else if g.state.FinalRepair != "" {
+		return errors.New("missing final repair proof")
+	}
+	if d.StagesSHA256 != g.state.StagesSHA256 || d.StagesSHA256 != "" && (!proposalDigest.MatchString(d.StagesSHA256) || req.jobBinding != prepared.jobBinding) || d.Grant != g.state.ValidationGrant {
 		return errors.New("managed approval changed")
 	}
 	if req.Mode == validationRepairMode {
@@ -685,7 +705,7 @@ func (g composeGuestRun) checkTurnBinding(turn bool) error {
 			!turn && (g.state.ValidationProof != d.validationProof() || g.state.Session != req.SessionID || g.state.Session == d.Failure.Root) {
 			return errors.New("invalid validation repair boundary")
 		}
-	} else if req.Attempt != 1 || req.Mode != "implement" || d.Failure != nil || g.state.ValidationProof != "" || turn && d.Head != req.executionStart() {
+	} else if req.Attempt != 1 || req.Mode != "implement" || d.Failure != nil || g.state.ValidationProof != "" || turn && d.Head != head {
 		return errors.New("invalid managed initial writer binding")
 	}
 	if req.Implementation.Context == nil || *req.Implementation.Context != p.Context ||

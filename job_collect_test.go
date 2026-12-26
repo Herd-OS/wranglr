@@ -141,7 +141,7 @@ func TestJobCollectReviewedCandidates(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := deliveryResult{a.JobID, store, a.branchRef(), a.BaseID, a.CommitID, a.SpecPath, digestBytes([]byte(fixtureSpec)),
-				selected.Candidate, validation, tc.outcome, status.EvidenceDir, collection, ""}
+				selected.Candidate, validation, tc.outcome, status.EvidenceDir, collection, "", "", ""}
 			if result != want {
 				t.Fatalf("delivery metadata %+v, want %+v", result, want)
 			}

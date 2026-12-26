@@ -74,7 +74,7 @@ func (r jobExecution) invokeImplementationDispatch(ctx context.Context, book coo
 				err = errors.New("sealed approval changed during validation repair admission")
 			}
 			if err == nil {
-				err = current.verifyImplementationContinuation(live)
+				err = current.verifyWriterContext(live, r)
 			}
 			if err != nil {
 				authorized <- err

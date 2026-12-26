@@ -890,7 +890,10 @@ func managedPlanningFixtureWithOwner(t, owner *testing.T, reviews bool, checks [
 		t.Fatal(err)
 	}
 	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
-	if slices.Equal(checks, repairCheckNames) {
+	if slices.Equal(checks, stagedFixtureChecks) {
+		settings.Checks = slices.Concat(repairCheckPlan[:3], []implementationCheck{{Name: "check-cli-focused", Argv: []string{"./scripts/check-cli-offline", "--focused"}, FailureExits: []int{1}}}, repairCheckPlan[3:])
+		settings.SetupCheck = "offline-go"
+	} else if slices.Equal(checks, repairCheckNames) {
 		settings.Checks = repairCheckPlan
 		settings.SetupCheck = "offline-go"
 	}
@@ -2323,9 +2326,31 @@ func runManagedNativeFixture() int {
 		skill, _ := jobInstruction(executionSkillDir+"/SKILL.md", false)
 		result = jobResult{true, digestBytes(raw), readinessMarker(skill)}
 	case implementationResultSchema:
+		if _, err := os.Stat(filepath.Join(filepath.Dir(home), "fixture-focused")); err == nil {
+			repair := strings.Contains(prompt, "fresh Managed Compose validation repair")
+			if repair {
+				rootID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+			}
+			result = focusedFixtureWriter(dir, prompt, repair)
+			break
+		}
 		if strings.Contains(prompt, "fresh Managed Compose validation repair") {
 			rootID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-			result = fixtureValidationWriter(dir, filepath.Dir(home), prompt, true)
+			if strings.Contains(prompt, "Final check") {
+				if !strings.Contains(prompt, "Untrusted stderr") || !strings.Contains(prompt, "Diagnose before editing") || !strings.Contains(prompt, "Final check \"verify\" exited 1") {
+					panic("missing final repair assignment")
+				}
+				git := func(args ...string) string { return fixtureValue(composeGitOutput(context.Background(), dir, args...)) }
+				if !strings.Contains(prompt, strings.TrimSpace(git("rev-parse", "HEAD"))) {
+					panic("changed repair head")
+				}
+				fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("final"), 0600))
+				git("add", "application.txt")
+				git("commit", "-qm", "correct application")
+				result = implementationResult{Candidate: new(strings.TrimSpace(git("rev-parse", "HEAD")))}
+			} else {
+				result = fixtureValidationWriter(dir, filepath.Dir(home), prompt, true)
+			}
 			break
 		}
 		if _, err := os.Stat(filepath.Join(filepath.Dir(home), "fixture-validation")); err == nil {

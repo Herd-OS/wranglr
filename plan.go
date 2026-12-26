@@ -72,6 +72,7 @@ type planningBrief struct {
 	DefaultRef            string              `json:"default_ref"`
 	TopicBranch           string              `json:"topic_branch"`
 	SpecFilename          string              `json:"spec_filename"`
+	FinalChecks           finalSelection      `json:"final_checks,omitempty"`
 	RequiredChecks        []string            `json:"required_checks"`
 	GitIdentity           planningIdentity    `json:"git_identity"`
 	Limits                planningLimits      `json:"limits"`
@@ -81,17 +82,19 @@ type planningBrief struct {
 }
 
 type preparedPlan struct {
-	Version         int          `json:"version"`
-	JobID           string       `json:"job_id"`
-	Checkout        string       `json:"checkout"`
-	SpecPath        string       `json:"spec_path"`
-	GitConfigSHA256 string       `json:"git_config_sha256"`
-	RepairProof     *repairProof `json:"repair_proof,omitempty"`
+	Stages          *validationStages `json:"validation_stages,omitempty"`
+	Version         int               `json:"version"`
+	JobID           string            `json:"job_id"`
+	Checkout        string            `json:"checkout"`
+	SpecPath        string            `json:"spec_path"`
+	GitConfigSHA256 string            `json:"git_config_sha256"`
+	RepairProof     *repairProof      `json:"repair_proof,omitempty"`
 	planningBrief
 	Setup verification `json:"setup"`
 }
 
 type proposalBinding struct {
+	StagesSHA256      string              `json:"validation_stages_sha256,omitempty"`
 	JobID             string              `json:"job_id"`
 	SpecPath          string              `json:"spec_path"`
 	BaseID            string              `json:"base_id"`
@@ -100,6 +103,7 @@ type proposalBinding struct {
 }
 
 type reviewProposal struct {
+	Stages                *validationStages        `json:"validation_stages,omitempty"`
 	ValidationRepairScope string                   `json:"validation_repair_scope,omitempty"`
 	LocalRepair           *localContinuationReview `json:"local_review_repair,omitempty"`
 	Binding               proposalBinding          `json:"binding"`
@@ -119,6 +123,7 @@ type planningApproval struct {
 }
 
 type approvedPlan struct {
+	successor bool
 	preparedPlan
 	Approval planningApproval `json:"approval"`
 	CommitID string           `json:"commit_id"`
@@ -344,6 +349,11 @@ func initializePlan(dir string, brief planningBrief, setup verification, book co
 		return preparedPlan{}, err
 	}
 	job := preparedPlan{Version: 1, JobID: filepath.Base(dir), Checkout: checkout, planningBrief: brief, Setup: setup, RepairProof: proof}
+	stages, err := job.resolveStages(book.Config)
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	job.Stages = stages
 	start := brief
 	start.BaseID = job.executionStart()
 	if err := job.git().initialize(source, format, start); err != nil {
@@ -469,7 +479,7 @@ func (p *preparedPlan) validatePreparedPlan(dir string) error {
 	if err := p.planningBrief.validate(); err != nil {
 		return err
 	}
-	return p.checkDraftPreparation(dir)
+	return errors.Join(p.checkStageRecord(), p.checkDraftPreparation(dir))
 }
 
 func (p preparedPlan) directory() string { return filepath.Dir(p.Checkout) }

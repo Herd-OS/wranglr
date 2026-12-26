@@ -192,12 +192,20 @@ func (r jobExecution) implementationSummary(cleanup *jobCleanup) jobOutcome {
 		out.AttemptKind = "repair"
 	}
 	corrections := last - 1
+	if r.Implementation.FinalRepair != nil {
+		out.ValidationRepairAttempted = true
+		out.AttemptKind = validationRepairMode
+	}
 	if last == 2 && r.canRepairValidation() {
 		out.AttemptKind = validationRepairMode
 		out.ValidationRepairAttempted = true
 		corrections = 0
 	}
 	out.ValidationCorrections, out.Candidate, out.Validation = &corrections, a.Candidate, a.Validation
+	if r.Implementation.StagesSHA256 != "" {
+		out.Focused = a.Validation
+		out.Final = "pending"
+	}
 	if cleanup == nil && r.Implementation.BoundaryDisposition == "quiescent_retained" &&
 		!r.CleanupPending && r.Stage == "finished" {
 		out.CleanupPending, out.BoundaryState = false, "quiescent_retained"
@@ -401,6 +409,9 @@ func (r jobExecution) recordedImplementationInputsWithClaim(dir string, identify
 	if err != nil {
 		return approved, inputs, err
 	}
+	if err := approved.verifySuccessor(context.Background(), r); err != nil {
+		return approved, inputs, err
+	}
 	if handoffDigest(approved) != r.Implementation.HandoffSHA256 || approved.binding() != r.Binding ||
 		!reflect.DeepEqual(approved.Setup, r.Setup) || !reflect.DeepEqual(approved.Limits, r.Limits) ||
 		approved.Approval.Decision != r.Decision || !reflect.DeepEqual(approved.Approval.Consumption, r.CarriedConsumption) {
@@ -422,7 +433,7 @@ func (r jobExecution) recordedImplementationInputsWithClaim(dir string, identify
 	if err != nil {
 		return approved, inputs, err
 	}
-	if inputs.Book.Config.ImplementationReviews != r.Implementation.ReviewsEnabled ||
+	if approved.checkStages(inputs.Book.Config) != nil || approved.stageDigest() != r.Implementation.StagesSHA256 || inputs.Book.Config.ImplementationReviews != r.Implementation.ReviewsEnabled ||
 		inputs.Book.Config.ImplementationReviewResolution != r.Implementation.ResolutionEnabled {
 		return approved, inputs, errors.New("frozen review selection differs from the implementation record")
 	}

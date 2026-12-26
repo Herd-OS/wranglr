@@ -212,7 +212,7 @@ func TestPlanDraftMenuSeal(t *testing.T) {
 		var job preparedPlan
 		planSuccess(t, brief, &job, "prepare")
 		writeDraft(t, job, spec)
-		binding := proposalBinding{job.JobID, job.SpecPath, job.BaseID, digestBytes([]byte(spec)), job.Limits.ValidationRepairs}
+		binding := proposalBinding{"", job.JobID, job.SpecPath, job.BaseID, digestBytes([]byte(spec)), job.Limits.ValidationRepairs}
 		approval := planningApproval{
 			Binding: binding, Decision: "simulated draft selection",
 			Consumption:        planningConsumption{new(int64(0)), new(int64(17))},

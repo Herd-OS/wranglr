@@ -387,7 +387,7 @@ func verifyCollectionReceipt(dir string, p approvedPlan, out jobOutcome, initial
 		r.BaseID != p.BaseID || r.SpecCommit != p.CommitID || r.SpecPath != p.SpecPath ||
 		r.SpecSHA256 != p.Approval.Binding.SHA256 || r.Validation != out.Validation ||
 		r.EvidenceDir != out.EvidenceDir || r.CollectionDir != filepath.Join(out.EvidenceDir, fmt.Sprintf("implementation-%d", out.LastAttempt), "collect") ||
-		r.OwnerAcceptanceReceipt != "" {
+		r.OwnerAcceptanceReceipt != "" || r.Focused != out.Focused || r.Final != out.Final {
 		return receipt, "", errors.Join(err, errors.New("collection receipt does not bind the original evidence and delivery store"))
 	}
 	return receipt, digest, nil
@@ -537,6 +537,17 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 	}
 	if err := i.check(ctx, newStore.dir, r); err != nil {
 		return result, err
+	}
+	if original.stageDigest() != p.stageDigest() {
+		return result, errors.New("continuation changed staged validation")
+	}
+	if p.Stages != nil {
+		if _, err := deliveryFinal(ctx, p, next, collected); err != nil {
+			return result, err
+		}
+		fresh, stop := metadataContext(checkerParent(ctx))
+		defer stop()
+		ctx = fresh
 	}
 	destination := *original.DraftIntent
 	before, observeErr := remote.observe(ctx, destination, draft)

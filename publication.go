@@ -22,6 +22,7 @@ type publicationJournal struct {
 }
 
 type publicationEffect struct {
+	Final       string                  `json:"final_receipt_sha256,omitempty"`
 	Intent      publicationIntent       `json:"intent"`
 	Disposition *publicationDisposition `json:"disposition,omitempty"`
 }
@@ -121,6 +122,9 @@ func readOriginalDraft(dir string, p approvedPlan, candidate string) (publicatio
 }
 
 func (journal publicationJournal) confirmedPair(p approvedPlan, candidate, digest string) (publicationJournal, continuationDraft, string, error) {
+	if err := journal.checkFinalHistory(p); err != nil {
+		return journal, continuationDraft{}, "", err
+	}
 	push, create := journal.Effects[0], journal.Effects[1]
 	for _, effect := range journal.Effects[:2] {
 		intent := effect.Intent
@@ -249,7 +253,20 @@ func (j *publicationJournal) perform(dir string, intent publicationIntent, effec
 			return result, err
 		}
 	}
-	j.Effects = append(j.Effects, publicationEffect{Intent: intent})
+	p, err := readSealedJob(dir)
+	if err != nil {
+		return result, err
+	}
+	if handoffDigest(p) != intent.HandoffSHA256 {
+		return result, errors.New("publication handoff changed")
+	}
+	check, cancel := context.WithTimeout(context.Background(), operationTimeout)
+	defer cancel()
+	pass, err := publicationPass(check, p, intent, true)
+	if err != nil {
+		return result, err
+	}
+	j.Effects = append(j.Effects, publicationEffect{Intent: intent, Final: pass})
 	if err := replaceJSON(dir, publicationFile, ".publication-", j, true); err != nil {
 		return result, fmt.Errorf("publication intent is uncertain: %w", err)
 	}
@@ -406,11 +423,17 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 			return result, errors.New("accepted repair requires the exact inspected payload without public findings")
 		}
 	} else {
-		out, err = verifiedContinuationTerminal(ctx, dir, p, input.Candidate)
+		if execution := selectedExecution(dir); execution != dir {
+			p, err = readSealedJob(execution)
+			if err != nil {
+				return result, err
+			}
+		}
+		out, err = verifiedContinuationTerminal(ctx, p.executionDir(), p, input.Candidate)
 		if err != nil {
 			return result, err
 		}
-		collection, _, err = verifyCollectionReceipt(dir, p, out, true)
+		collection, _, err = verifyCollectionReceipt(p.executionDir(), p, out, true)
 		if err != nil {
 			return result, err
 		}
@@ -449,6 +472,14 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	}
 	if input.Payload != nil && (input.Payload.TitleSHA256 != digestBytes([]byte(input.Title)) || input.Payload.BodySHA256 != digestBytes([]byte(body))) {
 		return result, errors.New("draft title or rendered body differs from the inspected public payload")
+	}
+	if !pending && p.Stages != nil {
+		if _, err := deliveryFinal(ctx, p, out, collection); err != nil {
+			return result, err
+		}
+		fresh, stop := metadataContext(checkerParent(ctx))
+		defer stop()
+		ctx = fresh
 	}
 	journal := publicationJournal{}
 	intent := originalPublicationIntent(p, collection, entry)

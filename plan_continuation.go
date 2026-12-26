@@ -70,7 +70,7 @@ func (r continuationReservation) digest() string {
 	r.Job, r.Prepared, r.Claim, r.Closed = "", "", "", nil
 	if r.Local != nil {
 		local := *r.Local
-		local.Candidate, local.Inspection = nil, nil
+		local.Candidate, local.Inspection, local.Final = nil, nil, nil
 		r.Local = &local
 	}
 	return continuationDigest(r)
@@ -175,8 +175,16 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 	if err := decision.verifyFinding(ctx, dir, original, out); err != nil {
 		return preparedPlan{}, err
 	}
+	finalSeconds := int64(0)
+	if original.Stages != nil {
+		_, pass, err := readFinal(ctx, original, false)
+		if err != nil {
+			return preparedPlan{}, err
+		}
+		finalSeconds = pass.Seconds
+	}
 	if decision.PlanningSeconds == nil || *decision.PlanningSeconds < 0 ||
-		*decision.PlanningSeconds >= *original.Limits.ActiveSeconds-*out.Consumption.ActiveSeconds {
+		*decision.PlanningSeconds >= *original.Limits.ActiveSeconds-*out.Consumption.ActiveSeconds-finalSeconds {
 		return preparedPlan{}, errors.New("continuation requires known planning time and remaining active allowance")
 	}
 	store := planningGit{dir: filepath.Join(dir, "delivery.git"), bare: true}
@@ -209,7 +217,7 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 		SpecEntry: entry, SpecPath: original.SpecPath, SpecSHA256: original.Approval.Binding.SHA256,
 		Decision: decision, Observed: observed, TerminalSHA256: continuationDigest(out),
 		Carried: planningConsumption{Corrections: out.Consumption.Corrections,
-			ActiveSeconds: new(*out.Consumption.ActiveSeconds + *decision.PlanningSeconds)},
+			ActiveSeconds: new(*out.Consumption.ActiveSeconds + *decision.PlanningSeconds + finalSeconds)},
 	}
 	jobs := filepath.Dir(dir)
 	reservation.Seed = filepath.Join(jobs, "continuation-seed-"+reservation.ID)
@@ -397,7 +405,7 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 	if err != nil {
 		return err
 	}
-	if p.Limits.ValidationRepairs != original.continuationAllowance(r.Decision, false) || r.Version != 1 || r.ID != p.Repair.Reservation || r.Job != p.JobID || r.Prepared != preparedDigest(p.preparedPlan) ||
+	if p.stageDigest() != original.stageDigest() || p.Limits.ValidationRepairs != original.continuationAllowance(r.Decision, false) || r.Version != 1 || r.ID != p.Repair.Reservation || r.Job != p.JobID || r.Prepared != preparedDigest(p.preparedPlan) ||
 		r.OriginalHandoff != handoffDigest(original) || r.digest() != p.RepairProof.IntentSHA256 ||
 		r.SpecCommit != p.CommitID || r.Base != p.BaseID || r.Decision.Candidate != p.RepairProof.Start ||
 		r.Decision.Assignment != p.Repair.Diagnostic || r.Seed != p.Repair.GitDir {

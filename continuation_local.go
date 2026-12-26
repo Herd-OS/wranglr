@@ -43,6 +43,7 @@ type localCandidateEvidence struct {
 }
 
 type localContinuationRecord struct {
+	Final      *finalAcceptance        `json:"final_validation,omitempty"`
 	PreDraft   *preDraftBinding        `json:"pre_draft,omitempty"`
 	Origin     localCandidateEvidence  `json:"origin"`
 	Groups     []roundFindingGroup     `json:"groups"`
@@ -120,7 +121,7 @@ var errLocalRepairJournalConflict = errors.New("local repair journal conflict")
 func (r continuationReservation) verifyLocalJournal(dir string) error {
 	if err := errors.Join(checkContinuationTemps(dir),
 		verifyLocalPin(dir, localClosurePin, r.closurePin(), r.Closed != nil),
-		verifyLocalPin(dir, localInspectionPin, continuationDigest(r.Local.Inspection), r.Local.Inspection != nil)); err != nil {
+		verifyLocalPin(dir, localInspectionPin, r.inspectionPin(), r.Local.Inspection != nil)); err != nil {
 		return fmt.Errorf("%w: %w", errLocalRepairJournalConflict, err)
 	}
 	return nil
@@ -664,6 +665,12 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 		result.Local = view
 		return result, nil
 	}
+	var accepted *finalAcceptance
+	if p.Stages != nil && p.RepairProof.PreDraft && inspection != nil {
+		if err := pendingUnchanged(dir, inspection); err != nil {
+			return continuationClosure{}, err
+		}
+	}
 	closed, evidence, err := localClosure(ctx, p, r, func(out jobOutcome, imported inspectedDelivery) error {
 		store := imported.store
 		if store != "" {
@@ -681,6 +688,9 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 			view.Reason = check.Reason
 		}
 		err := verifyLocalInspection(ctx, p, r, out, imported, *check)
+		if err == nil {
+			accepted, err = inspectPrivateFinal(ctx, dir, p, r, out, imported, *check, r.Local.Inspection == nil)
+		}
 		var stop preDraftAcceptanceStop
 		if r.Local.Inspection == nil && errors.As(err, &stop) {
 			stopped := *check
@@ -720,8 +730,26 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 		return result, nil
 	}
 	if inspection != nil {
+		if accepted != nil {
+			fresh, cancel := metadataContext(checkerParent(ctx))
+			defer cancel()
+			current, err := p.readOneOffClaim(dir)
+			if err != nil || !reflect.DeepEqual(current, r) {
+				return result, errors.New("repair reservation changed before acceptance")
+			}
+			if err := p.verifyLocalOriginBinding(fresh, dir, r); err != nil {
+				return result, err
+			}
+			_, _, err = localClosure(fresh, p, r, func(out jobOutcome, imported inspectedDelivery) error {
+				return verifyLocalInspection(fresh, p, r, out, imported, *inspection)
+			})
+			if err != nil {
+				return result, err
+			}
+			r.Local.Final = accepted
+		}
 		r.Local.Inspection = inspection
-		return result, writeLocalContinuation(dir, localInspectionPin, continuationDigest(inspection), r)
+		return result, writeLocalContinuation(dir, localInspectionPin, r.inspectionPin(), r)
 	}
 	r.Closed, r.Local.Candidate = &closed, evidence
 	return result, writeLocalContinuation(dir, localClosurePin, r.closurePin(), r)

@@ -348,7 +348,7 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 		return result, err
 	}
 	result.Stage = "repair_evidence"
-	_, receipt, err := verifyPrivateRepair(ctx, dir, p, false, history)
+	accepted, receipt, err := verifyPrivateRepair(ctx, dir, p, false, history)
 	if err != nil {
 		return result, err
 	}
@@ -437,6 +437,28 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 		}
 		if err := g.requireFinal(p, c, result.Final, entry); err != nil {
 			return result, err
+		}
+		if p.Stages != nil {
+			// Literal checks can read both the appendix and Git history. With no
+			// declared input exclusions the cleanup requires an exact-head run.
+			r, err := readOneOffContinuation(dir)
+			if err != nil {
+				return result, err
+			}
+			child, err := readSealedJob(filepath.Join(filepath.Dir(dir), r.Job))
+			if err != nil {
+				return result, err
+			}
+			parent, pass, err := readFinal(ctx, child, false)
+			if err != nil || parent.Revision != c || r.Local.Final == nil || r.Local.Final.Pass != continuationDigest(pass) {
+				return result, errors.Join(err, errors.New("missing published parent pass"))
+			}
+			if _, err := ensureFinal(ctx, p, g.dir, result.Final, continuationDigest(accepted), j.cleanupBinding(result.Final), parent.Seconds-pass.Seconds, true, true); err != nil {
+				return result, err
+			}
+			fresh, stop := metadataContext(checkerParent(ctx))
+			defer stop()
+			ctx = fresh
 		}
 		result.Stage, result.NextAction = "cleanup_preconditions", reconcileDraft
 		before, err := observe(c)

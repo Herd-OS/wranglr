@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,6 +138,9 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		}
 	case req.Implementation != nil:
 		schema, prompt = implementationResultSchema, req.Prompt
+		if req.Implementation.FinalRepair != nil {
+			head = req.Implementation.FinalRepair.Head
+		}
 		if req.Mode == validationRepairMode {
 			head = req.Implementation.Head
 			diagnostics, err := g.repairDiagnostics(control)
@@ -323,8 +327,8 @@ func (g *composeGuestRun) turn(control context.Context) (turnErr error) {
 		if err := requireComposeResult(g.out); err != nil {
 			return err
 		}
-		if req.Mode == validationRepairMode {
-			if root == g.state.Session {
+		if req.Mode == validationRepairMode || req.Implementation.FinalRepair != nil {
+			if root == g.state.Session || req.Implementation.FinalRepair != nil && root == req.Implementation.FinalRepair.Root {
 				return errors.New("validation repair reused the original root")
 			}
 			result, err := checkImplementationResult(g.out, head)
@@ -530,6 +534,10 @@ func (g composeGuestRun) check(control context.Context) (err error) {
 			return errors.New("setup validation must run before the first proof turn")
 		}
 		candidate = g.req.Proof.Revision
+	} else if g.req.Job.Mode == finalMode {
+		if g.state.Implementation != nil || g.state.Session != "" || g.req.Job.Implementation == nil || candidate == "" || g.req.Job.Implementation.Head != candidate {
+			return errors.New("invalid final check boundary")
+		}
 	} else if err := g.checkTurnBinding(false); err != nil {
 		return err
 	} else if candidate == "" || g.req.Job.Implementation.Head != candidate {
@@ -566,6 +574,24 @@ func (g composeGuestRun) check(control context.Context) (err error) {
 	cmd.Args[0] = check.Argv[0]
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + filepath.Join(checkout, ".git", "check-home"), "TMPDIR=/tmp",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=", "LC_ALL=C"}
+	staged := !isProof && (g.state.StagesSHA256 != "" || g.req.Job.Mode == finalMode)
+	verifyHistory := func(ctx context.Context) error {
+		if !staged {
+			return nil
+		}
+		return composeGitRun(ctx, checkout, io.Discard, "rev-list", "--objects", "--missing=error", candidate)
+	}
+	if err := verifyHistory(control); err != nil {
+		return err
+	}
+	base := ""
+	if !isProof && g.state.StagesSHA256 != "" {
+		base = g.state.Prepared.executionStart()
+		if !revisionPattern.MatchString(base) || composeGitRun(control, checkout, io.Discard, "merge-base", "--is-ancestor", base, candidate) != nil {
+			return errors.New("missing authenticated comparison history")
+		}
+		cmd.Env = append(cmd.Env, "WRANGLR_CHECK_BASE_OID="+base)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: composeCheckUID, Gid: composeCheckUID}}
 	out, diagnostic := implementationLog(g.req.Position, "stdout"), implementationLog(g.req.Position, "stderr")
 	status, err := g.process(ctx, cmd, g.out, out, diagnostic)
@@ -577,6 +603,12 @@ func (g composeGuestRun) check(control context.Context) (err error) {
 	defer cancelVerify()
 	if err := errors.Join(checkState.verifyCheckout(verify, checkout, candidate, false), g.verifyCheckout(verify, g.checkout(), candidate, true)); err != nil {
 		return err
+	}
+	if err := verifyHistory(verify); err != nil {
+		return err
+	}
+	if base != "" && composeGitRun(verify, checkout, io.Discard, "merge-base", "--is-ancestor", base, candidate) != nil {
+		return errors.New("comparison history changed")
 	}
 	phase = composeGuestCheckResult
 	if isProof {

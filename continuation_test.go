@@ -141,7 +141,7 @@ func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance va
 	return runOriginWithChecks(t, owner, fault, spec, allowance, repairCheckNames)
 }
 
-func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance validationAllowance, privateChecks []string) (origin reviewedOrigin) {
+func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance validationAllowance, privateChecks []string, final ...string) (origin reviewedOrigin) {
 	t.Helper()
 	requireOwnerFixtureHost(t)
 	t.Cleanup(func() { origin.logCollectStderrOnFailure(t) })
@@ -154,6 +154,12 @@ func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance vali
 		seedPrivateCheckInputs(t, f, &brief)
 		brief.RequiredChecks = privateChecks
 		origin.remoteLog = installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), fixtureValue(exec.LookPath("git")))
+	}
+	if len(final) > 0 {
+		brief.FinalChecks = final
+		if fault != "rounds-private-original" {
+			brief.RequiredChecks = []string{"literal"}
+		}
 	}
 	brief.DraftIntent = fixtureDraftIntent(brief)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(142)), allowance}

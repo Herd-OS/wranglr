@@ -59,7 +59,7 @@ func (c cli) job(args []string) int {
 	case len(args) == 2 && args[0] == "verify-managed-draft-handoff":
 		return c.verifyManagedDraftHandoff(args[1])
 	case len(args) == 2 && args[0] == "finalize-managed-draft":
-		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+		ctx, cancel := metadataContext(context.Background())
 		defer cancel()
 		if c.finalRemote == nil {
 			c.finalRemote = hostContinuationRemote{}
@@ -77,7 +77,7 @@ func (c cli) job(args []string) int {
 				return c.report(err)
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+		ctx, cancel := metadataContext(context.Background())
 		defer cancel()
 		result, err := closeContinuationWithInspection(ctx, args[1], inspection)
 		return c.planResult(result, err)
@@ -88,7 +88,7 @@ func (c cli) job(args []string) int {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		ctx, limit := context.WithTimeout(ctx, operationTimeout)
+		ctx, limit := metadataContext(ctx)
 		defer limit()
 		result, err := refreshManagedDraftStopSummary(ctx, input)
 		return c.planResult(result, err)
@@ -99,7 +99,7 @@ func (c cli) job(args []string) int {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		ctx, limit := context.WithTimeout(ctx, operationTimeout)
+		ctx, limit := metadataContext(ctx)
 		defer limit()
 		result, err := publishContinuation(ctx, inspection, hostContinuationRemote{})
 		return c.planResult(result, err)
@@ -173,7 +173,7 @@ func (c cli) openManagedDraft(id string, remote initialDraftRemote) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	ctx, limit := context.WithTimeout(ctx, operationTimeout)
+	ctx, limit := metadataContext(ctx)
 	defer limit()
 	result, err := openManagedDraft(ctx, id, input, remote)
 	return c.planResult(result, err)
@@ -196,12 +196,24 @@ func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, 
 		return outcome, err
 	}
 	defer unlock()
+	if command != "run" {
+		dir = selectedExecution(dir)
+	}
 	outcome.EvidenceDir = filepath.Join(dir, jobAttemptDir)
+	if command == "stop" && mode != "--preserve" {
+		if err := stopFinalChecker(ctx, dir); err != nil {
+			return outcome, err
+		}
+	}
 	if command == "stop" && mode == "--preserve" {
 		return preserveRecordedJob(ctx, dir, outcome)
 	}
 	if command != "run" {
-		return recoverJob(ctx, dir, outcome, command)
+		out, err := recoverJob(ctx, dir, outcome, command)
+		if err == nil && command == "status" {
+			err = reportFinalStatus(ctx, dir, &out)
+		}
+		return out, err
 	}
 	if err := checkPreviousJob(dir, &outcome); err != nil {
 		if outcome.Kind != "implementation" && outcome.PriorOutcome == "pending" && outcome.NativeSessionID == "" {
@@ -216,6 +228,9 @@ func executeJobMode(ctx context.Context, command, id, mode string) (jobOutcome, 
 	approved, book, err := admitJob(dir)
 	if err != nil {
 		return outcome, err
+	}
+	if approved.Stages != nil && mode != "--implement" {
+		return outcome, errors.New("staged validation requires implementation mode")
 	}
 	if approved.Repair != nil && mode != "--implement" {
 		return outcome, errors.New("a linked repair handoff admits only implementation")

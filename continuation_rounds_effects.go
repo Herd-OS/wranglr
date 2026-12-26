@@ -23,6 +23,17 @@ func verifyRoundEffect(ctx context.Context, dir string, original approvedPlan, p
 		return v, a, jobOutcome{}, err
 	}
 	out, err := v.replay(ctx, dir, c, attempts)
+	childDir := filepath.Join(filepath.Dir(dir), child)
+	if err == nil && selectedExecution(childDir) != childDir {
+		p, readErr := readSealedJob(selectedExecution(childDir))
+		if readErr != nil {
+			return v, a, out, readErr
+		}
+		_, a, out, err = correctedRound(ctx, p, v, c, attempts, nil, false)
+		if err == nil && (a.inspection == nil || a.inspection.Decision != decision) {
+			err = errors.New("missing accepted successor inspection")
+		}
+	}
 	return v, a, out, err
 }
 
@@ -33,6 +44,7 @@ func publishContinuationRound(ctx context.Context, dir, childDir string, origina
 	if err != nil {
 		return result, err
 	}
+	childDir = selectedExecution(childDir)
 	p, err := readSealedJob(childDir)
 	if err != nil {
 		return result, err
@@ -62,6 +74,20 @@ func publishContinuationRound(ctx context.Context, dir, childDir string, origina
 	patches, err := roundPatches(ctx, store.dir, p, i.Old, i.New)
 	if err != nil || patches != *recorded.Patches {
 		return result, errors.Join(err, errors.New("ordinary collection differs from the inspected terminal candidate"))
+	}
+	if original.stageDigest() != p.stageDigest() {
+		return result, errors.New("continuation changed staged validation")
+	}
+	if p.Stages != nil {
+		if next.RemainingSeconds == nil || recorded.PlanningSeconds == nil {
+			return result, errors.New("missing round inspection time")
+		}
+		if _, err := ensureFinal(ctx, p, store.dir, next.Candidate, continuationDigest(next), roundFinalSelection(collected, recorded), *next.RemainingSeconds-*recorded.PlanningSeconds, false, true); err != nil {
+			return result, err
+		}
+		fresh, stop := metadataContext(checkerParent(ctx))
+		defer stop()
+		ctx = fresh
 	}
 	destination := *original.DraftIntent
 	before, observeErr := remote.observe(ctx, destination, v.origin.Draft)

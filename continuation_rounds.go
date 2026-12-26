@@ -64,6 +64,13 @@ func roundCarried(v verifiedRoundOrigin, prior []roundAttempt, d continuationDec
 		return carried, errors.New("automatic repair requires known chargeable planning time")
 	}
 	consumed := *v.out.Consumption
+	if v.p.Stages != nil && len(prior) == 0 {
+		_, pass, err := readFinal(context.Background(), v.p, false)
+		if err != nil {
+			return carried, err
+		}
+		consumed.ActiveSeconds = new(*consumed.ActiveSeconds + pass.Seconds)
+	}
 	inspectionSeconds := int64(0)
 	if len(prior) > 0 {
 		tip := prior[len(prior)-1]
@@ -405,7 +412,7 @@ func (p approvedPlan) verifyRoundAdmission(ctx context.Context, dispatch, spent 
 }
 
 func roundTerminal(ctx context.Context, p approvedPlan) (roundClosed, jobOutcome, error) {
-	out, err := verifiedRepairUsage(ctx, p.directory(), p.JobID)
+	out, err := verifiedRepairUsage(ctx, p.executionDir(), p.JobID)
 	if err != nil || out.BoundaryState != "removed" || out.Preservation != nil {
 		return roundClosed{}, out, errors.Join(err, errors.New("automatic closure requires a reconciled terminal with confirmed removal"))
 	}
@@ -473,7 +480,7 @@ func verifyRoundCandidate(ctx context.Context, p approvedPlan, origin roundOrigi
 	if err != nil {
 		return err
 	}
-	dir := p.directory()
+	dir := p.executionDir()
 	scratch, err := os.MkdirTemp(dir, ".delivery-")
 	if err != nil {
 		return err
@@ -523,7 +530,7 @@ func verifyRoundCandidate(ctx context.Context, p approvedPlan, origin roundOrigi
 
 // Import a verified candidate into caller-owned scratch without publishing it.
 func importVerifiedContinuationCandidate(ctx context.Context, scratch string, p approvedPlan, out jobOutcome) (inspectedDelivery, string, error) {
-	dir := p.directory()
+	dir := p.executionDir()
 	var record jobExecution
 	if err := readJobJSON(dir, jobRecordFile, &record); err != nil {
 		return inspectedDelivery{}, "", err
@@ -575,6 +582,11 @@ func closeContinuationRound(ctx context.Context, dir string, p approvedPlan, ins
 	out, err := v.replay(ctx, dir, c, attempts)
 	if err != nil {
 		return result, err
+	}
+	if selectedExecution(p.directory()) != p.directory() {
+		p.successor = true
+		view, _, _, err := correctedRound(ctx, p, v, c, attempts, inspection, true)
+		return view, err
 	}
 	if a.closed == nil {
 		closed, terminal, err := roundTerminal(ctx, p)
