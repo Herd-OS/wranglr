@@ -80,8 +80,17 @@ func readOneOffContinuation(dir string) (continuationReservation, error) {
 	if err := checkRoundEventPins(dir, nil); err != nil {
 		return r, err
 	}
-	err := readJobJSON(dir, continuationFile, &r)
-	return r, err
+	data, err := readJobBytes(dir, continuationFile)
+	if err != nil {
+		return r, err
+	}
+	if err := decodeJobJSON(data, &r); err != nil {
+		return r, fmt.Errorf("invalid %s: %w", continuationFile, err)
+	}
+	if r.Local != nil {
+		return r, checkPrivateRecord(data)
+	}
+	return r, nil
 }
 
 // Install the immutable transition pin first. An interruption between the pin
@@ -118,6 +127,9 @@ func verifyLocalPin(dir, name, digest string, present bool) error {
 var errLocalRepairJournalConflict = errors.New("local repair journal conflict")
 
 func (r continuationReservation) verifyLocalJournal(dir string) error {
+	if r.Closed == nil && r.Local.Candidate != nil {
+		return fmt.Errorf("%w: candidate evidence without a closure", errLocalRepairJournalConflict)
+	}
 	if err := errors.Join(checkContinuationTemps(dir),
 		verifyLocalPin(dir, localClosurePin, r.closurePin(), r.Closed != nil),
 		verifyLocalPin(dir, localInspectionPin, continuationDigest(r.Local.Inspection), r.Local.Inspection != nil)); err != nil {
@@ -164,7 +176,22 @@ func (r jobExecution) verifyLocalStopClaim(dir string) error {
 	if !approved.isLocalReviewRepair() || r.Implementation != nil && r.Implementation.HandoffSHA256 != handoffDigest(approved) {
 		return errors.New("local repair stop lacks its exact sealed handoff")
 	}
-	return approved.verifyRecordedContinuationClaim()
+	origin := filepath.Join(filepath.Dir(dir), approved.Repair.OriginalJob)
+	_, err = approved.readClaimedLocalRepair(origin)
+	return err
+}
+
+// Cleanup needs the pinned child and spent claim even if the original
+// draft decision can no longer be replayed.
+func (p approvedPlan) readClaimedLocalRepair(dir string) (continuationReservation, error) {
+	r, err := p.readLocalClaim(dir)
+	if err != nil {
+		return r, err
+	}
+	if r.Claim != handoffDigest(p) {
+		return r, errors.New("local repair lacks its exact durable claim")
+	}
+	return r, r.verifyLocalJournal(dir)
 }
 
 func (p preparedPlan) localReviewDigest(b proposalBinding) string {
@@ -281,7 +308,7 @@ func verifyLocalOrigin(ctx context.Context, dir, scratch string, p approvedPlan,
 	}
 	writer := d.continuationDecision
 	writer.Assignment = d.writerAssignment()
-	if err := writer.verifyFinding(ctx, dir, p, origin.out); err != nil {
+	if err := writer.verifyAssignment(dir, p); err != nil {
 		return origin, err
 	}
 	var record jobExecution
@@ -313,23 +340,32 @@ func verifyLocalOrigin(ctx context.Context, dir, scratch string, p approvedPlan,
 	if err != nil {
 		return origin, err
 	}
-	for _, group := range d.Groups {
-		if group.Triage == nil || group.Disposition == "uncertain" || pre != nil && group.Disposition == "out_of_scope" {
-			return origin, errors.New("local repair requires explicit and resolved Lead triage")
-		}
-	}
-	groups := append([]roundFindingGroup(nil), d.Groups...)
-	for i := range groups {
-		if groups[i].Disposition == "out_of_scope" {
-			groups[i].Disposition = "dismissed"
-		}
-	}
-	if err := errors.Join(verifyRoundGroups(origin.out, d.Groups, rawSpec), verifyInitialRoundTriage(d.Groups),
-		verifyRoundSelections(groups, d.Findings), verifyRoundAssignmentRequirements(d.continuationDecision, d.Groups)); err != nil {
+	if err := d.verifyPrivateGroups(origin.out, rawSpec, pre != nil); err != nil {
 		return origin, err
 	}
 	origin.evidence, err = readLocalCandidateEvidence(dir, origin.out, imported, bundle)
 	return origin, err
+}
+
+func (d localContinuationDecision) verifyPrivateGroups(out jobOutcome, spec string, preDraft bool) error {
+	if len(d.Findings) == 0 || d.AcceptanceSHA256 != "" {
+		return errors.New("private repair requires verified selections without separate acceptance evidence")
+	}
+	selected := make(map[findingPosition]continuationSelection, len(d.Findings))
+	for _, pick := range d.Findings {
+		key := findingPosition{pick.Pass, pick.Finding}
+		if _, ok := selected[key]; ok {
+			return errors.New("duplicate selected finding")
+		}
+		selected[key] = pick
+	}
+	for _, group := range d.Groups {
+		if group.Triage == nil || group.Disposition == "uncertain" || preDraft && group.Disposition == "out_of_scope" {
+			return errors.New("private repair requires explicit and resolved Lead triage within the approved scope")
+		}
+	}
+	return errors.Join(checkFindingGroups(out, d.Groups, spec, selected), verifyInitialRoundTriage(d.Groups),
+		verifyRoundAssignmentRequirements(d.continuationDecision, d.Groups))
 }
 
 func prepareLocalContinuation(ctx context.Context, d localContinuationDecision) (preparedPlan, error) {
@@ -402,11 +438,7 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 	return job, writeLocalContinuation(dir, localPreparedPin, r.preparedPin(), r)
 }
 
-func (p approvedPlan) verifyLocalOriginBinding(ctx context.Context, dir string, r continuationReservation) error {
-	return p.verifyLocalHistory(ctx, dir, r, nil)
-}
-
-func (p approvedPlan) verifyLocalHistory(ctx context.Context, dir string, r continuationReservation, published *verifiedDraftHistory) error {
+func (p approvedPlan) verifyLocalHistory(ctx context.Context, dir string, r continuationReservation, published *verifiedDraftHistory, sealReplay bool) error {
 	if !p.RepairProof.PreDraft {
 		if err := requireLocalOrigin(dir); err != nil {
 			return err
@@ -418,25 +450,47 @@ func (p approvedPlan) verifyLocalHistory(ctx context.Context, dir string, r cont
 	if err != nil {
 		return err
 	}
-	if p.RepairProof.PreDraft {
-		want := original.planningBrief
-		want.Limits.ValidationRepairs = ""
-		want.DraftIntent, want.Repair = nil, p.Repair
-		if !reflect.DeepEqual(want, p.planningBrief) || !reflect.DeepEqual(original.Setup, p.Setup) || p.Repair.OriginalJob != original.JobID || p.CommitID != original.CommitID {
-			return errors.New("pre-draft child changed approved scope, runner or checks")
-		}
-		if r.Local.Inspection == nil {
-			if err := requireAbsent(dir, "delivery.git"); err != nil {
-				return err
-			}
+	want := original.planningBrief
+	want.Limits.ValidationRepairs = original.continuationAllowance(r.Decision, true)
+	want.DraftIntent, want.Repair = nil, p.Repair
+	if !reflect.DeepEqual(want, p.planningBrief) || !reflect.DeepEqual(original.Setup, p.Setup) || p.Repair.OriginalJob != original.JobID || p.CommitID != original.CommitID {
+		return errors.New("private repair child changed approved scope, runner or checks")
+	}
+	if p.RepairProof.PreDraft && r.Local.Inspection == nil {
+		if err := requireAbsent(dir, "delivery.git"); err != nil {
+			return err
 		}
 	}
-	if p.Limits.ValidationRepairs != original.continuationAllowance(r.Decision, true) || r.OriginalHandoff != handoffDigest(original) || r.Base != p.BaseID || r.SpecCommit != p.CommitID ||
+	if r.Decision.OriginalJob != original.JobID || r.OriginalHandoff != handoffDigest(original) || r.Base != p.BaseID || r.SpecCommit != p.CommitID ||
 		r.SpecPath != p.SpecPath || r.SpecSHA256 != p.Approval.Binding.SHA256 || r.Seed != p.Repair.GitDir ||
 		r.Decision.Candidate != p.RepairProof.Start || (localContinuationDecision{r.Decision, nil}).writerAssignment() != p.Repair.Diagnostic ||
 		p.RepairProof.Decision != original.Approval.Decision || !reflect.DeepEqual(r.Carried, p.RepairProof.Carried) ||
 		p.RepairProof.ReviewTriage != roundReviewTriage(r.Local.Groups, nil) {
 		return errors.New("local child differs from its original requirements, decision or carried usage")
+	}
+	// Only an exact repeat seal can observe a draft created from this closed
+	// repair. The caller holds the child lock and has verified the reservation pins.
+	if sealReplay && p.RepairProof.PreDraft && r.Closed != nil && r.Local.Candidate != nil &&
+		r.Local.Inspection != nil && r.Local.Inspection.Decision == roundAccept && requireAbsent(dir, publicationFile) != nil {
+		if !original.hasPreDraftGrant() || original.DraftIntent == nil {
+			return errors.New("published repair lacks the original pre-draft grant")
+		}
+		if err := verifyLocalInspectionBinding(p, r, r.Closed.Revision, r.Closed.Consumption.ActiveSeconds, *r.Local.Inspection); err != nil {
+			return err
+		}
+		ctx, err = pinDeliveryGit(ctx)
+		if err != nil {
+			return err
+		}
+		j, history, err := readFinalizationHistory(ctx, dir, original, new(finalizationResult), false)
+		if err != nil {
+			return err
+		}
+		if history.original != r.Decision.Candidate || history.candidate != r.Closed.Revision ||
+			history.entry != r.SpecEntry || j.Effects[0].Intent.Finalization.Repair != continuationDigest(r) {
+			return errors.New("published draft differs from the accepted private repair")
+		}
+		published = history
 	}
 	scratch, err := os.MkdirTemp(filepath.Dir(dir), ".local-repair-import-")
 	if err != nil {
@@ -472,7 +526,16 @@ func verifyLocalSeed(ctx context.Context, seed planningGit, original approvedPla
 	return nil
 }
 
-func (p approvedPlan) verifyLocalContinuation(dispatch, claimed bool) error {
+type localContinuationUse int
+
+const (
+	localFirstSeal localContinuationUse = iota
+	localDispatch
+	localWriter
+	localSealReplay
+)
+
+func (p approvedPlan) verifyLocalContinuation(use localContinuationUse) error {
 	dir, unlock, err := lockJob(p.Repair.OriginalJob)
 	if err != nil {
 		return err
@@ -482,20 +545,36 @@ func (p approvedPlan) verifyLocalContinuation(dispatch, claimed bool) error {
 	if err != nil {
 		return err
 	}
-	if r.Closed != nil || (!claimed && r.Claim != "") || (claimed && r.Claim != handoffDigest(p)) {
-		return errors.New("local reviewed repair slot is already spent or lacks its exact claim")
+	if !p.RepairProof.PreDraft && strings.TrimSpace(p.Approval.Decision) == strings.TrimSpace(r.Decision.Decision) {
+		return errors.New("local repair needs a distinct owner decision for this exact private repair review")
+	}
+	if use == localSealReplay {
+		// A repeated seal can observe a spent slot, but never claim or reopen it.
+		if p.PublicationAuthorized || (r.Claim != "" && r.Claim != handoffDigest(p)) ||
+			(r.Closed != nil && (r.Claim == "" || r.Closed.HandoffSHA256 != r.Claim)) ||
+			(r.Local.Inspection != nil && r.Closed == nil) {
+			return errors.New("private seal differs from its recorded authority or claim")
+		}
+	} else {
+		wantClaim := ""
+		if use == localWriter {
+			wantClaim = handoffDigest(p)
+		}
+		if r.Closed != nil || r.Claim != wantClaim {
+			return errors.New("local reviewed repair slot is already spent or lacks its exact claim")
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
-	if err := p.verifyLocalOriginBinding(ctx, dir, r); err != nil {
+	if err := p.verifyLocalHistory(ctx, dir, r, nil, use == localSealReplay); err != nil {
 		return err
 	}
-	if dispatch || claimed {
+	if use != localFirstSeal {
 		if err := requireLocalDraftAuthority(p.directory()); err != nil {
 			return err
 		}
 	}
-	if !dispatch {
+	if use != localDispatch {
 		return nil
 	}
 	r.Claim = handoffDigest(p)
@@ -645,10 +724,8 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 	if r.Local.Inspection != nil {
 		check = r.Local.Inspection
 	}
-	if check != nil {
-		if err := p.verifyLocalOriginBinding(ctx, dir, r); err != nil {
-			return continuationClosure{}, err
-		}
+	if err := p.verifyLocalHistory(ctx, dir, r, nil, false); err != nil {
+		return continuationClosure{}, err
 	}
 	view := &localContinuationClosureView{
 		Predecessor: p.RepairProof.Start, GroupDigests: make(map[string]string),

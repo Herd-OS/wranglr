@@ -303,13 +303,14 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	if strings.TrimSpace(approval.Decision) == "" {
 		return errors.New("explicit owner approval requires a decision reference")
 	}
+	preDraft := p.reviewedPreDraftPolicy(approval)
 	if digest := approval.DraftReviewSHA256; digest != "" {
 		if p.DraftIntent == nil || (string(digest) != p.draftReviewDigest(binding) &&
-			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.legacyRoundsDigest(binding) && string(digest) != p.roundsDraftReviewDigest(binding)) {
+			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.legacyRoundsDigest(binding) && preDraft == nil) {
 			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
 		}
 	}
-	if (approval.DraftOwnerResponse != "" || approval.DraftReviewSHA256 != "" && string(approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(binding)) &&
+	if (approval.DraftOwnerResponse != "" || preDraft != nil) &&
 		(p.DraftIntent == nil || approval.DraftReviewSHA256 == "" || !p.Setup.hasBoundManagedRunner() ||
 			!exactDraftSelection(approval.DraftOwnerResponse, p.DraftIntent.Repository)) {
 		return errors.New("draft_owner_response must be the exact unrestricted standard draft choice")
@@ -555,7 +556,11 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 		return approvedPlan{}, errors.New("pending seal and approved handoff coexist; reconcile Git and job state")
 	}
 	var result approvedPlan
-	if err := readJSON(dir, handoffFile, &result); err != nil {
+	read := readJSON
+	if p.isLocalReviewRepair() {
+		read = p.readPlanRecord
+	}
+	if err := read(dir, handoffFile, &result); err != nil {
 		return approvedPlan{}, err
 	}
 	if !reflect.DeepEqual(result.preparedPlan, p) || !reflect.DeepEqual(result.Approval, approval) {
@@ -563,6 +568,11 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 	}
 	if err := result.checkSealedCheckout(); err != nil {
 		return approvedPlan{}, err
+	}
+	if p.isLocalReviewRepair() {
+		if err := result.verifyLocalContinuation(localSealReplay); err != nil {
+			return approvedPlan{}, err
+		}
 	}
 	if approval.DraftOwnerResponse != "" {
 		if err := result.verifyDraftDecisionEvidence(dir, draftInitialPush, draftCreate, draftFastForward); err != nil {

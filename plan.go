@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 )
@@ -199,6 +200,11 @@ func decodePlanningInput(input io.Reader, value any) error {
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF || bounded.N == 0 {
 		return errors.New("planning input must be one JSON document of at most 1 MiB")
+	}
+	if _, private := value.(*localContinuationDecision); private {
+		if err := json.Unmarshal(raw.Bytes(), new(privateFindingFields)); err != nil {
+			return err
+		}
 	}
 	return validateJSONKeys(json.NewDecoder(&raw), false, foldJSONFieldName)
 }
@@ -430,6 +436,16 @@ func readPreparedPlan(dir string) (preparedPlan, error) {
 	var job preparedPlan
 	if err := readJSON(dir, "prepared.json", &job); err != nil {
 		return job, err
+	}
+	if job.isLocalReviewRepair() {
+		prepared, err := readJobPreparation(dir)
+		if err != nil {
+			return preparedPlan{}, err
+		}
+		if !reflect.DeepEqual(prepared, job) {
+			return preparedPlan{}, errors.New("private preparation changed during planning")
+		}
+		return prepared, nil
 	}
 	return job, job.validatePreparedPlan(dir)
 }

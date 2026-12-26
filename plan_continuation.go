@@ -289,7 +289,7 @@ func checkContinuationTerminal(p approvedPlan, out jobOutcome, candidate string)
 	return nil
 }
 
-func (d continuationDecision) verifyFinding(ctx context.Context, dir string, p approvedPlan, out jobOutcome) error {
+func (d continuationDecision) verifyAssignment(dir string, p approvedPlan) error {
 	assignment := repairInput{OriginalJob: p.JobID, Reservation: strings.Repeat("0", 64), Ref: p.branchRef(),
 		GitDir: filepath.Join(dir, "delivery.git"), Diagnostic: d.Assignment, ReviewedContinuation: true}
 	if err := assignment.validate(false); err != nil {
@@ -297,6 +297,13 @@ func (d continuationDecision) verifyFinding(ctx context.Context, dir string, p a
 	}
 	if !nonblank(d.Decision) || !nonblank(d.Requirement) || !nonblank(d.ScopeReason) {
 		return errors.New("record the explicit Lead repair decision, approved requirement and in-scope reason")
+	}
+	return nil
+}
+
+func (d continuationDecision) verifyFinding(ctx context.Context, dir string, p approvedPlan, out jobOutcome) error {
+	if err := d.verifyAssignment(dir, p); err != nil {
+		return err
 	}
 	if d.AutomaticReviewRepair && out.Outcome != ownerFindingsOutcome {
 		return errors.New("automatic review repair requires verified original review findings")
@@ -374,7 +381,10 @@ func createContinuationSeed(source planningGit, path, format, ref, head string) 
 
 func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 	if p.isLocalReviewRepair() {
-		return p.verifyLocalContinuation(dispatch, false)
+		if dispatch {
+			return p.verifyLocalContinuation(localDispatch)
+		}
+		return p.verifyLocalContinuation(localFirstSeal)
 	}
 	if p.RepairProof.ReviewBaseline != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
@@ -464,14 +474,21 @@ type continuationClosure struct {
 func (p approvedPlan) verifyRecordedContinuationClaim() error {
 	dir := filepath.Join(filepath.Dir(p.directory()), p.Repair.OriginalJob)
 	if p.isLocalReviewRepair() {
-		r, err := p.readLocalClaim(dir)
+		r, err := p.readClaimedLocalRepair(dir)
 		if err != nil {
 			return err
 		}
-		if r.Claim != handoffDigest(p) {
-			return errors.New("local repair lacks its exact durable claim")
+		if err := p.checkApproval(p.Approval); err != nil {
+			return err
 		}
-		return r.verifyLocalJournal(dir)
+		if r.Local.PreDraft != nil {
+			original, err := readSealedJob(dir)
+			if err != nil {
+				return err
+			}
+			return r.Local.PreDraft.verifyGrant(dir, original, r.Decision)
+		}
+		return nil
 	}
 	if p.RepairProof.ReviewBaseline != "" {
 		c, attempts, err := readContinuationRounds(dir)
@@ -523,6 +540,10 @@ func closeContinuation(ctx context.Context, id string) (continuationClosure, err
 }
 
 func closeContinuationWithInspection(ctx context.Context, id string, inspection *roundInspection) (continuationClosure, error) {
+	return closeContinuationInput(ctx, id, inspection, nil)
+}
+
+func closeContinuationInput(ctx context.Context, id string, inspection *roundInspection, raw []byte) (continuationClosure, error) {
 	dir, unlock, err := lockJob(id)
 	if err != nil {
 		return continuationClosure{}, err
@@ -550,6 +571,11 @@ func closeContinuationWithInspection(ctx context.Context, id string, inspection 
 		return closeContinuationRound(ctx, originalDir, p, inspection)
 	}
 	if p.isLocalReviewRepair() {
+		if raw != nil {
+			if err := json.Unmarshal(raw, new(privateFindingFields)); err != nil {
+				return continuationClosure{}, err
+			}
+		}
 		return closeLocalContinuation(ctx, originalDir, p, inspection)
 	}
 	if inspection != nil {

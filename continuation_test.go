@@ -138,10 +138,10 @@ func (origin reviewedOrigin) logCollectStderrOnFailure(t *testing.T) {
 
 func runContinuationOrigin(t, owner *testing.T, fault, spec string, allowance validationAllowance) reviewedOrigin {
 	t.Helper()
-	return runOriginWithChecks(t, owner, fault, spec, allowance, repairCheckNames)
+	return runOriginWithChecks(t, owner, fault, spec, allowance, repairCheckNames, false)
 }
 
-func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance validationAllowance, privateChecks []string) (origin reviewedOrigin) {
+func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance validationAllowance, privateChecks []string, capped bool) (origin reviewedOrigin) {
 	t.Helper()
 	requireOwnerFixtureHost(t)
 	t.Cleanup(func() { origin.logCollectStderrOnFailure(t) })
@@ -160,8 +160,14 @@ func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance vali
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
 	writeDraft(t, prepared, spec)
-	approval := reviewDraft(t, prepared)
-	approval.DraftOwnerResponse = "1"
+	var review reviewProposal
+	planSuccess(t, nil, &review, "review", prepared.JobID)
+	approval := planningApproval{Binding: review.Binding, Decision: "owner approved revised fixture spec", DraftReviewSHA256: draftReviewHash(review.DraftReviewSHA256), DraftOwnerResponse: "1"}
+	if fault == "rounds-private-original" {
+		if review.PreDraft == nil || !strings.Contains(review.PreDraft.Scope, "all verified in-scope blockers regardless of count") || !strings.Contains(review.PreDraft.Scope, "assignment, time and evidence limits") || review.PreDraft.Slots != 1 || review.PreDraft.ActiveSeconds != *prepared.Limits.ActiveSeconds || review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, allowance}) {
+			t.Fatalf("unexpected private or automatic review: %+v", review)
+		}
+	}
 	if fault == "rounds-original" {
 		// Exercise the existing post-draft policy with its original grant.
 		approval.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
@@ -184,6 +190,16 @@ func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance vali
 		planFails(t, approval, "exact recorded draft review", "seal", prepared.JobID)
 		assertAbsent(t, filepath.Join(prepared.directory(), handoffFile))
 		write(t, path, pin, 0600)
+		historical := approval
+		historical.DraftReviewSHA256 = draftReviewHash(prepared.preDraftReviewDigest(review.Binding, prepared.cappedPreDraftPolicy()))
+		planFails(t, historical, "exact recorded draft review", "seal", prepared.JobID)
+		if capped {
+			// Restore only the historical review pin. Seal, owner evidence,
+			// execution and all check and report receipts use production commands.
+			fixtureOK(replaceJSON(prepared.directory(), draftReviewFile, ".draft-reviewed-", reviewedDraft{review.Binding, string(historical.DraftReviewSHA256)}, true))
+			planFails(t, approval, "exact recorded draft review", "seal", prepared.JobID)
+			approval = historical
+		}
 	} else {
 		seedHistoricalDraftSeal(t, prepared, approval)
 	}

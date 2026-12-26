@@ -78,9 +78,28 @@ func admitJob(dir string) (approvedPlan, cookbook, error) {
 	return approved, book, err
 }
 
+// Decode the preparation before choosing its key rules. For the handoff,
+// use that validated preparation, never the handoff's own repair flags.
+func (p *preparedPlan) readPlanRecord(dir, name string, record any) error {
+	data, err := readJobBytes(dir, name)
+	if err != nil {
+		return err
+	}
+	fold := func(key string) string {
+		if p.isLocalReviewRepair() {
+			return foldJSONFieldName(key)
+		}
+		return strings.ToLower(key)
+	}
+	if err := decodeJobJSONWithKeyFold(data, record, false, fold); err != nil {
+		return fmt.Errorf("invalid %s: %w", name, err)
+	}
+	return nil
+}
+
 func readJobPreparation(dir string) (preparedPlan, error) {
 	var prepared preparedPlan
-	if err := readJobJSON(dir, "prepared.json", &prepared); err != nil {
+	if err := prepared.readPlanRecord(dir, "prepared.json", &prepared); err != nil {
 		return prepared, err
 	}
 	return prepared, prepared.validatePreparedPlan(dir)
@@ -95,7 +114,7 @@ func readSealedJob(dir string) (approvedPlan, error) {
 		return approvedPlan{}, fmt.Errorf("seal is incomplete: %w", err)
 	}
 	var approved approvedPlan
-	if err := readJobJSON(dir, handoffFile, &approved); err != nil {
+	if err := prepared.readPlanRecord(dir, handoffFile, &approved); err != nil {
 		return approved, fmt.Errorf("an exact approved handoff is required: %w", err)
 	}
 	if !reflect.DeepEqual(approved.preparedPlan, prepared) {

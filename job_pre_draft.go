@@ -180,10 +180,23 @@ func unusedPrivateSlot(dir string) error {
 		requireAbsent(dir, localClosurePin), requireAbsent(dir, localInspectionPin))
 }
 
+func (b preDraftBinding) verifyGrant(dir string, p approvedPlan, d continuationDecision) error {
+	policy := p.reviewedPreDraftPolicy(p.Approval)
+	if policy == nil || len(d.Findings) == 0 || (*policy == p.cappedPreDraftPolicy() && len(d.Findings) > 3) {
+		return errors.New("private selections exceed the exact pre-draft repair grant or are empty")
+	}
+	if b.Handoff != handoffDigest(p) || p.JobID != d.OriginalJob || d.ValidationRepairs != "" || d.AcceptanceSHA256 != "" {
+		return errors.New("private repair does not match the original draft handoff and allowance")
+	}
+	return modernDraftGrant(dir, p, draftInitialPush, draftCreate)
+}
+
 func (b preDraftBinding) verify(dir string, p approvedPlan, d localContinuationDecision, out jobOutcome, book cookbook, published *verifiedDraftHistory) error {
+	if err := b.verifyGrant(dir, p, d.continuationDecision); err != nil {
+		return err
+	}
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || book.Config.Version != jobAgreement ||
-		!p.hasPreDraftGrant() || p.JobID != d.OriginalJob || b.Handoff != handoffDigest(p) ||
-		d.ValidationRepairs != "" || out.Validation != "passed" || out.LastAttempt != 1 || len(b.Reviews) != len(reviewPasses) {
+		out.Validation != "passed" || out.LastAttempt != 1 || len(b.Reviews) != len(reviewPasses) {
 		return errors.New("private pre-draft repair requires the original draft choice, first candidate and complete verified review set")
 	}
 	checks, err := book.Config.resolveImplementationChecks(p.RequiredChecks)
@@ -198,7 +211,7 @@ func (b preDraftBinding) verify(dir string, p approvedPlan, d localContinuationD
 			return errors.New("private pre-draft review binding changed")
 		}
 	}
-	return errors.Join(modernDraftGrant(dir, p, draftInitialPush, draftCreate), checkLocalDraftTemps(dir),
+	return errors.Join(checkLocalDraftTemps(dir),
 		checkContinuationTemps(dir), checkRoundEventPins(dir, nil), requireAbsent(dir, repairRecordFile),
 		published.checkPublication(dir, p, d.Candidate), requireAbsent(dir, publicationBlockerFile),
 		requireAbsent(dir, managedDraftStopSummaryFile), requireAbsent(dir, filepath.Join(jobAttemptDir, jobPreservationDir)))
@@ -408,7 +421,7 @@ func verifyPrivateRepair(ctx context.Context, dir string, original approvedPlan,
 	if err != nil || !reflect.DeepEqual(pinned, r) {
 		return out, receipt, errors.Join(err, errors.New("private repair reservation changed"))
 	}
-	if err := errors.Join(checkContinuationTemps(childDir), requireAbsent(childDir, "delivery.git"), p.verifyLocalHistory(ctx, dir, r, published)); err != nil {
+	if err := errors.Join(checkContinuationTemps(childDir), requireAbsent(childDir, "delivery.git"), p.verifyLocalHistory(ctx, dir, r, published, false)); err != nil {
 		return out, receipt, err
 	}
 	ctx, err = pinDeliveryGit(ctx)
