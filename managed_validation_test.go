@@ -137,8 +137,8 @@ func fixtureValidationApprovalRevision(git func(...string) string, spec, head st
 	return strings.TrimSpace(git("log", "-1", "--format=%H", head, "--", spec))
 }
 
-// Exercise the pre-default record format through the original creation path,
-// including the draft preparation digest, without editing any persisted record.
+// Create an omitted-allowance plan for candidate-side preparation tests.
+// Historical identity and replay are covered by the captured approvals.
 func legacyValidationPreparation(t *testing.T, b planningBrief) preparedPlan {
 	t.Helper()
 	fixtureOK(b.validate())
@@ -162,11 +162,7 @@ func sealValidationFixture(t *testing.T, b planningBrief, scenario string) appro
 		b.DraftIntent = fixtureDraftIntent(b)
 	}
 	var p preparedPlan
-	if scenario == "legacy" {
-		p = legacyValidationPreparation(t, b)
-	} else {
-		planSuccess(t, b, &p, "prepare")
-	}
+	planSuccess(t, b, &p, "prepare")
 	writeDraft(t, p, validationFixtureSpec)
 	approval := reviewDraft(t, p)
 	approval.Consumption = planningConsumption{new(int64(0)), new(int64(22))}
@@ -188,6 +184,7 @@ func sealValidationFixture(t *testing.T, b planningBrief, scenario string) appro
 
 func TestManagedValidationRepair(t *testing.T) {
 	requireOwnerFixtureHost(t)
+	legacy := historicalValidationApprovals(t)["local"]
 	for _, tc := range []struct {
 		scenario         string
 		allowance        validationAllowance
@@ -212,7 +209,12 @@ func TestManagedValidationRepair(t *testing.T) {
 		t.Run(tc.scenario, func(t *testing.T) {
 			f, b := managedPlanningFixtureWithReviews(t, true, repairCheckNames)
 			b.Limits.ValidationRepairs = tc.allowance
-			a := sealValidationFixture(t, b, tc.scenario)
+			var a approvedPlan
+			if tc.scenario == "legacy" {
+				a = replayHistoricalValidationApproval(t, f, b, legacy, false)
+			} else {
+				a = sealValidationFixture(t, b, tc.scenario)
+			}
 			handoff := filepath.Join(a.directory(), handoffFile)
 			before := contents(t, handoff)
 			if tc.scenario == "legacy" && strings.Contains(before, "validation_repairs") {
@@ -336,16 +338,7 @@ func TestManagedValidationRepair(t *testing.T) {
 			}
 			if a.DraftIntent != nil {
 				fixtureOK(unusedPrivateSlot(a.directory()))
-				if exit == 0 {
-					binding := preDraftBinding{handoffDigest(a), ownerFixtureDigests(out)}
-					decision := localContinuationDecision{continuationDecision: continuationDecision{
-						OriginalJob: a.JobID, Candidate: out.Candidate, Findings: []continuationSelection{{}},
-					}}
-					err := binding.verify(a.directory(), a, decision, out, fixtureValue(a.currentCookbook()), nil)
-					if err == nil || !strings.Contains(err.Error(), "first candidate") {
-						t.Fatalf("passing second attempt did not stop at private repair gate: %v", err)
-					}
-				} else {
+				if exit != 0 {
 					if _, err := collectJob(t.Context(), a.JobID, collectOptions{forDraft: true}); err == nil {
 						t.Fatal("collected a stopped draft")
 					}
@@ -388,6 +381,66 @@ func TestManagedValidationRepair(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestManagedValidationRepairRefusesPreDraftClaim(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	f, brief := managedPlanningFixtureWithReviews(t, true, repairCheckNames)
+	remoteLog := installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), fixtureValue(exec.LookPath("git")))
+	p := sealValidationFixture(t, brief, "omitted")
+	dir := p.directory()
+	write(t, filepath.Join(dir, "fixture-validation"), "omitted", 0600)
+	write(t, filepath.Join(dir, "fixture-review-fault"), "validation-repair-findings", 0600)
+	requireJobState(t, f, p.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
+	out := requireJobState(t, f, p.JobID, "status", 0, ownerFindingsOutcome, "removed")
+	if !out.ValidationRepairAttempted || out.LastAttempt != 2 || out.Validation != "passed" {
+		t.Fatalf("expected a passing validation repair, got %+v", out)
+	}
+	assertFinalValidationReviewTrace(t, dir, out.Candidate, 2*len(repairCheckPlan))
+
+	var pick continuationSelection
+	for _, review := range out.Reviews {
+		if review.Pass == "tests" && len(review.Report.Findings) == 1 {
+			finding := review.Report.Findings[0]
+			if finding.Location.Reference != "scripts/check-cli-offline" || finding.Observation != "The fixture omits an alternate setup case." {
+				t.Fatalf("unexpected repair finding: %+v", finding)
+			}
+			pick = continuationSelection{review.Pass, review.EvidenceSHA256, 0, finding.Location}
+		}
+	}
+	const requirement = "Preserve the assertion that an interruption during readiness prevents\ninstallation."
+	d := preDraftDecision{localContinuationDecision{continuationDecision: continuationDecision{
+		OriginalJob: p.JobID, Candidate: out.Candidate, PlanningSeconds: new(int64(2)),
+		Decision: "Repair the missing alternate setup assertion", Requirement: requirement,
+		ScopeReason: "The alternate setup exercises the approved readiness interruption behavior.",
+		Assignment:  "Cover the alternate setup in the readiness check. " + requirement,
+		Findings:    []continuationSelection{pick},
+	}, Groups: []roundFindingGroup{{
+		ID: "alternate-setup", Disposition: "blocker", Requirement: requirement,
+		Evidence:    "The verified check script omits the alternate setup case.",
+		RepairPaths: []string{"scripts/check-cli-offline"}, Triage: &roundTriage{Priority: "P2", Relation: "new"},
+		Entries: []continuationSelection{pick},
+	}}}, preDraftBinding{handoffDigest(p), ownerFixtureDigests(out)}}
+	verified := fixtureValue(verifiedContinuationTerminal(t.Context(), dir, p, d.Candidate))
+	fixtureOK(d.verifyPrivateGroups(verified, validationFixtureSpec, true))
+	assignment := d.continuationDecision
+	assignment.Assignment = d.writerAssignment()
+	fixtureOK(assignment.verifyAssignment(dir, p))
+	if out.RemainingSeconds == nil || *out.RemainingSeconds <= *d.PlanningSeconds {
+		t.Fatal("private repair request lacks usable time")
+	}
+
+	jobs := fixtureValue(os.ReadDir(filepath.Dir(dir)))
+	trace := filepath.Join(dir, "compose-owner", "docker-trace")
+	before := contents(t, trace)
+	assertAbsent(t, filepath.Join(dir, "delivery.git"))
+	fixtureOK(unusedPrivateSlot(dir))
+	refusedPrivateWriter(t, p, d, "requires the original draft choice, first candidate and complete verified review set")
+	after := fixtureValue(os.ReadDir(filepath.Dir(dir)))
+	if !slices.EqualFunc(jobs, after, func(a, b os.DirEntry) bool { return a.Name() == b.Name() }) || contents(t, trace) != before {
+		t.Fatal("refused pre-draft request changed the jobs or writer trace")
+	}
+	checkLocalRemoteTripwire(t, t.Name(), remoteLog)
 }
 
 // Inject faults after the host synced invocation.json and before the actual
