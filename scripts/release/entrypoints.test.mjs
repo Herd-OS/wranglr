@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { assetName, checksumRow, pluginAssetName, targets } from './inputs.mjs';
+import { assetName, checksumRow, digest, pluginAssetName, targets } from './inputs.mjs';
 
 const tag = 'v0.1.0';
 const target = process.platform === 'darwin' ? 'darwin_arm64' : 'linux_amd64';
@@ -177,7 +177,11 @@ globalThis.fetch = async (url, { body }) => {
   assert.equal(readFileSync(outputPath, 'utf8'), 'ids=1,2\n');
   assert.throws(() => publish('--artifact-ids', { DUPLICATE: '1' }), /exactly two native workflow artifacts/);
   writeFileSync(requests, '');
-  publish(bundles);
+  const published = join(root, 'published');
+  publish(bundles, { GITHUB_OUTPUT: published, NATIVE_ARTIFACT_IDS: '1,2' });
+  assert.equal(readFileSync(published, 'utf8'), `marketplace=${JSON.stringify({
+    tag, commit: env.GITHUB_SHA, id: 123, artifact: 2, archive: plugin, sha256: digest(pluginArchive),
+  })}\n`);
   const writes = readFileSync(requests, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
     .filter((request) => request.body !== undefined);
   const releaseAssets = [...binaries, [plugin, pluginArchive]];

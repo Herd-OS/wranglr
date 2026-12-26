@@ -49,6 +49,8 @@ jobs:
 
   publish:
     needs: package
+    outputs:
+      marketplace: ${{ steps.assets.outputs.marketplace }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -73,6 +75,48 @@ jobs:
         with:
           artifact-ids: ${{ steps.bundles.outputs.ids }}
           path: ${{ runner.temp }}/wranglr-artifacts
-      - run: node scripts/release/publish.mjs "$RUNNER_TEMP/wranglr-artifacts"
+      - id: assets
+        run: node scripts/release/publish.mjs "$RUNNER_TEMP/wranglr-artifacts"
         env:
           GH_TOKEN: ${{ github.token }}
+          NATIVE_ARTIFACT_IDS: ${{ steps.bundles.outputs.ids }}
+
+  marketplace:
+    needs: publish
+    if: github.repository == 'Herd-OS/wranglr' && vars.WRANGLR_PUBLISH_PLUGIN_MARKETPLACE == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    env:
+      MARKETPLACE_BINDING: ${{ needs.publish.outputs.marketplace }}
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Verify retained Linux artifact
+        id: retained
+        run: node scripts/release/marketplace.mjs --artifact-id
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ steps.retained.outputs.id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/marketplace-artifact
+      - name: Publish marketplace refs
+        env:
+          OPT_IN: ${{ vars.WRANGLR_PUBLISH_PLUGIN_MARKETPLACE }}
+        run: |
+          # Actions expression string comparisons ignore case.
+          [[ "$OPT_IN" == true ]] || exit 0
+          node scripts/release/marketplace.mjs "$RUNNER_TEMP/marketplace-artifact"
+      - if: failure()
+        run: echo "::error::Marketplace publication failed for $GITHUB_REF_NAME. Retry only the marketplace job with the original retained artifact. Do not rerun publish or replace release assets."
