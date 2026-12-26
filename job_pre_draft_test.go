@@ -55,7 +55,8 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 		t.Helper()
 		child := filepath.Join(filepath.Dir(dir), id)
 		c := fixtureValue(readSealedJob(child))
-		if !c.RepairProof.PreDraft || c.Approval.Decision != p.Approval.Decision || c.DraftIntent != nil || c.Limits.ValidationRepairs != "" ||
+		if !c.RepairProof.PreDraft || c.Approval.Decision != p.Approval.Decision || c.DraftIntent != nil ||
+			p.Limits.ValidationRepairs != grantRepair || c.Limits.ValidationRepairs != "" || c.Approval.Binding.ValidationRepairs != "" ||
 			*c.Approval.Consumption.ActiveSeconds != *prior.Consumption.ActiveSeconds+2 || !slices.Equal(c.RequiredChecks, p.RequiredChecks) {
 			t.Fatal("writer changed approval, usage or checks")
 		}

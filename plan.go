@@ -307,6 +307,11 @@ func preparePlan(brief planningBrief) (preparedPlan, error) {
 		return preparedPlan{}, errors.New("planning jobs must be outside the source checkout")
 	}
 	if brief.Repair == nil {
+		// verified matched the personal kit and checkManagedPlan resolved the
+		// checks. Bind the default only when creating a new initial proposal.
+		if brief.Limits.ValidationRepairs == "" && setup.Runner == composeRunner {
+			brief.Limits.ValidationRepairs = grantRepair
+		}
 		return createPlan(jobs, brief, setup, book, source, format, nil)
 	}
 	var job preparedPlan
