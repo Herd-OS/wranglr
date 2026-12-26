@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -73,6 +74,34 @@ if [ "$#" -eq 0 ]; then`, runtime.GOROOT(), filepath.Join(t.TempDir(), "build"))
 	var prepared preparedPlan
 	planSuccess(t, b, &prepared, "prepare")
 	writeDraft(t, prepared, fixtureSpec)
+	var review reviewProposal
+	planSuccess(t, nil, &review, "review", prepared.JobID)
+	want := validationStages{continuationDigest(prepared.Setup), slices.Concat(repairCheckPlan[:3], []implementationCheck{{"check-cli-focused", []string{"./scripts/check-cli-offline", "--focused"}, []int{1}}}), repairCheckPlan[3:]}
+	if !reflect.DeepEqual(review.Stages, &want) || review.Binding.StagesSHA256 != continuationDigest(want) {
+		t.Fatal("incomplete reviewed mappings")
+	}
+	book := composeConfig(managedTestSettings(""))
+	book.ImplementationReviews = true
+	book.ImplementationChecks = slices.Concat(want.Focused, want.Final)
+	fixtureOK(prepared.preDraftChecks(book, want.Focused))
+	for _, mutate := range []func(*preparedPlan){
+		func(q *preparedPlan) { q.Stages = nil },
+		func(q *preparedPlan) { q.FinalChecks = nil },
+		func(q *preparedPlan) { q.Stages.Final[0].FailureExits = []int{17} },
+		func(q *preparedPlan) { q.Stages.Focused[0].Argv = []string{"changed"} },
+		func(q *preparedPlan) {
+			q.RequiredChecks[1], q.RequiredChecks[0] = q.RequiredChecks[0], q.RequiredChecks[1]
+		},
+		func(q *preparedPlan) { q.Setup.Runner = "other" },
+		func(q *preparedPlan) { q.Stages.Cookbook = digestBytes(nil) },
+	} {
+		var changed preparedPlan
+		fixtureOK(json.Unmarshal(fixtureValue(json.Marshal(prepared)), &changed))
+		mutate(&changed)
+		if changed.checkStages(book) == nil || changed.preDraftChecks(book, want.Focused) == nil {
+			t.Fatal("changed stage admitted")
+		}
+	}
 	approval := reviewDraft(t, prepared)
 	approval.DraftOwnerResponse = "1"
 	var p approvedPlan

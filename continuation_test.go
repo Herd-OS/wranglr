@@ -24,6 +24,7 @@ type fixtureContinuationRemote struct {
 	drift          func(*publicationObservation)
 	body           string
 	beforePush     func(planningGit)
+	afterObserve   func()
 	afterPush      func(*continuationObservation)
 }
 
@@ -32,6 +33,9 @@ func (f *fixtureContinuationRemote) observe(ctx context.Context, dest draftInten
 	got := f.observation
 	dest.PushEndpoint, dest.Transport = f.endpoint, "file"
 	err := observeContinuationGit(ctx, dest, &got)
+	if f.afterObserve != nil {
+		f.afterObserve()
+	}
 	if f.pushes > 0 && f.afterPush != nil {
 		f.afterPush(&got)
 	}
@@ -76,6 +80,9 @@ func (f *fixtureContinuationRemote) observeInitial(ctx context.Context, i public
 		var readErr error
 		o.AppendixSHA256, readErr = f.readAppendix(ctx, i)
 		err = errors.Join(err, readErr)
+	}
+	if f.afterObserve != nil {
+		f.afterObserve()
 	}
 	return o, err
 }
@@ -146,10 +153,13 @@ func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance vali
 	requireOwnerFixtureHost(t)
 	t.Cleanup(func() { origin.logCollectStderrOnFailure(t) })
 	checks := []string{"verify", "literal"}
-	if fault == "rounds-private-original" {
+	if fault == "rounds-private-original" || len(final) > 1 {
 		checks = repairCheckNames
 	}
 	f, brief := managedPlanningFixtureWithOwner(t, owner, true, checks)
+	if len(final) > 1 && fault != "rounds-private-original" {
+		seedPrivateCheckInputs(t, f, &brief)
+	}
 	if fault == "rounds-private-original" {
 		seedPrivateCheckInputs(t, f, &brief)
 		brief.RequiredChecks = privateChecks
@@ -159,6 +169,9 @@ func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance vali
 		brief.FinalChecks = final
 		if fault != "rounds-private-original" {
 			brief.RequiredChecks = []string{"literal"}
+			if len(final) > 1 {
+				brief.RequiredChecks = []string{"status-collection", "offline-go"}
+			}
 		}
 	}
 	brief.DraftIntent = fixtureDraftIntent(brief)

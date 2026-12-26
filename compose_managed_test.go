@@ -2064,6 +2064,11 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 				`printf 'checker uid=%s gid=%s\n' "$(id -u)" "$(id -g)" >&2; exec "$@"`, "credential-observer", cmd.Path}, cmd.Args[1:]...)
 			cmd.Path = "/bin/sh"
 		}
+		if action == "check" {
+			if err := traceChecker(ctx, f.home, cmd); err != nil {
+				return composeNativeStatus{}, err
+			}
+		}
 		if action == "check" && (cmd.Path == "/usr/local/bin/wranglr-plugin-check" || cmd.Path == "/usr/local/bin/wranglr-go-check") {
 			// Simulate the image programs in the independent check checkout.
 			// Record the literal input and the revision each program actually saw.
@@ -2344,8 +2349,14 @@ func runManagedNativeFixture() int {
 				if !strings.Contains(prompt, strings.TrimSpace(git("rev-parse", "HEAD"))) {
 					panic("changed repair head")
 				}
-				fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("final"), 0600))
-				git("add", "application.txt")
+				original := filepath.Dir(filepath.Dir(filepath.Dir(home)))
+				if _, err := os.Stat(filepath.Join(original, "fixture-ineffective")); err == nil {
+					fixtureOK(os.WriteFile(filepath.Join(dir, "regression_test.go"), []byte("package main\n"), 0600))
+					git("add", "regression_test.go")
+				} else {
+					fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("final"), 0600))
+					git("add", "application.txt")
+				}
 				git("commit", "-qm", "correct application")
 				result = implementationResult{Candidate: new(strings.TrimSpace(git("rev-parse", "HEAD")))}
 			} else {
@@ -2403,7 +2414,12 @@ func runManagedNativeFixture() int {
 		git := func(args ...string) string {
 			return fixtureValue(composeGitOutput(context.Background(), dir, args...))
 		}
-		git("add", "--", "application.txt")
+		if string(value) == "docs-only" {
+			fixtureOK(os.Rename(filepath.Join(dir, "application.txt"), filepath.Join(dir, "guide.md")))
+			git("add", "--", "guide.md")
+		} else {
+			git("add", "--", "application.txt")
+		}
 		reviewFault := (composeDockerFixture{home: home}).reviewFault()
 		if reviewFault == "automatic-draft-findings" {
 			fixtureOK(os.WriteFile(filepath.Join(dir, "fixture-behavior.sh"),

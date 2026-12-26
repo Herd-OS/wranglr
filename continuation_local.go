@@ -741,7 +741,14 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 				return result, err
 			}
 			_, _, err = localClosure(fresh, p, r, func(out jobOutcome, imported inspectedDelivery) error {
-				return verifyLocalInspection(fresh, p, r, out, imported, *inspection)
+				if err := verifyLocalInspection(fresh, p, r, out, imported, *inspection); err != nil {
+					return err
+				}
+				f, result, err := readFinal(fresh, p, false)
+				if err != nil || f.Selection != accepted.Pending || continuationDigest(result) != accepted.Pass {
+					return errors.Join(err, errors.New("final pass changed before acceptance"))
+				}
+				return nil
 			})
 			if err != nil {
 				return result, err

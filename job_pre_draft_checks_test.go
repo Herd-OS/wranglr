@@ -69,6 +69,22 @@ func TestPrivateCandidateChecks(t *testing.T) {
 	if strings.TrimSpace(git(t, g.checkout(), "rev-parse", "HEAD")) != c {
 		t.Fatal("writer moved")
 	}
+	g.state.StagesSHA256 = digestBytes([]byte("staged"))
+	g.req.Job.Implementation.StagesSHA256 = g.state.StagesSHA256
+	g.state.Prepared.jobBinding = g.req.Job.jobBinding
+	g.process = func(context.Context, *exec.Cmd, string, string, string) (composeNativeStatus, error) {
+		t.Fatal("unverified comparison reached checker")
+		return composeNativeStatus{}, nil
+	}
+	g.req.Job.Start = c
+	if err := g.check(ctx); err == nil || !strings.Contains(err.Error(), "approval changed") {
+		t.Fatalf("substituted comparison: %v", err)
+	}
+	g.req.Job.Start = strings.Repeat("a", len(start))
+	g.state.Prepared.jobBinding = g.req.Job.jobBinding
+	if err := g.check(ctx); err == nil || !strings.Contains(err.Error(), "comparison history") {
+		t.Fatalf("missing comparison: %v", err)
+	}
 }
 
 func TestPrivateCandidatePlan(t *testing.T) {

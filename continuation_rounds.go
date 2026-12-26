@@ -33,11 +33,15 @@ func verifyRoundOrigin(ctx context.Context, dir string, p approvedPlan, publishe
 	if err != nil {
 		return v, err
 	}
-	out, err := verifiedContinuationTerminal(ctx, dir, p, published)
+	p, err = selectedPlan(p)
+	if err != nil {
+		return v, err
+	}
+	out, err := verifiedContinuationTerminal(ctx, p.executionDir(), p, published)
 	if err != nil || out.Outcome != ownerFindingsOutcome {
 		return v, errors.Join(err, errors.New("automatic rounds require verified original actionable findings"))
 	}
-	collected, collectionSHA, err := verifyContinuationCollection(dir, p, out)
+	collected, collectionSHA, err := verifyContinuationCollection(p.executionDir(), p, out)
 	if err != nil {
 		return v, err
 	}

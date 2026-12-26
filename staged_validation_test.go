@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -55,19 +59,21 @@ func stagedDraft(t *testing.T, candidate string, allow validationAllowance) (fix
 }
 
 func TestStagedInitialPublication(t *testing.T) {
-	for _, candidate := range []string{"final", "intermediate", "unclassified"} {
+	for _, candidate := range []string{"final", "docs-only", "intermediate", "unclassified"} {
 		t.Run(candidate, func(t *testing.T) {
 			f, p, out := stagedDraft(t, candidate, "")
 			delivery := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
 			assertAbsent(t, filepath.Dir(p.finalDir(false)))
 			remote, input := initialDraftFixture(t, f, p, out, delivery.DeliveryGitDir)
+			assertCommands(t, p.directory(), out.Candidate, p.CommitID, p.Stages.Focused)
+			remote.beforePush = assertFinalPush(t, p, out.Candidate)
 			_, err := openManagedDraft(t.Context(), p.JobID, input, remote)
 			dir := p.finalDir(false)
 			if _, stat := os.Stat(filepath.Join(dir, "result.json")); stat != nil {
 				diagnostic, _ := os.ReadFile(filepath.Join(dir, "evidence", "collect", "stderr"))
 				t.Fatalf("missing result %v %s", err, diagnostic)
 			}
-			if candidate == "final" {
+			if candidate == "final" || candidate == "docs-only" {
 				if err != nil || remote.pushes != 1 || remote.creationCount != 1 {
 					t.Fatalf("expected effects: %v", err)
 				}
@@ -85,6 +91,7 @@ func TestStagedInitialPublication(t *testing.T) {
 				if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil {
 					t.Fatal("repeated rejected final")
 				}
+				assertCommands(t, dir, out.Candidate, "", p.Stages.Final)
 			}
 		})
 	}
@@ -115,6 +122,10 @@ func TestStagedRepair(t *testing.T) {
 	if !next.ValidationRepairAttempted || next.Candidate == out.Candidate || len(next.Reviews) != len(reviewPasses) || next.EvidenceDir == out.EvidenceDir {
 		t.Fatal("no fresh corrected evidence")
 	}
+	successor := fixtureValue(selectedPlan(p))
+	assertCommands(t, p.finalDir(false), out.Candidate, "", p.Stages.Final)
+	assertCommands(t, successor.executionDir(), next.Candidate, p.CommitID, p.Stages.Focused)
+	remote.beforePush = assertFinalPush(t, successor, next.Candidate)
 	corrected := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
 	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil {
 		t.Fatal("old outgoing inspection reused")
@@ -125,11 +136,32 @@ func TestStagedRepair(t *testing.T) {
 	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err != nil || remote.pushes != 1 || !remote.created {
 		t.Fatalf("corrected publication: %v", err)
 	}
+	remote.beforePush = nil
+	remote.probes, remote.pushes = 0, 0
+	acceptance := continuationAcceptance{Candidate: next.Candidate, Finding: reviewFinding{
+		Location:    reviewLocation{Kind: "source", Revision: &next.Candidate, Reference: "application.txt", Position: new("1")},
+		Observation: "Missing alternate input.", Impact: "Alternate input cannot be processed."}}
+	data := fixtureValue(json.Marshal(acceptance))
+	write(t, filepath.Join(p.directory(), "lead-acceptance-finding.json"), string(data), 0600)
+	d := continuationDecision{OriginalJob: p.JobID, Candidate: next.Candidate, Decision: "Address alternate input.", Requirement: "Verify application behavior", Assignment: "Cover the alternate application input.", ScopeReason: "Approved behavior covers this input.", PlanningSeconds: new(int64(1)), AcceptanceSHA256: digestBytes(data)}
+	prepared := fixtureValue(prepareContinuation(t.Context(), d, remote))
+	child := runContinuationFixture(t, prepared, f, "final", "continuation-repair", "reviews_complete_no_findings", 0)
+	delivered := fixtureValue(collectJob(t.Context(), child.JobID, collectOptions{}))
+	fixtureValue(closeContinuation(t.Context(), child.JobID))
+	i := continuationInspection{OriginalJob: p.JobID, NewJob: child.JobID, Old: next.Candidate, New: delivered.Candidate,
+		RepairDiffSHA256:   fixtureValue(continuationPatchDigest(t.Context(), delivered.DeliveryGitDir, next.Candidate, delivered.Candidate)),
+		OutgoingDiffSHA256: fixtureValue(continuationPatchDigest(t.Context(), delivered.DeliveryGitDir, p.BaseID, delivered.Candidate)),
+		ScopeVerified:      true, ExposureVerified: true, ChecksPreserved: true, Dispositions: []continuationFindingDisposition{{AcceptanceSHA256: d.AcceptanceSHA256, Evidence: "Alternate input assertion added."}}}
+	remote.beforePush = assertFinalPush(t, child, i.New)
+	fixtureValue(publishContinuation(t.Context(), i, remote))
+	if remote.pushes != 1 || remote.oldValues[len(remote.oldValues)-1] != next.Candidate {
+		t.Fatal("update did not lease the corrected head")
+	}
 }
 
 func TestStagedReviewedUpdates(t *testing.T) {
 	t.Run("rounds", func(t *testing.T) {
-		origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", "", nil, "verify")
+		origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", "", nil, "plugin-check", "check-cli")
 		testManagedDraftRoundScenario(t, "staged-third", origin)
 	})
 	t.Run("one-off", func(t *testing.T) {
@@ -146,6 +178,20 @@ func TestStagedReviewedUpdates(t *testing.T) {
 			OutgoingDiffSHA256: fixtureValue(continuationPatchDigest(t.Context(), store, original.BaseID, out.Candidate)),
 			ScopeVerified:      true, ExposureVerified: true, ChecksPreserved: true, Dispositions: []continuationFindingDisposition{{Selection: &decision.Findings[0], Evidence: "alternate input now has an exact assertion"}}}
 		assertAbsent(t, filepath.Dir(p.finalDir(false)))
+		assertCommands(t, p.directory(), out.Candidate, prior.Candidate, p.Stages.Focused)
+		remote.beforePush = assertFinalPush(t, p, out.Candidate)
+		for _, path := range []string{
+			filepath.Join(original.finalDir(false), "evidence", "collect", implementationLog(0, "stdout")),
+			filepath.Join(original.directory(), publicationFile), filepath.Join(original.directory(), continuationFile),
+			filepath.Join(p.directory(), "prepared.json"), filepath.Join(p.finalDir(false), "evidence", "collect", "collected.json"),
+		} {
+			var saved string
+			remote.afterObserve = func() { remote.afterObserve = nil; saved = contents(t, path); write(t, path, saved+"!", 0600) }
+			if _, err := publishContinuation(t.Context(), i, remote); err == nil || remote.afterObserve != nil || remote.pushes != 0 {
+				t.Fatalf("stale update %s: %v", path, err)
+			}
+			write(t, path, saved, 0600)
+		}
 		if _, err := publishContinuation(t.Context(), i, remote); err != nil || remote.pushes != 1 {
 			t.Fatalf("reviewed update: %v", err)
 		}
@@ -155,7 +201,171 @@ func TestStagedReviewedUpdates(t *testing.T) {
 	})
 }
 
+func TestStagedRoundStop(t *testing.T) {
+	origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, nil, "verify")
+	testManagedDraftRoundScenario(t, "staged-correction-stop", origin)
+}
+
 func TestStagedRoundRepair(t *testing.T) {
 	origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, nil, "verify")
 	testManagedDraftRoundScenario(t, "staged-correction", origin)
+}
+
+type observedCheck struct {
+	Head, Base string
+	Args       []string
+}
+
+// Record what the simulated image actually received before any executable
+// substitution. Final checks have an independent owner and no comparison.
+func traceChecker(ctx context.Context, home string, cmd *exec.Cmd) error {
+	observed := observedCheck{Args: cmd.Args}
+	for _, item := range cmd.Env {
+		if base, ok := strings.CutPrefix(item, "WRANGLR_CHECK_BASE_OID="); ok {
+			observed.Base = base
+		}
+	}
+	dir := filepath.Dir(home)
+	stage := filepath.Base(filepath.Dir(dir))
+	if stage != "final-validation" && stage != "cleanup-validation" && observed.Base == "" {
+		return nil
+	}
+	head, err := composeGitOutput(ctx, cmd.Dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	observed.Head = strings.TrimSpace(head)
+	if stage == "final-validation" {
+		p, err := readSealedJob(filepath.Dir(filepath.Dir(dir)))
+		if err != nil {
+			return err
+		}
+		if p.isLocalReviewRepair() && p.RepairProof.PreDraft {
+			var intent finalIntent
+			if err := readJobJSON(dir, "intent.json", &intent); err != nil {
+				return err
+			}
+			if err := errors.Join(intent.verify(ctx, p), intent.admitPending(ctx, p)); err != nil {
+				return err
+			}
+		}
+	}
+	file, err := os.OpenFile(filepath.Join(home, "checks.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(json.NewEncoder(file).Encode(observed), file.Close())
+}
+
+func assertCommands(t *testing.T, dir, head, base string, checks []implementationCheck) {
+	t.Helper()
+	var expected bytes.Buffer
+	for _, check := range checks {
+		fixtureOK(json.NewEncoder(&expected).Encode(observedCheck{head, base, check.Argv}))
+	}
+	if got := contents(t, filepath.Join(dir, "compose-owner", "checks.jsonl")); got != expected.String() {
+		t.Fatalf("executed %s want %s", got, expected.String())
+	}
+}
+func assertFinalPush(t *testing.T, p approvedPlan, head string) func(planningGit) {
+	return func(planningGit) {
+		assertCommands(t, p.finalDir(false), head, "", p.Stages.Final)
+		f, _, err := readFinal(t.Context(), p, false)
+		if err != nil || f.Revision != head {
+			t.Fatalf("push without exact final pass: %v", err)
+		}
+	}
+}
+
+func TestStagedNonblocking(t *testing.T) {
+	origin := runOriginWithChecks(t, t, "draft-findings", fixtureSpec, "", nil, "verify")
+	f, p, out := origin.f, origin.plan, origin.out
+	triage := fixtureNonblockingTriage(p, out)
+	path := filepath.Join(f.base, "triage.json")
+	write(t, path, string(fixtureValue(json.Marshal(triage))), 0600)
+	if _, diag, code := runCollectCLI(t, f, p.JobID, "--nonblocking-triage", path); code != 0 {
+		t.Fatal(diag)
+	}
+	remote, input := initialDraftFixture(t, f, p, out, filepath.Join(p.directory(), "delivery.git"))
+	input.Findings = nil
+	body := input.Body + "\n\n" + approvedDraftLink(*p.DraftIntent, p.CommitID, p.SpecPath)
+	input.Payload = &draftPayloadInspection{digestBytes([]byte(input.Title)), digestBytes([]byte(body))}
+	remote.beforePush = assertFinalPush(t, p, out.Candidate)
+	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err != nil || remote.body != body || remote.pushes != 1 || remote.creationCount != 1 {
+		t.Fatalf("nonblocking draft: %v", err)
+	}
+}
+
+type uncertainPush struct{ *fixtureContinuationRemote }
+
+func (r uncertainPush) push(ctx context.Context, d draftIntent, g planningGit, old, next string) error {
+	return errors.Join(r.fixtureContinuationRemote.push(ctx, d, g, old, next), errors.New("lost confirmation"))
+}
+
+func TestStagedPublicationRecovery(t *testing.T) {
+	f, p, out := stagedDraft(t, "final", "")
+	delivery := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
+	remote, input := initialDraftFixture(t, f, p, out, delivery.DeliveryGitDir)
+	remote.beforePush = assertFinalPush(t, p, out.Candidate)
+	dir := filepath.Join(p.finalDir(false), "evidence", "collect")
+	for _, name := range []string{"blocked.json", "candidate.bundle", "candidate.diff"} {
+		path := filepath.Join(dir, name)
+		remote.afterObserve = func() { remote.afterObserve = nil; write(t, path, "{}", 0600) }
+		if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil || !strings.Contains(err.Error(), "stale final validation evidence") || remote.afterObserve != nil || remote.pushes != 0 {
+			t.Fatalf("conflicting %s: %v", name, err)
+		}
+		fixtureOK(os.Remove(path))
+		assertAbsent(t, filepath.Join(p.directory(), publicationFile))
+	}
+	remote.afterObserve = func() {
+		remote.afterObserve = nil
+		git(t, delivery.DeliveryGitDir, "update-ref", p.branchRef(), p.CommitID, out.Candidate)
+	}
+	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil || remote.pushes != 0 {
+		t.Fatal("pushed changed tip")
+	}
+	git(t, delivery.DeliveryGitDir, "update-ref", p.branchRef(), out.Candidate, p.CommitID)
+	if result, err := openManagedDraft(t.Context(), p.JobID, input, uncertainPush{remote}); err == nil || result.Outcome != "unresolved" {
+		t.Fatalf("lost push confirmation: %v", err)
+	}
+	requireJobState(t, f, p.JobID, "status", 0, "reviews_complete_no_findings", "removed")
+	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil || remote.pushes != 1 || remote.creationCount != 0 {
+		t.Fatal("repeated uncertain effect")
+	}
+	assertCommands(t, p.finalDir(false), out.Candidate, "", p.Stages.Final)
+}
+
+func TestStagedSpentRepair(t *testing.T) {
+	f, p, out := stagedDraft(t, "intermediate", grantRepair)
+	write(t, filepath.Join(p.directory(), "fixture-ineffective"), "test-only", 0600)
+	first := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
+	remote, input := initialDraftFixture(t, f, p, out, first.DeliveryGitDir)
+	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil || !strings.Contains(err.Error(), "fresh collection") {
+		t.Fatalf("missing correction: %v", err)
+	}
+	next := requireJobState(t, f, p.JobID, "status", 0, "reviews_complete_no_findings", "removed")
+	corrected := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
+	if paths := git(t, corrected.DeliveryGitDir, "diff", "--name-only", out.Candidate, next.Candidate); paths != "regression_test.go\n" {
+		t.Fatalf("not a test-only correction: %q", paths)
+	}
+	input.Candidate, input.Outgoing.Candidate = next.Candidate, next.Candidate
+	input.Outgoing.DiffSHA256 = fixtureValue(continuationPatchDigest(t.Context(), corrected.DeliveryGitDir, p.BaseID, next.Candidate))
+	for range 2 {
+		if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil || !strings.Contains(err.Error(), "check_failed") {
+			t.Fatalf("second failure: %v", err)
+		}
+	}
+	successor := fixtureValue(selectedPlan(p))
+	assertCommands(t, successor.finalDir(false), next.Candidate, "", p.Stages.Final)
+	assertCommands(t, p.finalDir(false), out.Candidate, "", p.Stages.Final)
+	if remote.pushes != 0 || remote.creationCount != 0 {
+		t.Fatal("published after second failure")
+	}
+	for _, dir := range []string{p.directory(), successor.executionDir()} {
+		if strings.Count(contents(t, filepath.Join(dir, "compose-owner", "docker-trace")), "native turn\n") != 1 {
+			t.Fatal("unexpected writer count")
+		}
+	}
+	assertAbsent(t, filepath.Join(successor.executionDir(), successorRoot))
+	assertAbsent(t, filepath.Join(p.directory(), publicationFile))
 }

@@ -80,13 +80,18 @@ func (f finalIntent) verify(ctx context.Context, p approvedPlan) error {
 	if p.isLocalReviewRepair() && p.RepairProof.PreDraft {
 		original := filepath.Join(filepath.Dir(p.executionDir()), p.Repair.OriginalJob)
 		var pending pendingInspection
-		if err := readJobJSON(original, pendingInspectionFile, &pending); err != nil || pending.Inspection != continuationDigest(pending.Request) || continuationDigest(pending) != f.Selection || pending.Revision != f.Revision || pending.Terminal != f.Terminal || pending.Child != f.Handoff || pending.Stages != f.Stages || pending.Seconds != f.Seconds {
+		if err := readJobJSON(original, pendingInspectionFile, &pending); err != nil || verifyLocalPin(original, pendingPin, f.Selection, true) != nil || pending.Inspection != continuationDigest(pending.Request) || continuationDigest(pending) != f.Selection || pending.Revision != f.Revision || pending.Terminal != f.Terminal || pending.Child != f.Handoff || pending.Stages != f.Stages || pending.Seconds != f.Seconds {
 			return errors.New("pending final inspection changed")
 		}
 	} else {
 		collection, _, err := verifyCollectionReceipt(p.executionDir(), p, out, !p.isContinuation())
 		if err != nil {
 			return err
+		}
+		if collection.Nonblocking != nil {
+			if err := collection.replayNonblocking(ctx, p.executionDir(), p, out); err != nil {
+				return err
+			}
 		}
 		selection := continuationDigest(collection)
 		seconds := *out.RemainingSeconds
@@ -100,7 +105,7 @@ func (f finalIntent) verify(ctx context.Context, p approvedPlan) error {
 			inspection := a.inspection
 			if p.successor {
 				var successor correctedInspection
-				if err := readJobJSON(p.executionDir(), "corrected-inspection.json", &successor); err != nil || successor.Previous != chain.tip() {
+				if err := readJobJSON(p.executionDir(), correctedInspectionFile, &successor); err != nil || successor.verifyPins(p) != nil || successor.Previous != chain.tip() {
 					return errors.New("changed corrected inspection")
 				}
 				inspection = &successor.Inspection
@@ -198,7 +203,11 @@ func (f finalIntent) inspect(ctx context.Context, p approvedPlan) (finalStageRes
 	if outcome == "passed" && len(receipt.Checks) != len(p.Stages.Final) {
 		return result, errors.New("incomplete final check list")
 	}
-	return finalStageResult{receipt.Intent, continuationDigest(receipt), continuationDigest(status), outcome, (status.WallMilliseconds + 999) / 1000}, nil
+	process, err := implementationEvidenceDigest(ctx, dir, "invocation.json", "exit.json", "stdout", "stderr")
+	if err != nil {
+		return result, err
+	}
+	return finalStageResult{receipt.Intent, continuationDigest(receipt), process, outcome, (status.WallMilliseconds + 999) / 1000}, nil
 }
 
 func readFinal(ctx context.Context, p approvedPlan, cleanup bool) (finalIntent, finalStageResult, error) {
@@ -326,25 +335,22 @@ func publicationPass(ctx context.Context, p approvedPlan, i publicationIntent, l
 		if !filepath.IsLocal(i.Continuation.NewJob) || filepath.Base(i.Continuation.NewJob) != i.Continuation.NewJob {
 			return "", errors.New("invalid continuation job")
 		}
-		selected, err = readSealedJob(filepath.Join(filepath.Dir(p.executionDir()), i.Continuation.NewJob))
+		selected, err = readSealedJob(filepath.Join(filepath.Dir(p.directory()), i.Continuation.NewJob))
 		if err != nil || handoffDigest(selected) != i.Continuation.NewHandoffSHA256 {
 			return "", errors.New("continuation handoff changed")
 		}
 	} else if i.Finalization != nil && i.Kind != "cleanup" {
-		repair, err = readOneOffContinuation(p.executionDir())
+		repair, err = readOneOffContinuation(p.directory())
 		if err != nil || repair.Local == nil || repair.Local.Final == nil || repair.Local.Inspection == nil || repair.Local.Inspection.Decision != roundAccept || continuationDigest(repair) != i.Finalization.Repair {
 			return "", errors.New("missing joined private acceptance")
 		}
-		selected, err = readSealedJob(filepath.Join(filepath.Dir(p.executionDir()), repair.Job))
+		selected, err = readSealedJob(filepath.Join(filepath.Dir(p.directory()), repair.Job))
 		if err != nil || repair.Claim != handoffDigest(selected) {
 			return "", errors.New("private handoff changed")
 		}
 	}
-	if selectedExecution(selected.directory()) != selected.directory() {
-		selected, err = readSealedJob(selectedExecution(selected.directory()))
-		if err != nil {
-			return "", err
-		}
+	if selected, err = selectedPlan(selected); err != nil {
+		return "", err
 	}
 	if selected.stageDigest() != p.stageDigest() {
 		return "", errors.New("inherited validation stages changed")
@@ -360,10 +366,10 @@ func publicationPass(ctx context.Context, p approvedPlan, i publicationIntent, l
 	if live {
 		store := planningGit{dir: filepath.Join(selected.executionDir(), "delivery.git"), bare: true}
 		if repair.Local != nil {
-			store.dir = filepath.Join(p.executionDir(), "delivery.git")
+			store.dir = filepath.Join(p.directory(), "delivery.git")
 			var receipt continuationCollection
 			var pending pendingInspection
-			if err := errors.Join(readJobJSON(store.dir, continuationCollectionFile, &receipt), readJobJSON(p.executionDir(), pendingInspectionFile, &pending), verifyLocalPin(p.executionDir(), preDraftCollectionPin, i.Finalization.Receipt, true)); err != nil || continuationDigest(receipt) != i.Finalization.Receipt || continuationDigest(pending) != f.Selection || pending.Inspection != continuationDigest(repair.Local.Inspection) {
+			if err := errors.Join(readJobJSON(store.dir, continuationCollectionFile, &receipt), readJobJSON(p.directory(), pendingInspectionFile, &pending), verifyLocalPin(p.directory(), preDraftCollectionPin, i.Finalization.Receipt, true)); err != nil || continuationDigest(receipt) != i.Finalization.Receipt || continuationDigest(pending) != f.Selection || pending.Inspection != continuationDigest(repair.Local.Inspection) {
 				return "", errors.Join(err, errors.New("private delivery or inspection changed"))
 			}
 		}
@@ -473,6 +479,95 @@ func stopFinalChecker(ctx context.Context, dir string) error {
 		if err := record.destroyJob(ctx, stage, book, nextStopEvidence(), previous); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// Called with the publication locks held. Reconstruct the authorization
+// from disk after observation, including the previous effects and their passes.
+func (j publicationJournal) reopenSelection(ctx context.Context, p approvedPlan, i publicationIntent) error {
+	dir := p.directory()
+	if err := errors.Join(checkContinuationTemps(dir), requireAbsent(dir, publicationBlockerFile), requireAbsent(dir, managedDraftStopSummaryFile), modernDraftGrant(dir, p, draftInitialPush, draftCreate)); err != nil {
+		return err
+	}
+	var raw []byte
+	if len(j.Effects) == 0 {
+		if err := requireAbsent(dir, publicationFile); err != nil {
+			return err
+		}
+	} else {
+		var saved publicationJournal
+		var err error
+		raw, err = readBoundedJobFile(dir, publicationFile, true)
+		if err != nil || decodeJobJSONWithKeys(raw, &saved, true) != nil || continuationDigest(saved) != continuationDigest(j) {
+			return errors.New("publication journal changed after selection")
+		}
+		// The continuation selectors authenticate the confirmed pair below.
+		if i.Continuation == nil {
+			if err := saved.checkFinalHistory(p); err != nil {
+				return err
+			}
+		}
+	}
+	if c := i.Continuation; c != nil {
+		if !validRoundJob(c.NewJob) || c.Inspection.NewJob != c.NewJob || c.Inspection.OriginalJob != p.JobID {
+			return errors.New("invalid continuation selection")
+		}
+		selectUpdate := selectOneOffUpdate
+		if c.RoundTip != "" {
+			selectUpdate = selectRoundUpdate
+		}
+		u, err := selectUpdate(ctx, dir, filepath.Join(filepath.Dir(dir), c.NewJob), p, c.Inspection)
+		if err != nil {
+			return err
+		}
+		u.intent.Before = i.Before
+		if continuationDigest(u.intent) != continuationDigest(i) || continuationDigest(u.journal) != continuationDigest(j) {
+			return errors.New("selected continuation changed")
+		}
+		return nil
+	}
+	// Cleanup already replays the full published repair after observation.
+	if i.Kind == "cleanup" {
+		return modernDraftGrant(dir, p, draftFastForward)
+	}
+	if err := checkRoundEventPins(dir, nil); err != nil {
+		return err
+	}
+	if b := i.Finalization; b != nil {
+		if err := modernDraftGrant(dir, p, draftFastForward); err != nil {
+			return err
+		}
+		var history *verifiedDraftHistory
+		if i.Kind == "create" {
+			history = &verifiedDraftHistory{digestBytes(raw), b.Original, b.Candidate, i.SpecEntry}
+		}
+		out, collection, err := verifyPrivateRepair(ctx, dir, p, false, history)
+		if err != nil || out.Candidate != i.New || continuationDigest(collection) != b.Receipt || collection.StoreIdentity != i.StoreIdentity {
+			return errors.Join(err, errors.New("private acceptance or collection changed"))
+		}
+		var request draftPublicationInput
+		if err := readJobJSON(dir, repairedRequestFile, &request); err != nil || continuationDigest(request) != b.Request {
+			return errors.New("private draft request changed")
+		}
+		return nil
+	}
+	if err := requireAbsent(dir, continuationFile); err != nil {
+		return err
+	}
+	if p.hasPreDraftGrant() {
+		if err := unusedPrivateSlot(dir); err != nil {
+			return err
+		}
+	}
+	selected, err := selectedPlan(p)
+	if err != nil {
+		return err
+	}
+	store := filepath.Join(selected.executionDir(), "delivery.git")
+	patch, err := continuationPatchDigest(ctx, store, p.BaseID, i.New)
+	if err != nil || patch != i.Outgoing.DiffSHA256 {
+		return errors.Join(err, errors.New("outgoing inspection changed"))
 	}
 	return nil
 }

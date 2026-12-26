@@ -15,7 +15,7 @@ func verifyRoundEffect(ctx context.Context, dir string, original approvedPlan, p
 	}
 	a = attempts[len(attempts)-1]
 	if tip != "" && tip != c.tip() || published != "" && c.Origin.Published != published || a.prepared == nil || a.prepared.Job != child ||
-		a.inspection == nil || a.inspection.Decision != decision {
+		a.inspection == nil {
 		return v, a, jobOutcome{}, errors.New("draft effect requires the exact inspected terminal chain tip")
 	}
 	v, err = verifyRoundOrigin(ctx, dir, original, c.Origin.Published)
@@ -30,9 +30,9 @@ func verifyRoundEffect(ctx context.Context, dir string, original approvedPlan, p
 			return v, a, out, readErr
 		}
 		_, a, out, err = correctedRound(ctx, p, v, c, attempts, nil, false)
-		if err == nil && (a.inspection == nil || a.inspection.Decision != decision) {
-			err = errors.New("missing accepted successor inspection")
-		}
+	}
+	if err == nil && (a.inspection == nil || a.inspection.Decision != decision) {
+		err = errors.New("draft effect requires the exact inspected terminal chain tip")
 	}
 	return v, a, out, err
 }
@@ -40,6 +40,15 @@ func verifyRoundEffect(ctx context.Context, dir string, original approvedPlan, p
 func publishContinuationRound(ctx context.Context, dir, childDir string, original approvedPlan,
 	i continuationInspection, remote continuationRemote) (publicationDisposition, error) {
 	var result publicationDisposition
+	selected, err := selectRoundUpdate(ctx, dir, childDir, original, i)
+	if err != nil {
+		return result, err
+	}
+	return selected.publish(ctx, dir, remote)
+}
+
+func selectRoundUpdate(ctx context.Context, dir, childDir string, original approvedPlan, i continuationInspection) (reviewedUpdate, error) {
+	var result reviewedUpdate
 	v, a, next, err := verifyRoundEffect(ctx, dir, original, i.Old, i.RoundTip, i.NewJob, roundAccept)
 	if err != nil {
 		return result, err
@@ -78,44 +87,15 @@ func publishContinuationRound(ctx context.Context, dir, childDir string, origina
 	if original.stageDigest() != p.stageDigest() {
 		return result, errors.New("continuation changed staged validation")
 	}
-	if p.Stages != nil {
-		if next.RemainingSeconds == nil || recorded.PlanningSeconds == nil {
-			return result, errors.New("missing round inspection time")
-		}
-		if _, err := ensureFinal(ctx, p, store.dir, next.Candidate, continuationDigest(next), roundFinalSelection(collected, recorded), *next.RemainingSeconds-*recorded.PlanningSeconds, false, true); err != nil {
-			return result, err
-		}
-		fresh, stop := metadataContext(checkerParent(ctx))
-		defer stop()
-		ctx = fresh
-	}
-	destination := *original.DraftIntent
-	before, observeErr := remote.observe(ctx, destination, v.origin.Draft)
-	if err := errors.Join(observeErr, before.check(v.origin.Draft, destination, original.BaseID, i.Old)); err != nil {
-		return result, errors.Join(err, savePublicationBlocker(dir, before, err))
-	}
 	intent := originalPublicationIntent(original, v.collection, entry)
-	intent.Kind, intent.Before, intent.Old, intent.New = "push", publicationObservation{Refs: before}, i.Old, i.New
+	intent.Kind, intent.Old, intent.New = "push", i.Old, i.New
 	intent.Continuation = &continuationPushIntent{
 		ReservationSHA256: a.reservation, NewJob: p.JobID, NewHandoffSHA256: handoffDigest(p),
 		OriginalTerminalSHA256: v.origin.Terminal, NewTerminalSHA256: continuationDigest(next),
 		OriginalCollection: v.collection, NewCollection: collected, Inspection: i, RoundTip: i.RoundTip,
 		RoundCollectionSHA256: collectionSHA, RoundInspection: recorded,
 	}
-	return v.journal.perform(dir, intent, func() (publicationObservation, error) {
-		pushErr := remote.push(ctx, destination, store, i.Old, i.New)
-		after, observeErr := remote.observe(ctx, destination, v.origin.Draft)
-		afterEntry, specErr := verifyContinuationDelivery(ctx, store, p, i.New)
-		if specErr == nil && afterEntry != entry {
-			specErr = errors.New("final spec entry changed after the topic effect")
-		}
-		var appendix string
-		var appendixErr error
-		if observeErr == nil && after.check(v.origin.Draft, destination, original.BaseID, i.New) == nil {
-			appendix, appendixErr = remote.observeCandidateAppendix(ctx, intent)
-		}
-		return publicationObservation{Refs: after, AppendixSHA256: appendix}, errors.Join(pushErr, observeErr, specErr, appendixErr)
-	})
+	return reviewedUpdate{v.journal, v.origin.Draft, intent, p, next, store}, nil
 }
 
 func verifyRoundStop(ctx context.Context, dir, childDir string, original approvedPlan,

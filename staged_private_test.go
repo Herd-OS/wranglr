@@ -8,13 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestStagedPrivateInspection(t *testing.T) {
-	for _, value := range []string{"final", "intermediate"} {
+	for _, value := range []string{"final", "intermediate", "stop"} {
 		t.Run(value, func(t *testing.T) {
-			origin := runOriginWithChecks(t, t, "rounds-private-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, repairCheckNames[:3], "check-cli")
+			origin := runOriginWithChecks(t, t, "rounds-private-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, []string{"status-collection", "offline-go"}, "plugin-check", "check-cli")
 			f, p, prior := origin.f, origin.plan, origin.out
 			ctx, dir := t.Context(), p.directory()
 			a := fixtureRoundAssignment("case-1, case-2 and case-3")
@@ -101,9 +102,34 @@ func TestStagedPrivateInspection(t *testing.T) {
 				command.in = bytes.NewReader(fixtureValue(json.Marshal(inspection)))
 				return command.run([]string{"job", "close-reviewed-continuation", child.JobID, "--inspect"})
 			}
+			assertCommands(t, child.directory(), out.Candidate, prior.Candidate, child.Stages.Focused)
+			if value == "stop" {
+				inspection.PreDraft.DownstreamBlocker = "The downstream assertion is incomplete."
+				inspection.Decision, inspection.Reason = roundStop, "downstream_blocker"
+				if close() != 0 {
+					t.Fatal(stderr.String())
+				}
+				inspection.Decision, inspection.Reason = roundAccept, ""
+				inspection.PreDraft.DownstreamBlocker = ""
+				if close() == 0 {
+					t.Fatal("replaced stop")
+				}
+				assertAbsent(t, filepath.Dir(child.finalDir(false)))
+				assertAbsent(t, filepath.Join(dir, pendingInspectionFile))
+				return
+			}
+			input := draftPublicationInput{Candidate: out.Candidate, Title: "Fixture draft", Body: "Fixture implementation summary.", Creator: "fixture", Outgoing: draftInspection{Candidate: out.Candidate, ScopeVerified: true, ExposureVerified: true, InspectionDecision: "Lead inspected exact fixture history", DiffSHA256: view.Patches.Outgoing}}
+			body := input.Body + "\n\n" + approvedDraftLink(*p.DraftIntent, out.Candidate, p.SpecPath)
+			input.Payload = &draftPayloadInspection{digestBytes([]byte(input.Title)), digestBytes([]byte(body))}
+			request := string(fixtureValue(json.Marshal(input)))
+			unaccepted := contents(t, filepath.Join(dir, continuationFile))
 			code := close()
 			if _, err := os.Stat(filepath.Join(dir, pendingInspectionFile)); err != nil {
 				t.Fatalf("missing pending inspection: %s", stderr.String())
+			}
+			assertCommands(t, child.finalDir(false), out.Candidate, "", child.Stages.Final)
+			if _, _, code := runCollectCLI(t, f, child.JobID); code == 0 {
+				t.Fatal("direct delivery of private child")
 			}
 			if value != "final" {
 				_, failure, err := readFinal(ctx, child, false)
@@ -113,12 +139,15 @@ func TestStagedPrivateInspection(t *testing.T) {
 				if code == 0 || close() == 0 {
 					t.Fatal("accepted failed final check")
 				}
+				assertCommands(t, child.finalDir(false), out.Candidate, "", child.Stages.Final)
+				if contents(t, filepath.Join(dir, continuationFile)) != unaccepted {
+					t.Fatal("failed check accepted")
+				}
 				if _, _, code := runCollectCLI(t, f, p.JobID); code == 0 {
 					t.Fatal("collected failed inspection")
 				}
 				remote := new(fixtureContinuationRemote)
-				bad := draftPublicationInput{Candidate: out.Candidate, Title: "fixture", Body: "fixture", Creator: "fixture"}
-				if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, string(fixtureValue(json.Marshal(bad)))); err == nil || remote.pushes != 0 || remote.creationCount != 0 {
+				if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, request); err == nil || remote.pushes != 0 || remote.creationCount != 0 {
 					t.Fatal("published failed final")
 				}
 				for _, name := range []string{publicationFile, localInspectionPin, "delivery.git", preDraftCollectionPin} {
@@ -130,6 +159,25 @@ func TestStagedPrivateInspection(t *testing.T) {
 			if code != 0 || close() != 0 {
 				t.Fatalf("accept: %s, checker: %s", stderr.String(), contents(t, filepath.Join(child.finalDir(false), "evidence", "collect", "stderr")))
 			}
+			// Recreate an interruption between the passing result and the join.
+			write(t, filepath.Join(dir, continuationFile), unaccepted, 0600)
+			fixtureOK(os.Remove(filepath.Join(dir, localInspectionPin)))
+			resultFile := filepath.Join(child.finalDir(false), "result.json")
+			passed := contents(t, resultFile)
+			fixtureOK(os.Remove(resultFile))
+			if close() == 0 || contents(t, filepath.Join(dir, continuationFile)) != unaccepted {
+				t.Fatal("joined interrupted final")
+			}
+			write(t, resultFile, passed, 0600)
+			inspection.PreDraft.Downstream += " changed"
+			if close() == 0 {
+				t.Fatal("replaced pending inspection")
+			}
+			inspection.PreDraft.Downstream = strings.TrimSuffix(inspection.PreDraft.Downstream, " changed")
+			if close() != 0 {
+				t.Fatalf("could not finish exact join: %s", stderr.String())
+			}
+			assertCommands(t, child.finalDir(false), out.Candidate, "", child.Stages.Final)
 			claim = fixtureValue(child.readOneOffClaim(dir))
 			if claim.Local.Final == nil {
 				t.Fatal("missing acceptance join")
@@ -138,7 +186,7 @@ func TestStagedPrivateInspection(t *testing.T) {
 				filepath.Join(child.finalDir(false), "result.json"),
 				filepath.Join(child.finalDir(false), "evidence", "collect", "collected.json"),
 				filepath.Join(child.finalDir(false), "evidence", "collect", implementationLog(0, "stdout")),
-				filepath.Join(dir, pendingInspectionFile),
+				filepath.Join(dir, pendingInspectionFile), filepath.Join(dir, pendingPin),
 			} {
 				saved := fixtureValue(os.ReadFile(path))
 				fixtureOK(os.Remove(path))
@@ -149,8 +197,7 @@ func TestStagedPrivateInspection(t *testing.T) {
 					t.Fatal("collected disputed inspection", path)
 				}
 				remote := new(fixtureContinuationRemote)
-				bad := draftPublicationInput{Candidate: out.Candidate, Title: "fixture", Body: "fixture", Creator: "fixture"}
-				if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, string(fixtureValue(json.Marshal(bad)))); err == nil || remote.pushes != 0 || remote.creationCount != 0 {
+				if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, request); err == nil || remote.pushes != 0 || remote.creationCount != 0 {
 					t.Fatal("published disputed inspection", path)
 				}
 				for _, name := range []string{publicationFile, "delivery.git", preDraftCollectionPin} {
@@ -162,19 +209,71 @@ func TestStagedPrivateInspection(t *testing.T) {
 			if _, diag, code := runCollectCLI(t, f, p.JobID); code != 0 {
 				t.Fatalf("collect: %s", diag)
 			}
-			remote, input := initialDraftFixture(t, f, p, out, filepath.Join(dir, "delivery.git"))
+			remote, _ := initialDraftFixture(t, f, p, out, filepath.Join(dir, "delivery.git"))
 			t.Setenv("WRANGLR_TEST_PRIVATE_DRAFT_ENDPOINT", remote.endpoint)
-			body := input.Body + "\n\n" + approvedDraftLink(*p.DraftIntent, out.Candidate, p.SpecPath)
-			input.Payload = &draftPayloadInspection{digestBytes([]byte(input.Title)), digestBytes([]byte(body))}
-			if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, string(fixtureValue(json.Marshal(input)))); err != nil || remote.pushes != 1 || remote.creationCount != 1 {
+			remote.beforePush = assertFinalPush(t, child, out.Candidate)
+			pin := filepath.Join(dir, localInspectionPin)
+			savedPin := contents(t, pin)
+			remote.afterObserve = func() { remote.afterObserve = nil; fixtureOK(os.Remove(pin)) }
+			if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, request); err == nil || remote.afterObserve != nil || remote.pushes != 0 {
+				t.Fatalf("missing inspection pin: %v", err)
+			}
+			write(t, pin, savedPin, 0600)
+			if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, request); err != nil || remote.pushes != 1 || remote.creationCount != 1 {
 				t.Fatalf("publish: %v", err)
 			}
+			resultPath := filepath.Join(child.finalDir(false), "result.json")
+			saved := contents(t, resultPath)
+			fixtureOK(os.Remove(resultPath))
+			if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || remote.pushes != 1 {
+				t.Fatal("cleanup without parent pass")
+			}
+			write(t, resultPath, saved, 0600)
+			// Use the cleanup identity, message and direct parent with one extra deletion.
+			store := planningGit{dir: filepath.Join(dir, "delivery.git"), bare: true}
+			indexed, remove, err := store.temporaryIndex()
+			fixtureOK(err)
+			defer remove()
+			indexed.bare = true
+			fixtureValue(indexed.output("read-tree", out.Candidate))
+			deletion := "0 " + strings.Repeat("0", len(out.Candidate)) + "\t"
+			fixtureValue(indexed.input(deletion+p.SpecPath+"\x00"+deletion+"application.txt\x00", nil, "update-index", "-z", "--index-info"))
+			tree := strings.TrimSpace(fixtureValue(indexed.output("write-tree")))
+			extra := strings.TrimSpace(fixtureValue(store.input(cleanupMessage, p.GitIdentity.environment(), "commit-tree", tree, "-p", out.Candidate)))
+			entry := fixtureValue(composeSpecEntry(ctx, store.dir, p.binding(), out.Candidate))
+			if err := store.verifyCleanup(p, out.Candidate, extra, entry); err == nil || !strings.Contains(err.Error(), "delete only") {
+				t.Fatalf("extra cleanup change: %v", err)
+			}
+			remote.beforePush = func(planningGit) {
+				gated, _, err := readFinal(ctx, p, true)
+				if err != nil || gated.Revision == out.Candidate {
+					t.Fatalf("missing exact cleanup run: %v", err)
+				}
+				assertCommands(t, p.finalDir(true), gated.Revision, "", p.Stages.Final)
+			}
+			remote.drift = func(o *publicationObservation) {
+				if remote.pushes == 2 {
+					o.AppendixSHA256 = ""
+				}
+			}
+			uncertain, err := finalizeDraft(ctx, p.JobID, remote, false)
+			if err == nil || uncertain.Effect == nil || uncertain.Effect.Outcome != "unresolved" || remote.pushes != 2 {
+				t.Fatalf("missing cleanup uncertainty: %v", err)
+			}
+			remote.drift = nil
+			journalPath := filepath.Join(dir, publicationFile)
+			before := contents(t, journalPath)
+			remote.afterObserve = func() { remote.afterObserve = nil; fixtureOK(os.Remove(resultPath)) }
+			if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || remote.afterObserve != nil || contents(t, journalPath) != before || remote.pushes != 2 {
+				t.Fatalf("settled disputed cleanup: %v", err)
+			}
+			write(t, resultPath, saved, 0600)
 			finalized, err := finalizeDraft(ctx, p.JobID, remote, false)
 			if err != nil || finalized.Final == "" {
 				t.Fatalf("cleanup: %v", err)
 			}
 			gated, _, err := readFinal(ctx, p, true)
-			if err != nil || gated.Revision != finalized.Final {
+			if err != nil || gated.Revision != finalized.Final || remote.pushes != 2 || remote.creationCount != 1 {
 				t.Fatalf("ungated cleanup: %v", err)
 			}
 		})

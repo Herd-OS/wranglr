@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,10 +21,36 @@ import (
 	"unicode/utf8"
 )
 
+// Match the supervisor's per-stream artifact limit. Spool test output
+// and conversion to scratch, keeping only one event in memory at a time.
+const streamLimit = 512 << 20
+const metadataLimit = 8 << 20
+
+type boundedWriter struct {
+	dst    io.Writer
+	left   int64
+	failed bool
+}
+
+func (w *boundedWriter) Write(data []byte) (int, error) {
+	if int64(len(data)) > w.left {
+		w.failed = true
+		return 0, errors.New("focused output exceeds artifact limit")
+	}
+	n, err := w.dst.Write(data)
+	w.left -= int64(n)
+	if err != nil || n != len(data) {
+		w.failed = true
+	}
+	return n, err
+}
+
+var diagnostics = &boundedWriter{dst: os.Stderr, left: streamLimit}
+
 func main() {
 	code, err := run()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(diagnostics, err)
 		os.Exit(2)
 	}
 	os.Exit(code)
@@ -30,8 +58,13 @@ func main() {
 
 func output(name string, args ...string) ([]byte, error) {
 	cmd := exec.Command(name, args...)
-	cmd.Stderr = os.Stderr
-	return cmd.Output()
+	var data bytes.Buffer
+	capture := &boundedWriter{dst: &data, left: metadataLimit}
+	cmd.Stdout, cmd.Stderr = capture, diagnostics
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return data.Bytes(), nil
 }
 
 func changed(base, head string) ([]string, bool, error) {
@@ -204,29 +237,83 @@ func run() (int, error) {
 		patterns = append(patterns, regexp.QuoteMeta(name))
 	}
 	cmd := exec.Command(bin, "-test.v=test2json", "-test.timeout=20m", "-test.run=^("+strings.Join(patterns, "|")+")$")
-	var stream bytes.Buffer
-	cmd.Stdout = &stream
-	cmd.Stderr = &stream
-	err = cmd.Run()
-	if cmd.ProcessState == nil {
-		return 2, err
-	}
-	r.Exit = cmd.ProcessState.ExitCode()
-	convert := exec.Command("go", "tool", "test2json")
-	convert.Stdin = &stream
-	data, err := convert.Output()
+	raw, err := os.Create(filepath.Join(scratch, "raw"))
 	if err != nil {
 		return 2, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	for dec.More() {
+	defer raw.Close()
+	capture := &boundedWriter{dst: raw, left: streamLimit}
+	cmd.Stdout, cmd.Stderr = capture, capture
+	err = cmd.Run()
+	var exit *exec.ExitError
+	if capture.failed || cmd.ProcessState == nil || err != nil && !errors.As(err, &exit) {
+		return 2, errors.Join(err, errors.New("incomplete focused test output"))
+	}
+	r.Exit = cmd.ProcessState.ExitCode()
+	if _, err := raw.Seek(0, 0); err != nil {
+		return 2, err
+	}
+	events, err := os.Create(filepath.Join(scratch, "events"))
+	if err != nil {
+		return 2, err
+	}
+	defer events.Close()
+	convert := exec.Command("go", "tool", "test2json")
+	convert.Stdin, convert.Stdout, convert.Stderr = raw, &boundedWriter{dst: events, left: streamLimit}, diagnostics
+	if err := convert.Run(); err != nil {
+		return 2, err
+	}
+	if _, err := events.Seek(0, 0); err != nil {
+		return 2, err
+	}
+	return r.emit(events, &boundedWriter{dst: os.Stdout, left: streamLimit})
+}
+
+// Stream the JSON array, retaining only top-level state transitions for
+// classification. test2json emits a single JSON object per line.
+func (r report) emit(src io.Reader, dst io.Writer) (int, error) {
+	header, err := json.Marshal(struct {
+		Candidate, Comparison, Mode string
+		Paths, Names                []string
+		Exit                        int
+	}{r.Candidate, r.Comparison, r.Mode, r.Paths, r.Names, r.Exit})
+	if err != nil {
+		return 2, err
+	}
+	if _, err := fmt.Fprintf(dst, `%s,"Events":[`, header[:len(header)-1]); err != nil {
+		return 2, err
+	}
+	scanner := bufio.NewScanner(src)
+	scanner.Buffer(nil, 1<<20)
+	first := true
+	enc := json.NewEncoder(dst)
+	for scanner.Scan() {
 		var e event
-		if err := dec.Decode(&e); err != nil {
+		if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
 			return 2, err
 		}
-		r.Events = append(r.Events, e)
+		if !first {
+			if _, err := io.WriteString(dst, ","); err != nil {
+				return 2, err
+			}
+		}
+		first = false
+		if err := enc.Encode(e); err != nil {
+			return 2, err
+		}
+		if e.Test != "" && !strings.Contains(e.Test, "/") && e.Action != "output" && e.Action != "pause" && e.Action != "cont" {
+			index, ok := slices.BinarySearch(r.Names, e.Test)
+			if len(r.Events) >= 2*len(r.Names) || !ok || len(e.Action) > 8 {
+				return 2, errors.New("unexpected test transitions")
+			}
+			e.Test, e.Output = r.Names[index], ""
+			r.Events = append(r.Events, e)
+		}
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
+	if err := scanner.Err(); err != nil {
+		return 2, err
+	}
+	if _, err := io.WriteString(dst, "]}\n"); err != nil {
 		return 2, err
 	}
 	return r.result()

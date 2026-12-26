@@ -177,7 +177,11 @@ func verifyManagedDraftStop(ctx context.Context, dir, repairDir string, input ma
 	if err := r.Observed.check(draft, *p.DraftIntent, p.BaseID, r.Decision.Candidate); err != nil {
 		return binding, "", "", err
 	}
-	out, err := verifiedContinuationTerminal(ctx, dir, p, r.Decision.Candidate)
+	p, err = selectedPlan(p)
+	if err != nil {
+		return binding, "", "", err
+	}
+	out, err := verifiedContinuationTerminal(ctx, p.executionDir(), p, r.Decision.Candidate)
 	if err != nil || out.Outcome != ownerFindingsOutcome || out.Validation != "passed" ||
 		continuationDigest(out) != r.TerminalSHA256 {
 		return binding, "", "", errors.Join(err, errors.New("original published checks, reviews or cleanup changed"))
@@ -185,7 +189,7 @@ func verifyManagedDraftStop(ctx context.Context, dir, repairDir string, input ma
 	if err := r.Decision.verifyFinding(ctx, dir, p, out); err != nil {
 		return binding, "", "", err
 	}
-	collected, collectionSHA, err := verifyContinuationCollection(dir, p, out)
+	collected, collectionSHA, err := verifyContinuationCollection(p.executionDir(), p, out)
 	if err != nil || collectionSHA != r.CollectionSHA256 {
 		return binding, "", "", errors.Join(err, errors.New("original for-draft collection changed"))
 	}

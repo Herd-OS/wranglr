@@ -472,6 +472,15 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 	if i.RoundTip != "" {
 		return publishContinuationRound(ctx, dir, newDir, original, i, remote)
 	}
+	selected, err := selectOneOffUpdate(ctx, dir, newDir, original, i)
+	if err != nil {
+		return result, err
+	}
+	return selected.publish(ctx, dir, remote)
+}
+
+func selectOneOffUpdate(ctx context.Context, dir, newDir string, original approvedPlan, i continuationInspection) (reviewedUpdate, error) {
+	var result reviewedUpdate
 	publication, draft, pubSHA, err := readOriginalDraft(dir, original, i.Old)
 	if err != nil {
 		return result, err
@@ -485,18 +494,22 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 		!proposalDigest.MatchString(r.Claim) || r.Closed == nil {
 		return result, errors.New("publication requires the exact original reservation and spent continuation claim")
 	}
-	out, err := verifiedContinuationTerminal(ctx, dir, original, i.Old)
+	original, err = selectedPlan(original)
+	if err != nil {
+		return result, err
+	}
+	out, err := verifiedContinuationTerminal(ctx, original.executionDir(), original, i.Old)
 	if err != nil || continuationDigest(out) != r.TerminalSHA256 {
 		return result, errors.Join(err, errors.New("original terminal evidence changed"))
 	}
-	originalCollection, collectionSHA, err := verifyContinuationCollection(dir, original, out)
+	originalCollection, collectionSHA, err := verifyContinuationCollection(original.executionDir(), original, out)
 	if err != nil || collectionSHA != r.CollectionSHA256 {
 		return result, errors.Join(err, errors.New("original collection evidence changed"))
 	}
 	if err := r.Decision.verifyFinding(ctx, dir, original, out); err != nil {
 		return result, err
 	}
-	originalStore := planningGit{dir: filepath.Join(dir, "delivery.git"), bare: true}
+	originalStore := planningGit{dir: filepath.Join(original.executionDir(), "delivery.git"), bare: true}
 	entry, err := verifyContinuationDelivery(ctx, originalStore, original, i.Old)
 	if err != nil || entry != r.SpecEntry {
 		return result, errors.Join(err, errors.New("original approved delivery entry changed"))
@@ -515,12 +528,23 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 		p.Approval.Binding.SHA256 != original.Approval.Binding.SHA256 || p.Approval.Decision != original.Approval.Decision {
 		return result, errors.New("new delivery is outside the original approval and continuation claim")
 	}
+	if original.Stages != nil {
+		if err := p.verifyOneOffSeed(dir, r); err != nil {
+			return result, err
+		}
+	}
 	next, err := verifiedContinuationTerminal(ctx, newDir, p, i.New)
 	if err != nil || next.Outcome != "reviews_complete_no_findings" ||
 		r.Closed.TerminalSHA256 != continuationDigest(next) || r.Closed.HandoffSHA256 != handoffDigest(p) ||
 		!reflect.DeepEqual(r.Closed.Consumption, *next.Consumption) ||
 		r.Closed.Outcome != next.Outcome || r.Closed.Boundary != next.BoundaryState {
 		return result, errors.Join(err, errors.New("continued candidate requires passing checks and complete finding-free reviews"))
+	}
+	if original.Stages != nil {
+		closed, err := continuationClosureForOutcome(p, next)
+		if err != nil || !reflect.DeepEqual(closed, *r.Closed) {
+			return result, errors.New("continued closure changed")
+		}
 	}
 	collected, _, err := verifyContinuationCollection(newDir, p, next)
 	if err != nil {
@@ -541,33 +565,69 @@ func publishContinuation(ctx context.Context, i continuationInspection, remote c
 	if original.stageDigest() != p.stageDigest() {
 		return result, errors.New("continuation changed staged validation")
 	}
+	intent := originalPublicationIntent(original, originalCollection, entry)
+	intent.Kind, intent.Old, intent.New = "push", i.Old, i.New
+	intent.Continuation = &continuationPushIntent{
+		ReservationSHA256: r.digest(), NewJob: p.JobID, NewHandoffSHA256: handoffDigest(p),
+		OriginalTerminalSHA256: r.TerminalSHA256, NewTerminalSHA256: continuationDigest(next),
+		OriginalCollection: originalCollection, NewCollection: collected, Inspection: i,
+	}
+	return reviewedUpdate{publication, draft, intent, p, next, newStore}, nil
+}
+
+// Selection is read-only so the intent gate can repeat it under the same
+// job locks after the remote observation, without rerunning any checks.
+type reviewedUpdate struct {
+	journal  publicationJournal
+	draft    continuationDraft
+	intent   publicationIntent
+	plan     approvedPlan
+	terminal jobOutcome
+	store    planningGit
+}
+
+func (u reviewedUpdate) publish(ctx context.Context, dir string, remote continuationRemote) (publicationDisposition, error) {
+	var result publicationDisposition
+	intent, p, next := u.intent, u.plan, u.terminal
+	c := intent.Continuation
+	var pass string
+	var err error
 	if p.Stages != nil {
-		if _, err := deliveryFinal(ctx, p, next, collected); err != nil {
+		if next.RemainingSeconds == nil {
+			return result, errors.New("missing final budget")
+		}
+		seconds, selection := *next.RemainingSeconds, continuationDigest(c.NewCollection)
+		if c.RoundInspection != nil {
+			if c.RoundInspection.PlanningSeconds == nil {
+				return result, errors.New("missing round inspection time")
+			}
+			seconds -= *c.RoundInspection.PlanningSeconds
+			selection = roundFinalSelection(c.NewCollection, c.RoundInspection)
+		}
+		if pass, err = ensureFinal(ctx, p, u.store.dir, next.Candidate, continuationDigest(next), selection, seconds, false, true); err != nil {
 			return result, err
 		}
 		fresh, stop := metadataContext(checkerParent(ctx))
 		defer stop()
 		ctx = fresh
 	}
-	destination := *original.DraftIntent
-	before, observeErr := remote.observe(ctx, destination, draft)
-	if err := errors.Join(observeErr, before.check(draft, destination, original.BaseID, i.Old)); err != nil {
+	before, observeErr := remote.observe(ctx, intent.Destination, u.draft)
+	if err := errors.Join(observeErr, before.check(u.draft, intent.Destination, intent.Base, intent.Old)); err != nil {
 		return result, errors.Join(err, savePublicationBlocker(dir, before, err))
 	}
-	intent := originalPublicationIntent(original, originalCollection, entry)
-	intent.Kind, intent.Before, intent.Old, intent.New = "push", publicationObservation{Refs: before}, i.Old, i.New
-	intent.Continuation = &continuationPushIntent{
-		ReservationSHA256: r.digest(), NewJob: p.JobID, NewHandoffSHA256: handoffDigest(p),
-		OriginalTerminalSHA256: r.TerminalSHA256, NewTerminalSHA256: continuationDigest(next),
-		OriginalCollection: originalCollection, NewCollection: collected, Inspection: i,
-	}
-	return publication.perform(dir, intent, func() (publicationObservation, error) {
-		pushErr := remote.push(ctx, destination, newStore, i.Old, i.New)
-		after, observeErr := remote.observe(ctx, destination, draft)
-		afterEntry, specErr := verifyContinuationDelivery(ctx, newStore, p, i.New)
-		if specErr == nil && afterEntry != entry {
+	intent.Before = publicationObservation{Refs: before}
+	return u.journal.perform(dir, intent, pass, func() (publicationObservation, error) {
+		pushErr := remote.push(ctx, intent.Destination, u.store, intent.Old, intent.New)
+		after, observeErr := remote.observe(ctx, intent.Destination, u.draft)
+		afterEntry, specErr := verifyContinuationDelivery(ctx, u.store, p, intent.New)
+		if specErr == nil && afterEntry != intent.SpecEntry {
 			specErr = errors.New("continued spec entry changed after the topic effect")
 		}
-		return publicationObservation{Refs: after}, errors.Join(pushErr, observeErr, specErr)
+		var appendix string
+		var appendixErr error
+		if c.RoundTip != "" && observeErr == nil && after.check(u.draft, intent.Destination, intent.Base, intent.New) == nil {
+			appendix, appendixErr = remote.observeCandidateAppendix(ctx, intent)
+		}
+		return publicationObservation{Refs: after, AppendixSHA256: appendix}, errors.Join(pushErr, observeErr, specErr, appendixErr)
 	})
 }

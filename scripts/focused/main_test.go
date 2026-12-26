@@ -94,3 +94,31 @@ func TestNoEmptyPass(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundedFocusedEvidence(t *testing.T) {
+	for _, limit := range []int64{0, 1, 16} {
+		var buf strings.Builder
+		w := &boundedWriter{dst: &buf, left: limit}
+		if _, err := w.Write([]byte(strings.Repeat("x", int(limit)))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte("overflow")); err == nil || !w.failed || int64(buf.Len()) != limit {
+			t.Fatal("unbounded output")
+		}
+	}
+	r := report{Names: []string{"TestFailure"}, Exit: 1}
+	input := `{"Action":"run","Test":"TestFailure"}
+{"Action":"output","Test":"TestFailure","Output":"diagnostic"}
+{"Action":"fail","Test":"TestFailure"}
+`
+	var dst strings.Builder
+	if code, err := r.emit(strings.NewReader(input), &dst); code != 1 || err != nil || !strings.Contains(dst.String(), "diagnostic") {
+		t.Fatalf("lost failure: %d %v", code, err)
+	}
+	if code, err := r.emit(strings.NewReader(input), &boundedWriter{dst: &dst, left: 32}); code != 2 || err == nil {
+		t.Fatal("classified incomplete diagnostics")
+	}
+	if code, err := r.emit(strings.NewReader(strings.Repeat(input, 2)), &dst); code != 2 || err == nil {
+		t.Fatal("accepted extra transitions")
+	}
+}

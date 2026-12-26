@@ -8,6 +8,7 @@ import (
 	"reflect"
 )
 
+const pendingPin = "pending-final-inspection.sha256"
 const pendingInspectionFile = "pending-final-inspection.json"
 
 type pendingInspection struct {
@@ -39,8 +40,12 @@ func inspectPrivateFinal(ctx context.Context, dir string, p approvedPlan, r cont
 	pending := pendingInspection{i, 1, r.OriginalHandoff, handoffDigest(p), r.digest(), r.Claim, r.closurePin(), continuationDigest(out), i.Predecessor, i.Candidate, continuationDigest(i), p.stageDigest(), *out.RemainingSeconds - *i.PlanningSeconds}
 	var saved pendingInspection
 	err := readJobJSON(dir, pendingInspectionFile, &saved)
-	if errors.Is(err, os.ErrNotExist) && launch {
-		if err := requireAbsent(dir, pendingInspectionFile); err != nil {
+	fresh := errors.Is(err, os.ErrNotExist) && launch
+	if fresh {
+		if err := errors.Join(requireAbsent(dir, pendingInspectionFile), requireAbsent(dir, pendingPin), requireAbsent(p.executionDir(), "final-validation")); err != nil {
+			return nil, err
+		}
+		if err := replaceJSON(dir, pendingPin, ".continuation-", continuationDigest(pending), true); err != nil {
 			return nil, err
 		}
 		if err := replaceJSON(dir, pendingInspectionFile, ".continuation-", pending, true); err != nil {
@@ -49,13 +54,16 @@ func inspectPrivateFinal(ctx context.Context, dir string, p approvedPlan, r cont
 	} else if err != nil || !reflect.DeepEqual(saved, pending) {
 		return nil, errors.New("final inspection cannot be replaced or omitted")
 	}
-	if launch {
+	if err := verifyLocalPin(dir, pendingPin, continuationDigest(pending), true); err != nil {
+		return nil, err
+	}
+	if fresh {
 		if err := prepareDeliveryRefs(ctx, imported, p.branchRef()); err != nil {
 			return nil, err
 		}
 	}
 	identity := continuationDigest(pending)
-	pass, err := ensureFinal(ctx, p, imported.store, out.Candidate, pending.Terminal, identity, pending.Seconds, false, launch)
+	pass, err := ensureFinal(ctx, p, imported.store, out.Candidate, pending.Terminal, identity, pending.Seconds, false, fresh)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +81,7 @@ func pendingUnchanged(dir string, i *roundInspection) error {
 	var saved pendingInspection
 	err := readJobJSON(dir, pendingInspectionFile, &saved)
 	if errors.Is(err, os.ErrNotExist) {
-		return requireAbsent(dir, pendingInspectionFile)
+		return errors.Join(requireAbsent(dir, pendingInspectionFile), requireAbsent(dir, pendingPin))
 	}
 	if err != nil || i == nil || saved.Inspection != continuationDigest(i) {
 		return errors.New("pending inspection already pinned")
@@ -91,7 +99,7 @@ func (f finalIntent) admitPending(ctx context.Context, p approvedPlan) error {
 	if err := readJobJSON(dir, pendingInspectionFile, &pending); err != nil {
 		return err
 	}
-	if r.Local.Inspection != nil || r.Local.Final != nil || r.Local.Candidate == nil || r.Closed == nil || pending.Request.Decision != roundAccept || pending.Reservation != r.digest() || pending.Claim != r.Claim || pending.Original != r.OriginalHandoff || pending.Closure != r.closurePin() || pending.Predecessor != p.RepairProof.Start || continuationDigest(pending) != f.Selection {
+	if verifyLocalPin(dir, pendingPin, f.Selection, true) != nil || r.Local.Inspection != nil || r.Local.Final != nil || r.Local.Candidate == nil || r.Closed == nil || pending.Request.Decision != roundAccept || pending.Reservation != r.digest() || pending.Claim != r.Claim || pending.Original != r.OriginalHandoff || pending.Closure != r.closurePin() || pending.Predecessor != p.RepairProof.Start || continuationDigest(pending) != f.Selection {
 		return errors.New("final checker requires the pinned unaccepted inspection")
 	}
 	// The recipe receives only the frozen inputs. The foreground host also

@@ -71,7 +71,7 @@ func (p preparedPlan) checkStageRecord() error {
 }
 
 func (p preparedPlan) preDraftChecks(c cookbookConfig, focused []implementationCheck) error {
-	if p.Stages == nil {
+	if p.Stages == nil && p.FinalChecks == nil {
 		return requirePreDraftPlan(c, focused)
 	}
 	if err := p.checkStages(c); err != nil {
@@ -80,14 +80,23 @@ func (p preparedPlan) preDraftChecks(c cookbookConfig, focused []implementationC
 	if !reflect.DeepEqual(focused, p.Stages.Focused) {
 		return errors.New("pre-draft focused checks changed")
 	}
-	var required []implementationCheck
-	for _, check := range slices.Concat(focused, p.Stages.Final) {
-		if slices.ContainsFunc(preDraftPlan, func(base implementationCheck) bool { return base.Name == check.Name }) {
-			required = append(required, check)
+	// Stage order is sealed independently. Only the legacy plan requires
+	// the historical order across all four commands.
+	union := slices.Concat(focused, p.Stages.Final)
+	for _, required := range preDraftPlan {
+		if !slices.ContainsFunc(union, func(check implementationCheck) bool {
+			return reflect.DeepEqual(check, required)
+		}) {
+			return errors.New("missing or changed required pre-draft check")
 		}
 	}
-	if !reflect.DeepEqual(p.Stages.Final, preDraftPlan[3:]) {
-		return errors.New("pre-draft final suite differs from approved recipe")
+	for _, check := range p.Stages.Final {
+		if !slices.ContainsFunc(preDraftPlan, func(base implementationCheck) bool { return base.Name == check.Name }) {
+			return errors.New("additional pre-draft checks must be focused")
+		}
 	}
-	return requirePreDraftPlan(c, required)
+	if !slices.Contains(p.FinalChecks, "check-cli") {
+		return errors.New("pre-draft full suite must run at final inspection")
+	}
+	return nil
 }

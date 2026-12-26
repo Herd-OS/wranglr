@@ -38,6 +38,19 @@ func selectedExecution(dir string) string {
 	return dir
 }
 
+// The grant and publication journal stay in the job directory. Only the
+// execution artifacts move when a final repair spends the permit.
+func selectedPlan(p approvedPlan) (approvedPlan, error) {
+	if p.Stages == nil {
+		return p, nil
+	}
+	selected, err := readSealedJob(selectedExecution(p.directory()))
+	if err != nil || handoffDigest(selected) != handoffDigest(p) {
+		return p, errors.Join(err, errors.New("selected execution handoff changed"))
+	}
+	return selected, nil
+}
+
 func finalRepairProof(ctx context.Context, p approvedPlan) (finalRepairClaim, error) {
 	var claim finalRepairClaim
 	p.successor = false

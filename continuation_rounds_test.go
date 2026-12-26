@@ -223,7 +223,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 	f, original, prior, d, journal, remote := origin.openDraft(t, "rounds-original")
 	var request, wantAllowance validationAllowance
 	switch scenario {
-	case "validation-repair", "validation-origin-changed", "staged-correction":
+	case "validation-repair", "validation-origin-changed", "staged-correction", "staged-correction-stop":
 		request, wantAllowance = grantRepair, grantRepair
 	case "validation-origin-legacy", "validation-origin-zero":
 		request, wantAllowance = grantRepair, "0"
@@ -293,7 +293,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 		switch {
 		case scenario == "staged-third" && n == 3:
 			fault, decision, next = "rounds-final-third", roundAccept, ""
-		case scenario == "first-round" || scenario == "validation-repair" || scenario == "staged-correction":
+		case scenario == "first-round" || scenario == "validation-repair" || strings.HasPrefix(scenario, "staged-correction"):
 			fault, decision, next = "rounds-final-first", roundAccept, ""
 		case scenario == "second-round" && n == 2:
 			fault, decision, next = "rounds-final-second", roundAccept, ""
@@ -327,7 +327,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 			outcome, exit = "blocked", 1
 		}
 		candidate := "final"
-		if scenario == "staged-correction" {
+		if strings.HasPrefix(scenario, "staged-correction") {
 			candidate = "intermediate"
 		}
 		if scenario == "validation-repair" {
@@ -394,6 +394,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 		}
 		if original.Stages != nil {
 			assertAbsent(t, filepath.Dir(sealed.finalDir(false)))
+			assertCommands(t, sealed.directory(), out.Candidate, d.Candidate, sealed.Stages.Focused)
 		}
 		if decision != roundAccept {
 			for _, options := range [][]string{nil, {"--for-draft"}} {
@@ -565,7 +566,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 			pub := continuationInspection{OriginalJob: original.JobID, NewJob: p.JobID, Old: prior.Candidate, New: out.Candidate,
 				RoundTip: view.Round.Previous, ScopeVerified: true, ExposureVerified: true, ChecksPreserved: true,
 				RepairDiffSHA256: view.Round.Patches.Predecessor, OutgoingDiffSHA256: view.Round.Patches.Outgoing}
-			if scenario == "staged-correction" {
+			if strings.HasPrefix(scenario, "staged-correction") {
 				if _, err := publishContinuation(ctx, pub, remote); err == nil || !strings.Contains(err.Error(), "fresh collection") || remote.pushes != 0 {
 					t.Fatalf("expected corrected selection, got %v", err)
 				}
@@ -582,9 +583,39 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 				}
 				fix := fixtureRoundFix(t, view, "case-1", "fixed", d.Candidate, "case-1.txt")
 				corrected := fixtureRoundInspection(t, sealed, a, view, out, roundAccept, "", "", fix)
+				if scenario == "staged-correction-stop" {
+					corrected.Decision, corrected.Reason, corrected.Scope = roundStop, "inspection_gate", false
+					corrected.GateEvidence = []roundGateEvidence{{Gate: "scope", Path: fix.Path, Before: fix.BeforeEntry, After: fix.AfterEntry, Evidence: "Assertion exceeds approved scope."}}
+					view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &corrected))
+					assertFixtureRoundStop(t, dir, sealed, view, a, remote, corrected, out)
+					assertAbsent(t, filepath.Dir(fixtureValue(selectedPlan(sealed)).finalDir(false)))
+					return
+				}
 				view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &corrected))
+				successor := fixtureValue(selectedPlan(sealed))
+				assertCommands(t, sealed.finalDir(false), pub.New, "", sealed.Stages.Final)
+				assertCommands(t, successor.executionDir(), out.Candidate, d.Candidate, sealed.Stages.Focused)
+				for _, path := range []string{filepath.Join(successor.executionDir(), correctedInspectionFile), filepath.Join(p.directory(), correctedInspectionPin), filepath.Join(p.directory(), correctedClosurePin)} {
+					saved := contents(t, path)
+					fixtureOK(os.Remove(path))
+					if _, err := closeContinuationWithInspection(ctx, p.JobID, &corrected); err == nil {
+						t.Fatal("replaced missing correction evidence", path)
+					}
+					write(t, path, saved, 0600)
+				}
 				fixtureValue(collectJob(ctx, p.JobID, collectOptions{}))
 				pub.New, pub.RepairDiffSHA256, pub.OutgoingDiffSHA256 = out.Candidate, view.Round.Patches.Predecessor, view.Round.Patches.Outgoing
+			}
+			if sealed.Stages != nil {
+				selected := fixtureValue(selectedPlan(sealed))
+				remote.beforePush = assertFinalPush(t, selected, out.Candidate)
+				path := filepath.Join(selected.executionDir(), roundStoreName, roundReceiptName)
+				saved := contents(t, path)
+				remote.afterObserve = func() { remote.afterObserve = nil; fixtureOK(os.Remove(path)) }
+				if _, err := publishContinuation(ctx, pub, remote); err == nil || remote.afterObserve != nil || remote.pushes != 0 {
+					t.Fatalf("missing terminal seed: %v", err)
+				}
+				write(t, path, saved, 0600)
 			}
 			got := fixtureValue(publishContinuation(ctx, pub, remote))
 			if got.Outcome != "confirmed" || got.After.Refs.Draft != journal.Effects[1].Disposition.After.Refs.Draft ||

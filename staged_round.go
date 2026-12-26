@@ -18,6 +18,17 @@ type correctedInspection struct {
 	Inspection roundInspection
 }
 
+const (
+	correctedClosurePin     = "corrected-closure.sha256"
+	correctedInspectionPin  = "corrected-inspection.sha256"
+	correctedInspectionFile = "corrected-inspection.json"
+)
+
+func (s correctedInspection) verifyPins(p approvedPlan) error {
+	return errors.Join(verifyLocalPin(p.directory(), correctedClosurePin, continuationDigest(s.Closed), true),
+		verifyLocalPin(p.directory(), correctedInspectionPin, continuationDigest(s), true))
+}
+
 func correctedRound(ctx context.Context, p approvedPlan, v verifiedRoundOrigin, c continuationRounds, attempts []roundAttempt, proposed *roundInspection, record bool) (continuationClosure, roundAttempt, jobOutcome, error) {
 	var view continuationClosure
 	a := attempts[len(attempts)-1]
@@ -31,13 +42,16 @@ func correctedRound(ctx context.Context, p approvedPlan, v verifiedRoundOrigin, 
 	if err != nil || out.Outcome != "reviews_complete_no_findings" || !out.ValidationRepairAttempted {
 		return view, a, out, errors.Join(err, errors.New("correction requires fresh finding-free reviews"))
 	}
+	if err := checkContinuationTemps(dir); err != nil {
+		return view, a, out, err
+	}
 	var seed *roundSeedReceipt
 	if requireAbsent(dir, roundStoreName) != nil {
 		seed, err = readRoundSeedReceipt(dir)
 		if err != nil {
 			return view, a, out, err
 		}
-	} else if !record {
+	} else if !record || requireAbsent(p.directory(), correctedClosurePin) != nil || requireAbsent(p.directory(), correctedInspectionPin) != nil || requireAbsent(dir, correctedInspectionFile) != nil {
 		return view, a, out, errors.New("missing corrected seed")
 	}
 	if err := verifyRoundCandidate(ctx, p, v.origin, a, out, seed); err != nil {
@@ -45,6 +59,13 @@ func correctedRound(ctx context.Context, p approvedPlan, v verifiedRoundOrigin, 
 	}
 	closed.Seed, err = readRoundSeedReceipt(dir)
 	if err != nil {
+		return view, a, out, err
+	}
+	if seed == nil {
+		if err := replaceJSON(p.directory(), correctedClosurePin, ".continuation-", continuationDigest(closed), true); err != nil {
+			return view, a, out, err
+		}
+	} else if err := verifyLocalPin(p.directory(), correctedClosurePin, continuationDigest(closed), true); err != nil {
 		return view, a, out, err
 	}
 	a.closed = &closed
@@ -68,15 +89,15 @@ func correctedRound(ctx context.Context, p approvedPlan, v verifiedRoundOrigin, 
 			view.Round.GroupDigests[group.ID] = continuationDigest(group)
 		}
 	}
-	const file = "corrected-inspection.json"
+	const file = correctedInspectionFile
 	var saved correctedInspection
 	err = readJobJSON(dir, file, &saved)
 	if err == nil {
-		if saved.Previous != c.tip() || saved.Failure != claim.Failure || !reflect.DeepEqual(saved.Closed, closed) || proposed != nil && !reflect.DeepEqual(*proposed, saved.Inspection) {
+		if saved.verifyPins(p) != nil || saved.Previous != c.tip() || saved.Failure != claim.Failure || !reflect.DeepEqual(saved.Closed, closed) || proposed != nil && !reflect.DeepEqual(*proposed, saved.Inspection) {
 			return view, a, out, errors.New("corrected round inspection changed")
 		}
 		proposed = &saved.Inspection
-	} else if !record || !errors.Is(err, os.ErrNotExist) {
+	} else if !record || !errors.Is(err, os.ErrNotExist) || requireAbsent(p.directory(), correctedInspectionPin) != nil || requireAbsent(dir, file) != nil {
 		return view, a, out, err
 	}
 	if proposed == nil {
@@ -90,6 +111,9 @@ func correctedRound(ctx context.Context, p approvedPlan, v verifiedRoundOrigin, 
 	}
 	if err != nil {
 		saved = correctedInspection{c.tip(), claim.Failure, closed, *proposed}
+		if err := replaceJSON(p.directory(), correctedInspectionPin, ".continuation-", continuationDigest(saved), true); err != nil {
+			return view, a, out, err
+		}
 		if err := replaceJSON(dir, file, ".continuation-", saved, true); err != nil {
 			return view, a, out, err
 		}

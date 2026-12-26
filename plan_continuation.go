@@ -168,7 +168,11 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 		!book.Config.implementationEnabled() || !book.Config.ImplementationReviews || book.Config.ImplementationReviewResolution {
 		return preparedPlan{}, errors.New("reviewed continuation requires verified Managed Compose v2 implementation and focused reviews")
 	}
-	out, err := verifiedContinuationTerminal(ctx, dir, original, decision.Candidate)
+	original, err = selectedPlan(original)
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	out, err := verifiedContinuationTerminal(ctx, original.executionDir(), original, decision.Candidate)
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -187,12 +191,12 @@ func prepareContinuation(ctx context.Context, decision continuationDecision, rem
 		*decision.PlanningSeconds >= *original.Limits.ActiveSeconds-*out.Consumption.ActiveSeconds-finalSeconds {
 		return preparedPlan{}, errors.New("continuation requires known planning time and remaining active allowance")
 	}
-	store := planningGit{dir: filepath.Join(dir, "delivery.git"), bare: true}
+	store := planningGit{dir: filepath.Join(original.executionDir(), "delivery.git"), bare: true}
 	entry, err := verifyContinuationDelivery(ctx, store, original, decision.Candidate)
 	if err != nil {
 		return preparedPlan{}, err
 	}
-	collection, collectionSHA, err := verifyContinuationCollection(dir, original, out)
+	collection, collectionSHA, err := verifyContinuationCollection(original.executionDir(), original, out)
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -299,7 +303,7 @@ func checkContinuationTerminal(p approvedPlan, out jobOutcome, candidate string)
 
 func (d continuationDecision) verifyFinding(ctx context.Context, dir string, p approvedPlan, out jobOutcome) error {
 	assignment := repairInput{OriginalJob: p.JobID, Reservation: strings.Repeat("0", 64), Ref: p.branchRef(),
-		GitDir: filepath.Join(dir, "delivery.git"), Diagnostic: d.Assignment, ReviewedContinuation: true}
+		GitDir: filepath.Join(p.executionDir(), "delivery.git"), Diagnostic: d.Assignment, ReviewedContinuation: true}
 	if err := assignment.validate(false); err != nil {
 		return err
 	}
@@ -345,7 +349,7 @@ func (d continuationDecision) verifyFinding(ctx context.Context, dir string, p a
 		return errors.New("Lead acceptance finding must identify an exact source or requirement location")
 	}
 	req := jobRequest{jobBinding: p.binding(), Review: &reviewDispatch{Candidate: out.Candidate}}
-	return a.Finding.Location.check(ctx, filepath.Join(dir, "delivery.git"), req, nil, make(map[[2]string]bool), 0)
+	return a.Finding.Location.check(ctx, filepath.Join(p.executionDir(), "delivery.git"), req, nil, make(map[[2]string]bool), 0)
 }
 
 func createContinuationSeed(source planningGit, path, format, ref, head string) (planningGit, error) {
@@ -420,18 +424,22 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
-	out, err := verifiedContinuationTerminal(ctx, dir, original, r.Decision.Candidate)
+	original, err = selectedPlan(original)
+	if err != nil {
+		return err
+	}
+	out, err := verifiedContinuationTerminal(ctx, original.executionDir(), original, r.Decision.Candidate)
 	if err != nil || continuationDigest(out) != r.TerminalSHA256 {
 		return errors.Join(err, errors.New("original terminal evidence changed"))
 	}
-	collection, collectionSHA, err := verifyContinuationCollection(dir, original, out)
+	collection, collectionSHA, err := verifyContinuationCollection(original.executionDir(), original, out)
 	if err != nil || collectionSHA != r.CollectionSHA256 {
 		return errors.Join(err, errors.New("original collection evidence changed"))
 	}
 	if err := r.Decision.verifyFinding(ctx, dir, original, out); err != nil {
 		return err
 	}
-	store := planningGit{dir: filepath.Join(dir, "delivery.git"), bare: true}
+	store := planningGit{dir: filepath.Join(original.executionDir(), "delivery.git"), bare: true}
 	entry, err := verifyContinuationDelivery(ctx, store, original, r.Decision.Candidate)
 	if err != nil || entry != r.SpecEntry {
 		return errors.Join(err, errors.New("original delivery changed"))
@@ -439,14 +447,7 @@ func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 	if err := journal.checkDelivery(ctx, collection, entry); err != nil {
 		return err
 	}
-	seedBrief := p.planningBrief
-	seedBrief.BaseID = r.Decision.Candidate
-	seed := planningGit{dir: r.Seed, bare: true}
-	format := composeObjectFormat(r.Decision.Candidate)
-	if err := seed.checkRepairSnapshot(dir, seedBrief, r.Decision.Candidate, format); err != nil {
-		return err
-	}
-	if _, err := seed.output("fsck", "--strict", "--full", "--no-reflogs", "--no-dangling", r.Decision.Candidate); err != nil {
+	if err := p.verifyOneOffSeed(dir, r); err != nil {
 		return err
 	}
 	if !dispatch {
@@ -579,4 +580,21 @@ func closeContinuationWithInspection(ctx context.Context, id string, inspection 
 	}
 	r.Closed = &closed
 	return closed, replaceJSON(originalDir, continuationFile, ".continuation-", r, true)
+}
+
+func (p approvedPlan) verifyOneOffSeed(dir string, r continuationReservation) error {
+	if r.Seed != p.Repair.GitDir || p.Stages != nil && r.Seed != filepath.Join(filepath.Dir(dir), "continuation-seed-"+r.ID) {
+		return errors.New("continuation seed changed")
+	}
+	seedBrief := p.planningBrief
+	seedBrief.BaseID = r.Decision.Candidate
+	seed := planningGit{dir: r.Seed, bare: true}
+	format := composeObjectFormat(r.Decision.Candidate)
+	if err := seed.checkRepairSnapshot(dir, seedBrief, r.Decision.Candidate, format); err != nil {
+		return err
+	}
+	if _, err := seed.output("fsck", "--strict", "--full", "--no-reflogs", "--no-dangling", r.Decision.Candidate); err != nil {
+		return err
+	}
+	return nil
 }
