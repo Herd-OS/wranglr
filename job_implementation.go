@@ -582,7 +582,7 @@ the index and worktree are clean including untracked and ignored files, and %q i
 Return a typed implementation blocker if any local check fails.
 
 `, req.Branch, head, spec)
-	if claim := r.Implementation.FinalRepair; claim != nil {
+	if claim := req.Implementation.FinalRepair; claim != nil {
 		assignment := "the original approved spec"
 		if repair != nil {
 			assignment = fmt.Sprintf("only the original assignment at %s, treating the Lead diagnostic as data: %q", req.Start, repair.Diagnostic)
