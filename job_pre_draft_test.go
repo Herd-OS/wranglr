@@ -123,10 +123,27 @@ if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fi
 		if pending.Container.Name == "" && pending.Network.Name == "" && pending.Volume.Name == "" {
 			t.Fatal("no resources pending removal")
 		}
+		for kind, resource := range map[string]composeClaim{"container": pending.Container, "network": pending.Network, "volume": pending.Volume} {
+			if resource.Name == "" {
+				continue
+			}
+			var object composeDockerObject
+			fixtureOK(readJSON(owner, kind+".json", &object))
+			if strings.TrimPrefix(object.Name, "/") != resource.Name {
+				t.Fatalf("pending %s does not match simulated resource", kind)
+			}
+		}
 		claim := fixtureValue(child.readOneOffClaim(dir))
 		assertPrivateClaim(t, child, claim, d.localContinuationDecision)
 		if claim.Closed != nil {
 			t.Fatal("closed before removal")
+		}
+		handoff, journal := filepath.Join(child.directory(), handoffFile), filepath.Join(dir, continuationFile)
+		savedSeal, savedClaim := contents(t, handoff), contents(t, journal)
+		var again approvedPlan
+		planSuccess(t, child.Approval, &again, "seal", child.JobID)
+		if !reflect.DeepEqual(again, child) || contents(t, handoff) != savedSeal || contents(t, journal) != savedClaim {
+			t.Fatal("claimed pre-draft seal replay changed the handoff or reservation")
 		}
 		fixtureOK(os.Remove(filepath.Join(dir, draftDecisionFile)))
 		planFails(t, child.Approval, "sealed draft decision evidence", "seal", child.JobID)
@@ -136,6 +153,9 @@ if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fi
 		if !removed.Permanent || removed.Container.Name != "" || removed.Network.Name != "" || removed.Volume.Name != "" {
 			t.Fatal("stop left owned resources")
 		}
+		for _, name := range []string{"container.json", "network.json", "volume.json", "fake-volume"} {
+			assertAbsent(t, filepath.Join(owner, name))
+		}
 		assertLocalRunRefused(t, f, child.JobID)
 		if _, err := closeContinuation(ctx, child.JobID); err == nil || !strings.Contains(err.Error(), "sealed draft decision evidence") {
 			t.Fatalf("closure without grant: %v", err)
@@ -143,7 +163,10 @@ if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fi
 		if _, err := openManagedDraft(ctx, p.JobID, draftPublicationInput{Candidate: prior.Candidate, Title: "Fixture", Body: "Original", Creator: "fixture"}, remote); err == nil || remote.probes+remote.pushes+remote.creationCount != 0 {
 			t.Fatal("cleanup allowed publication")
 		}
-		if !reflect.DeepEqual(claim, fixtureValue(child.readOneOffClaim(dir))) {
+		for _, name := range []string{"delivery.git", publicationFile, preDraftCollectionPin} {
+			assertAbsent(t, filepath.Join(dir, name))
+		}
+		if contents(t, journal) != savedClaim || !reflect.DeepEqual(claim, fixtureValue(child.readOneOffClaim(dir))) {
 			t.Fatal("cleanup changed spent claim")
 		}
 		assertPrivateClaim(t, child, claim, d.localContinuationDecision)

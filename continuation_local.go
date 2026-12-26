@@ -127,6 +127,9 @@ func verifyLocalPin(dir, name, digest string, present bool) error {
 var errLocalRepairJournalConflict = errors.New("local repair journal conflict")
 
 func (r continuationReservation) verifyLocalJournal(dir string) error {
+	if r.Closed == nil && r.Local.Candidate != nil {
+		return fmt.Errorf("%w: candidate evidence without a closure", errLocalRepairJournalConflict)
+	}
 	if err := errors.Join(checkContinuationTemps(dir),
 		verifyLocalPin(dir, localClosurePin, r.closurePin(), r.Closed != nil),
 		verifyLocalPin(dir, localInspectionPin, continuationDigest(r.Local.Inspection), r.Local.Inspection != nil)); err != nil {

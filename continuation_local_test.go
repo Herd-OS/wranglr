@@ -219,6 +219,9 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 	var sealed approvedPlan
 	planSuccess(t, ca, &sealed, "seal", child.JobID)
 	planSuccess(t, ca, &sealed, "seal", child.JobID)
+	if scenario == "four-blockers" {
+		t.Run("unclaimed orphan", func(t *testing.T) { checkOrphanCandidate(t, f, dir, sealed, false) })
+	}
 	if scenario == "draft-authority-after-seal" || scenario == "child-draft-authority-after-seal" {
 		conflictDir := dir
 		if scenario == "child-draft-authority-after-seal" {
@@ -350,6 +353,8 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 		}
 	}
 	if scenario == "four-blockers" {
+		t.Run("claimed orphan", func(t *testing.T) { checkOrphanCandidate(t, f, dir, sealed, true) })
+		checkAmbiguousPrivateSeal(t, dir, sealed)
 		t.Run("claimed", checkReplay)
 		assertAbsent(t, filepath.Join(dir, localClosurePin))
 	}
@@ -489,6 +494,70 @@ func assertLocalTornTransition(t *testing.T, f fixture, dir string, child prepar
 		if contents(t, path) != want {
 			t.Fatalf("read-only status or refused operation changed %s", path)
 		}
+	}
+}
+
+func checkOrphanCandidate(t *testing.T, f fixture, dir string, child approvedPlan, claimed bool) {
+	t.Helper()
+	journal, pin := filepath.Join(dir, continuationFile), filepath.Join(dir, localClaimPin)
+	saved := contents(t, journal)
+	r := fixtureValue(child.readOneOffClaim(dir))
+	if r.Closed != nil || r.Local.Candidate != nil || (r.Claim != "") != claimed {
+		t.Fatal("expected an open reservation at the requested claim state")
+	}
+	var spent string
+	if claimed {
+		spent = contents(t, pin)
+	}
+	r.Local.Candidate = &r.Local.Origin
+	damaged := string(fixtureValue(json.Marshal(r)))
+	write(t, journal, damaged, 0600)
+	defer write(t, journal, saved, 0600)
+	const diagnostic = "candidate evidence without a closure"
+	planFails(t, child.Approval, diagnostic, "seal", child.JobID)
+	if claimed {
+		if err := localFixtureCLI(f, nil, nil, "close-reviewed-continuation", child.JobID); err == nil || !strings.Contains(err.Error(), diagnostic) {
+			t.Fatalf("closure with orphan candidate: %v", err)
+		}
+		if contents(t, pin) != spent {
+			t.Fatal("changed spent claim")
+		}
+	} else {
+		assertLocalRunRefused(t, f, child.JobID)
+		assertAbsent(t, pin)
+		assertAbsent(t, filepath.Join(child.directory(), jobRecordFile))
+	}
+	assertAbsent(t, filepath.Join(dir, localClosurePin))
+	if contents(t, journal) != damaged {
+		t.Fatal("overwrote orphan evidence")
+	}
+}
+
+func checkAmbiguousPrivateSeal(t *testing.T, dir string, child approvedPlan) {
+	t.Helper()
+	journal, pin := filepath.Join(dir, continuationFile), filepath.Join(dir, localClaimPin)
+	saved, spent := contents(t, journal), contents(t, pin)
+	for _, name := range []string{"prepared.json", handoffFile} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(child.directory(), name)
+			original := contents(t, path)
+			defer write(t, path, original, 0600)
+			for _, key := range []string{"source", "ſource"} {
+				// The genuine source comes last, so ordinary decoding masks the conflict.
+				damaged := strings.Replace(original, "{", `{"`+key+`":"conflict",`, 1)
+				write(t, path, damaged, 0600)
+				planFails(t, child.Approval, "duplicate JSON key", "seal", child.JobID)
+				if contents(t, path) != damaged || contents(t, journal) != saved || contents(t, pin) != spent {
+					t.Fatal("refusal changed the child or claim")
+				}
+			}
+			write(t, path, original, 0600)
+			var again approvedPlan
+			planSuccess(t, child.Approval, &again, "seal", child.JobID)
+			if !reflect.DeepEqual(again, child) || contents(t, path) != original || contents(t, journal) != saved || contents(t, pin) != spent {
+				t.Fatal("restored replay changed the child or claim")
+			}
+		})
 	}
 }
 
