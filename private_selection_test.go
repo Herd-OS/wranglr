@@ -38,6 +38,15 @@ func TestPrivateFindingWire(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			raw := fixtureValue(json.Marshal(test.input))
 			fixtureOK(test.decode(raw))
+			if test.name == "reservation" {
+				for _, key := range []string{"findings", "groups", "entries"} {
+					alias := strings.TrimSuffix(key, "s") + "ſ"
+					bad := strings.ReplaceAll(string(raw), `"`+key+`":`, `"`+alias+`":[],"`+key+`":`)
+					if err := test.decode([]byte(bad)); err == nil || !strings.Contains(err.Error(), "duplicate JSON key") {
+						t.Fatalf("ambiguous %s replay: %v", key, err)
+					}
+				}
+			}
 			parts := bytes.Split(raw, []byte(`"finding":0,`))
 			if len(parts) != test.count+1 {
 				t.Fatal("fixture lost explicit indices")

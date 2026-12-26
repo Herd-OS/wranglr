@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 )
@@ -31,6 +32,9 @@ type privateFindingFields struct {
 }
 
 func checkPrivateRecord(raw []byte) error {
+	if err := validateJSONKeys(json.NewDecoder(bytes.NewReader(raw)), false, foldJSONFieldName); err != nil {
+		return err
+	}
 	var fields struct {
 		Decision privateFindingFields `json:"lead_decision"`
 		Local    struct {

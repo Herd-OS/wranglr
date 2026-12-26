@@ -321,8 +321,43 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 		assertLocalTornTransition(t, f, dir, child, out, localClosurePin, r.closurePin(), nil)
 		return
 	}
+	checkReplay := func(t *testing.T) {
+		journal := filepath.Join(dir, continuationFile)
+		saved := contents(t, journal)
+		handoff := filepath.Join(child.directory(), handoffFile)
+		originalSeal := contents(t, handoff)
+		var again approvedPlan
+		planSuccess(t, ca, &again, "seal", child.JobID)
+		if !reflect.DeepEqual(again, sealed) || contents(t, journal) != saved {
+			t.Fatal("seal replay changed the child or reservation")
+		}
+		damaged := strings.Replace(saved, `"finding":0,`, "", 1)
+		write(t, journal, damaged, 0600)
+		planFails(t, ca, "explicit integer index", "seal", child.JobID)
+		if contents(t, journal) != damaged {
+			t.Fatal("seal rewrote damaged selection")
+		}
+		write(t, journal, saved, 0600)
+		priorReport := contents(t, report)
+		write(t, report, priorReport+" ", 0600)
+		defer write(t, report, priorReport, 0600)
+		planFails(t, ca, "verified findings", "seal", child.JobID)
+		if err := localFixtureCLI(f, nil, nil, "close-reviewed-continuation", child.JobID); err == nil || !strings.Contains(err.Error(), "verified findings") {
+			t.Fatalf("closure with changed original report: %v", err)
+		}
+		if contents(t, handoff) != originalSeal || contents(t, journal) != saved || fixtureValue(sealed.readOneOffClaim(dir)).Claim != handoffDigest(sealed) {
+			t.Fatal("refused replay changed the handoff or spent claim")
+		}
+	}
+	if scenario == "four-blockers" {
+		t.Run("claimed", checkReplay)
+		assertAbsent(t, filepath.Join(dir, localClosurePin))
+	}
 	var closed, replayed continuationClosure
 	fixtureOK(localFixtureCLI(f, nil, &closed, "close-reviewed-continuation", child.JobID))
+	if scenario == "four-blockers" {
+		t.Run("closed", checkReplay)
+	}
 	fixtureOK(localFixtureCLI(f, nil, &replayed, "close-reviewed-continuation", child.JobID))
 	requireJobState(t, f, child.JobID, "stop", 0, "stopped", "removed")
 	if !reflect.DeepEqual(closed, replayed) || closed.HandoffSHA256 != handoffDigest(sealed) || closed.Revision != out.Candidate || closed.Local == nil {

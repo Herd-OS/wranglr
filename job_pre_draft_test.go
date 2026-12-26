@@ -51,8 +51,8 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 	raw := fixtureValue(json.Marshal(d))
 	var stdout, stderr bytes.Buffer
 	writers := 0
-	run := func(ctx context.Context, op, id, mode string) (jobOutcome, error) {
-		writers++
+	setupChild := func(t *testing.T, id string) {
+		t.Helper()
 		child := filepath.Join(filepath.Dir(dir), id)
 		c := fixtureValue(readSealedJob(child))
 		if !c.RepairProof.PreDraft || c.Approval.Decision != p.Approval.Decision || c.DraftIntent != nil || c.Limits.ValidationRepairs != "" ||
@@ -65,6 +65,10 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 		} {
 			write(t, filepath.Join(child, "fixture-"+name), value, 0600)
 		}
+	}
+	run := func(ctx context.Context, op, id, mode string) (jobOutcome, error) {
+		writers++
+		setupChild(t, id)
 		return executeJobMode(ctx, op, id, mode)
 	}
 	command := cli{in: bytes.NewReader(raw), out: &stdout, err: &stderr, preDraftWriter: run}
@@ -92,6 +96,60 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			refusedPrivateWriter(t, p, bad, tc.diagnostic)
 		})
 	}
+	restore := f.seedManagedCases(t, t)
+	t.Run("cleanup without original grant", func(t *testing.T) {
+		restore(t)
+		docker := filepath.Join(f.base, "bin", "docker")
+		shim := contents(t, docker)
+		defer write(t, docker, shim, 0700)
+		write(t, docker, strings.Replace(shim, "#!/bin/sh\n", `#!/bin/sh
+if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fixture-deny-remove"; fi
+`, 1), 0700)
+		var child approvedPlan
+		var diagnostic bytes.Buffer
+		blocked := cli{in: bytes.NewReader(raw), out: &bytes.Buffer{}, err: &diagnostic, preDraftWriter: func(ctx context.Context, op, id, mode string) (jobOutcome, error) {
+			setupChild(t, id)
+			child = fixtureValue(readSealedJob(filepath.Join(filepath.Dir(dir), id)))
+			return executeJobMode(ctx, op, id, mode)
+		}}
+		if blocked.run(repair) != 1 || child.JobID == "" {
+			t.Fatalf("expected interrupted cleanup: %s", diagnostic.String())
+		}
+		write(t, docker, shim, 0700)
+		owner := filepath.Join(child.directory(), "compose-owner")
+		fixtureOK(os.Remove(filepath.Join(owner, "fixture-deny-remove")))
+		var pending composeOwner
+		fixtureOK(readJSON(owner, composeJournal, &pending))
+		if pending.Container.Name == "" && pending.Network.Name == "" && pending.Volume.Name == "" {
+			t.Fatal("no resources pending removal")
+		}
+		claim := fixtureValue(child.readOneOffClaim(dir))
+		assertPrivateClaim(t, child, claim, d.localContinuationDecision)
+		if claim.Closed != nil {
+			t.Fatal("closed before removal")
+		}
+		fixtureOK(os.Remove(filepath.Join(dir, draftDecisionFile)))
+		planFails(t, child.Approval, "sealed draft decision evidence", "seal", child.JobID)
+		requireJobState(t, f, child.JobID, "stop", 0, "stopped", "removed")
+		var removed composeOwner
+		fixtureOK(readJSON(owner, composeJournal, &removed))
+		if !removed.Permanent || removed.Container.Name != "" || removed.Network.Name != "" || removed.Volume.Name != "" {
+			t.Fatal("stop left owned resources")
+		}
+		assertLocalRunRefused(t, f, child.JobID)
+		if _, err := closeContinuation(ctx, child.JobID); err == nil || !strings.Contains(err.Error(), "sealed draft decision evidence") {
+			t.Fatalf("closure without grant: %v", err)
+		}
+		if _, err := openManagedDraft(ctx, p.JobID, draftPublicationInput{Candidate: prior.Candidate, Title: "Fixture", Body: "Original", Creator: "fixture"}, remote); err == nil || remote.probes+remote.pushes+remote.creationCount != 0 {
+			t.Fatal("cleanup allowed publication")
+		}
+		if !reflect.DeepEqual(claim, fixtureValue(child.readOneOffClaim(dir))) {
+			t.Fatal("cleanup changed spent claim")
+		}
+		assertPrivateClaim(t, child, claim, d.localContinuationDecision)
+		checkLocalRemoteTripwire(t, t.Name(), log)
+	})
+	restore(t)
 	if command.run(repair) != 0 {
 		t.Fatal(stderr.String())
 	}

@@ -173,7 +173,22 @@ func (r jobExecution) verifyLocalStopClaim(dir string) error {
 	if !approved.isLocalReviewRepair() || r.Implementation != nil && r.Implementation.HandoffSHA256 != handoffDigest(approved) {
 		return errors.New("local repair stop lacks its exact sealed handoff")
 	}
-	return approved.verifyRecordedContinuationClaim()
+	origin := filepath.Join(filepath.Dir(dir), approved.Repair.OriginalJob)
+	_, err = approved.readClaimedLocalRepair(origin)
+	return err
+}
+
+// Cleanup needs the pinned child and spent claim even if the original
+// draft decision can no longer be replayed.
+func (p approvedPlan) readClaimedLocalRepair(dir string) (continuationReservation, error) {
+	r, err := p.readLocalClaim(dir)
+	if err != nil {
+		return r, err
+	}
+	if r.Claim != handoffDigest(p) {
+		return r, errors.New("local repair lacks its exact durable claim")
+	}
+	return r, r.verifyLocalJournal(dir)
 }
 
 func (p preparedPlan) localReviewDigest(b proposalBinding) string {
@@ -488,7 +503,16 @@ func verifyLocalSeed(ctx context.Context, seed planningGit, original approvedPla
 	return nil
 }
 
-func (p approvedPlan) verifyLocalContinuation(dispatch, claimed bool) error {
+type localContinuationUse int
+
+const (
+	localFirstSeal localContinuationUse = iota
+	localDispatch
+	localWriter
+	localSealReplay
+)
+
+func (p approvedPlan) verifyLocalContinuation(use localContinuationUse) error {
 	dir, unlock, err := lockJob(p.Repair.OriginalJob)
 	if err != nil {
 		return err
@@ -501,20 +525,33 @@ func (p approvedPlan) verifyLocalContinuation(dispatch, claimed bool) error {
 	if !p.RepairProof.PreDraft && strings.TrimSpace(p.Approval.Decision) == strings.TrimSpace(r.Decision.Decision) {
 		return errors.New("local repair needs a distinct owner decision for this exact private repair review")
 	}
-	if r.Closed != nil || (!claimed && r.Claim != "") || (claimed && r.Claim != handoffDigest(p)) {
-		return errors.New("local reviewed repair slot is already spent or lacks its exact claim")
+	if use == localSealReplay {
+		// A repeated seal can observe a spent slot, but never claim or reopen it.
+		if p.PublicationAuthorized || (r.Claim != "" && r.Claim != handoffDigest(p)) ||
+			(r.Closed != nil && (r.Claim == "" || r.Closed.HandoffSHA256 != r.Claim)) ||
+			(r.Local.Inspection != nil && r.Closed == nil) {
+			return errors.New("private seal differs from its recorded authority or claim")
+		}
+	} else {
+		wantClaim := ""
+		if use == localWriter {
+			wantClaim = handoffDigest(p)
+		}
+		if r.Closed != nil || r.Claim != wantClaim {
+			return errors.New("local reviewed repair slot is already spent or lacks its exact claim")
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
 	if err := p.verifyLocalOriginBinding(ctx, dir, r); err != nil {
 		return err
 	}
-	if dispatch || claimed {
+	if use != localFirstSeal {
 		if err := requireLocalDraftAuthority(p.directory()); err != nil {
 			return err
 		}
 	}
-	if !dispatch {
+	if use != localDispatch {
 		return nil
 	}
 	r.Claim = handoffDigest(p)
@@ -664,10 +701,8 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 	if r.Local.Inspection != nil {
 		check = r.Local.Inspection
 	}
-	if check != nil {
-		if err := p.verifyLocalOriginBinding(ctx, dir, r); err != nil {
-			return continuationClosure{}, err
-		}
+	if err := p.verifyLocalOriginBinding(ctx, dir, r); err != nil {
+		return continuationClosure{}, err
 	}
 	view := &localContinuationClosureView{
 		Predecessor: p.RepairProof.Start, GroupDigests: make(map[string]string),

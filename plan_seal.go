@@ -565,6 +565,11 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 	if err := result.checkSealedCheckout(); err != nil {
 		return approvedPlan{}, err
 	}
+	if p.isLocalReviewRepair() {
+		if err := result.verifyLocalContinuation(localSealReplay); err != nil {
+			return approvedPlan{}, err
+		}
+	}
 	if approval.DraftOwnerResponse != "" {
 		if err := result.verifyDraftDecisionEvidence(dir, draftInitialPush, draftCreate, draftFastForward); err != nil {
 			return approvedPlan{}, err

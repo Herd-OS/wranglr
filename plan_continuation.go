@@ -381,7 +381,10 @@ func createContinuationSeed(source planningGit, path, format, ref, head string) 
 
 func (p approvedPlan) verifyContinuationBinding(dispatch bool) error {
 	if p.isLocalReviewRepair() {
-		return p.verifyLocalContinuation(dispatch, false)
+		if dispatch {
+			return p.verifyLocalContinuation(localDispatch)
+		}
+		return p.verifyLocalContinuation(localFirstSeal)
 	}
 	if p.RepairProof.ReviewBaseline != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
@@ -471,14 +474,8 @@ type continuationClosure struct {
 func (p approvedPlan) verifyRecordedContinuationClaim() error {
 	dir := filepath.Join(filepath.Dir(p.directory()), p.Repair.OriginalJob)
 	if p.isLocalReviewRepair() {
-		r, err := p.readLocalClaim(dir)
+		r, err := p.readClaimedLocalRepair(dir)
 		if err != nil {
-			return err
-		}
-		if r.Claim != handoffDigest(p) {
-			return errors.New("local repair lacks its exact durable claim")
-		}
-		if err := r.verifyLocalJournal(dir); err != nil {
 			return err
 		}
 		if err := p.checkApproval(p.Approval); err != nil {
