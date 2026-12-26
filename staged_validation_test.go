@@ -136,6 +136,7 @@ func TestStagedRepair(t *testing.T) {
 	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err != nil || remote.pushes != 1 || !remote.created {
 		t.Fatalf("corrected publication: %v", err)
 	}
+	assertCorrectedBudget(t, p, 0)
 	remote.beforePush = nil
 	remote.probes, remote.pushes = 0, 0
 	acceptance := continuationAcceptance{Candidate: next.Candidate, Finding: reviewFinding{
@@ -180,6 +181,20 @@ func TestStagedReviewedUpdates(t *testing.T) {
 		assertAbsent(t, filepath.Dir(p.finalDir(false)))
 		assertCommands(t, p.directory(), out.Candidate, prior.Candidate, p.Stages.Focused)
 		remote.beforePush = assertFinalPush(t, p, out.Candidate)
+		// Try to reuse the original published pass at the newly selected child.
+		old := original.finalDir(false)
+		stage := p.finalDir(false)
+		fixtureOK(os.Mkdir(filepath.Dir(stage), 0700))
+		fixtureOK(os.CopyFS(stage, os.DirFS(old)))
+		for _, suffix := range []string{".launch", ".settled"} {
+			write(t, filepath.Dir(stage)+suffix, contents(t, filepath.Dir(old)+suffix), 0600)
+		}
+		if _, err := publishContinuation(t.Context(), i, remote); err == nil || remote.pushes != 0 {
+			t.Fatalf("reused predecessor pass: %v", err)
+		}
+		for _, suffix := range []string{"", ".launch", ".settled"} {
+			fixtureOK(os.RemoveAll(filepath.Dir(stage) + suffix))
+		}
 		for _, path := range []string{
 			filepath.Join(original.finalDir(false), "evidence", "collect", implementationLog(0, "stdout")),
 			filepath.Join(original.directory(), publicationFile), filepath.Join(original.directory(), continuationFile),
@@ -202,8 +217,17 @@ func TestStagedReviewedUpdates(t *testing.T) {
 }
 
 func TestStagedRoundStop(t *testing.T) {
+	for _, scenario := range []string{"staged-correction-stop", "staged-correction-rejected", "staged-correction-findings"} {
+		t.Run(scenario, func(t *testing.T) {
+			origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, nil, false, "verify")
+			testManagedDraftRoundScenario(t, scenario, origin)
+		})
+	}
+}
+
+func TestStagedRoundExhaustion(t *testing.T) {
 	origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, nil, false, "verify")
-	testManagedDraftRoundScenario(t, "staged-correction-stop", origin)
+	testManagedDraftRoundScenario(t, "staged-correction-exhausted", origin)
 }
 
 func TestStagedRoundRepair(t *testing.T) {
@@ -235,6 +259,9 @@ func traceChecker(ctx context.Context, home string, cmd *exec.Cmd) error {
 		return err
 	}
 	observed.Head = strings.TrimSpace(head)
+	if stage == "cleanup-validation" && cmd.Args[0] == "./scripts/check-cli-offline" && requireAbsent(filepath.Dir(filepath.Dir(dir)), "fixture-fail-cleanup") != nil {
+		cmd.Path = "/bin/false"
+	}
 	if stage == "final-validation" {
 		p, err := readSealedJob(filepath.Dir(filepath.Dir(dir)))
 		if err != nil {
@@ -244,6 +271,15 @@ func traceChecker(ctx context.Context, home string, cmd *exec.Cmd) error {
 			var intent finalIntent
 			if err := readJobJSON(dir, "intent.json", &intent); err != nil {
 				return err
+			}
+			original := filepath.Join(filepath.Dir(p.directory()), p.Repair.OriginalJob)
+			var pending pendingInspection
+			if err := readJobJSON(original, pendingInspectionFile, &pending); err != nil {
+				return err
+			}
+			want, err := os.ReadFile(filepath.Join(original, "fixture-inspection"))
+			if err != nil || string(want) != continuationDigest(pending.Request) || pending.Inspection != string(want) || pending.Revision != observed.Head || continuationDigest(pending) != intent.Selection || requireAbsent(original, localInspectionPin) != nil || requireAbsent(original, preDraftCollectionPin) != nil {
+				return errors.New("wrong submitted inspection at checker dispatch")
 			}
 			if err := errors.Join(intent.verify(ctx, p), intent.admitPending(ctx, p)); err != nil {
 				return err
@@ -317,6 +353,10 @@ func TestStagedPublicationRecovery(t *testing.T) {
 		fixtureOK(os.Remove(path))
 		assertAbsent(t, filepath.Join(p.directory(), publicationFile))
 	}
+	exerciseLostFinal(t, f, p, false, func() error { _, err := openManagedDraft(t.Context(), p.JobID, input, remote); return err })
+	if remote.pushes != 0 || remote.creationCount != 0 {
+		t.Fatal("disputed launch authorized delivery")
+	}
 	remote.afterObserve = func() {
 		remote.afterObserve = nil
 		git(t, delivery.DeliveryGitDir, "update-ref", p.branchRef(), p.CommitID, out.Candidate)
@@ -368,4 +408,55 @@ func TestStagedSpentRepair(t *testing.T) {
 	}
 	assertAbsent(t, filepath.Join(successor.executionDir(), successorRoot))
 	assertAbsent(t, filepath.Join(p.directory(), publicationFile))
+}
+
+func exerciseLostFinal(t *testing.T, f fixture, p approvedPlan, cleanup bool, retry func() error) {
+	t.Helper()
+	dir := filepath.Dir(p.finalDir(cleanup))
+	check := func() {
+		t.Helper()
+		out, code, diag := runSandboxCLI(t, f, p.JobID, "status")
+		if code == 0 || out.Final != "unresolved" || out.RemainingSeconds != nil {
+			t.Fatalf("disputed final status %s %d %s", out.Final, code, diag)
+		}
+		if err := retry(); err == nil {
+			t.Fatal("accepted disputed final")
+		}
+	}
+	// Even an interrupted run with only its launch pin left is spent.
+	fixtureOK(os.Rename(dir+".settled", dir+".settled.lost"))
+	fixtureOK(os.Rename(dir, dir+".lost"))
+	check()
+	assertAbsent(t, dir)
+	fixtureOK(os.Rename(dir+".lost", dir))
+	fixtureOK(os.Rename(dir+".settled.lost", dir+".settled"))
+	for _, path := range []string{dir + ".launch", dir + ".settled", filepath.Join(p.finalDir(cleanup), "intent.json")} {
+		saved := contents(t, path)
+		fixtureOK(os.Remove(path))
+		check()
+		write(t, path, `"changed"`, 0600)
+		check()
+		write(t, path, saved, 0600)
+	}
+	intent, _, err := readFinal(t.Context(), p, cleanup)
+	fixtureOK(err)
+	assertCommands(t, p.finalDir(cleanup), intent.Revision, "", p.Stages.Final)
+}
+
+func assertCorrectedBudget(t *testing.T, p approvedPlan, inspection int64) {
+	t.Helper()
+	failed, result, err := readFinalResult(t.Context(), p, false)
+	fixtureOK(err)
+	next := fixtureValue(selectedPlan(p))
+	var record jobExecution
+	fixtureOK(readJobJSON(next.executionDir(), jobRecordFile, &record))
+	a := record.Implementation.Attempts[0]
+	want := failed.Seconds - result.Seconds - *a.TurnElapsed - *a.CheckElapsed - inspection
+	for _, review := range reviewRecords(a.Reviews) {
+		want -= *review.record.Elapsed
+	}
+	intent, _, err := readFinal(t.Context(), next, false)
+	if err != nil || intent.Seconds != want || intent.Revision == failed.Revision {
+		t.Fatalf("corrected budget %d want %d: %v", intent.Seconds, want, err)
+	}
 }

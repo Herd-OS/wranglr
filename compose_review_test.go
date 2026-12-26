@@ -63,6 +63,11 @@ func runManagedReviewFixture(args []string) int {
 	}
 	fault := f.reviewFault()
 	if staged, err := readSealedJob(filepath.Dir(f.home)); err == nil && staged.Stages != nil {
+		if staged.successor {
+			if data, err := os.ReadFile(filepath.Join(staged.directory(), "fixture-corrected-review")); err == nil {
+				fault = string(data)
+			}
+		}
 		if !slices.Equal(reviewCheckNames(manifest), staged.RequiredChecks) || len(manifest.Unrun) != 0 {
 			panic("staged manifest changed")
 		}

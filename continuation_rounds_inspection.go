@@ -422,6 +422,8 @@ func verifyRoundInspection(ctx context.Context, store string, p approvedPlan, v 
 		reason = "attempt_limit"
 	case *out.Consumption.ActiveSeconds+*i.PlanningSeconds == *p.Limits.ActiveSeconds:
 		reason = "active_limit"
+	case p.successor:
+		reason = "finding_free_gate"
 	default:
 		blockers := 0
 		for _, g := range i.Groups {

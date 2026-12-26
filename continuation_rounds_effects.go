@@ -115,6 +115,9 @@ func verifyRoundStop(ctx context.Context, dir, childDir string, original approve
 		EmptyChecks: v.out.Validation == "no_checks_required",
 		Refs:        v.journal.Effects[1].Disposition.After.Refs, created: v.journal.Effects[1].Disposition.After.Created,
 	}
+	if original.Stages != nil {
+		binding.Inspection = continuationDigest(a.inspection)
+	}
 	return bindManagedDraftStopBody(ctx, original, v.out, v.collection.Result.DeliveryGitDir, input, binding)
 }
 

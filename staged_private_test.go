@@ -13,8 +13,12 @@ import (
 )
 
 func TestStagedPrivateInspection(t *testing.T) {
-	for _, value := range []string{"final", "intermediate", "stop"} {
+	for _, value := range []string{"final", "intermediate", "stop", "failed-cleanup"} {
 		t.Run(value, func(t *testing.T) {
+			failedCleanup := value == "failed-cleanup"
+			if failedCleanup {
+				value = "final"
+			}
 			origin := runOriginWithChecks(t, t, "rounds-private-original", privateRepairSpec, grantRepair, []string{"status-collection", "offline-go"}, false, "plugin-check", "check-cli")
 			f, p, prior := origin.f, origin.plan, origin.out
 			ctx, dir := t.Context(), p.directory()
@@ -81,6 +85,7 @@ func TestStagedPrivateInspection(t *testing.T) {
 			})
 			fixtureOK(err)
 			inspection.PreDraft.Required = append(inspection.PreDraft.Required, "check-cli")
+			write(t, filepath.Join(dir, "fixture-inspection"), continuationDigest(inspection), 0600)
 			close := func() int {
 				stdout.Reset()
 				stderr.Reset()
@@ -164,8 +169,18 @@ func TestStagedPrivateInspection(t *testing.T) {
 			}
 			assertCommands(t, child.finalDir(false), out.Candidate, "", child.Stages.Final)
 			claim = fixtureValue(child.readOneOffClaim(dir))
-			if claim.Local.Final == nil {
-				t.Fatal("missing acceptance join")
+			var pending pendingInspection
+			fixtureOK(readJobJSON(dir, pendingInspectionFile, &pending))
+			intent, pass, err := readFinal(ctx, child, false)
+			fixtureOK(err)
+			var receipt finalChecksReceipt
+			fixtureOK(readImplementationJSON(intent.request(child).ArtifactDir, "collected.json", &receipt))
+			if len(receipt.Checks) != 2 {
+				t.Fatal("missing named final receipt")
+			}
+			named := receipt.Checks[1]
+			if claim.Local.Final == nil || claim.Local.Final.Pending != continuationDigest(pending) || pending.Inspection != continuationDigest(inspection) || continuationDigest(claim.Local.Inspection) != pending.Inspection || claim.Local.Final.Pass != continuationDigest(pass) || pass.Receipt != continuationDigest(receipt) || receipt.Intent != continuationDigest(intent) || named.Name != "check-cli" || named.Revision != inspection.Candidate || string(named.Exit) != "0" {
+				t.Fatal("acceptance did not join submitted inspection and named final receipt")
 			}
 			for _, path := range []string{
 				filepath.Join(child.finalDir(false), "result.json"),
@@ -194,9 +209,24 @@ func TestStagedPrivateInspection(t *testing.T) {
 			if _, diag, code := runCollectCLI(t, f, p.JobID); code != 0 {
 				t.Fatalf("collect: %s", diag)
 			}
+			var installed continuationCollection
+			fixtureOK(readJobJSON(filepath.Join(dir, "delivery.git"), continuationCollectionFile, &installed))
+			if installed.RepairSHA256 != continuationDigest(claim) || installed.Result.Candidate != inspection.Candidate || installed.Result.Final != "passed" {
+				t.Fatal("collection lost joined acceptance")
+			}
+			fixtureOK(verifyLocalPin(dir, preDraftCollectionPin, continuationDigest(installed), true))
 			remote, _ := initialDraftFixture(t, f, p, out, filepath.Join(dir, "delivery.git"))
 			t.Setenv("WRANGLR_TEST_PRIVATE_DRAFT_ENDPOINT", remote.endpoint)
 			remote.beforePush = assertFinalPush(t, child, out.Candidate)
+			for _, path := range []string{filepath.Join(child.finalDir(false), "result.json"), filepath.Join(intent.request(child).ArtifactDir, "collected.json"), filepath.Join(intent.request(child).ArtifactDir, implementationLog(1, "stdout"))} {
+				saved := contents(t, path)
+				remote.afterObserve = func() { remote.afterObserve = nil; write(t, path, saved+"!", 0600) }
+				if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, request); err == nil || remote.afterObserve != nil || remote.pushes+remote.creationCount != 0 {
+					t.Fatalf("stale installed delivery %s: %v", path, err)
+				}
+				assertAbsent(t, filepath.Join(dir, publicationFile))
+				write(t, path, saved, 0600)
+			}
 			pin := filepath.Join(dir, localInspectionPin)
 			savedPin := contents(t, pin)
 			remote.afterObserve = func() { remote.afterObserve = nil; fixtureOK(os.Remove(pin)) }
@@ -225,9 +255,44 @@ func TestStagedPrivateInspection(t *testing.T) {
 			fixtureValue(indexed.input(deletion+p.SpecPath+"\x00"+deletion+"application.txt\x00", nil, "update-index", "-z", "--index-info"))
 			tree := strings.TrimSpace(fixtureValue(indexed.output("write-tree")))
 			extra := strings.TrimSpace(fixtureValue(store.input(cleanupMessage, p.GitIdentity.environment(), "commit-tree", tree, "-p", out.Candidate)))
-			entry := fixtureValue(composeSpecEntry(ctx, store.dir, p.binding(), out.Candidate))
-			if err := store.verifyCleanup(p, out.Candidate, extra, entry); err == nil || !strings.Contains(err.Error(), "delete only") {
+			var altered publicationJournal
+			fixtureOK(readJobJSON(dir, publicationFile, &altered))
+			originalJournal := contents(t, filepath.Join(dir, publicationFile))
+			altered.Prepared = &preparedCleanup{altered.cleanupBinding(extra), out.Candidate, extra}
+			fixtureOK(replaceJSON(dir, publicationFile, ".publication-", altered, true))
+			if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || !strings.Contains(err.Error(), "delete only") || remote.pushes != 1 || finalStarted(dir, true) {
 				t.Fatalf("extra cleanup change: %v", err)
+			}
+			write(t, filepath.Join(dir, publicationFile), originalJournal, 0600)
+			if failedCleanup {
+				write(t, filepath.Join(dir, "fixture-fail-cleanup"), "yes", 0600)
+				for range 2 {
+					if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || !strings.Contains(err.Error(), "check_failed") || remote.pushes != 1 {
+						t.Fatalf("failed cleanup: %v", err)
+					}
+				}
+				gated, _, err := readFinalResult(ctx, p, true)
+				fixtureOK(err)
+				assertCommands(t, p.finalDir(true), gated.Revision, "", p.Stages.Final)
+				return
+			}
+			// Interrupt after validation but before any cleanup push intent.
+			launch := filepath.Dir(p.finalDir(true)) + ".launch"
+			var launchBytes string
+			remote.afterObserve = func() {
+				if requireAbsent(dir, "cleanup-validation.launch") != nil {
+					remote.afterObserve = nil
+					launchBytes = contents(t, launch)
+					fixtureOK(os.Remove(launch))
+				}
+			}
+			if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || remote.afterObserve != nil || remote.pushes != 1 {
+				t.Fatalf("cleanup without launch: %v", err)
+			}
+			write(t, launch, launchBytes, 0600)
+			exerciseLostFinal(t, f, p, true, func() error { _, err := finalizeDraft(ctx, p.JobID, remote, false); return err })
+			if remote.pushes != 1 {
+				t.Fatal("repeated cleanup")
 			}
 			remote.beforePush = func(planningGit) {
 				gated, _, err := readFinal(ctx, p, true)
@@ -253,6 +318,14 @@ func TestStagedPrivateInspection(t *testing.T) {
 				t.Fatalf("settled disputed cleanup: %v", err)
 			}
 			write(t, resultPath, saved, 0600)
+			remote.afterObserve = func() {
+				remote.afterObserve = nil
+				git(t, store.dir, "update-ref", p.branchRef(), out.Candidate, uncertain.Final)
+			}
+			if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || remote.afterObserve != nil || contents(t, journalPath) != before || remote.pushes != 2 {
+				t.Fatalf("settled drifted local topic: %v", err)
+			}
+			git(t, store.dir, "update-ref", p.branchRef(), uncertain.Final, out.Candidate)
 			finalized, err := finalizeDraft(ctx, p.JobID, remote, false)
 			if err != nil || finalized.Final == "" {
 				t.Fatalf("cleanup: %v", err)

@@ -214,6 +214,10 @@ func (j publicationJournal) reconcile(ctx context.Context, p approvedPlan, recei
 		if replayErr := j.replayCleanup(ctx, p, receipt); replayErr != nil {
 			return replayErr
 		}
+		pass, err := publicationPass(ctx, p, e.Intent, true)
+		if err != nil || pass != e.Final {
+			return errors.Join(err, errors.New("cleanup head or final pass changed during observation"))
+		}
 	}
 	if result.Effect != nil && result.Effect.Outcome == "confirmed" {
 		return errors.Join(err, e.Intent.checkAfter(after), syncDirectory(dir))

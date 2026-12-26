@@ -57,18 +57,12 @@ func finalRepairProof(ctx context.Context, p approvedPlan) (finalRepairClaim, er
 	if p.Stages == nil || p.Approval.Binding.ValidationRepairs != grantRepair || p.Limits.ValidationRepairs != grantRepair || p.revalidationOnly() || p.isLocalReviewRepair() || p.isContinuation() && p.RepairProof.ReviewBaseline == "" {
 		return claim, errors.New("no final validation repair authority")
 	}
-	dir := p.finalDir(false)
-	var intent finalIntent
-	var result finalStageResult
-	if err := errors.Join(readJobJSON(dir, "intent.json", &intent), readJobJSON(dir, "result.json", &result)); err != nil {
-		return claim, err
-	}
-	if intent.Cleanup || result.Outcome != "check_failed" || result.Seconds >= intent.Seconds {
-		return claim, errors.New("final check is ineligible for repair")
-	}
-	actual, err := intent.inspect(ctx, p)
-	if err != nil || actual != result {
+	intent, result, err := readFinalResult(ctx, p, false)
+	if err != nil {
 		return claim, errors.Join(err, errors.New("final failure proof changed"))
+	}
+	if result.Outcome != "check_failed" || result.Seconds >= intent.Seconds {
+		return claim, errors.New("final check is ineligible for repair")
 	}
 	var original jobExecution
 	if err := readJobJSON(p.directory(), jobRecordFile, &original); err != nil {

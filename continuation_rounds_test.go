@@ -225,7 +225,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 	f, original, prior, d, journal, remote := origin.openDraft(t, "rounds-original")
 	var request, wantAllowance validationAllowance
 	switch scenario {
-	case "validation-repair", "validation-origin-changed", "staged-correction", "staged-correction-stop":
+	case "validation-repair", "validation-origin-changed", "staged-correction", "staged-correction-stop", "staged-correction-rejected", "staged-correction-exhausted", "staged-correction-findings":
 		request, wantAllowance = grantRepair, grantRepair
 	case "validation-origin-legacy", "validation-origin-zero":
 		request, wantAllowance = grantRepair, "0"
@@ -569,10 +569,24 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 				RoundTip: view.Round.Previous, ScopeVerified: true, ExposureVerified: true, ChecksPreserved: true,
 				RepairDiffSHA256: view.Round.Patches.Predecessor, OutgoingDiffSHA256: view.Round.Patches.Outgoing}
 			if strings.HasPrefix(scenario, "staged-correction") {
-				if _, err := publishContinuation(ctx, pub, remote); err == nil || !strings.Contains(err.Error(), "fresh collection") || remote.pushes != 0 {
+				findings := scenario == "staged-correction-findings"
+				if findings {
+					write(t, filepath.Join(p.directory(), "fixture-corrected-review"), "owner-findings", 0600)
+				}
+				rejected := scenario == "staged-correction-rejected"
+				if rejected {
+					write(t, filepath.Join(p.directory(), "fixture-corrected-review"), "report-candidate", 0600)
+				}
+				if _, err := publishContinuation(ctx, pub, remote); err == nil || !rejected && !findings && !strings.Contains(err.Error(), "fresh collection") || remote.pushes != 0 {
 					t.Fatalf("expected corrected selection, got %v", err)
 				}
-				out = requireJobState(t, f, p.JobID, "status", 0, "reviews_complete_no_findings", "removed")
+				if rejected {
+					out = requireJobState(t, f, p.JobID, "status", 0, "blocked", "removed")
+				} else if findings {
+					out = requireJobState(t, f, p.JobID, "status", 0, ownerFindingsOutcome, "removed")
+				} else {
+					out = requireJobState(t, f, p.JobID, "status", 0, "reviews_complete_no_findings", "removed")
+				}
 				if out.Candidate == pub.New || !out.ValidationRepairAttempted {
 					t.Fatal("missing round correction")
 				}
@@ -583,8 +597,36 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 				if _, err := closeContinuationWithInspection(ctx, p.JobID, &i); err == nil {
 					t.Fatal("stale inspection")
 				}
+				if rejected {
+					stop := fixtureRoundInspection(t, sealed, a, view, out, roundStop, "ineligible_terminal", "")
+					view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &stop))
+					assertFixtureRoundStop(t, dir, sealed, view, a, remote, stop, out)
+					assertAbsent(t, filepath.Dir(fixtureValue(selectedPlan(sealed)).finalDir(false)))
+					return
+				}
 				fix := fixtureRoundFix(t, view, "case-1", "fixed", d.Candidate, "case-1.txt")
 				corrected := fixtureRoundInspection(t, sealed, a, view, out, roundAccept, "", "", fix)
+				if scenario == "staged-correction-exhausted" {
+					corrected.PlanningSeconds = new(*out.RemainingSeconds)
+				}
+				if findings {
+					corrected.Groups = fixtureRoundGroups(out, "case-2")
+					corrected.Groups[0].Disposition = "blocker"
+					corrected.Groups[0].Triage = &roundTriage{Priority: "P2", Relation: roundConcernNew}
+					if _, err := closeContinuationWithInspection(ctx, p.JobID, &corrected); err == nil {
+						t.Fatal("accepted finding-bearing correction")
+					}
+					corrected.Decision, corrected.Reason = roundStop, "finding_free_gate"
+					view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &corrected))
+					if _, err := collectJob(ctx, p.JobID, collectOptions{}); err == nil || remote.pushes != 0 {
+						t.Fatal("delivered stopped correction")
+					}
+					if _, _, _, err := verifyRoundEffect(ctx, dir, original, prior.Candidate, view.Round.Previous, p.JobID, roundStop); err != nil {
+						t.Fatal(err)
+					}
+					assertAbsent(t, filepath.Dir(fixtureValue(selectedPlan(sealed)).finalDir(false)))
+					return
+				}
 				if scenario == "staged-correction-stop" {
 					corrected.Decision, corrected.Reason, corrected.Scope = roundStop, "inspection_gate", false
 					corrected.GateEvidence = []roundGateEvidence{{Gate: "scope", Path: fix.Path, Before: fix.BeforeEntry, After: fix.AfterEntry, Evidence: "Assertion exceeds approved scope."}}
@@ -607,6 +649,12 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 				}
 				fixtureValue(collectJob(ctx, p.JobID, collectOptions{}))
 				pub.New, pub.RepairDiffSHA256, pub.OutgoingDiffSHA256 = out.Candidate, view.Round.Patches.Predecessor, view.Round.Patches.Outgoing
+				if scenario == "staged-correction-exhausted" {
+					if _, err := publishContinuation(ctx, pub, remote); err == nil || !strings.Contains(err.Error(), "no remaining final validation time") || remote.pushes != 0 || finalStarted(successor.executionDir(), false) {
+						t.Fatalf("exhausted correction: %v", err)
+					}
+					return
+				}
 			}
 			if sealed.Stages != nil {
 				selected := fixtureValue(selectedPlan(sealed))
@@ -620,6 +668,9 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 				write(t, path, saved, 0600)
 			}
 			got := fixtureValue(publishContinuation(ctx, pub, remote))
+			if scenario == "staged-correction" {
+				assertCorrectedBudget(t, sealed, 1)
+			}
 			if got.Outcome != "confirmed" || got.After.Refs.Draft != journal.Effects[1].Disposition.After.Refs.Draft ||
 				remote.pushes != 1 || got.After.Refs.Topic != out.Candidate ||
 				remote.oldValues[len(remote.oldValues)-1] != prior.Candidate {
@@ -696,7 +747,7 @@ func assertFixtureRoundStop(t *testing.T, dir string, p approvedPlan, view conti
 		wantReason = "Automatic repair stopped because the active-time limit was reached."
 	case "attempt_limit":
 		wantReason = "Automatic repair stopped because the attempt limit was reached."
-	case "finding_free_gate":
+	case "finding_free_gate", "inspection_gate":
 		wantReason = "Automatic repair stopped because it could not safely continue."
 	case "ineligible_terminal":
 		wantReason = "Automatic repair stopped because it could not complete."
@@ -726,11 +777,15 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 		wantMessage, creation.New, bullets)
 	wantBody := strings.Replace(body, original, wantRange, 1)
 	var reads, patches int
+	var disrupt func()
 	routeStopSummaryAPI(t, host, func(w http.ResponseWriter, r *http.Request) {
 		encode := func(value any) { fixtureOK(json.NewEncoder(w).Encode(value)) }
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == apiRepo:
 			reads++
+			if disrupt != nil {
+				disrupt()
+			}
 			encode(map[string]any{"id": o.Draft.RepositoryID, "full_name": repo, "default_branch": strings.TrimPrefix(o.DefaultRef, "refs/heads/")})
 		case r.Method == http.MethodGet && r.URL.Path == prPath:
 			var baseSide, headSide publicationPullSide
@@ -793,6 +848,34 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 	write(t, filepath.Join(dir, continuationFile), raw, 0600)
 	write(t, pin, beforePin, 0600)
 
+	if binding.Inspection != "" {
+		child := filepath.Join(filepath.Dir(dir), input.RepairJob)
+		path := filepath.Join(selectedExecution(child), correctedInspectionFile)
+		saved := contents(t, path)
+		disrupt = func() {
+			if reads == 1 {
+				fixtureOK(os.Remove(path))
+			}
+		}
+		if _, err := refreshManagedDraftStopSummary(ctx, input); err == nil || reads != 1 || patches != 0 {
+			t.Fatalf("lost stop before intent: %v", err)
+		}
+		assertAbsent(t, filepath.Join(dir, managedDraftStopSummaryFile))
+		write(t, path, saved, 0600)
+		disrupt = nil
+		if input.Reason == "ineligible_terminal" {
+			disrupt = func() {
+				if reads == 3 {
+					fixtureOK(os.Remove(filepath.Join(child, correctedClosurePin)))
+				}
+			}
+			if _, err := refreshManagedDraftStopSummary(ctx, input); err == nil || reads != 3 || patches != 0 {
+				t.Fatalf("lost closure before PATCH: %v", err)
+			}
+			assertAbsent(t, pushLog)
+			return
+		}
+	}
 	result, err := refreshManagedDraftStopSummary(ctx, input)
 	if ambiguous {
 		if err == nil || result.Outcome != "unresolved" || patches != 1 {

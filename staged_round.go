@@ -39,44 +39,54 @@ func correctedRound(ctx context.Context, p approvedPlan, v verifiedRoundOrigin, 
 		return view, a, jobOutcome{}, errors.New("missing failed accepted round")
 	}
 	closed, out, err := roundTerminal(ctx, p)
-	if err != nil || out.Outcome != "reviews_complete_no_findings" || !out.ValidationRepairAttempted {
-		return view, a, out, errors.Join(err, errors.New("correction requires fresh finding-free reviews"))
+	if err != nil || !out.ValidationRepairAttempted {
+		return view, a, out, errors.Join(err, errors.New("correction requires a reconciled validation repair"))
 	}
 	if err := checkContinuationTemps(dir); err != nil {
 		return view, a, out, err
 	}
-	var seed *roundSeedReceipt
-	if requireAbsent(dir, roundStoreName) != nil {
-		seed, err = readRoundSeedReceipt(dir)
+	store := filepath.Join(dir, roundStoreName)
+	pinned := requireAbsent(p.directory(), correctedClosurePin) != nil
+	if !pinned && (!record || requireAbsent(p.directory(), correctedInspectionPin) != nil || requireAbsent(dir, correctedInspectionFile) != nil) {
+		return view, a, out, errors.New("missing corrected closure")
+	}
+	// A failed terminal has no candidate seed and can only record an
+	// ineligible stop. Reviewed terminals still require full patch replay.
+	view = closed.Terminal
+	view.Round = &roundClosureView{Ordinal: a.ordinal, Previous: c.tip(), Candidate: out.Candidate, GroupDigests: map[string]string{}}
+	if roundCandidateEligible(out) {
+		var seed *roundSeedReceipt
+		if pinned {
+			seed, err = readRoundSeedReceipt(dir)
+			if err != nil {
+				return view, a, out, err
+			}
+		}
+		if err := verifyRoundCandidate(ctx, p, v.origin, a, out, seed); err != nil {
+			return view, a, out, err
+		}
+		closed.Seed, err = readRoundSeedReceipt(dir)
 		if err != nil {
 			return view, a, out, err
 		}
-	} else if !record || requireAbsent(p.directory(), correctedClosurePin) != nil || requireAbsent(p.directory(), correctedInspectionPin) != nil || requireAbsent(dir, correctedInspectionFile) != nil {
-		return view, a, out, errors.New("missing corrected seed")
-	}
-	if err := verifyRoundCandidate(ctx, p, v.origin, a, out, seed); err != nil {
-		return view, a, out, err
-	}
-	closed.Seed, err = readRoundSeedReceipt(dir)
-	if err != nil {
-		return view, a, out, err
-	}
-	if seed == nil {
-		if err := replaceJSON(p.directory(), correctedClosurePin, ".continuation-", continuationDigest(closed), true); err != nil {
+		patches, err := roundPatches(ctx, store, p, v.origin.Published, out.Candidate)
+		if err != nil {
 			return view, a, out, err
 		}
-	} else if err := verifyLocalPin(p.directory(), correctedClosurePin, continuationDigest(closed), true); err != nil {
+		view.Round.Store, view.Round.Patches = store, &patches
+	} else if err := requireAbsent(dir, roundStoreName); err != nil {
+		return view, a, out, err
+	}
+	view.Round.Closure = continuationDigest(closed)
+	if !pinned {
+		if err := replaceJSON(p.directory(), correctedClosurePin, ".continuation-", view.Round.Closure, true); err != nil {
+			return view, a, out, err
+		}
+	} else if err := verifyLocalPin(p.directory(), correctedClosurePin, view.Round.Closure, true); err != nil {
 		return view, a, out, err
 	}
 	a.closed = &closed
 	a.inspection = nil
-	store := filepath.Join(dir, roundStoreName)
-	patches, err := roundPatches(ctx, store, p, v.origin.Published, out.Candidate)
-	if err != nil {
-		return view, a, out, err
-	}
-	view = closed.Terminal
-	view.Round = &roundClosureView{Ordinal: a.ordinal, Previous: c.tip(), Closure: continuationDigest(closed), Candidate: out.Candidate, Store: store, Patches: &patches, GroupDigests: map[string]string{}}
 	for _, prev := range prior {
 		for _, fix := range prev.inspection.Fixes {
 			if fix.Disposition == "fixed" || fix.Disposition == "holds" {
@@ -106,8 +116,8 @@ func correctedRound(ctx context.Context, p approvedPlan, v verifiedRoundOrigin, 
 	if err := verifyRoundInspection(ctx, store, p, v, a, prior, out, *proposed); err != nil {
 		return view, a, out, err
 	}
-	if proposed.Decision == roundAdvance {
-		return view, a, out, errors.New("validation repair cannot grant another round")
+	if proposed.Decision != roundStop && (proposed.Decision != roundAccept || out.Outcome != "reviews_complete_no_findings") {
+		return view, a, out, errors.New("only a finding-free correction may be accepted")
 	}
 	if err != nil {
 		saved = correctedInspection{c.tip(), claim.Failure, closed, *proposed}

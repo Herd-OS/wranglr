@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,11 +25,57 @@ type finalStageResult struct {
 }
 
 func (p approvedPlan) finalDir(cleanup bool) string {
-	name := "final-validation"
-	if cleanup {
-		name = "cleanup-validation"
-	}
+	name := finalStageName(cleanup)
 	return filepath.Join(p.executionDir(), name, p.JobID)
+}
+
+// Keep consumption evidence outside the disposable checker tree. A partial
+// write, or either side surviving alone, is an unresolved attempt.
+func finalStageName(cleanup bool) string {
+	if cleanup {
+		return "cleanup-validation"
+	}
+	return "final-validation"
+}
+
+func finalStarted(dir string, cleanup bool) bool {
+	name := finalStageName(cleanup)
+	return requireAbsent(dir, name) != nil || requireAbsent(dir, name+".launch") != nil || requireAbsent(dir, name+".settled") != nil
+}
+
+func pinFinal(dir, name, digest string) error {
+	data, err := json.Marshal(digest)
+	if err != nil {
+		return err
+	}
+	if err := writeSyncedFile(filepath.Join(dir, name), data); err != nil {
+		return err
+	}
+	return syncDirectory(dir)
+}
+
+func (f finalIntent) launchDigest(p approvedPlan) string {
+	return continuationDigest(struct {
+		Successor bool
+		Intent    finalIntent
+	}{p.successor, f})
+}
+
+func (f finalIntent) checkLaunch(p approvedPlan) error {
+	if finalStarted(p.executionDir(), !f.Cleanup) {
+		return errors.New("conflicting final validation stages")
+	}
+	dir := p.finalDir(f.Cleanup)
+	for _, path := range []string{filepath.Dir(dir), dir} {
+		if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+			return errors.New("missing or indirect final validation directory")
+		}
+	}
+	var saved finalIntent
+	if err := readJobJSON(dir, "intent.json", &saved); err != nil || saved != f {
+		return errors.New("final validation intent changed")
+	}
+	return verifyLocalPin(p.executionDir(), finalStageName(f.Cleanup)+".launch", f.launchDigest(p), true)
 }
 
 func (f finalIntent) request(p approvedPlan) jobRequest {
@@ -50,6 +97,9 @@ func finalBundle(ctx context.Context, dir string) (string, error) {
 func (f finalIntent) verify(ctx context.Context, p approvedPlan) error {
 	if f.Version != 1 || p.Stages == nil || f.Handoff != handoffDigest(p) || f.Stages != p.stageDigest() || !revisionPattern.MatchString(f.Revision) || !proposalDigest.MatchString(f.Selection) || !proposalDigest.MatchString(f.Terminal) || f.Seconds <= 0 || f.Seconds > *p.Limits.ActiveSeconds {
 		return errors.New("invalid final validation reservation")
+	}
+	if err := f.checkLaunch(p); err != nil {
+		return err
 	}
 	dir := p.finalDir(f.Cleanup)
 	digest, err := finalBundle(ctx, dir)
@@ -210,7 +260,7 @@ func (f finalIntent) inspect(ctx context.Context, p approvedPlan) (finalStageRes
 	return finalStageResult{receipt.Intent, continuationDigest(receipt), process, outcome, (status.WallMilliseconds + 999) / 1000}, nil
 }
 
-func readFinal(ctx context.Context, p approvedPlan, cleanup bool) (finalIntent, finalStageResult, error) {
+func readFinalResult(ctx context.Context, p approvedPlan, cleanup bool) (finalIntent, finalStageResult, error) {
 	var f finalIntent
 	var result finalStageResult
 	dir := p.finalDir(cleanup)
@@ -221,8 +271,19 @@ func readFinal(ctx context.Context, p approvedPlan, cleanup bool) (finalIntent, 
 	if err != nil || f.Cleanup != cleanup || actual != result {
 		return f, result, errors.Join(err, errors.New("stale final validation evidence"))
 	}
-	if actual.Outcome != "passed" {
-		return f, result, fmt.Errorf("final validation at %s stopped (%s)", f.Revision, actual.Outcome)
+	if err := verifyLocalPin(p.executionDir(), finalStageName(cleanup)+".settled", continuationDigest(result), true); err != nil {
+		return f, result, err
+	}
+	return f, result, nil
+}
+
+func readFinal(ctx context.Context, p approvedPlan, cleanup bool) (finalIntent, finalStageResult, error) {
+	f, result, err := readFinalResult(ctx, p, cleanup)
+	if err != nil {
+		return f, result, err
+	}
+	if result.Outcome != "passed" {
+		return f, result, fmt.Errorf("final validation at %s stopped (%s)", f.Revision, result.Outcome)
 	}
 	return f, result, nil
 }
@@ -248,7 +309,7 @@ func ensureFinal(ctx context.Context, p approvedPlan, store, head, terminal, sel
 	}
 	dir := p.finalDir(cleanup)
 	f := finalIntent{1, handoffDigest(p), p.stageDigest(), head, "", terminal, selection, cleanup, seconds}
-	if _, err := os.Lstat(filepath.Dir(dir)); errors.Is(err, os.ErrNotExist) && launch {
+	if launch && !finalStarted(p.executionDir(), cleanup) && !finalStarted(p.executionDir(), !cleanup) {
 		var record jobExecution
 		if err := readJobJSON(p.executionDir(), jobRecordFile, &record); err != nil {
 			return "", err
@@ -273,10 +334,13 @@ func ensureFinal(ctx context.Context, p approvedPlan, store, head, terminal, sel
 		if err != nil {
 			return "", err
 		}
-		if err := f.verify(ctx, p); err != nil {
+		if err := replaceJSON(dir, "intent.json", ".final-", f, true); err != nil {
 			return "", err
 		}
-		if err := replaceJSON(dir, "intent.json", ".final-", f, true); err != nil {
+		if err := pinFinal(p.executionDir(), finalStageName(cleanup)+".launch", f.launchDigest(p)); err != nil {
+			return "", err
+		}
+		if err := f.verify(ctx, p); err != nil {
 			return "", err
 		}
 		req := f.request(p)
@@ -295,6 +359,9 @@ func ensureFinal(ctx context.Context, p approvedPlan, store, head, terminal, sel
 			return "", err
 		}
 		if err := replaceJSON(dir, "result.json", ".final-", result, true); err != nil {
+			return "", err
+		}
+		if err := pinFinal(p.executionDir(), finalStageName(cleanup)+".settled", continuationDigest(result)); err != nil {
 			return "", err
 		}
 		if result.Outcome == "check_failed" && !cleanup && !p.successor && p.Limits.ValidationRepairs == grantRepair {
@@ -404,28 +471,18 @@ func reportFinalStatus(ctx context.Context, dir string, out *jobOutcome) error {
 	if err != nil {
 		return err
 	}
-	cleanup := requireAbsent(dir, "cleanup-validation") != nil
-	if !cleanup && requireAbsent(dir, "final-validation") == nil {
+	cleanup := finalStarted(dir, true)
+	if !cleanup && !finalStarted(dir, false) {
 		return nil
 	}
-	f, result, err := readFinal(ctx, p, cleanup)
+	f, result, err := readFinalResult(ctx, p, cleanup)
 	if err != nil {
 		out.Final = "unresolved"
-		if result.Outcome != "" {
-			actual, inspectErr := f.inspect(ctx, p)
-			if inspectErr == nil && actual == result {
-				out.Final = result.Outcome
-				err = nil
-			}
-		}
-		if err != nil {
-			out.ReservedSeconds = f.Seconds
-			out.RemainingSeconds = nil
-			return err
-		}
-	} else {
-		out.Final = "passed"
+		out.ReservedSeconds = f.Seconds
+		out.RemainingSeconds = nil
+		return err
 	}
+	out.Final = result.Outcome
 	if out.RemainingSeconds != nil && out.Consumption != nil && out.Consumption.ActiveSeconds != nil {
 		spent := *out.RemainingSeconds - f.Seconds + result.Seconds
 		*out.RemainingSeconds -= spent
@@ -438,18 +495,17 @@ func reportFinalStatus(ctx context.Context, dir string, out *jobOutcome) error {
 // been removed. Fence only its own owner. A stop never settles a disputed
 // reservation or synthesizes a result.
 func stopFinalChecker(ctx context.Context, dir string) error {
-	for _, name := range []string{"final-validation", "cleanup-validation"} {
-		if requireAbsent(dir, name) == nil {
+	for _, cleanup := range []bool{false, true} {
+		if !finalStarted(dir, cleanup) {
 			continue
 		}
 		p, err := readSealedJob(dir)
 		if err != nil {
 			return err
 		}
-		cleanup := name == "cleanup-validation"
 		stage := p.finalDir(cleanup)
 		var f finalIntent
-		if err := readJobJSON(stage, "intent.json", &f); err != nil || p.Stages == nil || f.Handoff != handoffDigest(p) || f.Stages != p.stageDigest() || f.Cleanup != cleanup {
+		if err := readJobJSON(stage, "intent.json", &f); err != nil || p.Stages == nil || f.Handoff != handoffDigest(p) || f.Stages != p.stageDigest() || f.Cleanup != cleanup || f.checkLaunch(p) != nil {
 			return errors.New("cannot identify interrupted checker")
 		}
 		req := f.request(p)

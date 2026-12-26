@@ -104,8 +104,33 @@ if [ "$#" -eq 0 ]; then`, runtime.GOROOT(), filepath.Join(t.TempDir(), "build"))
 	}
 	approval := reviewDraft(t, prepared)
 	approval.DraftOwnerResponse = "1"
+	// Reorder the actual preparation, including its mappings, after review.
+	path := filepath.Join(prepared.directory(), "prepared.json")
+	original := contents(t, path)
+	var drift preparedPlan
+	fixtureOK(readJobJSON(prepared.directory(), "prepared.json", &drift))
+	drift.RequiredChecks[0], drift.RequiredChecks[1] = drift.RequiredChecks[1], drift.RequiredChecks[0]
+	drift.Stages.Focused[0], drift.Stages.Focused[1] = drift.Stages.Focused[1], drift.Stages.Focused[0]
+	fixtureOK(saveJSON(prepared.directory(), "prepared.json", drift))
+	planFails(t, approval, "draft preparation changed", "seal", prepared.JobID)
+	assertAbsent(t, filepath.Join(prepared.directory(), handoffFile))
+	write(t, path, original, 0600)
 	var p approvedPlan
 	planSuccess(t, approval, &p, "seal", prepared.JobID)
+	rejectDrift := func(command string, args ...string) {
+		var changed approvedPlan
+		fixtureOK(readJobJSON(p.directory(), handoffFile, &changed))
+		changed.Stages.Final[0].FailureExits = []int{17}
+		handoff := filepath.Join(p.directory(), handoffFile)
+		saved := contents(t, handoff)
+		fixtureOK(saveJSON(p.directory(), handoffFile, changed))
+		if _, code, _ := runSandboxCLI(t, f, p.JobID, command, args...); code == 0 {
+			t.Fatal("accepted changed final mapping", command)
+		}
+		write(t, handoff, saved, 0600)
+	}
+	rejectDrift("run", "--implement")
+	assertAbsent(t, filepath.Join(p.directory(), jobRecordFile))
 	write(t, filepath.Join(p.directory(), "fixture-focused"), "yes", 0600)
 	out := requireJobState(t, f, p.JobID, "run", 0, "reviews_complete_no_findings", "removed", "--implement")
 	if out.LastAttempt != 2 || !out.ValidationRepairAttempted {
@@ -149,6 +174,7 @@ if [ "$#" -eq 0 ]; then`, runtime.GOROOT(), filepath.Join(t.TempDir(), "build"))
 	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err != nil {
 		t.Fatal(err)
 	}
+	rejectDrift("status")
 	if contents(t, filepath.Join(p.finalDir(false), "evidence", "collect", implementationLog(0, "stdout"))) != "full-suite\n" {
 		t.Fatal("missing final suite")
 	}

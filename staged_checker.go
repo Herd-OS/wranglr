@@ -74,6 +74,9 @@ func (c composeRecipe) managedFinal(ctx context.Context, settings composeSetting
 	if p.Stages == nil || p.JobID != req.JobID || p.stageDigest() != intent.Stages || handoffDigest(p) != intent.Handoff || dir != p.finalDir(intent.Cleanup) || !reflect.DeepEqual(intent.request(p), req) {
 		return errors.New("unbound final checker request")
 	}
+	if err := errors.Join(requireAbsent(jobDir, finalStageName(intent.Cleanup)+".settled"), requireAbsent(dir, "result.json"), requireAbsent(req.ArtifactDir, "collected.json")); err != nil {
+		return err
+	}
 	if err := intent.verify(ctx, p); err != nil {
 		return err
 	}
@@ -131,6 +134,9 @@ func (c composeRecipe) managedFinal(ctx context.Context, settings composeSetting
 	}
 	receipt := finalChecksReceipt{Intent: continuationDigest(intent)}
 	for i, check := range checks {
+		if err := intent.checkLaunch(p); err != nil {
+			return err
+		}
 		wire.Position, wire.Check, wire.BudgetMS = i, check, intent.Seconds*1000-receipt.Elapsed
 		if wire.BudgetMS <= 0 {
 			return errors.New("final check time exhausted")
