@@ -51,6 +51,7 @@ jobs:
     needs: package
     outputs:
       marketplace: ${{ steps.assets.outputs.marketplace }}
+      opted_in: ${{ steps.assets.outputs.opted_in }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -79,11 +80,12 @@ jobs:
         run: node scripts/release/publish.mjs "$RUNNER_TEMP/wranglr-artifacts"
         env:
           GH_TOKEN: ${{ github.token }}
+          WRANGLR_PUBLISH_PLUGIN_MARKETPLACE: ${{ vars.WRANGLR_PUBLISH_PLUGIN_MARKETPLACE }}
           NATIVE_ARTIFACT_IDS: ${{ steps.bundles.outputs.ids }}
 
   marketplace:
     needs: publish
-    if: github.repository == 'Herd-OS/wranglr' && vars.WRANGLR_PUBLISH_PLUGIN_MARKETPLACE == 'true'
+    if: github.repository == 'Herd-OS/wranglr' && needs.publish.outputs.opted_in == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -112,11 +114,6 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/marketplace-artifact
       - name: Publish marketplace refs
-        env:
-          OPT_IN: ${{ vars.WRANGLR_PUBLISH_PLUGIN_MARKETPLACE }}
-        run: |
-          # Actions expression string comparisons ignore case.
-          [[ "$OPT_IN" == true ]] || exit 0
-          node scripts/release/marketplace.mjs "$RUNNER_TEMP/marketplace-artifact"
+        run: node scripts/release/marketplace.mjs "$RUNNER_TEMP/marketplace-artifact"
       - if: failure()
         run: echo "::error::Marketplace publication failed for $GITHUB_REF_NAME. Retry only the marketplace job with the original retained artifact. Do not rerun publish or replace release assets."

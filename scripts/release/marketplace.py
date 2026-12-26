@@ -29,14 +29,15 @@ def git(*args, data=None, **env):
                           stdout=subprocess.PIPE, check=True).stdout.decode().rstrip("\n")
 
 
-def layout(source):
-    entries = git("ls-tree", "-rz", source, "--", "plugins/" + INDEX, "plugins/wranglr")
+def layout(source, *, delivery=False):
+    paths = [] if delivery else ["plugins/" + INDEX, "plugins/wranglr"]
+    entries = git("ls-tree", "-rz", source, "--", *paths)
     modes = {}
-    for entry in entries.rstrip("\0").split("\0"):
+    for entry in entries.split("\0")[:-1]:
         info, path = entry.split("\t", 1)
         mode, kind, _ = info.split()
         require(kind == "blob" and mode in ("100644", "100755"), f"unsafe tracked mode for {path}")
-        modes[path.removeprefix("plugins/")] = mode
+        modes[path if delivery else path.removeprefix("plugins/")] = mode
     require(INDEX in modes and MANIFEST in modes, "missing tracked marketplace or plugin manifest")
     return modes
 
@@ -110,7 +111,7 @@ def version(tag):
 
 
 def inspect_refs(tag, source, digest, tree):
-    listing = git("ls-remote", "--refs", "origin", STABLE, TAGS + "v*")
+    listing = git("ls-remote", "--refs", "origin", STABLE, TAGS + "v*", "refs/tags/v*")
     refs = {ref: oid for oid, ref in (line.split("\t") for line in listing.splitlines())}
     stable = refs.get(STABLE)
     pin = refs.get(TAGS + tag)
@@ -120,8 +121,14 @@ def inspect_refs(tag, source, digest, tree):
 
     # Fetch the observed object, never resolve stale checkout refs or follow a moving name.
     git("fetch", "--no-tags", "--no-write-fetch-head", "origin", stable)
-    current, _, _ = provenance(stable)
+    current, revision, _ = provenance(stable)
     require(refs.get(TAGS + current) == stable, f"missing or conflicting stable tag for {current}")
+    release = refs.get("refs/tags/" + current)
+    require(release, f"missing source release tag for {current}")
+    git("fetch", "--no-tags", "--no-write-fetch-head", "origin", release)
+    require(git("rev-parse", "--verify", f"{release}^{{commit}}") == revision,
+            f"source release tag differs from delivery provenance for {current}")
+    require(layout(stable, delivery=True) == layout(revision), f"wrong delivery layout for {current}")
     verify_identity(git("show", f"{stable}:{INDEX}"), git("show", f"{stable}:{MANIFEST}"), current)
     if pin:
         history = git("rev-list", "--first-parent", stable).splitlines()

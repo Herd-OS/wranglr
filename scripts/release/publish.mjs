@@ -124,7 +124,9 @@ if (import.meta.main) {
       const artifact = Number(ids[targets.indexOf('linux_amd64')]);
       const archive = pluginAssetName(source.tag);
       const binding = { ...source, artifact, archive, sha256: digest(assets.get(archive)) };
-      appendFileSync(process.env.GITHUB_OUTPUT, `marketplace=${JSON.stringify(binding)}\n`);
+      // GitHub Actions compares strings case-insensitively. Emit a canonical boolean here.
+      const optedIn = process.env.WRANGLR_PUBLISH_PLUGIN_MARKETPLACE === 'true';
+      appendFileSync(process.env.GITHUB_OUTPUT, `marketplace=${JSON.stringify(binding)}\nopted_in=${optedIn}\n`);
     }
   }
 }

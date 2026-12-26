@@ -12,7 +12,7 @@ import marketplace as market
 from marketplace import INDEX, MANIFEST, STABLE, TAGS, git, publish
 
 
-def archive(tag, extra=None):
+def archive(tag, extra=None, *, identity="wranglr-local", link=None):
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as tar:
         def add(name, data, mode=0o644):
@@ -21,11 +21,18 @@ def archive(tag, extra=None):
             item.size = len(data)
             tar.addfile(item, io.BytesIO(data))
 
-        add(INDEX, json.dumps({"name": "wranglr-local", "plugins": [
+        add(INDEX, json.dumps({"name": identity, "plugins": [
             {"name": "wranglr", "source": {"source": "local", "path": "./wranglr"}}
         ]}).encode())
         add(MANIFEST, json.dumps({"name": "wranglr", "version": tag[1:]}).encode())
-        add("wranglr/tool", b"\xff\x00archived", 0o755)
+        if link:
+            item = tarfile.TarInfo("wranglr/tool")
+            item.type = link
+            item.linkname = MANIFEST
+            item.mode = 0o755
+            tar.addfile(item)
+        else:
+            add("wranglr/tool", b"\xff\x00archived", 0o755)
         if extra:
             tar.addfile(extra)
     return stream.getvalue()
@@ -58,12 +65,13 @@ class Marketplace(unittest.TestCase):
         self.source = git("rev-parse", "HEAD")
 
     def candidate(self, tag):
+        git("push", "-q", "origin", f"{self.source}:refs/tags/{tag}")
         data = archive(tag)
         tree = market.delivery_tree(data, self.source, tag)
         return tag, self.source, hashlib.sha256(data).hexdigest(), tree
 
-    def bare(self, *args):
-        return git("--git-dir=../fixture.git", *args)
+    def bare(self, *args, **kwargs):
+        return git("--git-dir=../fixture.git", *args, **kwargs)
 
     def test_archive(self):
         tag = "v1.2.3"
@@ -76,6 +84,13 @@ class Marketplace(unittest.TestCase):
             item.type = kind
             with self.subTest(path=path), self.assertRaises(ValueError):
                 market.delivery_tree(archive(tag, item), self.source, tag)
+        for link in [tarfile.SYMTYPE, tarfile.LNKTYPE]:
+            with self.subTest(link=link), self.assertRaisesRegex(ValueError, "link"):
+                market.delivery_tree(archive(tag, link=link), self.source, tag)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            market.delivery_tree(archive(tag, tarfile.TarInfo(MANIFEST)), self.source, tag)
+        with self.assertRaisesRegex(ValueError, "identity"):
+            market.delivery_tree(archive(tag, identity="other"), self.source, tag)
         modes = market.layout(self.source)
         modes["wranglr/tool"] = "100644"
         with self.assertRaisesRegex(ValueError, "mode"):
@@ -88,33 +103,39 @@ class Marketplace(unittest.TestCase):
     def test_observed_refs_require_direct_tags_and_valid_stable_provenance(self):
         candidate = self.candidate("v1.2.3")
         tag, source, digest, tree = candidate
-        refs = {}
+        self.assertEqual(publish(*candidate), "published")
+        self.assertEqual(publish(*candidate), "already complete")
+        root = self.bare("rev-parse", STABLE)
+        self.assertEqual(market.provenance(root), (tag, source, digest))
+        self.bare("tag", "-fa", "-m", "not lightweight", "plugin-" + tag, root)
+        with self.assertRaisesRegex(ValueError, "stable tag"):
+            publish(*candidate)
 
-        def observed(*args, **kwargs):
-            if args[0] == "ls-remote":
-                return "\n".join(f"{oid}\t{ref}" for ref, oid in refs.items())
-            if args[0] == "fetch":
-                return ""
-            if args[0] == "push":
-                self.assertEqual(args[1:4], ("--atomic", "--no-follow-tags", "origin"))
-                for spec in args[4:]:
-                    oid, ref = spec.split(":")
-                    refs[ref] = oid
-                return ""
-            return git(*args, **kwargs)
+        def replace_tip(tree, message):
+            tip = self.bare("commit-tree", tree, "-m", message)
+            for ref in [STABLE, TAGS + tag]:
+                self.bare("update-ref", ref, tip)
 
-        with patch.object(market, "git", observed):
-            self.assertEqual(publish(*candidate), "published")
-            self.assertEqual(publish(*candidate), "already complete")
-            root = refs[STABLE]
-            self.assertEqual(market.provenance(root), (tag, source, digest))
-            git("tag", "-a", "-m", "not lightweight", "fixture", root)
-            refs[TAGS + tag] = git("rev-parse", "refs/tags/fixture")
-            with self.assertRaisesRegex(ValueError, "stable tag"):
-                publish(*candidate)
-            refs[STABLE] = refs[TAGS + tag] = git("commit-tree", tree, "-m", "invalid")
-            with self.assertRaisesRegex(ValueError, "provenance"):
-                publish(*candidate)
+        replace_tip(tree, "invalid")
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            publish(*candidate)
+        message = git("show", "-s", "--format=%B", root)
+        later = self.candidate("v1.3.0")
+        replace_tip(tree, message.replace(source, "a" * 40))
+        with self.assertRaisesRegex(ValueError, "source release tag differs"):
+            publish(*later)
+        tool = self.bare("rev-parse", tree + ":wranglr/tool")
+        for mode in ["0", "100644"]:
+            self.bare("read-tree", tree)
+            self.bare("update-index", "--index-info", data=f"{mode} {tool}\twranglr/tool\n".encode())
+            invalid = self.bare("write-tree")
+            replace_tip(invalid, message)
+            with self.assertRaisesRegex(ValueError, "delivery layout"):
+                publish(*later)
+        replace_tip(tree, message)
+        self.bare("update-ref", "-d", "refs/tags/" + tag)
+        with self.assertRaisesRegex(ValueError, "missing source release tag"):
+            publish(*later)
 
     def test_linear_replay_and_conflicts(self):
         first = self.candidate("v1.9.0")
@@ -133,12 +154,17 @@ class Marketplace(unittest.TestCase):
         self.assertEqual(self.bare("rev-parse", STABLE + "^"), root)
         self.assertEqual(publish(*first), "already complete")
         self.assertTrue(publish(*self.candidate("v1.9.9")).startswith("skipped"))
-        self.assertNotIn("v1.9.9", self.bare("show-ref"))
+        self.assertNotIn(TAGS + "v1.9.9", self.bare("show-ref"))
         for pos in [1, 2, 3]:
             changed = list(first)
             changed[pos] = "a" * len(first[pos])
             with self.assertRaisesRegex(ValueError, "conflicting"):
                 publish(*changed)
+        # Even identical provenance and tree cannot authorize a pin outside stable history.
+        detached = self.bare("commit-tree", first[3], "-p", root, "-m", git("show", "-s", "--format=%B", root))
+        self.bare("update-ref", TAGS + first[0], detached)
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            publish(*first)
         self.bare("update-ref", TAGS + "v1.0.0", root)
         with self.assertRaisesRegex(ValueError, "conflicting"):
             publish(*self.candidate("v1.0.0"))
@@ -148,28 +174,53 @@ class Marketplace(unittest.TestCase):
 
     def test_atomic_rejection(self):
         publish(*self.candidate("v1.0.0"))
+        next_release = self.candidate("v1.1.0")
         before = self.bare("show-ref")
         hook = Path("../fixture.git/hooks/update")
         hook.write_text('#!/bin/sh\ntest "$1" != refs/heads/plugin-stable\n')
         hook.chmod(0o755)
         with self.assertRaisesRegex(RuntimeError, "retry only"):
-            publish(*self.candidate("v1.1.0"))
+            publish(*next_release)
         self.assertEqual(self.bare("show-ref"), before)
 
     def test_stale_writer(self):
         publish(*self.candidate("v1.0.0"))
         delayed = self.candidate("v1.1.0")
-        newer = self.candidate("v1.2.0")
+        git("clone", "-q", "--no-local", ".", "../writer")
+        git("-C", "../writer", "remote", "set-url", "origin", str(Path("../fixture.git").resolve()))
+        git("-C", "../writer", "commit", "--allow-empty", "-qm", "new source")
+        revision = git("-C", "../writer", "rev-parse", "HEAD")
+        calls = []
 
         def race(*args, **kwargs):
+            calls.append(args[0])
             if args[0] == "push":
+                self.assertEqual(args[1:4], ("--atomic", "--no-follow-tags", "origin"))
+                self.assertEqual(len(args), 6)
+                oid = args[4].split(":")[0]
+                self.assertRegex(oid, r"^[0-9a-f]{40}$")
+                self.assertEqual(args[4:], (f"{oid}:{TAGS}{delayed[0]}", f"{oid}:{STABLE}"))
                 with patch.object(market, "git", git):
-                    publish(*newer)
+                    os.chdir("../writer")
+                    try:
+                        tag = "v1.2.0"
+                        git("tag", "-a", "-m", "new release", tag)
+                        git("push", "-q", "origin", "refs/tags/" + tag)
+                        data = archive(tag)
+                        tree = market.delivery_tree(data, revision, tag)
+                        self.assertEqual(publish(tag, revision, hashlib.sha256(data).hexdigest(), tree), "published")
+                    finally:
+                        os.chdir("../checkout")
+                for oid in [revision, self.bare("rev-parse", STABLE)]:
+                    with self.assertRaises(market.subprocess.CalledProcessError):
+                        git("cat-file", "-e", oid)
             return git(*args, **kwargs)
 
         with patch.object(market, "git", race):
             self.assertTrue(publish(*delayed).startswith("skipped"))
-        self.assertNotIn(delayed[0], self.bare("show-ref"))
+        self.assertEqual(calls.count("ls-remote"), 2)
+        self.assertEqual(calls.count("push"), 1)
+        self.assertNotIn(TAGS + delayed[0], self.bare("show-ref"))
 
     def test_uncertain_success(self):
         calls = []
