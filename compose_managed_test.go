@@ -802,7 +802,7 @@ func TestManagedComposePlanningRevisionHandoff(t *testing.T) {
 	planSuccess(t, approval, &sealed, "seal", plan.JobID)
 	loaded, err := readSealedJob(plan.directory())
 	if err != nil || !reflect.DeepEqual(loaded, sealed) || !reflect.DeepEqual(loaded.preparedPlan, plan) ||
-		!reflect.DeepEqual(loaded.Approval, approval) || !reflect.DeepEqual(loaded.Limits, brief.Limits) ||
+		!reflect.DeepEqual(loaded.Approval, approval) || !reflect.DeepEqual(loaded.Limits, planningLimits{&zero, &limit, grantRepair}) ||
 		contents(t, preparation) != preparedBytes || contents(t, verificationPath) != verifiedBytes {
 		t.Fatalf("reload changed the exact handoff, preparation or setup: %v", err)
 	}
@@ -1220,6 +1220,7 @@ func TestManagedComposeRealHostPipeline(t *testing.T) {
 			}
 			var corrections int64
 			if tc.name == "failure" {
+				brief.Limits.ValidationRepairs = "0"
 				corrections = 1
 			}
 			a := approveImplementationWithPlanningCount(t, brief, 600, 0, corrections)

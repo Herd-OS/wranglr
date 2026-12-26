@@ -76,16 +76,23 @@ authorization gates still apply.
 
 For personal Managed Compose (`Runner: "compose-v2"`), include the runner
 version and set `limits.corrections_per_category: 0` explicitly in the
-preparation brief. Include the optional integer `limits.validation_repairs`
-in that brief when proposing a bounded repair. Show the owner the exact
-`validation_repair_scope` and allowance from plan review. Omission or `0`
-means zero additional writers. With `1`, the same approval covers one fresh
+preparation brief. On CLI releases with default bounded validation repair,
+omitting `limits.validation_repairs` on a new eligible initial plan selects
+`1`, even without focused reviews. Set integer `0` to opt out. On older
+supported CLIs, omission means zero and requesting repair requires explicit
+integer `1`. Existing plans keep their recorded allowance.
+
+For every job, use the actual plan review. Show the owner the effective
+allowance and `validation_repair_scope` for both local and draft implementation
+choices. Pass the returned binding verbatim to seal, preserving field presence
+and value. With `1`, the same approval covers one fresh
 writer action per eligible job after the first verified deterministic required
 check failure. The writer must diagnose the cause and make only a minimal fix
 within the assignment. All checks run again within the original time limit.
 The allowance can also cover the first writer candidate of a bounded reviewed
-continuation when its exact approval includes the action. Preserve presence
-and value in the returned binding. Initial plans allow up to two dispatched
+continuation only with an original sealed grant and an explicit continuation
+decision requesting it. Omit the allowance in the private pre-draft decision.
+Initial plans allow up to two dispatched
 planning corrections, separate from both runtime limits. The managed selection
 has no checkpoint, review resolution, linked repair or writer resume.
 Explain that Docker enforces checkout and Git read-only access for native
@@ -213,7 +220,7 @@ a clickable link to the exact returned review copy.
 
 1. **Start implementation and open a draft PR** — Run the job, push the scoped topic branch to
    `github.example.invalid/team/project` and open one draft against `release`.
-   If checks pass and reviews find blockers, I can make one private repair
+   If the first version passes checks and reviews find blockers, I can make one private repair
    before the first draft for all verified blockers within scope and the
    approved limits. I’ll rerun checks and
    reviews, accept the corrected revision and inspect the exact draft text
@@ -225,11 +232,19 @@ a clickable link to the exact returned review copy.
 3. **Request changes to the spec** — Send feedback to the planner for a fresh review.
 4. **Cancel** — End the proposal without sealing or running the job.
 
+Either implementation choice includes one bounded validation repair. If a
+required check confirms a deterministic failure on the first version, one
+fresh writer can diagnose and fix it within scope. All checks run again
+within the original time limit.
+
 The fix restores saved filters. Checks verify
 that reopening results restores your filters and clearing them resets the results.
 
 [Exact spec](reviewed-spec.md) · [Reviewed effects and limits](draft-review.md)
 ```
+
+Both menus illustrate an allowance of one. For zero, tell the owner that
+a failed check stops the job without a repair writer.
 
 For the linked **Reviewed effects and limits** page in this example, use
 the same destination and policy as the prompt. Keep its exact bytes bound
@@ -239,7 +254,7 @@ privately to the reviewed spec, draft review and actual owner reply.
 >
 > I’ll push the topic branch to `github.example.invalid/team/project` and
 > open one draft against `release`. I may update the branch and PR description.
-> After passing checks and three reviews, I can make one private repair
+> If the first version passes checks and completes three reviews, I can make one private repair
 > for all verified blockers within scope, regardless of count, within assignment
 > and evidence limits. Checks and reviews must pass again within four hours
 > total. I’ll stop privately on remaining blockers. I’ll stop if sharing risks exposure.
@@ -276,6 +291,11 @@ owner-accessible link to the returned snapshot before asking.
 2. **Request changes to the spec** — Send feedback to the planner for a fresh review.
 3. **Cancel** — End the proposal without sealing or running the job.
 
+Implementation includes one bounded validation repair. If a required check
+confirms a deterministic failure on the first version, one fresh writer can
+diagnose and fix it within scope. All checks run again within the original
+time limit.
+
 The fix restores saved filters. Checks verify that reopening results
 restores your filters and clearing them resets the results.
 
@@ -290,7 +310,8 @@ For a spec-only review, ask only for permission to seal.
 > `[Exact spec](reviewed-spec.md)`
 
 For spec-only sealing, wait for the exact reply before sealing or starting
-work. Numbers apply only to the current reviewed menu and only where the workflow accepts them.
+work. `Seal locally` permits sealing only. Dispatch neither implementation nor repair.
+Numbers apply only to the current reviewed menu and only where the workflow accepts them.
 
 A number or clear plain-language answer that selects one action on the
 current review is sufficient only where the menu permits that response.
@@ -347,7 +368,7 @@ and retain the commit in the eligible publication ancestry.
 
 After explicit approval, provide the returned binding verbatim to
 `wranglr plan seal JOB_ID` on stdin, along with the approval reference and
-known consumption in this form.
+known consumption. This example assumes review returned a grant of one.
 
 ```json
 {
@@ -355,7 +376,8 @@ known consumption in this form.
     "job_id": "plan-12345",
     "spec_path": "docs/specs/example.md",
     "base_id": "0123456789abcdef0123456789abcdef01234567",
-    "sha256": "use the exact digest returned by review"
+    "sha256": "use the exact digest returned by review",
+    "validation_repairs": 1
   },
   "decision": "native owner message reference, or a short nonsecret decision note",
   "consumption": {"corrections": 1, "active_seconds": 132}

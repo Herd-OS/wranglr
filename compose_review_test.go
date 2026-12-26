@@ -467,6 +467,10 @@ func newManagedReviewFixtureWithOwner(t, owner *testing.T, fault, value string, 
 		checks = []string{}
 	}
 	f, brief := managedPlanningFixtureWithOwner(t, owner, true, checks)
+	if value == "intermediate" {
+		// Exercise the review gate after one failed writer.
+		brief.Limits.ValidationRepairs = "0"
+	}
 	a := approveImplementation(t, brief, seconds, 0)
 	write(t, filepath.Join(a.directory(), "fixture-candidate"), value, 0600)
 	write(t, filepath.Join(a.directory(), "fixture-review-fault"), fault, 0600)

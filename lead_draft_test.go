@@ -56,6 +56,7 @@ func assertImplementationMenu(t *testing.T, prompt string, draft bool) {
 	}
 	assertLeadPlanningContract(t, prompt, []string{
 		"search filter", "the fix restores saved filters", "checks verify",
+		"one bounded validation repair", "within the original time limit",
 		"reopening results restores your filters", "clearing them resets the results",
 	})
 }
@@ -107,6 +108,7 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		"in the owner-facing prompt, render the markdown with a clickable link to the exact returned review copy",
 		"use the snapshot itself, never the live draft or a mutable branch",
 		"wait for the exact reply before sealing or starting work",
+		"`seal locally` permits sealing only. dispatch neither implementation nor repair",
 		"numbers apply only to the current reviewed menu and only where the workflow accepts them",
 		"a number or clear plain-language answer that selects one action on the current review is sufficient only where the menu permits that response",
 		"keep the stricter managed compose draft requirements below",
@@ -261,7 +263,7 @@ done`)
 			if tc.omitDestination {
 				repository = ""
 			}
-			if review.PreDraft == nil || *review.PreDraft != job.preDraftPolicy() || review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, ""}) || review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
+			if review.PreDraft == nil || *review.PreDraft != job.preDraftPolicy() || review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, grantRepair}) || review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
 				t.Fatal("example requires the exact reviewed policy v2")
 			}
 			// Simulate private links using disposable files for this exact review.

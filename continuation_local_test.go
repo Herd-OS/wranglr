@@ -66,7 +66,11 @@ func setupLocalReviewOrigin(t, owner *testing.T, scenario, git string) (fixture,
 		brief.DraftIntent = fixtureDraftIntent(brief)
 	}
 	var prepared preparedPlan
-	planSuccess(t, brief, &prepared, "prepare")
+	if scenario == "" {
+		prepared = legacyValidationPreparation(t, brief)
+	} else {
+		planSuccess(t, brief, &prepared, "prepare")
+	}
 	spec, fault := "# Application behavior\n\nVerify each approved application input.\n", "rounds-original"
 	if scenario == "four-blockers" {
 		spec, fault = privateRepairSpec, "rounds-local-four-original"
