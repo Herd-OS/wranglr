@@ -162,6 +162,9 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
+	if prepared.Limits.ValidationRepairs != "" {
+		t.Fatal("linked preparation gained a validation repair")
+	}
 	refusePrepare("exact unused reservation")
 	writeDraft(t, prepared, fixtureSpec)
 	path := filepath.Join(prepared.Checkout, prepared.SpecPath)

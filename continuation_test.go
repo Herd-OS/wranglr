@@ -158,7 +158,11 @@ func runOriginWithChecks(t, owner *testing.T, fault, spec string, allowance vali
 	brief.DraftIntent = fixtureDraftIntent(brief)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(142)), allowance}
 	var prepared preparedPlan
-	planSuccess(t, brief, &prepared, "prepare")
+	if fault == "rounds-original" && allowance == "" {
+		prepared = legacyValidationPreparation(t, brief)
+	} else {
+		planSuccess(t, brief, &prepared, "prepare")
+	}
 	writeDraft(t, prepared, spec)
 	var review reviewProposal
 	planSuccess(t, nil, &review, "review", prepared.JobID)
