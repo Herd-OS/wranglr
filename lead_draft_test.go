@@ -263,7 +263,7 @@ done`)
 			if tc.omitDestination {
 				repository = ""
 			}
-			if review.PreDraft == nil || *review.PreDraft != job.preDraftPolicy() || review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, ""}) || review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
+			if review.PreDraft == nil || *review.PreDraft != job.preDraftPolicy() || review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, grantRepair}) || review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
 				t.Fatal("example requires the exact reviewed policy v2")
 			}
 			// Simulate private links using disposable files for this exact review.
