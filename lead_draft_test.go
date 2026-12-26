@@ -125,6 +125,7 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		"a draft choice on a review that omits the destination grants no publication authority",
 		"literal argv and `failure_exits`", "identify gaps",
 		"an older review, disclose its recorded effects and attempt limit",
+		"one private repair for one to three verified blockers",
 	})
 }
 
@@ -420,7 +421,7 @@ func leadEffectsExample(t *testing.T, planning string) string {
 		}
 		assertLeadPlanningContract(t, page, []string{
 			"push the topic branch", "`github.example.invalid/team/project`", "one draft against `release`",
-			"update the branch and pr description", "one private repair", "one to three verified blockers", "within scope", "stop privately",
+			"update the branch and pr description", "one private repair", "all verified blockers within scope", "regardless of count", "at most three selections", "within scope", "stop privately",
 			"stop if sharing", "up to 3 automatic repairs in total", "privately and within scope",
 			"fast-forward the same draft once", "eligible safe stop", "only the draft description once",
 			"marking the pr ready", "requesting reviews", "merging", "separate approval",

@@ -160,6 +160,13 @@ retry nor a replacement PR.
 
 ## Automatic repair rounds
 
+The post-draft limit stays at three selections per attempt and three
+attempts in total. Respect a recorded `selection_limit` stop. For
+[pre-draft](delivery.md#one-private-repair-before-the-first-draft) and
+[local-only](delivery.md#one-private-local-repair) work, use the respective
+private grant and one bounded assignment. The shared group format conveys
+no additional authority.
+
 Use `validation_repairs: 1` in a bounded continuation decision only when
 the sealed original policy explicitly covers that additional writer. Include
 the same allowance in the preceding `next_assignment` when applicable.

@@ -16,7 +16,7 @@ import (
 
 func (p approvedPlan) verifyImplementationContinuation(ctx context.Context) error {
 	if p.isLocalReviewRepair() {
-		if err := p.verifyLocalContinuation(false, true); err != nil {
+		if err := p.verifyLocalContinuation(localWriter); err != nil {
 			return err
 		}
 	}

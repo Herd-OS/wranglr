@@ -187,7 +187,7 @@ type preDraftPolicy struct {
 	ActiveSeconds int64  `json:"cumulative_active_seconds"`
 }
 
-func (p preparedPlan) preDraftPolicy() preDraftPolicy {
+func (p preparedPlan) cappedPreDraftPolicy() preDraftPolicy {
 	return preDraftPolicy{
 		Slots: 1, ActiveSeconds: *p.Limits.ActiveSeconds,
 		Eligibility: "First personal Linux amd64 Managed Compose v2 candidate with passing ordered checks, " +
@@ -197,15 +197,40 @@ func (p preparedPlan) preDraftPolicy() preDraftPolicy {
 	}
 }
 
+func (p preparedPlan) preDraftPolicy() preDraftPolicy {
+	policy := p.cappedPreDraftPolicy()
+	policy.Scope = "One private writer for all verified in-scope blockers regardless of count, within existing assignment, time and evidence limits, then rerun all checks and focused reviews. " +
+		"Require Lead acceptance before initial push and draft. No further writer or publication of blockers."
+	return policy
+}
+
 func (p preparedPlan) roundsDraftReviewDigest(binding proposalBinding) string {
+	return p.preDraftReviewDigest(binding, p.preDraftPolicy())
+}
+
+func (p preparedPlan) preDraftReviewDigest(binding proposalBinding, policy preDraftPolicy) string {
 	return continuationDigest(struct {
 		Original string         `json:"original_draft_review_sha256"`
 		Repair   preDraftPolicy `json:"pre_draft_repair"`
-	}{p.legacyRoundsDigest(binding), p.preDraftPolicy()})
+	}{p.legacyRoundsDigest(binding), policy})
+}
+
+// Reconstruct only the policy bound by the original review. A newer CLI
+// must never widen a retained seal.
+func (p preparedPlan) reviewedPreDraftPolicy(a planningApproval) *preDraftPolicy {
+	if a.DraftReviewSHA256 == "" {
+		return nil
+	}
+	for _, policy := range []preDraftPolicy{p.preDraftPolicy(), p.cappedPreDraftPolicy()} {
+		if string(a.DraftReviewSHA256) == p.preDraftReviewDigest(a.Binding, policy) {
+			return &policy
+		}
+	}
+	return nil
 }
 
 func (p approvedPlan) hasPreDraftGrant() bool {
-	return p.Approval.DraftReviewSHA256 != "" && string(p.Approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(p.Approval.Binding)
+	return p.reviewedPreDraftPolicy(p.Approval) != nil
 }
 
 func (p preparedPlan) supportsDraftRounds(config cookbookConfig) bool {
@@ -292,10 +317,7 @@ func (p approvedPlan) draftDecisionEvidence() draftDecisionEvidence {
 	if p.hasDraftRounds() {
 		policy = new(p.roundPolicy())
 	}
-	var pre *preDraftPolicy
-	if p.hasPreDraftGrant() {
-		pre = new(p.preDraftPolicy())
-	}
+	pre := p.reviewedPreDraftPolicy(p.Approval)
 	return draftDecisionEvidence{
 		HandoffSHA256: handoffDigest(p), Decision: p.Approval.Decision,
 		ReviewedSHA256: p.Approval.DraftReviewSHA256, Binding: p.Approval.Binding,

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,25 +15,10 @@ import (
 func TestStagedPrivateInspection(t *testing.T) {
 	for _, value := range []string{"final", "intermediate", "stop"} {
 		t.Run(value, func(t *testing.T) {
-			origin := runOriginWithChecks(t, t, "rounds-private-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, []string{"status-collection", "offline-go"}, "plugin-check", "check-cli")
+			origin := runOriginWithChecks(t, t, "rounds-private-original", privateRepairSpec, grantRepair, []string{"status-collection", "offline-go"}, false, "plugin-check", "check-cli")
 			f, p, prior := origin.f, origin.plan, origin.out
 			ctx, dir := t.Context(), p.directory()
-			a := fixtureRoundAssignment("case-1, case-2 and case-3")
-			d := preDraftDecision{preDraftBinding: preDraftBinding{handoffDigest(p), ownerFixtureDigests(prior)}}
-			d.continuationDecision = continuationDecision{
-				OriginalJob: p.JobID, Candidate: prior.Candidate, Decision: a.Decision,
-				Assignment: a.Assignment, Requirement: a.Requirement, ScopeReason: a.ScopeReason, PlanningSeconds: new(int64(2)),
-			}
-			for n, review := range prior.Reviews {
-				id := fmt.Sprintf("case-%d", n+1)
-				entry := continuationSelection{review.Pass, review.EvidenceSHA256, 0, review.Report.Findings[0].Location}
-				d.Groups = append(d.Groups, roundFindingGroup{
-					ID: id, Requirement: a.Requirement, Disposition: "blocker", Evidence: "Verified missing assertion for " + id,
-					RepairPaths: []string{id + ".txt"}, Triage: &roundTriage{Priority: "P2", Relation: "new"},
-					Entries: []continuationSelection{entry},
-				})
-				d.Findings = append(d.Findings, entry)
-			}
+			d := preDraftDecision{fourBlockerDecision(t, p, prior, false), preDraftBinding{handoffDigest(p), ownerFixtureDigests(prior)}}
 			raw := fixtureValue(json.Marshal(d))
 			var stdout, stderr bytes.Buffer
 			writers := 0

@@ -161,11 +161,11 @@ func TestStagedRepair(t *testing.T) {
 
 func TestStagedReviewedUpdates(t *testing.T) {
 	t.Run("rounds", func(t *testing.T) {
-		origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", "", nil, "plugin-check", "check-cli")
+		origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", "", nil, false, "plugin-check", "check-cli")
 		testManagedDraftRoundScenario(t, "staged-third", origin)
 	})
 	t.Run("one-off", func(t *testing.T) {
-		origin := runOriginWithChecks(t, t, "draft-findings", fixtureSpec, "", nil, "verify")
+		origin := runOriginWithChecks(t, t, "draft-findings", fixtureSpec, "", nil, false, "verify")
 		f, original, prior, decision, _, remote := origin.openDraft(t, "draft-findings")
 		prepared := fixtureValue(prepareContinuation(t.Context(), decision, remote))
 		p := runContinuationFixture(t, prepared, f, "final", "continuation-repair", "reviews_complete_no_findings", 0)
@@ -202,12 +202,12 @@ func TestStagedReviewedUpdates(t *testing.T) {
 }
 
 func TestStagedRoundStop(t *testing.T) {
-	origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, nil, "verify")
+	origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, nil, false, "verify")
 	testManagedDraftRoundScenario(t, "staged-correction-stop", origin)
 }
 
 func TestStagedRoundRepair(t *testing.T) {
-	origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, nil, "verify")
+	origin := runOriginWithChecks(t, t, "rounds-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, nil, false, "verify")
 	testManagedDraftRoundScenario(t, "staged-correction", origin)
 }
 
@@ -278,7 +278,7 @@ func assertFinalPush(t *testing.T, p approvedPlan, head string) func(planningGit
 }
 
 func TestStagedNonblocking(t *testing.T) {
-	origin := runOriginWithChecks(t, t, "draft-findings", fixtureSpec, "", nil, "verify")
+	origin := runOriginWithChecks(t, t, "draft-findings", fixtureSpec, "", nil, false, "verify")
 	f, p, out := origin.f, origin.plan, origin.out
 	triage := fixtureNonblockingTriage(p, out)
 	path := filepath.Join(f.base, "triage.json")
