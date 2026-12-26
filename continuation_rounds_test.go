@@ -600,7 +600,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 				if rejected {
 					stop := fixtureRoundInspection(t, sealed, a, view, out, roundStop, "ineligible_terminal", "")
 					view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &stop))
-					assertFixtureRoundStop(t, dir, sealed, view, a, remote, stop, out)
+					assertFixtureRoundStop(t, dir, sealed, view, a, remote, stop, out, continuationDigest(stop))
 					assertAbsent(t, filepath.Dir(fixtureValue(selectedPlan(sealed)).finalDir(false)))
 					return
 				}
@@ -631,7 +631,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 					corrected.Decision, corrected.Reason, corrected.Scope = roundStop, "inspection_gate", false
 					corrected.GateEvidence = []roundGateEvidence{{Gate: "scope", Path: fix.Path, Before: fix.BeforeEntry, After: fix.AfterEntry, Evidence: "Assertion exceeds approved scope."}}
 					view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &corrected))
-					assertFixtureRoundStop(t, dir, sealed, view, a, remote, corrected, out)
+					assertFixtureRoundStop(t, dir, sealed, view, a, remote, corrected, out, continuationDigest(corrected))
 					assertAbsent(t, filepath.Dir(fixtureValue(selectedPlan(sealed)).finalDir(false)))
 					return
 				}
@@ -717,13 +717,13 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 				contents(t, ledger) != beforeLedger || contents(t, publication) != beforePublication {
 				t.Fatal("stopped round changed claims or publication state, or reached the draft")
 			}
-			assertFixtureRoundStop(t, dir, sealed, view, a, remote, i, out)
+			assertFixtureRoundStop(t, dir, sealed, view, a, remote, i, out, "")
 		}
 	}
 }
 
 func assertFixtureRoundStop(t *testing.T, dir string, p approvedPlan, view continuationClosure, a roundAttempt,
-	remote *fixtureContinuationRemote, i roundInspection, out jobOutcome) {
+	remote *fixtureContinuationRemote, i roundInspection, out jobOutcome, wantInspection string) {
 	t.Helper()
 	ctx := t.Context()
 	request := managedDraftStopInput{OriginalJob: p.Repair.OriginalJob, RepairJob: p.JobID,
@@ -738,6 +738,9 @@ func assertFixtureRoundStop(t *testing.T, dir string, p approvedPlan, view conti
 	bound, _, _, err := verifyRoundStop(ctx, dir, p.directory(), original, request)
 	if err != nil || bound.RoundTip != request.RoundTip || remote.pushes != 0 {
 		t.Fatalf("safe stop binding failed: %v", err)
+	}
+	if bound.Inspection != wantInspection {
+		t.Errorf("stop inspection binding = %q, want %q", bound.Inspection, wantInspection)
 	}
 	var wantReason string
 	switch i.Reason {
@@ -754,11 +757,11 @@ func assertFixtureRoundStop(t *testing.T, dir string, p approvedPlan, view conti
 	default:
 		return
 	}
-	exerciseRoundSummary(t, dir, request, remote, bound, wantReason, i.Reason == "recurrence")
+	exerciseRoundSummary(t, dir, request, remote, bound, wantInspection, wantReason, i.Reason == "recurrence")
 }
 
 func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput, remote *fixtureContinuationRemote,
-	binding managedDraftStopBinding, wantReason string, ambiguous bool) {
+	binding managedDraftStopBinding, wantInspection, wantReason string, ambiguous bool) {
 	t.Helper()
 	ctx := t.Context()
 	creation := binding.Original
@@ -776,6 +779,13 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 	wantRange := fmt.Sprintf("## Managed Draft Stop Summary\n\n%s\n\nVerification of the current published head %s: required checks passed. The complexity, correctness, and test reviews completed with open findings.\n\n**Open findings at the current published head**\n\n%s",
 		wantMessage, creation.New, bullets)
 	wantBody := strings.Replace(body, original, wantRange, 1)
+	checkPending := func() {
+		var pending managedDraftStopRecord
+		fixtureOK(readJobJSON(dir, managedDraftStopSummaryFile, &pending))
+		if pending.Disposition != nil || pending.Intent.Binding.RoundTip != input.RoundTip || pending.Intent.Binding.Inspection != wantInspection {
+			t.Error("summary lacked the exact pending chain and inspection intent")
+		}
+	}
 	var reads, patches int
 	var disrupt func()
 	routeStopSummaryAPI(t, host, func(w http.ResponseWriter, r *http.Request) {
@@ -807,11 +817,7 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 				strings.Contains(fields["body"], "Private optional note sentinel") {
 				t.Error("body PATCH did not match the exact expected bytes")
 			}
-			var pending managedDraftStopRecord
-			fixtureOK(readJobJSON(dir, managedDraftStopSummaryFile, &pending))
-			if pending.Disposition != nil || pending.Intent.Binding.RoundTip != input.RoundTip {
-				t.Error("body patch lacked an exact pending chain intent")
-			}
+			checkPending()
 			body = fields["body"]
 			if ambiguous {
 				body += "\nConflicting observation after edit."
@@ -848,7 +854,7 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 	write(t, filepath.Join(dir, continuationFile), raw, 0600)
 	write(t, pin, beforePin, 0600)
 
-	if binding.Inspection != "" {
+	if wantInspection != "" {
 		child := filepath.Join(filepath.Dir(dir), input.RepairJob)
 		path := filepath.Join(selectedExecution(child), correctedInspectionFile)
 		saved := contents(t, path)
@@ -861,17 +867,22 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 			t.Fatalf("lost stop before intent: %v", err)
 		}
 		assertAbsent(t, filepath.Join(dir, managedDraftStopSummaryFile))
+		assertAbsent(t, path)
+		assertAbsent(t, pushLog)
 		write(t, path, saved, 0600)
 		disrupt = nil
 		if input.Reason == "ineligible_terminal" {
+			pin := filepath.Join(child, correctedClosurePin)
 			disrupt = func() {
 				if reads == 3 {
-					fixtureOK(os.Remove(filepath.Join(child, correctedClosurePin)))
+					fixtureOK(os.Remove(pin))
 				}
 			}
 			if _, err := refreshManagedDraftStopSummary(ctx, input); err == nil || reads != 3 || patches != 0 {
 				t.Fatalf("lost closure before PATCH: %v", err)
 			}
+			assertAbsent(t, pin)
+			checkPending()
 			assertAbsent(t, pushLog)
 			return
 		}

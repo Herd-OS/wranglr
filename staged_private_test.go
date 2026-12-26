@@ -13,10 +13,11 @@ import (
 )
 
 func TestStagedPrivateInspection(t *testing.T) {
-	for _, value := range []string{"final", "intermediate", "stop", "failed-cleanup"} {
+	for _, value := range []string{"final", "intermediate", "stop", "failed-cleanup", "cleanup-topic-drift"} {
 		t.Run(value, func(t *testing.T) {
 			failedCleanup := value == "failed-cleanup"
-			if failedCleanup {
+			topicDrift := value == "cleanup-topic-drift"
+			if failedCleanup || topicDrift {
 				value = "final"
 			}
 			origin := runOriginWithChecks(t, t, "rounds-private-original", privateRepairSpec, grantRepair, []string{"status-collection", "offline-go"}, false, "plugin-check", "check-cli")
@@ -303,14 +304,31 @@ func TestStagedPrivateInspection(t *testing.T) {
 			}
 			remote.drift = func(o *publicationObservation) {
 				if remote.pushes == 2 {
-					o.AppendixSHA256 = ""
+					remote.drift = nil
+					if topicDrift {
+						git(t, store.dir, "update-ref", p.branchRef(), out.Candidate, o.Refs.Topic)
+					} else {
+						o.AppendixSHA256 = ""
+					}
 				}
 			}
 			uncertain, err := finalizeDraft(ctx, p.JobID, remote, false)
+			var journal publicationJournal
+			fixtureOK(readJobJSON(dir, publicationFile, &journal))
+			if remote.drift != nil || len(journal.Effects) != 3 || len(journal.Reconciliations) != 0 {
+				t.Fatal("expected exactly one cleanup push observation before reconciliation")
+			}
+			effect := journal.Effects[2]
+			if effect.Disposition == nil || effect.Disposition.Outcome != "unresolved" {
+				t.Fatalf("expected unresolved cleanup disposition, got %+v", effect.Disposition)
+			}
 			if err == nil || uncertain.Effect == nil || uncertain.Effect.Outcome != "unresolved" || remote.pushes != 2 {
 				t.Fatalf("missing cleanup uncertainty: %v", err)
 			}
-			remote.drift = nil
+			if topicDrift {
+				fixtureOK(effect.Intent.checkAfter(effect.Disposition.After))
+				git(t, store.dir, "update-ref", p.branchRef(), uncertain.Final, out.Candidate)
+			}
 			journalPath := filepath.Join(dir, publicationFile)
 			before := contents(t, journalPath)
 			remote.afterObserve = func() { remote.afterObserve = nil; fixtureOK(os.Remove(resultPath)) }
@@ -327,7 +345,7 @@ func TestStagedPrivateInspection(t *testing.T) {
 			}
 			git(t, store.dir, "update-ref", p.branchRef(), uncertain.Final, out.Candidate)
 			finalized, err := finalizeDraft(ctx, p.JobID, remote, false)
-			if err != nil || finalized.Final == "" {
+			if err != nil || finalized.Final == "" || finalized.Final != uncertain.Final || finalized.Effect == nil || finalized.Effect.Outcome != "confirmed" {
 				t.Fatalf("cleanup: %v", err)
 			}
 			gated, _, err := readFinal(ctx, p, true)

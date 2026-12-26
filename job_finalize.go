@@ -201,6 +201,14 @@ func (j publicationJournal) replayCleanup(ctx context.Context, p approvedPlan, r
 	return nil
 }
 
+func verifyCleanupPass(ctx context.Context, p approvedPlan, intent publicationIntent, expected string) error {
+	pass, err := publicationPass(ctx, p, intent, true)
+	if err != nil || pass != expected {
+		return errors.Join(err, errors.New("cleanup head or final pass changed during observation"))
+	}
+	return nil
+}
+
 func (j publicationJournal) reconcile(ctx context.Context, p approvedPlan, receipt continuationCollection, remote finalizationRemote, result *finalizationResult) error {
 	dir := p.directory()
 	e := j.Effects[2]
@@ -214,9 +222,8 @@ func (j publicationJournal) reconcile(ctx context.Context, p approvedPlan, recei
 		if replayErr := j.replayCleanup(ctx, p, receipt); replayErr != nil {
 			return replayErr
 		}
-		pass, err := publicationPass(ctx, p, e.Intent, true)
-		if err != nil || pass != e.Final {
-			return errors.Join(err, errors.New("cleanup head or final pass changed during observation"))
+		if err := verifyCleanupPass(ctx, p, e.Intent, e.Final); err != nil {
+			return err
 		}
 	}
 	if result.Effect != nil && result.Effect.Outcome == "confirmed" {
@@ -518,6 +525,9 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 			}
 			pushErr := remote.push(ctx, intent.Destination, g, c, result.Final)
 			after, observeErr := observe(result.Final)
+			if p.Stages != nil && pushErr == nil && observeErr == nil {
+				observeErr = verifyCleanupPass(ctx, p, intent, cleanupPass)
+			}
 			return after, errors.Join(pushErr, observeErr)
 		})
 		result.Effect = &disposition
