@@ -213,6 +213,18 @@ func (j publicationJournal) reconcile(ctx context.Context, dir string, remote fi
 	return nil
 }
 
+var errLegacyDraft = errors.New(legacyDraftHold)
+
+func loadFinalizationHistory(ctx context.Context, dir string, p approvedPlan, r *finalizationResult, confirmedOnly bool) (publicationJournal, *verifiedDraftHistory, error) {
+	j, history, err := readFinalizationHistory(ctx, dir, p, r, confirmedOnly)
+	// Only finalization may record a blocker, and only for a repaired delivery.
+	if errors.Is(err, errLegacyDraft) && !confirmedOnly &&
+		requireAbsent(dir, preDraftCollectionPin) != nil && requireAbsent(dir, publicationBlockerFile) == nil {
+		err = errors.Join(err, savePublicationBlocker(dir, j.Effects[1].Disposition.After.Refs, err))
+	}
+	return j, history, err
+}
+
 func readFinalizationHistory(ctx context.Context, dir string, p approvedPlan, r *finalizationResult, confirmedOnly bool) (publicationJournal, *verifiedDraftHistory, error) {
 	var j publicationJournal
 	raw, err := readBoundedJobFile(dir, publicationFile, true)
@@ -234,19 +246,10 @@ func readFinalizationHistory(ctx context.Context, dir string, p approvedPlan, r 
 	b := push.Finalization
 	if b == nil && create.Finalization == nil {
 		if confirmedOnly {
-			return j, nil, errors.New(legacyDraftHold)
+			return j, nil, errLegacyDraft
 		}
 		r.NextAction = legacyDraftAction
-		hold := errors.New(legacyDraftHold)
-		// A modern grant also permits ordinary collection. Never leave a
-		// finalization blocker on an unrelated ordinary delivery.
-		if requireAbsent(dir, preDraftCollectionPin) == nil {
-			return j, nil, hold
-		}
-		if err := requireAbsent(dir, publicationBlockerFile); err == nil {
-			return j, nil, errors.Join(hold, savePublicationBlocker(dir, j.Effects[1].Disposition.After.Refs, hold))
-		}
-		return j, nil, hold
+		return j, nil, errLegacyDraft
 	}
 	if b == nil || create.Finalization == nil || *b != *create.Finalization || b.Version != 1 || b.Locator != push.New || b.Candidate != push.New ||
 		!revisionPattern.MatchString(b.Original) || b.Original == b.Candidate || !proposalDigest.MatchString(b.Repair) ||
@@ -343,7 +346,7 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 	}
 	result.Base, result.Spec, result.Digest = p.BaseID, p.CommitID, p.Approval.Binding.SHA256
 	result.Stage = "publication_history"
-	j, history, err := readFinalizationHistory(ctx, dir, p, &result, confirmedOnly)
+	j, history, err := loadFinalizationHistory(ctx, dir, p, &result, confirmedOnly)
 	if err != nil {
 		return result, err
 	}
@@ -448,7 +451,7 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 		}
 		// The remote observation can outlive local evidence. Reopen and
 		// authenticate the journal, frozen run and collection before intent.
-		saved, fresh, err := readFinalizationHistory(ctx, dir, p, &result, false)
+		saved, fresh, err := loadFinalizationHistory(ctx, dir, p, &result, false)
 		if err != nil || continuationDigest(saved) != continuationDigest(j) {
 			return result, errors.Join(err, errors.New("prepared delivery changed before cleanup push"))
 		}

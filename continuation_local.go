@@ -438,11 +438,7 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 	return job, writeLocalContinuation(dir, localPreparedPin, r.preparedPin(), r)
 }
 
-func (p approvedPlan) verifyLocalOriginBinding(ctx context.Context, dir string, r continuationReservation) error {
-	return p.verifyLocalHistory(ctx, dir, r, nil)
-}
-
-func (p approvedPlan) verifyLocalHistory(ctx context.Context, dir string, r continuationReservation, published *verifiedDraftHistory) error {
+func (p approvedPlan) verifyLocalHistory(ctx context.Context, dir string, r continuationReservation, published *verifiedDraftHistory, sealReplay bool) error {
 	if !p.RepairProof.PreDraft {
 		if err := requireLocalOrigin(dir); err != nil {
 			return err
@@ -471,6 +467,30 @@ func (p approvedPlan) verifyLocalHistory(ctx context.Context, dir string, r cont
 		p.RepairProof.Decision != original.Approval.Decision || !reflect.DeepEqual(r.Carried, p.RepairProof.Carried) ||
 		p.RepairProof.ReviewTriage != roundReviewTriage(r.Local.Groups, nil) {
 		return errors.New("local child differs from its original requirements, decision or carried usage")
+	}
+	// Only an exact repeat seal can observe a draft created from this closed
+	// repair. The caller holds the child lock and has verified the reservation pins.
+	if sealReplay && p.RepairProof.PreDraft && r.Closed != nil && r.Local.Candidate != nil &&
+		r.Local.Inspection != nil && r.Local.Inspection.Decision == roundAccept && requireAbsent(dir, publicationFile) != nil {
+		if !original.hasPreDraftGrant() || original.DraftIntent == nil {
+			return errors.New("published repair lacks the original pre-draft grant")
+		}
+		if err := verifyLocalInspectionBinding(p, r, r.Closed.Revision, r.Closed.Consumption.ActiveSeconds, *r.Local.Inspection); err != nil {
+			return err
+		}
+		ctx, err = pinDeliveryGit(ctx)
+		if err != nil {
+			return err
+		}
+		j, history, err := readFinalizationHistory(ctx, dir, original, new(finalizationResult), false)
+		if err != nil {
+			return err
+		}
+		if history.original != r.Decision.Candidate || history.candidate != r.Closed.Revision ||
+			history.entry != r.SpecEntry || j.Effects[0].Intent.Finalization.Repair != continuationDigest(r) {
+			return errors.New("published draft differs from the accepted private repair")
+		}
+		published = history
 	}
 	scratch, err := os.MkdirTemp(filepath.Dir(dir), ".local-repair-import-")
 	if err != nil {
@@ -546,7 +566,7 @@ func (p approvedPlan) verifyLocalContinuation(use localContinuationUse) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
-	if err := p.verifyLocalOriginBinding(ctx, dir, r); err != nil {
+	if err := p.verifyLocalHistory(ctx, dir, r, nil, use == localSealReplay); err != nil {
 		return err
 	}
 	if use != localFirstSeal {
@@ -704,7 +724,7 @@ func closeLocalContinuation(ctx context.Context, dir string, p approvedPlan, ins
 	if r.Local.Inspection != nil {
 		check = r.Local.Inspection
 	}
-	if err := p.verifyLocalOriginBinding(ctx, dir, r); err != nil {
+	if err := p.verifyLocalHistory(ctx, dir, r, nil, false); err != nil {
 		return continuationClosure{}, err
 	}
 	view := &localContinuationClosureView{

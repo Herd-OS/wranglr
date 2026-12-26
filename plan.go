@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 )
@@ -435,6 +436,16 @@ func readPreparedPlan(dir string) (preparedPlan, error) {
 	var job preparedPlan
 	if err := readJSON(dir, "prepared.json", &job); err != nil {
 		return job, err
+	}
+	if job.isLocalReviewRepair() {
+		prepared, err := readJobPreparation(dir)
+		if err != nil {
+			return preparedPlan{}, err
+		}
+		if !reflect.DeepEqual(prepared, job) {
+			return preparedPlan{}, errors.New("private preparation changed during planning")
+		}
+		return prepared, nil
 	}
 	return job, job.validatePreparedPlan(dir)
 }

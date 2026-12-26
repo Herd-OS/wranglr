@@ -216,10 +216,27 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 	exhausted := ca
 	exhausted.Consumption.ActiveSeconds = child.Limits.ActiveSeconds
 	planFails(t, exhausted, "remaining active time", "seal", child.JobID)
+	if scenario == "four-blockers" {
+		withPrivateAlias(t, dir, child, "prepared.json", func() {
+			planFails(t, ca, "duplicate JSON key", "seal", child.JobID)
+			assertAbsent(t, filepath.Join(child.directory(), handoffFile))
+			assertAbsent(t, filepath.Join(dir, localClaimPin))
+		})
+	}
 	var sealed approvedPlan
 	planSuccess(t, ca, &sealed, "seal", child.JobID)
 	planSuccess(t, ca, &sealed, "seal", child.JobID)
 	if scenario == "four-blockers" {
+		for _, name := range []string{"prepared.json", handoffFile} {
+			withPrivateAlias(t, dir, child, name, func() {
+				if _, code, diag := runSandboxCLI(t, f, child.JobID, "run", "--implement"); code == 0 || !strings.Contains(diag, "duplicate JSON key") {
+					t.Fatalf("dispatch with ambiguous %s: %d %s", name, code, diag)
+				}
+				assertAbsent(t, filepath.Join(child.directory(), jobRecordFile))
+				assertAbsent(t, filepath.Join(dir, localClaimPin))
+				assertAbsent(t, filepath.Join(dir, localClosurePin))
+			})
+		}
 		t.Run("unclaimed orphan", func(t *testing.T) { checkOrphanCandidate(t, f, dir, sealed, false) })
 	}
 	if scenario == "draft-authority-after-seal" || scenario == "child-draft-authority-after-seal" {
@@ -354,7 +371,7 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 	}
 	if scenario == "four-blockers" {
 		t.Run("claimed orphan", func(t *testing.T) { checkOrphanCandidate(t, f, dir, sealed, true) })
-		checkAmbiguousPrivateSeal(t, dir, sealed)
+		checkAmbiguousPrivateSeal(t, f, dir, sealed)
 		t.Run("claimed", checkReplay)
 		assertAbsent(t, filepath.Join(dir, localClosurePin))
 	}
@@ -533,7 +550,20 @@ func checkOrphanCandidate(t *testing.T, f fixture, dir string, child approvedPla
 	}
 }
 
-func checkAmbiguousPrivateSeal(t *testing.T, dir string, child approvedPlan) {
+func withPrivateAlias(t *testing.T, dir string, child preparedPlan, name string, check func()) {
+	t.Helper()
+	journal, path := filepath.Join(dir, continuationFile), filepath.Join(child.directory(), name)
+	saved, original := contents(t, journal), contents(t, path)
+	damaged := strings.Replace(original, "{", `{"ſource":"conflict",`, 1)
+	write(t, path, damaged, 0600)
+	defer write(t, path, original, 0600)
+	check()
+	if contents(t, path) != damaged || contents(t, journal) != saved {
+		t.Fatal("refusal changed retained evidence")
+	}
+}
+
+func checkAmbiguousPrivateSeal(t *testing.T, f fixture, dir string, child approvedPlan) {
 	t.Helper()
 	journal, pin := filepath.Join(dir, continuationFile), filepath.Join(dir, localClaimPin)
 	saved, spent := contents(t, journal), contents(t, pin)
@@ -547,6 +577,10 @@ func checkAmbiguousPrivateSeal(t *testing.T, dir string, child approvedPlan) {
 				damaged := strings.Replace(original, "{", `{"`+key+`":"conflict",`, 1)
 				write(t, path, damaged, 0600)
 				planFails(t, child.Approval, "duplicate JSON key", "seal", child.JobID)
+				if err := localFixtureCLI(f, nil, nil, "close-reviewed-continuation", child.JobID); err == nil || !strings.Contains(err.Error(), "duplicate JSON key") {
+					t.Fatalf("closure with ambiguous %s: %v", name, err)
+				}
+				assertAbsent(t, filepath.Join(dir, localClosurePin))
 				if contents(t, path) != damaged || contents(t, journal) != saved || contents(t, pin) != spent {
 					t.Fatal("refusal changed the child or claim")
 				}

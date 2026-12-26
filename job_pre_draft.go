@@ -421,7 +421,7 @@ func verifyPrivateRepair(ctx context.Context, dir string, original approvedPlan,
 	if err != nil || !reflect.DeepEqual(pinned, r) {
 		return out, receipt, errors.Join(err, errors.New("private repair reservation changed"))
 	}
-	if err := errors.Join(checkContinuationTemps(childDir), requireAbsent(childDir, "delivery.git"), p.verifyLocalHistory(ctx, dir, r, published)); err != nil {
+	if err := errors.Join(checkContinuationTemps(childDir), requireAbsent(childDir, "delivery.git"), p.verifyLocalHistory(ctx, dir, r, published, false)); err != nil {
 		return out, receipt, err
 	}
 	ctx, err = pinDeliveryGit(ctx)

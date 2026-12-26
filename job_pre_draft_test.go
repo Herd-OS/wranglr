@@ -493,6 +493,15 @@ if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fi
 		if accepted.Local.Disposition != roundAccept || len(inspection.Fixes) != 4 {
 			t.Fatal("missing acceptance")
 		}
+		for _, name := range []string{"prepared.json", handoffFile} {
+			withPrivateAlias(t, dir, child.preparedPlan, name, func() {
+				if err := localFixtureCLI(f, nil, nil, "collect", p.JobID); err == nil || !strings.Contains(err.Error(), "duplicate JSON key") {
+					t.Fatalf("collection with ambiguous %s: %v", name, err)
+				}
+				assertAbsent(t, filepath.Join(dir, preDraftCollectionPin))
+				assertAbsent(t, filepath.Join(dir, "delivery.git"))
+			})
+		}
 		var delivery deliveryResult
 		fixtureOK(localFixtureCLI(f, nil, &delivery, "collect", p.JobID))
 		if delivery.Candidate != out.Candidate || delivery.JobID != p.JobID {
@@ -549,6 +558,58 @@ if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fi
 			!slices.Equal(remote.oldValues, []string{""}) || remote.body != body {
 			t.Fatal("wrong publication or replay")
 		}
+		checkSeal := func(t *testing.T, refusal string) {
+			t.Helper()
+			probes, pushes, creations := remote.probes, remote.pushes, remote.creationCount
+			files := map[string]string{}
+			for _, path := range []string{filepath.Join(child.directory(), "prepared.json"), filepath.Join(child.directory(), handoffFile),
+				filepath.Join(dir, continuationFile), filepath.Join(dir, localClaimPin), filepath.Join(dir, localClosurePin),
+				filepath.Join(dir, localInspectionPin), filepath.Join(dir, publicationFile), filepath.Join(dir, repairedRequestFile),
+				filepath.Join(delivery.DeliveryGitDir, continuationCollectionFile)} {
+				files[path] = contents(t, path)
+			}
+			if refusal != "" {
+				planFails(t, child.Approval, refusal, "seal", child.JobID)
+			} else {
+				var again approvedPlan
+				planSuccess(t, child.Approval, &again, "seal", child.JobID)
+				if !reflect.DeepEqual(again, child) {
+					t.Fatal("repeat seal returned a different child")
+				}
+			}
+			for path, saved := range files {
+				if contents(t, path) != saved {
+					t.Fatalf("repeat seal changed %s", path)
+				}
+			}
+			assertAbsent(t, filepath.Join(dir, publicationBlockerFile))
+			if remote.probes != probes || remote.pushes != pushes || remote.creationCount != creations {
+				t.Fatal("repeat seal touched the draft")
+			}
+		}
+		t.Run("published seal", func(t *testing.T) {
+			path := filepath.Join(dir, publicationFile)
+			raw := contents(t, path)
+			defer write(t, path, raw, 0600)
+			var changed publicationJournal
+			fixtureOK(readJobJSON(dir, publicationFile, &changed))
+			for i := range changed.Effects {
+				effect := &changed.Effects[i]
+				effect.Intent.Finalization.Original = p.CommitID
+				effect.Disposition.IntentSHA256 = continuationDigest(effect.Intent)
+			}
+			fixtureOK(replaceJSON(dir, publicationFile, ".test-", changed, true))
+			checkSeal(t, "published draft differs")
+			for i := range changed.Effects {
+				effect := &changed.Effects[i]
+				effect.Intent.Finalization = nil
+				effect.Disposition.IntentSHA256 = continuationDigest(effect.Intent)
+			}
+			fixtureOK(replaceJSON(dir, publicationFile, ".test-", changed, true))
+			checkSeal(t, legacyDraftHold)
+			write(t, path, raw, 0600)
+			checkSeal(t, "")
+		})
 		saved := contents(t, filepath.Join(dir, publicationFile))
 		if err := (cli{finalRemote: remote}).confirmDraft(p.JobID, finalizationResult{}); err == nil || remote.probes != probes || remote.pushes != 1 || contents(t, filepath.Join(dir, publicationFile)) != saved {
 			t.Fatal("handoff re-entry started unconfirmed cleanup")
@@ -563,6 +624,7 @@ if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fi
 		if final.Stage != "ci_pending" || !final.Absent || final.Candidate != out.Candidate || final.Original != prior.Candidate || final.Draft != opened.After.Refs.Draft || final.Effect.Outcome != "confirmed" || final.Effect.After.AppendixSHA256 != p.Approval.Binding.SHA256 || final.Effect.After.BodySHA256 != input.Payload.BodySHA256 {
 			t.Fatalf("wrong cleanup: %+v", final)
 		}
+		t.Run("finalized seal", func(t *testing.T) { checkSeal(t, "") })
 		store := delivery.DeliveryGitDir
 		if len(map[string]bool{p.CommitID: true, prior.Candidate: true, out.Candidate: true, final.Final: true}) != 4 ||
 			leadFixtureGit(t, store, "rev-list", "--parents", "-n", "1", final.Final) != final.Final+" "+out.Candidate+"\n" ||

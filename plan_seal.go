@@ -550,17 +550,6 @@ func (p preparedPlan) verifySpecCommit(commit, digest string) error {
 	return nil
 }
 
-func readPrivateSealRecord(dir, name string, record any) error {
-	data, err := readJobBytes(dir, name)
-	if err != nil {
-		return err
-	}
-	if err := decodeJobJSONWithKeyFold(data, record, false, foldJSONFieldName); err != nil {
-		return fmt.Errorf("invalid %s: %w", name, err)
-	}
-	return nil
-}
-
 func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, error) {
 	dir := p.directory()
 	if _, err := os.Lstat(filepath.Join(dir, pendingSeal)); !errors.Is(err, os.ErrNotExist) {
@@ -569,15 +558,7 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 	var result approvedPlan
 	read := readJSON
 	if p.isLocalReviewRepair() {
-		// Recheck both retained records before relying on the decoded plan.
-		read = readPrivateSealRecord
-		var prepared preparedPlan
-		if err := read(dir, "prepared.json", &prepared); err != nil {
-			return approvedPlan{}, err
-		}
-		if !reflect.DeepEqual(prepared, p) {
-			return approvedPlan{}, errors.New("private preparation changed during seal confirmation")
-		}
+		read = p.readPlanRecord
 	}
 	if err := read(dir, handoffFile, &result); err != nil {
 		return approvedPlan{}, err
