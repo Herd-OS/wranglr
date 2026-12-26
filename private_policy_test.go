@@ -1,0 +1,45 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func historicalPolicyInput() approvedPlan {
+	var p approvedPlan
+	p.JobID = "fixture"
+	p.SpecPath = "spec.md"
+	p.BaseID = strings.Repeat("a", 40)
+	p.Limits = planningLimits{new(int64(0)), new(int64(14400)), grantRepair}
+	p.DraftIntent = &draftIntent{"github.example.invalid/team/project", "https://github.example.invalid/team/project.git", "https", "refs/heads/main", "refs/heads/topic"}
+	p.Approval = planningApproval{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, strings.Repeat("b", 64), grantRepair}, Decision: "draft approved", DraftOwnerResponse: "1", Consumption: planningConsumption{new(int64(0)), new(int64(12))}}
+	return p
+}
+
+// Captured with the serializers at 6d2db43de468847e81f51b42d0e936442c145ff4
+// using historicalPolicyInput. Keep both the digest and the entire decision
+// literal so changes to either wire layout cannot update the expected values.
+func TestHistoricalPrivatePolicies(t *testing.T) {
+	p := historicalPolicyInput()
+	b := p.Approval.Binding
+	for _, tc := range []struct {
+		name, got, digest, decision string
+		private                     bool
+	}{
+		{"automatic", p.legacyRoundsDigest(b), "451d35824c95277ebedf05cc4ae8c4cb63b212fa686d74373f0a166c3ba48e4e",
+			`{"handoff_sha256":"3e8742316fb7383171e86a0ddaf9a100094e1e54cd76f0ba72316181878cbda4","decision":"draft approved","reviewed_sha256":"451d35824c95277ebedf05cc4ae8c4cb63b212fa686d74373f0a166c3ba48e4e","binding":{"job_id":"fixture","spec_path":"spec.md","base_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","validation_repairs":1},"destination":{"repository":"github.example.invalid/team/project","push_endpoint":"https://github.example.invalid/team/project.git","transport":"https","base_ref":"refs/heads/main","topic_ref":"refs/heads/topic"},"response":"1","effects":["initial_topic_push","draft_create","ordinary_in_scope_topic_fast_forward","managed_draft_stop_summary_body_only"],"automatic_repair_policy":{"version":2,"total_attempts":3,"private_in_scope_repair":true,"same_draft_fast_forwards":1,"stop_body_updates":1,"validation_repairs":1}}`, false},
+		{"capped", p.preDraftReviewDigest(b, p.cappedPreDraftPolicy()), "8425cbff276928d4ad176beb115dd76f863e81e8ba1876c97f2742ec1233b430",
+			`{"handoff_sha256":"03a7d9bc6c2ffafaa035602ce97c9f5552da0761737076fb19f35baf2a884f25","decision":"draft approved","reviewed_sha256":"8425cbff276928d4ad176beb115dd76f863e81e8ba1876c97f2742ec1233b430","binding":{"job_id":"fixture","spec_path":"spec.md","base_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","validation_repairs":1},"destination":{"repository":"github.example.invalid/team/project","push_endpoint":"https://github.example.invalid/team/project.git","transport":"https","base_ref":"refs/heads/main","topic_ref":"refs/heads/topic"},"response":"1","effects":["initial_topic_push","draft_create","ordinary_in_scope_topic_fast_forward","managed_draft_stop_summary_body_only"],"pre_draft_repair":{"slots":1,"eligibility":"First personal Linux amd64 Managed Compose v2 candidate with passing ordered checks, three complete independent reviews, no resolution or generic corrections, confirmed removal and no publication","scope":"One private writer for all verified in-scope blockers (1-3), then rerun all checks and focused reviews. Require Lead acceptance before initial push and draft. No further writer or publication of blockers.","cumulative_active_seconds":14400},"automatic_repair_policy":{"version":2,"total_attempts":3,"private_in_scope_repair":true,"same_draft_fast_forwards":1,"stop_body_updates":1,"validation_repairs":1}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.digest {
+				t.Fatal("historical review digest changed", tc.got)
+			}
+			p.Approval.DraftReviewSHA256 = draftReviewHash(tc.digest)
+			if !p.hasDraftRounds() || p.hasPreDraftGrant() != tc.private || string(fixtureValue(json.Marshal(p.draftDecisionEvidence()))) != tc.decision {
+				t.Fatal("historical authority or decision evidence changed")
+			}
+		})
+	}
+}

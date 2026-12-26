@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+
 	"os"
 	"path/filepath"
 	"reflect"
@@ -33,46 +33,21 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 	for _, def := range plan {
 		names = append(names, def.Name)
 	}
-	origin := runOriginWithChecks(t, t, "rounds-private-original", "# Application behavior\n\nVerify each approved application input.\n", grantRepair, names)
+	origin := runOriginWithChecks(t, t, "rounds-private-original", privateRepairSpec, grantRepair, names, false)
 	f, p, prior := origin.f, origin.plan, origin.out
 	ctx, dir := t.Context(), p.directory()
 	log := origin.remoteLog
 	checkLocalRemoteTripwire(t, "original candidate", log)
-	assertReviewed := func(t *testing.T, out jobOutcome) {
-		t.Helper()
-		receipt := fixtureValue(readCollectionReceipt(filepath.Join(out.EvidenceDir, "implementation-1", "collect")))
-		if out.LastAttempt != 1 || out.Validation != "passed" || out.BoundaryState != "removed" || receipt.Candidate != out.Candidate ||
-			len(receipt.Checks) != len(p.RequiredChecks) || len(out.Reviews) != len(reviewPasses) {
-			t.Fatal("missing checked and reviewed attempt")
-		}
-		for n, check := range receipt.Checks {
-			if check.Revision != out.Candidate || check.Name != p.RequiredChecks[n] || string(check.Exit) != "0" {
-				t.Fatal("wrong check order or head")
-			}
-		}
-		for n, review := range out.Reviews {
-			if review.Pass != reviewPasses[n] || review.Report.Candidate != out.Candidate || review.Report.Coverage != "complete" {
-				t.Fatal("wrong review or head")
-			}
-		}
+	assertPrivateChecks(t, p, prior)
+	d := preDraftDecision{fourBlockerDecision(t, p, prior, false), preDraftBinding{handoffDigest(p), ownerFixtureDigests(prior)}}
+	if _, err := collectJob(ctx, p.JobID, collectOptions{forDraft: true}); err == nil {
+		t.Fatal("collected blocked original")
 	}
-	assertReviewed(t, prior)
-	a := fixtureRoundAssignment("case-1, case-2 and case-3")
-	d := preDraftDecision{preDraftBinding: preDraftBinding{handoffDigest(p), ownerFixtureDigests(prior)}}
-	d.continuationDecision = continuationDecision{
-		OriginalJob: p.JobID, Candidate: prior.Candidate, Decision: a.Decision,
-		Assignment: a.Assignment, Requirement: a.Requirement, ScopeReason: a.ScopeReason, PlanningSeconds: new(int64(2)),
+	remote := new(fixtureContinuationRemote)
+	if _, err := openManagedDraft(ctx, p.JobID, draftPublicationInput{Candidate: prior.Candidate, Title: "Fixture", Body: "Original", Creator: "fixture"}, remote); err == nil || remote.probes+remote.pushes+remote.creationCount != 0 {
+		t.Fatal("blocked original reached publication")
 	}
-	for n, review := range prior.Reviews {
-		id := fmt.Sprintf("case-%d", n+1)
-		entry := continuationSelection{review.Pass, review.EvidenceSHA256, 0, review.Report.Findings[0].Location}
-		d.Groups = append(d.Groups, roundFindingGroup{
-			ID: id, Requirement: a.Requirement, Disposition: "blocker", Evidence: "Verified missing assertion for " + id,
-			RepairPaths: []string{id + ".txt"}, Triage: &roundTriage{Priority: "P2", Relation: "new"},
-			Entries: []continuationSelection{entry},
-		})
-		d.Findings = append(d.Findings, entry)
-	}
+	assertAbsent(t, filepath.Join(dir, "delivery.git"))
 	raw := fixtureValue(json.Marshal(d))
 	var stdout, stderr bytes.Buffer
 	writers := 0
@@ -94,6 +69,29 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 	}
 	command := cli{in: bytes.NewReader(raw), out: &stdout, err: &stderr, preDraftWriter: run}
 	repair := []string{"job", "repair-before-draft", p.JobID}
+	for _, tc := range []struct {
+		name, diagnostic string
+		edit             func(*preDraftDecision)
+	}{
+		{"missing fourth requirement", "every selected group", func(x *preDraftDecision) { x.Requirement = strings.TrimSuffix(x.Requirement, " Verify case-4.") }},
+		{"missing fourth assignment", "every selected group", func(x *preDraftDecision) { x.Assignment = strings.TrimSuffix(x.Assignment, " Verify case-4.") }},
+		{"assignment overflow", "bounded diagnostic", func(x *preDraftDecision) {
+			x.Assignment += strings.Repeat("x", 4097-len(x.writerAssignment()))
+		}},
+		{"exhausted allowance", "insufficient remaining", func(x *preDraftDecision) {
+			x.PlanningSeconds = new(*p.Limits.ActiveSeconds - *prior.Consumption.ActiveSeconds)
+		}},
+		{"changed review", "review binding changed", func(x *preDraftDecision) {
+			x.Reviews = ownerFixtureDigests(prior)
+			x.Reviews["tests"] = x.Reviews["complexity"]
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := d
+			tc.edit(&bad)
+			refusedPrivateWriter(t, p, bad, tc.diagnostic)
+		})
+	}
 	if command.run(repair) != 0 {
 		t.Fatal(stderr.String())
 	}
@@ -102,7 +100,8 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 	out, view := result.Terminal, result.Closure.Local
 	child := fixtureValue(readSealedJob(filepath.Join(filepath.Dir(dir), result.Child)))
 	claim := fixtureValue(child.readOneOffClaim(dir))
-	assertReviewed(t, out)
+	assertPrivateClaim(t, child, claim, d.localContinuationDecision)
+	assertPrivateChecks(t, p, out)
 	collectionDir := filepath.Join(out.EvidenceDir, "implementation-1", "collect")
 	collected := fixtureValue(readCollectionReceipt(collectionDir))
 	assertAbsent(t, filepath.Join(collectionDir, "final.bundle"))
@@ -118,7 +117,7 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 	}
 	trace := filepath.Join(child.directory(), "compose-owner", "docker-trace")
 	writerTrace := contents(t, trace)
-	if writers != 1 || claim.Claim != handoffDigest(child) || claim.Local.Inspection != nil || view == nil || len(view.GroupDigests) != 3 || out.Candidate == prior.Candidate {
+	if writers != 1 || claim.Claim != handoffDigest(child) || claim.Local.Inspection != nil || view == nil || len(view.GroupDigests) != 4 || out.Candidate == prior.Candidate {
 		t.Fatal("missing claimed child and closure")
 	}
 	if strings.Count(writerTrace, "native turn\n") != 1 {
@@ -168,7 +167,7 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 		}
 		assertUnpublished(t)
 	})
-	t.Run("three fixes and one draft", func(t *testing.T) {
+	t.Run("four fixes and one draft", func(t *testing.T) {
 		inspection := roundInspection{
 			Ordinal: 1, Claim: claim.Claim, Closure: view.Closure, Predecessor: prior.Candidate,
 			Candidate: out.Candidate, Patches: view.Patches, Scope: true, Exposure: true, Checks: true,
@@ -221,6 +220,21 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 		fixtureOK(err)
 		stream := filepath.Join(out.EvidenceDir, "implementation-1", "collect", implementationLog(0, "stdout"))
 		savedStream := contents(t, stream)
+		t.Run("missing fourth fix", func(t *testing.T) {
+			partial := inspection
+			partial.Fixes = partial.Fixes[:3]
+			if err := localFixtureCLI(f, partial, nil, "close-reviewed-continuation", result.Child, "--inspect"); err == nil || !strings.Contains(err.Error(), "lacks evidence") {
+				t.Fatalf("missing fourth fix: %v", err)
+			}
+			if _, err := collectJob(ctx, p.JobID, collectOptions{}); err == nil {
+				t.Fatal("collected partial repair")
+			}
+			assertUnpublished(t)
+			assertAbsent(t, filepath.Join(dir, localInspectionPin))
+			if !reflect.DeepEqual(fixtureValue(child.readOneOffClaim(dir)), claim) {
+				t.Fatal("failed inspection changed claim")
+			}
+		})
 		t.Run("required acceptance evidence", func(t *testing.T) {
 			journal := filepath.Join(dir, continuationFile)
 			pin := filepath.Join(dir, localInspectionPin)
@@ -393,11 +407,13 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 				})
 			}
 		})
-		accepted := fixtureValue(closeContinuationWithInspection(ctx, result.Child, &inspection))
-		if accepted.Local.Disposition != roundAccept || len(inspection.Fixes) != 3 {
+		var accepted continuationClosure
+		fixtureOK(localFixtureCLI(f, inspection, &accepted, "close-reviewed-continuation", result.Child, "--inspect"))
+		if accepted.Local.Disposition != roundAccept || len(inspection.Fixes) != 4 {
 			t.Fatal("missing acceptance")
 		}
-		delivery := fixtureValue(collectJob(ctx, p.JobID, collectOptions{}))
+		var delivery deliveryResult
+		fixtureOK(localFixtureCLI(f, nil, &delivery, "collect", p.JobID))
 		if delivery.Candidate != out.Candidate || delivery.JobID != p.JobID {
 			t.Fatal("collected wrong candidate")
 		}
@@ -439,7 +455,13 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 			testFinalizationRefusals(t, f, p, out, delivery.DeliveryGitDir, input, stream, log)
 		})
 		t.Setenv("WRANGLR_TEST_PRIVATE_DRAFT_ENDPOINT", remote.endpoint)
-		opened := fixtureValue(openManagedDraft(ctx, p.JobID, input, remote))
+		var opened publicationDisposition
+		var openResult, openError bytes.Buffer
+		open := cli{in: bytes.NewReader(fixtureValue(json.Marshal(input))), out: &openResult, err: &openError}
+		if open.openManagedDraft(p.JobID, remote) != 0 {
+			t.Fatal(openError.String())
+		}
+		fixtureOK(decodeJobJSON(openResult.Bytes(), &opened))
 		probes := remote.probes
 		if _, err := openManagedDraft(ctx, p.JobID, input, remote); err == nil || opened.After.Refs.GitTopic != out.Candidate || opened.After.Refs.Draft != remote.observation.Draft ||
 			probes == 0 || remote.probes != probes || remote.pushes != 1 || remote.creationCount != 1 ||
@@ -485,7 +507,7 @@ func TestManagedPrivatePreDraftRepair(t *testing.T) {
 		if retained.Result.Candidate != out.Candidate || retained.Mode != "pre-draft" || continuationDigest(retained) != journal.Effects[0].Intent.Finalization.Receipt {
 			t.Fatal("repaired receipt changed")
 		}
-		assertReviewed(t, out)
+		assertPrivateChecks(t, p, out)
 		testRepairedDraftCI(t, p, store, final, transcript, remote)
 		again := fixtureValue(finalizeManagedDraft(ctx, p.JobID, remote))
 		if again.Final != final.Final || remote.creationCount != 1 || !slices.Equal(remote.oldValues, []string{"", out.Candidate}) || remote.body != body {

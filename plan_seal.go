@@ -303,13 +303,14 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 	if strings.TrimSpace(approval.Decision) == "" {
 		return errors.New("explicit owner approval requires a decision reference")
 	}
+	preDraft := p.reviewedPreDraftPolicy(approval)
 	if digest := approval.DraftReviewSHA256; digest != "" {
 		if p.DraftIntent == nil || (string(digest) != p.draftReviewDigest(binding) &&
-			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.legacyRoundsDigest(binding) && string(digest) != p.roundsDraftReviewDigest(binding)) {
+			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.legacyRoundsDigest(binding) && preDraft == nil) {
 			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
 		}
 	}
-	if (approval.DraftOwnerResponse != "" || approval.DraftReviewSHA256 != "" && string(approval.DraftReviewSHA256) == p.roundsDraftReviewDigest(binding)) &&
+	if (approval.DraftOwnerResponse != "" || preDraft != nil) &&
 		(p.DraftIntent == nil || approval.DraftReviewSHA256 == "" || !p.Setup.hasBoundManagedRunner() ||
 			!exactDraftSelection(approval.DraftOwnerResponse, p.DraftIntent.Repository)) {
 		return errors.New("draft_owner_response must be the exact unrestricted standard draft choice")

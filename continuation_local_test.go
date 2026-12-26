@@ -15,7 +15,7 @@ import (
 )
 
 func TestManagedLocalReviewRepair(t *testing.T) {
-	for _, scenario := range []string{"validation-repair", "validation-omitted", "validation-denied", "validation-origin-zero", "validation-origin-changed", "local-choice-with-draft-intent", "incomplete-origin"} {
+	for _, scenario := range []string{"four-blockers", "validation-repair", "validation-omitted", "validation-denied", "validation-origin-zero", "validation-origin-changed", "local-choice-with-draft-intent", "incomplete-origin"} {
 		t.Run(scenario, func(t *testing.T) {
 			requireOwnerFixtureHost(t)
 			git := fixtureValue(exec.LookPath("git"))
@@ -67,7 +67,11 @@ func setupLocalReviewOrigin(t, owner *testing.T, scenario, git string) (fixture,
 	}
 	var prepared preparedPlan
 	planSuccess(t, brief, &prepared, "prepare")
-	writeDraft(t, prepared, "# Application behavior\n\nVerify each approved application input.\n")
+	spec, fault := "# Application behavior\n\nVerify each approved application input.\n", "rounds-original"
+	if scenario == "four-blockers" {
+		spec, fault = privateRepairSpec, "rounds-local-four-original"
+	}
+	writeDraft(t, prepared, spec)
 	approval := reviewDraft(t, prepared)
 	if scenario == "local-choice-with-draft-intent" {
 		approval.Decision = "simulated local choice 2"
@@ -96,7 +100,7 @@ func setupLocalReviewOrigin(t, owner *testing.T, scenario, git string) (fixture,
 		assertAbsent(t, filepath.Join(dir, continuationFile))
 		return f, original, jobOutcome{}
 	}
-	write(t, filepath.Join(dir, "fixture-review-fault"), "rounds-original", 0600)
+	write(t, filepath.Join(dir, "fixture-review-fault"), fault, 0600)
 	requireJobState(t, f, original.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
 	prior := requireJobState(t, f, original.JobID, "status", 0, ownerFindingsOutcome, "removed")
 	if _, _, code := runCollectCLI(t, f, original.JobID); code == 0 {
@@ -120,6 +124,21 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 		PlanningSeconds: new(int64(3)), Findings: []continuationSelection{groups[0].Entries[0]},
 	}, Groups: groups}
 	switch scenario {
+	case "four-blockers":
+		assertPrivateChecks(t, original, prior)
+		d = fourBlockerDecision(t, original, prior, true)
+		d.PlanningSeconds = new(int64(3))
+		if err := d.verifyPrivateGroups(prior, privateRepairSpec, true); err == nil {
+			t.Fatal("pre-draft repair retained an excluded finding")
+		}
+		bad := d
+		bad.Findings = d.Findings[:3]
+		if err := bad.verifyPrivateGroups(prior, privateRepairSpec, false); err == nil {
+			t.Fatal("accepted missing fourth representative")
+		}
+		bad.Findings = append(d.Findings, bad.Groups[4].Entries[0])
+		planFails(t, bad, "excluded groups", "prepare", "--managed-local-review-repair")
+		assertAbsent(t, filepath.Join(dir, localReservationPin))
 	case "validation-repair", "validation-origin-legacy", "validation-origin-zero", "validation-origin-changed":
 		d.ValidationRepairs = grantRepair
 	case "validation-denied":
@@ -178,6 +197,19 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 		Consumption: planningConsumption{prior.Consumption.Corrections, new(*child.RepairProof.Carried.ActiveSeconds + 1)}}
 	planFails(t, ca, "distinct owner decision", "seal", child.JobID)
 	ca.LocalRepairSHA256 = review.LocalRepair.Digest
+	if scenario == "four-blockers" {
+		if !reflect.DeepEqual(review.LocalRepair.Groups, d.Groups) || !reflect.DeepEqual(review.LocalRepair.Decision, d.continuationDecision) {
+			t.Fatal("review lost exact selections or excluded disposition")
+		}
+		stale := ca
+		stale.LocalRepairSHA256 = prior.Reviews[0].EvidenceSHA256
+		planFails(t, stale, "distinct owner decision", "seal", child.JobID)
+		reused := ca
+		reused.Decision = d.Decision
+		planFails(t, reused, "distinct owner decision", "seal", child.JobID)
+		assertAbsent(t, filepath.Join(dir, localClaimPin))
+		assertAbsent(t, filepath.Join(child.directory(), handoffFile))
+	}
 	originalDecision := ca
 	originalDecision.Decision = original.Approval.Decision + " "
 	planFails(t, originalDecision, "distinct owner decision", "seal", child.JobID)
@@ -240,6 +272,8 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 	}
 	fault, outcome, exit := "rounds-local-final", "reviews_complete_no_findings", 0
 	switch scenario {
+	case "four-blockers":
+		fault = "rounds-local-four-final"
 	case "rejected-review":
 		fault, outcome, exit = "rounds-local-rejected", "blocked", 1
 	case "incomplete-followup":
@@ -297,6 +331,13 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 	r := fixtureValue(sealed.readOneOffClaim(dir))
 	inspection := roundInspection{Ordinal: 1, Claim: r.Claim, Closure: closed.Local.Closure,
 		Predecessor: prior.Candidate, Candidate: out.Candidate, PlanningSeconds: new(int64(1))}
+	if scenario == "four-blockers" {
+		assertPrivateChecks(t, sealed, out)
+		assertPrivateClaim(t, sealed, r, d)
+		if _, ok := sealed.draftAuthority(); ok || len(closed.Local.GroupDigests) != 4 {
+			t.Fatal("unexpected local authority or repair scope")
+		}
+	}
 	if exit != 0 {
 		for _, later := range out.Reviews[1:] {
 			if later.State != "not_run" {
@@ -314,6 +355,17 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 		return
 	}
 	fixtureOK(localFixtureFix(ctx, sealed, r, out, &inspection, scenario != "nonmaterial"))
+	if scenario == "four-blockers" {
+		invalid := inspection
+		invalid.Groups = d.Groups[:1]
+		for _, replacement := range []string{"", `"finding":null,`} {
+			raw := bytes.Replace(fixtureValue(json.Marshal(invalid)), []byte(`"finding":0,`), []byte(replacement), 1)
+			if err := localFixtureCLI(f, json.RawMessage(raw), nil, "close-reviewed-continuation", child.JobID, "--inspect"); err == nil || !strings.Contains(err.Error(), "explicit integer index") {
+				t.Fatalf("invalid inspection index: %v", err)
+			}
+		}
+		assertAbsent(t, filepath.Join(dir, localInspectionPin))
+	}
 	if scenario == "torn-inspection" {
 		assertLocalTornTransition(t, f, dir, child, out, localInspectionPin, continuationDigest(inspection), &inspection)
 		return
@@ -331,7 +383,7 @@ func testLocalReviewRepair(t *testing.T, scenario string, f fixture, original ap
 		return
 	}
 	bad := inspection
-	bad.Fixes = nil
+	bad.Fixes = inspection.Fixes[:len(inspection.Fixes)-1]
 	if _, err := closeContinuationWithInspection(ctx, child.JobID, &bad); err == nil {
 		t.Fatal("inspection accepted without direct evidence of a material fix")
 	}
@@ -439,6 +491,17 @@ func localFixtureFix(ctx context.Context, p approvedPlan, r continuationReservat
 			i.Decision, i.Reason = roundStop, "nonprogress"
 			i.Fixes[0].BeforeCode, i.Fixes[0].AfterCode = "stable assertion one", "stable assertion one"
 			i.Fixes[0].Behavior = "The assertion stayed unchanged while the writer changed an unrelated file."
+		}
+		for _, group := range r.Local.Groups[1:] {
+			if !group.blocks() {
+				continue
+			}
+			path := group.RepairPaths[0]
+			entry, err := implementationGitOutput(ctx, store, "ls-tree", "-z", i.Candidate, "--", path)
+			if err != nil {
+				return err
+			}
+			i.Fixes = append(i.Fixes, roundFixEvidence{GroupSHA256: continuationDigest(group), ID: group.ID, Disposition: "fixed", Path: path, AfterEntry: entry, AfterCode: "assert expected behavior for " + group.ID, Behavior: "Added the missing input assertion for " + group.ID})
 		}
 		if !strings.Contains(entry, path) || out.Outcome != "reviews_complete_no_findings" {
 			panic("fixture repair lacks the expected assertion or finding-free reports")

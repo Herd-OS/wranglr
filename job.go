@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,15 +72,16 @@ func (c cli) job(args []string) int {
 	case len(args) == 2 && args[0] == "close-reviewed-continuation",
 		len(args) == 3 && args[0] == "close-reviewed-continuation" && args[2] == "--inspect":
 		var inspection *roundInspection
+		var raw bytes.Buffer
 		if len(args) == 3 {
 			inspection = new(roundInspection)
-			if err := decodePlanningInput(c.in, inspection); err != nil {
+			if err := decodePlanningInput(io.TeeReader(c.in, &raw), inspection); err != nil {
 				return c.report(err)
 			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 		defer cancel()
-		result, err := closeContinuationWithInspection(ctx, args[1], inspection)
+		result, err := closeContinuationInput(ctx, args[1], inspection, raw.Bytes())
 		return c.planResult(result, err)
 	case len(args) == 1 && args[0] == "refresh-managed-draft-stop-summary":
 		var input managedDraftStopInput

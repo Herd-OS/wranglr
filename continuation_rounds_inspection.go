@@ -94,10 +94,21 @@ type roundInspection struct {
 }
 
 func verifyRoundGroups(out jobOutcome, groups []roundFindingGroup, requirements string) error {
-	entries := make(map[[2]string]continuationSelection)
+	return checkFindingGroups(out, groups, requirements, nil)
+}
+
+type findingPosition struct {
+	pass  string
+	index int
+}
+
+// A non-nil selection index requests private coverage verification in the
+// same traversal that establishes exact report membership.
+func checkFindingGroups(out jobOutcome, groups []roundFindingGroup, requirements string, selected map[findingPosition]continuationSelection) error {
+	entries := make(map[findingPosition]continuationSelection)
 	for _, review := range out.Reviews {
 		for idx, f := range review.Report.Findings {
-			entries[[2]string{review.Pass, fmt.Sprint(idx)}] = continuationSelection{review.Pass, review.EvidenceSHA256, idx, f.Location}
+			entries[findingPosition{review.Pass, idx}] = continuationSelection{review.Pass, review.EvidenceSHA256, idx, f.Location}
 		}
 	}
 	ids := make(map[string]bool)
@@ -115,14 +126,28 @@ func verifyRoundGroups(out jobOutcome, groups []roundFindingGroup, requirements 
 			}
 		}
 		ids[group.ID] = true
+		picks := 0
 		for _, f := range group.Entries {
-			key := [2]string{f.Pass, fmt.Sprint(f.Finding)}
+			key := findingPosition{f.Pass, f.Finding}
 			exact, ok := entries[key]
 			if !ok || !reflect.DeepEqual(f, exact) {
 				return errors.New("finding disposition refers to a stale, altered or duplicate reviewed entry")
 			}
 			delete(entries, key)
+			if pick, ok := selected[key]; ok {
+				if !reflect.DeepEqual(pick, exact) {
+					return errors.New("selection differs from the exact verified finding")
+				}
+				picks++
+				delete(selected, key)
+			}
 		}
+		if selected != nil && (group.blocks() && picks != 1 || !group.blocks() && picks != 0) {
+			return errors.New("select exactly one representative per actionable group and none from excluded groups")
+		}
+	}
+	if len(selected) != 0 {
+		return errors.New("unmatched private finding selection")
 	}
 	if len(entries) != 0 {
 		return errors.New("finding dispositions must retain every verified report entry")

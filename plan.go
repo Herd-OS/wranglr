@@ -200,6 +200,11 @@ func decodePlanningInput(input io.Reader, value any) error {
 	if err := decoder.Decode(new(any)); err != io.EOF || bounded.N == 0 {
 		return errors.New("planning input must be one JSON document of at most 1 MiB")
 	}
+	if _, private := value.(*localContinuationDecision); private {
+		if err := json.Unmarshal(raw.Bytes(), new(privateFindingFields)); err != nil {
+			return err
+		}
+	}
 	return validateJSONKeys(json.NewDecoder(&raw), false, foldJSONFieldName)
 }
 

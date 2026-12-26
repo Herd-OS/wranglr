@@ -56,7 +56,8 @@ collection. Use neither option with this file.
 
 When the exact original **Draft PR** choice includes `pre_draft_repair`,
 apply this section before any publication probe or collection with findings.
-Older reviews, local choices, reports and publication records grant no slot.
+Reviews without that policy, local choices, reports and publication records
+grant no pre-draft slot.
 Keep finding-free delivery and [verified nonblocking initial collection](#ordinary-collection-with-verified-nonblocking-findings)
 on their ordinary paths. Never use `--for-draft`, local acceptance or a
 different mode to publish blockers under this grant.
@@ -86,8 +87,9 @@ two verified gaps in test coverage.
 2. Apply [Lead triage](#lead-review-triage) against exact source, approved
    requirements or authoritative checks. Group duplicates by behavior.
    Prepare the [local repair decision fields](#local-repair-decision-fields),
-   including every exact entry and one
-   representative for each of one to three material blockers. Add
+   including every exact entry and one representative per verified
+   in-scope blocker, regardless of count under the all-blockers policy.
+   If the sealed scope says `(1-3)`, stop privately above three. Add
    `handoff_sha256` and the `reviews` map as for nonblocking collection,
    including empty passes. Charge measured triage time in `planning_seconds`.
    Omit `validation_repairs`. Stop on uncertainty, disputed or out-of-scope
@@ -264,13 +266,16 @@ Prepare one JSON object with these top-level fields.
 - In `groups`, use the [initial group fields and triage rules](reviewed-continuation.md#automatic-repair-rounds).
   Retain every finding exactly once in `entries`, including duplicates.
   Copy the verified pass's `pass` and set `report_sha256` to its
-  `evidence_sha256` from job status. Use the zero-based `finding` index
+  `evidence_sha256` from job status. Use an explicit zero-based integer `finding` index, including zero,
   and copy that finding's entire `location` object unchanged.
   Quote each group's requirement from the approved spec and include
   `repair_evidence_paths` for each blocker.
 - In `findings`, copy exactly one representative entry per blocker and none
-  from other groups. Select one to three distinct entries total. Stop if
-  triage is uncertain or all blockers cannot fit. Include every selected
+  from other groups. Select at least one. Group only duplicate symptoms
+  of the same blocker. Local-only repair may retain a verified
+  `out_of_scope` group without selecting it. Stop if triage or scope
+  remains disputed or if any blocker cannot fit. Never omit a blocker,
+  merge unrelated findings or split the work across writers to fit. Include every selected
   group's exact requirement text in both `requirement` and the bounded
   writer `assignment`. Keep the writer text within 4096 bytes including
   the appended requirement and scope rationale. Omit `rounds`,
@@ -282,7 +287,9 @@ the original sealed limit. Omission or zero disables the additional writer.
 Review the child with `wranglr plan review JOB_ID`. Show its effective
 allowance and scope in the exact owner review. Verify its start,
 unchanged spec, scope, remaining time and carried usage. Link both exact
-private reviews before asking for a distinct owner decision.
+private reviews before asking for a distinct owner decision. That decision
+covers all verified in-scope blockers in one assignment regardless of count.
+The original approval and Lead decision alone cannot authorize this child.
 
 > **Should I fix the remaining issue?**
 > Local checks passed and cleanup was confirmed. All three reviews finished.

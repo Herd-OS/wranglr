@@ -214,7 +214,8 @@ a clickable link to the exact returned review copy.
 1. **Start implementation and open a draft PR** — Run the job, push the scoped topic branch to
    `github.example.invalid/team/project` and open one draft against `release`.
    If checks pass and reviews find blockers, I can make one private repair
-   before the first draft within the approved time. I’ll rerun checks and
+   before the first draft for all verified blockers within scope and the
+   approved limits. I’ll rerun checks and
    reviews, accept the corrected revision and inspect the exact draft text
    before publishing. I’ll stop privately if acceptance is blocked.
    After publication this covers ordinary branch and PR description updates, up to 3 total
@@ -238,17 +239,24 @@ privately to the reviewed spec, draft review and actual owner reply.
 >
 > I’ll push the topic branch to `github.example.invalid/team/project` and
 > open one draft against `release`. I may update the branch and PR description.
-> After the first checks pass and all three reviews finish, I can make one
-> private repair for one to three verified blockers within scope. Checks
-> and reviews must pass again within the same four hours. I’ll stop privately
-> if any blocker remains. I’ll stop if sharing could expose private details.
+> After passing checks and three reviews, I can make one private repair
+> for all verified blockers within scope, regardless of count, within assignment
+> and evidence limits. Checks and reviews must pass again within four hours
+> total. I’ll stop privately on remaining blockers. I’ll stop if sharing risks exposure.
 >
-> After opening the draft I can try up to 3 automatic repairs in total, privately and within scope.
-> I can fast-forward the same draft once at the end. On an eligible safe stop,
-> I can update only the draft description once to explain what remains.
+> After publication I can try up to 3 automatic repairs in total, privately and within scope.
+> Each covers at most three selections. I can fast-forward the same draft once.
+> On an eligible safe stop,
+> I can update only the draft description once.
 >
 > Marking the PR ready, requesting reviews, merging, expanding the repair
 > scope and using extra permissions all need separate approval.
+
+Use the all-blockers wording in both examples only when the exact
+`pre_draft_repair.scope` covers all counts. For a historical review with
+`(1-3)`, disclose one private repair for one to three verified blockers
+within scope and a private stop if more remain. Use the actual cumulative
+time and validation allowance. The pre-draft child has no validation repair.
 
 Include the three-attempt disclosure only when the exact review returns
 `automatic_repair_policy` version 2. Retain that policy with the original
