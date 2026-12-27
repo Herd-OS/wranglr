@@ -13,13 +13,8 @@ import (
 )
 
 func TestStagedPrivateInspection(t *testing.T) {
-	for _, value := range []string{"final", "intermediate", "stop", "failed-cleanup", "cleanup-topic-drift"} {
+	for _, value := range []string{"final", "intermediate", "stop"} {
 		t.Run(value, func(t *testing.T) {
-			failedCleanup := value == "failed-cleanup"
-			topicDrift := value == "cleanup-topic-drift"
-			if failedCleanup || topicDrift {
-				value = "final"
-			}
 			origin := runOriginWithChecks(t, t, "rounds-private-original", privateRepairSpec, grantRepair, []string{"status-collection", "offline-go"}, false, "plugin-check", "check-cli")
 			f, p, prior := origin.f, origin.plan, origin.out
 			ctx, dir := t.Context(), p.directory()
@@ -258,15 +253,21 @@ func TestStagedPrivateInspection(t *testing.T) {
 			extra := strings.TrimSpace(fixtureValue(store.input(cleanupMessage, p.GitIdentity.environment(), "commit-tree", tree, "-p", out.Candidate)))
 			var altered publicationJournal
 			fixtureOK(readJobJSON(dir, publicationFile, &altered))
-			originalJournal := contents(t, filepath.Join(dir, publicationFile))
+			journalPath := filepath.Join(dir, publicationFile)
+			originalJournal := contents(t, journalPath)
 			altered.Prepared = &preparedCleanup{altered.cleanupBinding(extra), out.Candidate, extra}
 			fixtureOK(replaceJSON(dir, publicationFile, ".publication-", altered, true))
 			if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || !strings.Contains(err.Error(), "delete only") || remote.pushes != 1 || finalStarted(dir, true) {
 				t.Fatalf("extra cleanup change: %v", err)
 			}
-			write(t, filepath.Join(dir, publicationFile), originalJournal, 0600)
-			if failedCleanup {
-				write(t, filepath.Join(dir, "fixture-fail-cleanup"), "yes", 0600)
+			write(t, journalPath, originalJournal, 0600)
+
+			// Share the accepted publication, restoring it only after checking
+			// that a failed cleanup stays spent on retry.
+			stage := filepath.Dir(p.finalDir(true))
+			t.Run("failed-cleanup", func(t *testing.T) {
+				fail := filepath.Join(dir, "fixture-fail-cleanup")
+				write(t, fail, "yes", 0600)
 				for range 2 {
 					if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || !strings.Contains(err.Error(), "check_failed") || remote.pushes != 1 {
 						t.Fatalf("failed cleanup: %v", err)
@@ -275,10 +276,16 @@ func TestStagedPrivateInspection(t *testing.T) {
 				gated, _, err := readFinalResult(ctx, p, true)
 				fixtureOK(err)
 				assertCommands(t, p.finalDir(true), gated.Revision, "", p.Stages.Final)
-				return
-			}
+
+				fixtureOK(os.Remove(fail))
+				fixtureOK(os.RemoveAll(stage))
+				fixtureOK(os.Remove(stage + ".launch"))
+				fixtureOK(os.Remove(stage + ".settled"))
+				git(t, store.dir, "update-ref", p.branchRef(), out.Candidate, gated.Revision)
+				write(t, journalPath, originalJournal, 0600)
+			})
 			// Interrupt after validation but before any cleanup push intent.
-			launch := filepath.Dir(p.finalDir(true)) + ".launch"
+			launch := stage + ".launch"
 			var launchBytes string
 			remote.afterObserve = func() {
 				if requireAbsent(dir, "cleanup-validation.launch") != nil {
@@ -295,63 +302,75 @@ func TestStagedPrivateInspection(t *testing.T) {
 			if remote.pushes != 1 {
 				t.Fatal("repeated cleanup")
 			}
-			remote.beforePush = func(planningGit) {
-				gated, _, err := readFinal(ctx, p, true)
-				if err != nil || gated.Revision == out.Candidate {
-					t.Fatalf("missing exact cleanup run: %v", err)
+			// Each drift must occur on the first cleanup push. Start each
+			// case with the same validated head and no cleanup push intent.
+			prepared := contents(t, journalPath)
+			published := *remote
+			checkCleanupPush := func(t *testing.T, topicDrift bool) {
+				remote := new(published)
+				remote.beforePush = func(planningGit) {
+					gated, _, err := readFinal(ctx, p, true)
+					if err != nil || gated.Revision == out.Candidate {
+						t.Fatalf("missing exact cleanup run: %v", err)
+					}
+					assertCommands(t, p.finalDir(true), gated.Revision, "", p.Stages.Final)
 				}
-				assertCommands(t, p.finalDir(true), gated.Revision, "", p.Stages.Final)
-			}
-			remote.drift = func(o *publicationObservation) {
-				if remote.pushes == 2 {
-					remote.drift = nil
-					if topicDrift {
-						git(t, store.dir, "update-ref", p.branchRef(), out.Candidate, o.Refs.Topic)
-					} else {
-						o.AppendixSHA256 = ""
+				remote.drift = func(o *publicationObservation) {
+					if remote.pushes == 2 {
+						remote.drift = nil
+						if topicDrift {
+							git(t, store.dir, "update-ref", p.branchRef(), out.Candidate, o.Refs.Topic)
+						} else {
+							o.AppendixSHA256 = ""
+						}
 					}
 				}
-			}
-			uncertain, err := finalizeDraft(ctx, p.JobID, remote, false)
-			var journal publicationJournal
-			fixtureOK(readJobJSON(dir, publicationFile, &journal))
-			if remote.drift != nil || len(journal.Effects) != 3 || len(journal.Reconciliations) != 0 {
-				t.Fatal("expected exactly one cleanup push observation before reconciliation")
-			}
-			effect := journal.Effects[2]
-			if effect.Disposition == nil || effect.Disposition.Outcome != "unresolved" {
-				t.Fatalf("expected unresolved cleanup disposition, got %+v", effect.Disposition)
-			}
-			if err == nil || uncertain.Effect == nil || uncertain.Effect.Outcome != "unresolved" || remote.pushes != 2 {
-				t.Fatalf("missing cleanup uncertainty: %v", err)
-			}
-			if topicDrift {
-				fixtureOK(effect.Intent.checkAfter(effect.Disposition.After))
+				uncertain, err := finalizeDraft(ctx, p.JobID, remote, false)
+				var journal publicationJournal
+				fixtureOK(readJobJSON(dir, publicationFile, &journal))
+				if remote.drift != nil || len(journal.Effects) != 3 || len(journal.Reconciliations) != 0 {
+					t.Fatal("expected exactly one cleanup push observation before reconciliation")
+				}
+				effect := journal.Effects[2]
+				if effect.Disposition == nil || effect.Disposition.Outcome != "unresolved" {
+					t.Fatalf("expected unresolved cleanup disposition, got %+v", effect.Disposition)
+				}
+				if err == nil || uncertain.Effect == nil || uncertain.Effect.Outcome != "unresolved" || remote.pushes != 2 {
+					t.Fatalf("missing cleanup uncertainty: %v", err)
+				}
+				if topicDrift {
+					fixtureOK(effect.Intent.checkAfter(effect.Disposition.After))
+					git(t, store.dir, "update-ref", p.branchRef(), uncertain.Final, out.Candidate)
+				}
+				t.Cleanup(func() {
+					git(t, remote.endpoint, "update-ref", p.branchRef(), out.Candidate, uncertain.Final)
+					write(t, journalPath, prepared, 0600)
+				})
+				before := contents(t, journalPath)
+				remote.afterObserve = func() { remote.afterObserve = nil; fixtureOK(os.Remove(resultPath)) }
+				if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || remote.afterObserve != nil || contents(t, journalPath) != before || remote.pushes != 2 {
+					t.Fatalf("settled disputed cleanup: %v", err)
+				}
+				write(t, resultPath, saved, 0600)
+				remote.afterObserve = func() {
+					remote.afterObserve = nil
+					git(t, store.dir, "update-ref", p.branchRef(), out.Candidate, uncertain.Final)
+				}
+				if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || remote.afterObserve != nil || contents(t, journalPath) != before || remote.pushes != 2 {
+					t.Fatalf("settled drifted local topic: %v", err)
+				}
 				git(t, store.dir, "update-ref", p.branchRef(), uncertain.Final, out.Candidate)
+				finalized, err := finalizeDraft(ctx, p.JobID, remote, false)
+				if err != nil || finalized.Final == "" || finalized.Final != uncertain.Final || finalized.Effect == nil || finalized.Effect.Outcome != "confirmed" {
+					t.Fatalf("cleanup: %v", err)
+				}
+				gated, _, err := readFinal(ctx, p, true)
+				if err != nil || gated.Revision != finalized.Final || remote.pushes != 2 || remote.creationCount != 1 {
+					t.Fatalf("ungated cleanup: %v", err)
+				}
 			}
-			journalPath := filepath.Join(dir, publicationFile)
-			before := contents(t, journalPath)
-			remote.afterObserve = func() { remote.afterObserve = nil; fixtureOK(os.Remove(resultPath)) }
-			if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || remote.afterObserve != nil || contents(t, journalPath) != before || remote.pushes != 2 {
-				t.Fatalf("settled disputed cleanup: %v", err)
-			}
-			write(t, resultPath, saved, 0600)
-			remote.afterObserve = func() {
-				remote.afterObserve = nil
-				git(t, store.dir, "update-ref", p.branchRef(), out.Candidate, uncertain.Final)
-			}
-			if _, err := finalizeDraft(ctx, p.JobID, remote, false); err == nil || remote.afterObserve != nil || contents(t, journalPath) != before || remote.pushes != 2 {
-				t.Fatalf("settled drifted local topic: %v", err)
-			}
-			git(t, store.dir, "update-ref", p.branchRef(), uncertain.Final, out.Candidate)
-			finalized, err := finalizeDraft(ctx, p.JobID, remote, false)
-			if err != nil || finalized.Final == "" || finalized.Final != uncertain.Final || finalized.Effect == nil || finalized.Effect.Outcome != "confirmed" {
-				t.Fatalf("cleanup: %v", err)
-			}
-			gated, _, err := readFinal(ctx, p, true)
-			if err != nil || gated.Revision != finalized.Final || remote.pushes != 2 || remote.creationCount != 1 {
-				t.Fatalf("ungated cleanup: %v", err)
-			}
+			t.Run("cleanup-appendix-drift", func(t *testing.T) { checkCleanupPush(t, false) })
+			t.Run("cleanup-topic-drift", func(t *testing.T) { checkCleanupPush(t, true) })
 		})
 	}
 }
