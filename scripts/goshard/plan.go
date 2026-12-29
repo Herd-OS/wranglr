@@ -4,9 +4,14 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/doc"
+	"go/parser"
+	"go/token"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,7 +25,7 @@ type item struct {
 func (i item) key() string { return i.Package + ":" + i.Name }
 
 type pkg struct {
-	ImportPath                string
+	Dir, ImportPath           string
 	TestGoFiles, XTestGoFiles []string
 }
 
@@ -37,7 +42,54 @@ func output(args ...string) ([]byte, error) {
 	return data, nil
 }
 
-var validName = regexp.MustCompile(`^(Test|Example|Fuzz|Benchmark)[\pL\p{Nd}_]*$`)
+var testFunc = regexp.MustCompile(`^(Test|Fuzz|Benchmark)($|[^\p{Ll}])`)
+
+// A TestMain can exit successfully without listing all the tests. Cross-check
+// only the declarations in files Go selected, leaving signature checks to Go.
+func declaredNames(p pkg) ([]string, error) {
+	var names []string
+	for _, file := range slices.Concat(p.TestGoFiles, p.XTestGoFiles) {
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(p.Dir, file), nil, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !testFunc.MatchString(fn.Name.Name) {
+				continue
+			}
+			if fn.Name.Name == "TestMain" && isMainHook(fn) {
+				continue
+			}
+			names = append(names, fn.Name.Name)
+		}
+		for _, ex := range doc.Examples(f) {
+			if ex.Output != "" || ex.EmptyOutput {
+				names = append(names, "Example"+ex.Name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// TestMain(*testing.T) is an ordinary test, unlike TestMain(*testing.M).
+func isMainHook(fn *ast.FuncDecl) bool {
+	if len(fn.Type.Params.List) != 1 {
+		return false
+	}
+	ptr, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch arg := ptr.X.(type) {
+	case *ast.SelectorExpr:
+		return arg.Sel.Name == "M"
+	case *ast.Ident:
+		return arg.Name == "M"
+	}
+	return false
+}
 
 // Require the package-specific go test trailer even if no names were printed.
 // Benchmarks are listed by -list but aren't run by the ordinary suite.
@@ -59,13 +111,20 @@ func parseList(p pkg, data string) ([]item, error) {
 	if _, err := time.ParseDuration(last[2]); err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
+	listed := lines[:len(lines)-2]
+	slices.Sort(listed)
+	expected, err := declaredNames(p)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(listed, expected) {
+		return nil, fmt.Errorf("listing for %s: got %q, expected %q", p.ImportPath, listed, expected)
+	}
 	var names []item
-	for _, name := range lines[:len(lines)-2] {
-		if !validName.MatchString(name) || seen[name] {
+	for i, name := range listed {
+		if i > 0 && listed[i-1] == name {
 			return nil, fmt.Errorf("invalid or duplicate name %q for %s", name, p.ImportPath)
 		}
-		seen[name] = true
 		if !strings.HasPrefix(name, "Benchmark") {
 			names = append(names, item{p.ImportPath, name})
 		}
@@ -78,7 +137,7 @@ func parseList(p pkg, data string) ([]item, error) {
 }
 
 func discover() ([]item, error) {
-	data, err := output("list", "-json=ImportPath,TestGoFiles,XTestGoFiles", "./...")
+	data, err := output("list", "-json=Dir,ImportPath,TestGoFiles,XTestGoFiles", "./...")
 	if err != nil {
 		return nil, err
 	}

@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -30,6 +30,7 @@ func check(r io.Reader, p string, names []string, enabled bool) error {
 			pending[name] = "run"
 		}
 	}
+	children := map[string]bool{}
 	started, done := false, false
 	dec := json.NewDecoder(r)
 	for {
@@ -40,6 +41,9 @@ func check(r io.Reader, p string, names []string, enabled bool) error {
 		}
 		if err != nil {
 			return err
+		}
+		if e.Output != "" {
+			fmt.Fprint(os.Stderr, e.Output)
 		}
 		if e.Package != p || done {
 			return fmt.Errorf("unexpected event %+v", e)
@@ -67,31 +71,34 @@ func check(r io.Reader, p string, names []string, enabled bool) error {
 			continue
 		}
 		top, _, sub := strings.Cut(e.Test, "/")
-		state, ok := pending[top]
-		if !ok || e.Action == "fail" {
-			return fmt.Errorf("unexpected test event %+v", e)
-		}
 		if sub {
-			if state != "finish" {
+			if pending[top] != "finish" {
 				return fmt.Errorf("subtest outside active test: %s", e.Test)
 			}
-			continue
+			if e.Action == "run" && !children[e.Test] {
+				pending[e.Test] = "run"
+				children[e.Test] = true
+			}
+		}
+		expected := "finish"
+		if e.Action == "run" {
+			expected = "run"
+		}
+		if pending[e.Test] != expected {
+			return fmt.Errorf("unexpected test event %+v", e)
 		}
 		switch e.Action {
 		case "run":
-			if state != "run" {
-				return fmt.Errorf("duplicate run of %s", top)
-			}
-			pending[top] = "finish"
+			pending[e.Test] = "finish"
 		case "output", "pause", "cont":
 		case "pass", "skip":
-			if state != "finish" {
-				return fmt.Errorf("missing run of %s", top)
+			delete(pending, e.Test)
+			if sub {
+				continue
 			}
 			if p == root && top == smoke && (e.Action == "pass") != enabled {
 				return fmt.Errorf("unexpected smoke %s (enabled=%t)", e.Action, enabled)
 			}
-			delete(pending, top)
 			fmt.Printf("%s:%s %s %.3fs\n", p, top, e.Action, e.Elapsed)
 		default:
 			return fmt.Errorf("unexpected test action %q", e.Action)
@@ -119,12 +126,20 @@ func run(p string, names []string, enabled bool) error {
 	args = append(args, "-run", filter, target)
 	cmd := exec.Command("go", args...)
 	cmd.Stderr = os.Stderr
-	data, err := cmd.Output()
-	if err == nil {
-		err = check(bytes.NewReader(data), p, names, enabled)
-	}
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		os.Stderr.Write(data)
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "running %s\n", p)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	checkErr := check(stdout, p, names, enabled)
+	if checkErr != nil {
+		// Keep draining diagnostics so Go can finish even after a bad event.
+		io.Copy(os.Stderr, stdout)
+	}
+	if err := errors.Join(checkErr, cmd.Wait()); err != nil {
 		return fmt.Errorf("%s: %w", p, err)
 	}
 	return nil
