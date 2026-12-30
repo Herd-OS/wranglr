@@ -23,7 +23,7 @@ type event struct {
 	Elapsed                       float64
 }
 
-func check(r io.Reader, p string, names []string, enabled bool) error {
+func check(dec *json.Decoder, p string, names []string, enabled bool) error {
 	pending := map[string]string{}
 	for _, name := range names {
 		if name != "" {
@@ -32,7 +32,6 @@ func check(r io.Reader, p string, names []string, enabled bool) error {
 	}
 	children := map[string]bool{}
 	started, done := false, false
-	dec := json.NewDecoder(r)
 	for {
 		var e event
 		err := dec.Decode(&e)
@@ -134,10 +133,12 @@ func run(p string, names []string, enabled bool) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	checkErr := check(stdout, p, names, enabled)
+	dec := json.NewDecoder(stdout)
+	checkErr := check(dec, p, names, enabled)
 	if checkErr != nil {
-		// Keep draining diagnostics so Go can finish even after a bad event.
-		io.Copy(os.Stderr, stdout)
+		// Report before waiting for Go, including any output read ahead by Decode.
+		fmt.Fprintf(os.Stderr, "%s: %v\n", p, checkErr)
+		io.Copy(os.Stderr, io.MultiReader(dec.Buffered(), stdout))
 	}
 	if err := errors.Join(checkErr, cmd.Wait()); err != nil {
 		return fmt.Errorf("%s: %w", p, err)

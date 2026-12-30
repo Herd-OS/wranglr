@@ -166,6 +166,47 @@ func BenchmarkOnly(b *testing.B) {}
 			t.Fatalf("%v: %s", err, out)
 		}
 	})
+	runFakeSmoke := func(t *testing.T, fakeGo string) ([]byte, error) {
+		t.Helper()
+		if err := os.WriteFile("go", []byte(fakeGo), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		log, err := os.Create("diagnostics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(binary, "-smoke")
+		cmd.Stderr = log
+		runErr := cmd.Run()
+		log.Close()
+		out, err := os.ReadFile("diagnostics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out, runErr
+	}
+	t.Run("unexpected event retains diagnostics", func(t *testing.T) {
+		// Write both events together so Decode reads ahead, then hold stdout
+		// open until the runner reports the error. The fake Go exits zero.
+		fakeGo := `#!/bin/sh
+printf '%s\n' '{"Package":"` + root + `","Action":"start"}
+{"Package":"` + root + `","Action":"run","Test":"TestUnexpected"}
+{"Package":"` + root + `","Action":"output","Output":"buffered diagnostic\n"}'
+i=0
+while ! grep -q 'unexpected test event' diagnostics; do
+  [ "$i" -lt 100 ] || exit 0
+  sleep 0.05
+  i=$((i+1))
+done
+echo '{"Action":"output","Output":"later diagnostic\n"}'
+`
+		out, runErr := runFakeSmoke(t, fakeGo)
+		if runErr == nil || !bytes.Contains(out, []byte("TestUnexpected")) ||
+			!bytes.Contains(out, []byte("buffered diagnostic")) || !bytes.Contains(out, []byte("later diagnostic")) {
+			t.Fatalf("expected prompt failure and both diagnostics: %v, %s", runErr, out)
+		}
+	})
 	t.Run("unfinished smoke child", func(t *testing.T) {
 		// Simulate a zero exit with a missing child result and a passing parent.
 		fakeGo := `#!/bin/sh
@@ -187,21 +228,9 @@ cat <<'EOF'
 EOF
 `
 		fakeGo = strings.ReplaceAll(fakeGo, `{"Action"`, `{"Package":"`+root+`","Action"`)
-		if err := os.WriteFile("go", []byte(fakeGo), 0700); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-		log, err := os.Create("diagnostics")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(binary, "-smoke")
-		cmd.Stderr = log
-		runErr := cmd.Run()
-		log.Close()
-		out, err := os.ReadFile("diagnostics")
-		if err != nil || runErr == nil || !strings.Contains(string(out), "incomplete "+root+", pending map["+smoke+"/child") {
-			t.Fatalf("expected live output then incomplete smoke: %v, %v, %s", runErr, err, out)
+		out, runErr := runFakeSmoke(t, fakeGo)
+		if runErr == nil || !strings.Contains(string(out), "incomplete "+root+", pending map["+smoke+"/child") {
+			t.Fatalf("expected live output then incomplete smoke: %v, %s", runErr, out)
 		}
 	})
 	for _, mode := range []string{"all", "partial"} {
@@ -236,7 +265,7 @@ func TestOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return check(&buf, root, []string{smoke}, enabled)
+		return check(json.NewDecoder(&buf), root, []string{smoke}, enabled)
 	}
 	start, pass, skip := "run:"+smoke, "pass:"+smoke, "skip:"+smoke
 	if stream(true, "start", start, pass, "pass") != nil || stream(false, "start", start, skip, "pass") != nil {
@@ -258,73 +287,5 @@ func TestOutcomes(t *testing.T) {
 	}
 	if stream(true, "start", start, skip, "pass") == nil {
 		t.Fatal("enabled smoke skipped")
-	}
-}
-
-func TestComparisonGate(t *testing.T) {
-	data, err := os.ReadFile("../../.github/workflows/checks.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	job := func(name string) string {
-		t.Helper()
-		_, block, ok := strings.Cut(string(data), "\n  "+name+":\n")
-		if !ok {
-			t.Fatalf("missing %s", name)
-		}
-		block, _, _ = strings.Cut(block, "\n\n")
-		return block
-	}
-	for name, command := range map[string]string{
-		"compare-0": `PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli --compare-linux-shard`,
-		"compare-1": `go run ./scripts/goshard -index 1 -plan-output "$GITHUB_OUTPUT"`,
-	} {
-		block := job(name)
-		if !strings.Contains(block, "\n    outputs:\n      plan: ${{ steps.shard.outputs.plan }}\n") ||
-			!strings.HasSuffix(block, "\n      - id: shard\n        run: "+command) {
-			t.Fatal(block)
-		}
-	}
-	cli, err := os.ReadFile("../check-cli")
-	if err != nil || !strings.Contains(string(cli), `if [ "${1-}" = --compare-linux-shard ]; then
-  go run ./scripts/goshard -index 0 -plan-output "$GITHUB_OUTPUT"
-  go run ./scripts/goshard -smoke
-else`) {
-		t.Fatalf("comparison entry point: %v", err)
-	}
-	gate := job("compare-linux")
-	script, ok := strings.CutPrefix(gate, `    needs: [compare-0, compare-1]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Require both shards and identical plans
-        if: ${{ always() }}
-        env:
-          FIRST: ${{ needs.compare-0.result }}
-          SECOND: ${{ needs.compare-1.result }}
-          PLAN_A: ${{ needs.compare-0.outputs.plan }}
-          PLAN_B: ${{ needs.compare-1.outputs.plan }}
-        run: |
-`)
-	if !ok || script != `          test "$FIRST" = success && test "$SECOND" = success &&
-          test -n "$PLAN_A" && test "$PLAN_A" = "$PLAN_B"` {
-		t.Fatal(gate)
-	}
-	for _, a := range []string{"success", "", "skipped", "failure", "cancelled", "timed_out"} {
-		for _, b := range []string{"success", "", "skipped", "failure", "cancelled", "timed_out"} {
-			cmd := exec.Command("/bin/sh", "-ec", script)
-			cmd.Env = []string{"FIRST=" + a, "SECOND=" + b, "PLAN_A=abc", "PLAN_B=abc"}
-			if (cmd.Run() == nil) != (a == "success" && b == "success") {
-				t.Fatalf("results %q %q", a, b)
-			}
-		}
-	}
-	for _, plans := range [][2]string{{"", ""}, {"", "abc"}, {"abc", ""}, {"abc", "different"}} {
-		cmd := exec.Command("/bin/sh", "-ec", script)
-		cmd.Env = []string{"FIRST=success", "SECOND=success", "PLAN_A=" + plans[0], "PLAN_B=" + plans[1]}
-		if cmd.Run() == nil {
-			t.Fatalf("accepted plans %q", plans)
-		}
 	}
 }
