@@ -6,16 +6,53 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
+// Only accept identifier keys in block mappings. For double quotes, the
+// YAML escapes that can spell these identifiers are hex and Unicode escapes.
+// Restrict the input before Unquote so Go-only escapes cannot become keys.
+var workflowKey = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*$`)
+var doubleQuotedKey = regexp.MustCompile(`^"([a-zA-Z0-9_-]|\\[xuU][0-9a-fA-F]+)+"$`)
+
+func decodeWorkflowKey(raw string) string {
+	key := strings.TrimRight(raw, " \t")
+	switch {
+	case len(key) >= 2 && key[0] == '\'' && key[len(key)-1] == '\'':
+		key = key[1 : len(key)-1]
+	case doubleQuotedKey.MatchString(key):
+		var err error
+		key, err = strconv.Unquote(key)
+		if err != nil {
+			return ""
+		}
+	}
+	if !workflowKey.MatchString(key) {
+		return ""
+	}
+	return key
+}
+
+type workflowMapping map[string]string
+
+func (m workflowMapping) has(key string) bool {
+	_, ok := m[key]
+	return ok
+}
+
+func (m workflowMapping) masksFailure() bool {
+	return m.has("continue-on-error") && m["continue-on-error"] != "false"
+}
+
 // checks.yml uses two-space block mappings and one sequence of steps per
 // job. Keep each value through the next sibling, including blank script lines.
 // Unsupported layouts and duplicate keys fail the check.
-func workflowFields(block string) map[string]string {
-	m := map[string]string{}
+func workflowFields(block string) workflowMapping {
+	m := workflowMapping{}
 	var key string
 	for _, line := range strings.Split(block, "\n") {
 		if strings.HasPrefix(line, "  ") && key != "" {
@@ -28,8 +65,9 @@ func workflowFields(block string) map[string]string {
 			}
 			continue
 		}
-		k, v, ok := strings.Cut(line, ":")
-		if _, dup := m[k]; !ok || dup || k == "" || strings.TrimSpace(k) != k {
+		raw, v, ok := strings.Cut(line, ":")
+		k := decodeWorkflowKey(raw)
+		if !ok || k == "" || m.has(k) || (v != "" && v[0] != ' ' && v[0] != '\t') {
 			return nil
 		}
 		key = k
@@ -45,16 +83,16 @@ const cliCommand = `PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./s
 const installCommand = "npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund"
 const always = "${{ always() }}"
 
-func jobSteps(block string) ([]map[string]string, error) {
+func jobSteps(block string) ([]workflowMapping, error) {
 	steps, ok := strings.CutPrefix(block, "- ")
 	if !ok {
 		return nil, fmt.Errorf("missing steps")
 	}
-	var result []map[string]string
+	var result []workflowMapping
 	for _, step := range strings.Split(steps, "\n- ") {
 		// Align the first field (after "- ") with the other step fields.
 		m := workflowFields(strings.ReplaceAll(step, "\n  ", "\n"))
-		if m == nil || m["continue-on-error"] != "" || m["shell"] != "" {
+		if m == nil || m.masksFailure() || m.has("shell") {
 			return nil, fmt.Errorf("invalid or failure-masking step %q", step)
 		}
 		result = append(result, m)
@@ -64,7 +102,7 @@ func jobSteps(block string) ([]map[string]string, error) {
 
 func comparisonScript(data string) (string, error) {
 	workflow := workflowFields(data)
-	if workflow["defaults"] != "" {
+	if workflow.has("defaults") {
 		return "", fmt.Errorf("unexpected workflow defaults")
 	}
 	jobs := workflowFields(workflow["jobs"])
@@ -75,7 +113,7 @@ func comparisonScript(data string) (string, error) {
 	}
 	for name, want := range commands {
 		job := workflowFields(jobs[name])
-		if job["if"] != "" || job["needs"] != "" || job["name"] != "" || job["continue-on-error"] != "" || job["defaults"] != "" || job["timeout-minutes"] != "25" {
+		if job.has("if") || job.has("needs") || job.has("name") || job.masksFailure() || job.has("defaults") || job["timeout-minutes"] != "25" {
 			return "", fmt.Errorf("%s: expected independent job with 25 minute cap", name)
 		}
 		steps, err := jobSteps(job["steps"])
@@ -84,7 +122,7 @@ func comparisonScript(data string) (string, error) {
 		}
 		var runs []string
 		for _, step := range steps {
-			if step["if"] != "" {
+			if step.has("if") {
 				return "", fmt.Errorf("%s: conditional step", name)
 			}
 			if run := step["run"]; run != "" {
@@ -104,7 +142,7 @@ func comparisonScript(data string) (string, error) {
 			continue
 		}
 		last := steps[len(steps)-1]
-		if job["runs-on"] != "ubuntu-latest" || job["strategy"] != "" || workflowFields(job["outputs"])["plan"] != "${{ steps.shard.outputs.plan }}" ||
+		if job["runs-on"] != "ubuntu-latest" || job.has("strategy") || workflowFields(job["outputs"])["plan"] != "${{ steps.shard.outputs.plan }}" ||
 			last["id"] != "shard" || last["run"] != want[len(want)-1] {
 			return "", fmt.Errorf("%s: incorrect producer or plan output", name)
 		}
@@ -112,7 +150,7 @@ func comparisonScript(data string) (string, error) {
 
 	gate := workflowFields(jobs["compare-linux"])
 	if gate["needs"] != "[compare-0, compare-1]" || gate["if"] != always || gate["runs-on"] != "ubuntu-latest" ||
-		gate["continue-on-error"] != "" || gate["defaults"] != "" || gate["timeout-minutes"] != "25" || gate["strategy"] != "" {
+		gate.masksFailure() || gate.has("defaults") || gate["timeout-minutes"] != "25" || gate.has("strategy") {
 		return "", fmt.Errorf("invalid aggregate job")
 	}
 	steps, err := jobSteps(gate["steps"])
@@ -183,6 +221,11 @@ func TestComparisonGate(t *testing.T) {
 		{"moved condition", "    if: " + always + "\n    runs-on: ubuntu-latest", "    env:\n      if: " + always + "\n    runs-on: ubuntu-latest"},
 		{"step success only", "        if: " + always, "        if: ${{ success() }}"},
 		{"moved step condition", "        if: " + always + "\n        env:", "        env:\n          if: " + always},
+		{"unsupported tag", "- id: shard", "- id: shard\n        !!str continue-on-error: true"},
+		{"escaped mask", "  compare-1:", "  compare-1:\n    " + `"continue\u002don-error": true`},
+		{"unsupported merge", "  compare-1:", "  compare-1:\n    <<: {continue-on-error: true}"},
+		{"explicit step key", "- id: shard", "- id: shard\n        ? continue-on-error\n        : true"},
+		{"empty step guard", "- id: shard", "- id: shard\n        if:"},
 		{"masked gate", "  compare-linux:", "  compare-linux:\n    continue-on-error: true"},
 		{"masked verification", "        if: " + always, "        continue-on-error: true\n        if: " + always},
 		{"masked producer", "  compare-1:", "  compare-1:\n    continue-on-error: true"},
@@ -205,6 +248,55 @@ func TestComparisonGate(t *testing.T) {
 			}
 			if err := checkComparison(dir, changed); err == nil {
 				t.Fatal("accepted broken workflow")
+			}
+		})
+	}
+
+	if got := decodeWorkflowKey(`"continue\x2don\u002derror"`); got != "continue-on-error" {
+		t.Fatalf("decoded escaped key as %q", got)
+	}
+
+	// Exercise the same mappings with each key spelling. Repeated keys in
+	// different scopes are independent, even when their values match.
+	for _, quote := range []string{"", "'", `"`} {
+		key := func(s string) string { return quote + s + quote }
+		mask, condition := key("continue-on-error"), key("if")
+		t.Run(key("controls"), func(t *testing.T) {
+			benign := strings.NewReplacer(
+				"  compare-linux:", "  "+key("compare-linux")+":\n    "+mask+": false",
+				"      - id: shard", "      - "+key("id")+": shard\n        "+mask+": false",
+				"if: "+always, condition+": "+always,
+				"    needs: [compare-0, compare-1]", "    "+key("needs")+": [compare-0, compare-1]",
+				"    env:\n      GOTOOLCHAIN:", "    env:\n      "+condition+": 'false'\n      GOTOOLCHAIN:",
+				"        run: |", "        "+key("run")+": |",
+			).Replace(data)
+			if err := checkComparison(dir, benign); err != nil {
+				t.Error(err)
+			}
+			for _, tc := range []struct{ name, from, to string }{
+				{"producer job", "  compare-1:", "  compare-1:\n    " + mask + ": true"},
+				{"producer step", "- id: shard", "- " + mask + ": true\n        id: shard"},
+				{"conditional producer", "  compare-0:", "  compare-0:\n    " + condition + ": false"},
+				{"conditional shard", "- id: shard", "- id: shard\n        " + condition + ": false"},
+				{"aggregate", "  compare-linux:", "  compare-linux:\n    " + mask + ": true"},
+				{"verification", "        run: |", "        " + mask + ": true\n        run: |"},
+				{"skip aggregate", "\n    if: " + always, "\n    " + condition + ": false"},
+				{"skip verification", "\n        if: " + always, "\n        " + condition + ": false"},
+				{"duplicate job guard", "\n    if: " + always, "\n    " + condition + ": " + always + "\n    if: " + always},
+				{"duplicate step guard", "\n        if: " + always, "\n        if: " + always + "\n        " + condition + ": false"},
+				{"duplicate mask", "- id: shard", "- id: shard\n        continue-on-error: false\n        " + mask + ": false"},
+				{"verification shell", "        run: |", "        " + key("shell") + ": bash {0}\n        run: |"},
+				{"serial dependency", "  go:\n", "  go:\n    " + key("needs") + ": compare-linux\n"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					changed := strings.Replace(data, tc.from, tc.to, 1)
+					if changed == data {
+						t.Fatal("mutation missed workflow")
+					}
+					if _, err := comparisonScript(changed); err == nil {
+						t.Fatal("accepted broken workflow")
+					}
+				})
 			}
 		})
 	}
