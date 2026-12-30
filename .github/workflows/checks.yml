@@ -10,12 +10,9 @@ permissions:
 
 jobs:
   go:
+    name: go (macos-latest)
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     env:
       GOTOOLCHAIN: local
     steps:
@@ -33,8 +30,7 @@ jobs:
       - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
       - run: PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli
 
-  # Temporary comparison only. The existing go matrix remains required.
-  compare-0:
+  linux-0:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -55,9 +51,9 @@ jobs:
           package-manager-cache: false
       - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
       - id: shard
-        run: PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli --compare-linux-shard
+        run: PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli --linux-shard-0
 
-  compare-1:
+  linux-1:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -75,8 +71,9 @@ jobs:
       - id: shard
         run: go run ./scripts/goshard -index 1 -plan-output "$GITHUB_OUTPUT"
 
-  compare-linux:
-    needs: [compare-0, compare-1]
+  linux:
+    name: go (ubuntu-latest)
+    needs: [linux-0, linux-1]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -84,10 +81,10 @@ jobs:
       - name: Require both shards and identical plans
         if: ${{ always() }}
         env:
-          FIRST: ${{ needs.compare-0.result }}
-          SECOND: ${{ needs.compare-1.result }}
-          PLAN_A: ${{ needs.compare-0.outputs.plan }}
-          PLAN_B: ${{ needs.compare-1.outputs.plan }}
+          FIRST: ${{ needs.linux-0.result }}
+          SECOND: ${{ needs.linux-1.result }}
+          PLAN_A: ${{ needs.linux-0.outputs.plan }}
+          PLAN_B: ${{ needs.linux-1.outputs.plan }}
         run: |
           test "$FIRST" = success && test "$SECOND" = success &&
           test -n "$PLAN_A" && test "$PLAN_A" = "$PLAN_B"

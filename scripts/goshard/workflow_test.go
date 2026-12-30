@@ -100,20 +100,26 @@ func jobSteps(block string) ([]workflowMapping, error) {
 	return result, nil
 }
 
-func comparisonScript(data string) (string, error) {
+func linuxGateScript(data string) (string, error) {
 	workflow := workflowFields(data)
 	if workflow.has("defaults") {
 		return "", fmt.Errorf("unexpected workflow defaults")
 	}
 	jobs := workflowFields(workflow["jobs"])
+	for id, block := range jobs {
+		name := strings.Trim(workflowFields(block)["name"], "'\"")
+		if id != "linux" && name == "go (ubuntu-latest)" || id != "go" && name == "go (macos-latest)" {
+			return "", fmt.Errorf("%s: duplicate check name %q", id, name)
+		}
+	}
 	commands := map[string][]string{
-		"go":        {installCommand, cliCommand},
-		"compare-0": {installCommand, cliCommand + " --compare-linux-shard"},
-		"compare-1": {`go run ./scripts/goshard -index 1 -plan-output "$GITHUB_OUTPUT"`},
+		"go":      {installCommand, cliCommand},
+		"linux-0": {installCommand, cliCommand + " --linux-shard-0"},
+		"linux-1": {`go run ./scripts/goshard -index 1 -plan-output "$GITHUB_OUTPUT"`},
 	}
 	for name, want := range commands {
 		job := workflowFields(jobs[name])
-		if job.has("if") || job.has("needs") || job.has("name") || job.masksFailure() || job.has("defaults") || job["timeout-minutes"] != "25" {
+		if job.has("if") || job.has("needs") || job.has("strategy") || job.masksFailure() || job.has("defaults") || job["timeout-minutes"] != "25" {
 			return "", fmt.Errorf("%s: expected independent job with 25 minute cap", name)
 		}
 		steps, err := jobSteps(job["steps"])
@@ -133,23 +139,20 @@ func comparisonScript(data string) (string, error) {
 			return "", fmt.Errorf("%s: unexpected commands %q", name, runs)
 		}
 		if name == "go" {
-			strategy := workflowFields(job["strategy"])
-			matrix := workflowFields(strategy["matrix"])
-			if job["runs-on"] != "${{ matrix.os }}" || strategy["fail-fast"] != "false" ||
-				len(matrix) != 1 || matrix["os"] != "[ubuntu-latest, macos-latest]" {
-				return "", fmt.Errorf("serial matrix changed")
+			if job["name"] != "go (macos-latest)" || job["runs-on"] != "macos-latest" {
+				return "", fmt.Errorf("expected serial macOS check")
 			}
 			continue
 		}
 		last := steps[len(steps)-1]
-		if job["runs-on"] != "ubuntu-latest" || job.has("strategy") || workflowFields(job["outputs"])["plan"] != "${{ steps.shard.outputs.plan }}" ||
+		if job["runs-on"] != "ubuntu-latest" || job.has("name") || workflowFields(job["outputs"])["plan"] != "${{ steps.shard.outputs.plan }}" ||
 			last["id"] != "shard" || last["run"] != want[len(want)-1] {
 			return "", fmt.Errorf("%s: incorrect producer or plan output", name)
 		}
 	}
 
-	gate := workflowFields(jobs["compare-linux"])
-	if gate["needs"] != "[compare-0, compare-1]" || gate["if"] != always || gate["runs-on"] != "ubuntu-latest" ||
+	gate := workflowFields(jobs["linux"])
+	if gate["name"] != "go (ubuntu-latest)" || gate["needs"] != "[linux-0, linux-1]" || gate["if"] != always || gate["runs-on"] != "ubuntu-latest" ||
 		gate.masksFailure() || gate.has("defaults") || gate["timeout-minutes"] != "25" || gate.has("strategy") {
 		return "", fmt.Errorf("invalid aggregate job")
 	}
@@ -158,10 +161,10 @@ func comparisonScript(data string) (string, error) {
 		return "", fmt.Errorf("expected one unconditional verification step, got %v (%v)", steps, err)
 	}
 	wantEnv := map[string]string{
-		"FIRST":  "${{ needs.compare-0.result }}",
-		"SECOND": "${{ needs.compare-1.result }}",
-		"PLAN_A": "${{ needs.compare-0.outputs.plan }}",
-		"PLAN_B": "${{ needs.compare-1.outputs.plan }}",
+		"FIRST":  "${{ needs.linux-0.result }}",
+		"SECOND": "${{ needs.linux-1.result }}",
+		"PLAN_A": "${{ needs.linux-0.outputs.plan }}",
+		"PLAN_B": "${{ needs.linux-1.outputs.plan }}",
 	}
 	if !maps.Equal(workflowFields(steps[0]["env"]), wantEnv) {
 		return "", fmt.Errorf("incorrect gate inputs")
@@ -173,8 +176,8 @@ func comparisonScript(data string) (string, error) {
 	return script, nil
 }
 
-func checkComparison(dir, data string) error {
-	script, err := comparisonScript(data)
+func checkLinuxGate(dir, data string) error {
+	script, err := linuxGateScript(data)
 	if err != nil {
 		return err
 	}
@@ -205,40 +208,44 @@ func checkComparison(dir, data string) error {
 	return nil
 }
 
-func TestComparisonGate(t *testing.T) {
+func TestLinuxGate(t *testing.T) {
 	raw, err := os.ReadFile("../../.github/workflows/checks.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	data := string(raw)
 	dir := t.TempDir()
-	if err := checkComparison(dir, data); err != nil {
+	if err := checkLinuxGate(dir, data); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, from, to string }{
-		{"missing dependency", "[compare-0, compare-1]", "[compare-0]"},
+		{"wrong Linux name", "go (ubuntu-latest)", "go (linux)"},
+		{"wrong macOS name", "go (macos-latest)", "go (macos)"},
+		{"duplicate Linux check", "  linux-1:", "  extra:\n    name: 'go (ubuntu-latest)'\n  linux-1:"},
+		{"serial matrix", "  go:", "  go:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]"},
+		{"missing dependency", "[linux-0, linux-1]", "[linux-0]"},
 		{"job success only", "    if: " + always, "    if: ${{ success() }}"},
 		{"moved condition", "    if: " + always + "\n    runs-on: ubuntu-latest", "    env:\n      if: " + always + "\n    runs-on: ubuntu-latest"},
 		{"step success only", "        if: " + always, "        if: ${{ success() }}"},
 		{"moved step condition", "        if: " + always + "\n        env:", "        env:\n          if: " + always},
 		{"unsupported tag", "- id: shard", "- id: shard\n        !!str continue-on-error: true"},
-		{"escaped mask", "  compare-1:", "  compare-1:\n    " + `"continue\u002don-error": true`},
-		{"unsupported merge", "  compare-1:", "  compare-1:\n    <<: {continue-on-error: true}"},
+		{"escaped mask", "  linux-1:", "  linux-1:\n    " + `"continue\u002don-error": true`},
+		{"unsupported merge", "  linux-1:", "  linux-1:\n    <<: {continue-on-error: true}"},
 		{"explicit step key", "- id: shard", "- id: shard\n        ? continue-on-error\n        : true"},
 		{"empty step guard", "- id: shard", "- id: shard\n        if:"},
-		{"masked gate", "  compare-linux:", "  compare-linux:\n    continue-on-error: true"},
+		{"masked gate", "  linux:", "  linux:\n    continue-on-error: true"},
 		{"masked verification", "        if: " + always, "        continue-on-error: true\n        if: " + always},
-		{"masked producer", "  compare-1:", "  compare-1:\n    continue-on-error: true"},
+		{"masked producer", "  linux-1:", "  linux-1:\n    continue-on-error: true"},
 		{"masked shard", "      - id: shard", "      - id: shard\n        continue-on-error: true"},
 		{"wrong step output", "steps.shard.outputs.plan", "steps.other.outputs.plan"},
-		{"duplicate result", "needs.compare-1.result", "needs.compare-0.result"},
-		{"duplicate plan", "needs.compare-1.outputs.plan", "needs.compare-0.outputs.plan"},
+		{"duplicate result", "needs.linux-1.result", "needs.linux-0.result"},
+		{"duplicate plan", "needs.linux-1.outputs.plan", "needs.linux-0.outputs.plan"},
 		{"duplicate index", "-index 1", "-index 0"},
-		{"ignored exit", "--compare-linux-shard", "--compare-linux-shard || true"},
-		{"trailing producer control", "--compare-linux-shard", "--compare-linux-shard\n\n        continue-on-error: true"},
+		{"ignored exit", "--linux-shard-0", "--linux-shard-0 || true"},
+		{"trailing producer control", "--linux-shard-0", "--linux-shard-0\n\n        continue-on-error: true"},
 		{"trailing gate command", `= "$PLAN_B"`, `= "$PLAN_B"` + "\n\n          exit 0"},
 		{"skipped shard", "      - id: shard", "      - id: shard\n        if: false"},
-		{"serial dependency", "  go:\n", "  go:\n    needs: compare-linux\n"},
+		{"serial dependency", "  go:\n", "  go:\n    needs: linux\n"},
 		{"masked serial", "  go:\n", "  go:\n    continue-on-error: true\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -246,7 +253,7 @@ func TestComparisonGate(t *testing.T) {
 			if changed == data {
 				t.Fatal("mutation missed workflow")
 			}
-			if err := checkComparison(dir, changed); err == nil {
+			if err := checkLinuxGate(dir, changed); err == nil {
 				t.Fatal("accepted broken workflow")
 			}
 		})
@@ -263,22 +270,22 @@ func TestComparisonGate(t *testing.T) {
 		mask, condition := key("continue-on-error"), key("if")
 		t.Run(key("controls"), func(t *testing.T) {
 			benign := strings.NewReplacer(
-				"  compare-linux:", "  "+key("compare-linux")+":\n    "+mask+": false",
+				"  linux:", "  "+key("linux")+":\n    "+mask+": false",
 				"      - id: shard", "      - "+key("id")+": shard\n        "+mask+": false",
 				"if: "+always, condition+": "+always,
-				"    needs: [compare-0, compare-1]", "    "+key("needs")+": [compare-0, compare-1]",
+				"    needs: [linux-0, linux-1]", "    "+key("needs")+": [linux-0, linux-1]",
 				"    env:\n      GOTOOLCHAIN:", "    env:\n      "+condition+": 'false'\n      GOTOOLCHAIN:",
 				"        run: |", "        "+key("run")+": |",
 			).Replace(data)
-			if err := checkComparison(dir, benign); err != nil {
+			if err := checkLinuxGate(dir, benign); err != nil {
 				t.Error(err)
 			}
 			for _, tc := range []struct{ name, from, to string }{
-				{"producer job", "  compare-1:", "  compare-1:\n    " + mask + ": true"},
+				{"producer job", "  linux-1:", "  linux-1:\n    " + mask + ": true"},
 				{"producer step", "- id: shard", "- " + mask + ": true\n        id: shard"},
-				{"conditional producer", "  compare-0:", "  compare-0:\n    " + condition + ": false"},
+				{"conditional producer", "  linux-0:", "  linux-0:\n    " + condition + ": false"},
 				{"conditional shard", "- id: shard", "- id: shard\n        " + condition + ": false"},
-				{"aggregate", "  compare-linux:", "  compare-linux:\n    " + mask + ": true"},
+				{"aggregate", "  linux:", "  linux:\n    " + mask + ": true"},
 				{"verification", "        run: |", "        " + mask + ": true\n        run: |"},
 				{"skip aggregate", "\n    if: " + always, "\n    " + condition + ": false"},
 				{"skip verification", "\n        if: " + always, "\n        " + condition + ": false"},
@@ -286,14 +293,14 @@ func TestComparisonGate(t *testing.T) {
 				{"duplicate step guard", "\n        if: " + always, "\n        if: " + always + "\n        " + condition + ": false"},
 				{"duplicate mask", "- id: shard", "- id: shard\n        continue-on-error: false\n        " + mask + ": false"},
 				{"verification shell", "        run: |", "        " + key("shell") + ": bash {0}\n        run: |"},
-				{"serial dependency", "  go:\n", "  go:\n    " + key("needs") + ": compare-linux\n"},
+				{"serial dependency", "  go:\n", "  go:\n    " + key("needs") + ": linux\n"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					changed := strings.Replace(data, tc.from, tc.to, 1)
 					if changed == data {
 						t.Fatal("mutation missed workflow")
 					}
-					if _, err := comparisonScript(changed); err == nil {
+					if _, err := linuxGateScript(changed); err == nil {
 						t.Fatal("accepted broken workflow")
 					}
 				})
@@ -321,7 +328,7 @@ if [ "$1" = build ]; then exit 99; fi`,
 		}
 	}
 	for _, lane := range []struct{ args, commands []string }{
-		{[]string{"--compare-linux-shard"}, []string{"vet ./...", "run ./scripts/goshard -index 0 -plan-output plan", "run ./scripts/goshard -smoke"}},
+		{[]string{"--linux-shard-0"}, []string{"vet ./...", "run ./scripts/goshard -index 0 -plan-output plan", "run ./scripts/goshard -smoke"}},
 		{nil, []string{"vet ./...", "test -timeout 20m ./...", "test -count=1 -run ^TestPluginInstallSmoke$ ."}},
 	} {
 		for i, fail := range lane.commands {

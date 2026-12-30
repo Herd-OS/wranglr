@@ -171,7 +171,9 @@ func discover() ([]item, error) {
 	return all, nil
 }
 
-func partition(all []item, costs map[string]int64, n int) [][]item {
+const shardCount = 2
+
+func partition(all []item, costs map[string]int64) [][]item {
 	cost := func(i item) int64 {
 		if ms := costs[i.key()]; ms > 0 {
 			return ms
@@ -191,8 +193,8 @@ func partition(all []item, costs map[string]int64, n int) [][]item {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	loads := make([]int64, n)
-	plan := make([][]item, n)
+	loads := make([]int64, shardCount)
+	plan := make([][]item, shardCount)
 	for _, i := range ordered {
 		k := slices.Index(loads, slices.Min(loads))
 		plan[k] = append(plan[k], i)

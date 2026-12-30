@@ -147,7 +147,6 @@ func run(p string, names []string, enabled bool) error {
 }
 
 func main() {
-	n := flag.Int("shards", 2, "number of shards (2 or 4)")
 	index := flag.Int("index", -1, "zero-based shard index")
 	costsPath := flag.String("costs", "scripts/goshard/costs.json", "package:name milliseconds")
 	planOutput := flag.String("plan-output", "", "GitHub Actions step output file")
@@ -162,7 +161,7 @@ func main() {
 		}
 		return
 	}
-	if (*n != 2 && *n != 4) || *index < 0 || *index >= *n {
+	if *index < 0 || *index >= shardCount {
 		log.Fatal("invalid shard selection")
 	}
 	if err := os.Unsetenv("WRANGLR_PLUGIN_SMOKE"); err != nil {
@@ -180,7 +179,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	plan := partition(all, costs, *n)
+	plan := partition(all, costs)
 	if err := verify(all, plan); err != nil {
 		log.Fatal(err)
 	}

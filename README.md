@@ -373,6 +373,13 @@ uses a disposable home and a local release fixture without login or inference.
 ./scripts/check-cli
 ```
 
+To reproduce the ordinary Go tests for one Linux shard, run
+`go run ./scripts/goshard -index 0` or `go run ./scripts/goshard -index 1`
+on Linux. Both print the same `plan=` digest for the same assignment.
+The ordinary suite skips the plugin smoke test. To debug it separately,
+put `scripts/plugin-check/node_modules/.bin` on PATH after installing the
+locked plugin tools and run `go run ./scripts/goshard -smoke`.
+
 To time the suite without reusing test results, run
 `time go test -count=1 -timeout 30m ./...`. For a cold build, also set
 `GOCACHE` to a fresh empty directory for each run. Compare passing runs on

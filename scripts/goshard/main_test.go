@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +20,7 @@ func TestPartition(t *testing.T) {
 	a, b, newName := item{"a", "TestSame"}, item{"b", "TestSame"}, item{"a", "TestAdded"}
 	all := []item{b, newName, a}
 	costs := map[string]int64{a.key(): 100, b.key(): 100}
-	plan := partition(all, costs, 2)
+	plan := partition(all, costs)
 	if !reflect.DeepEqual(plan, [][]item{{a, newName}, {b}}) {
 		t.Fatal(plan)
 	}
@@ -70,6 +72,8 @@ func TestRealGoSelection(t *testing.T) {
 	for path, src := range map[string]string{
 		"go.mod":     "module " + root + "\n\ngo 1.27.4\n",
 		"costs.json": "{}",
+		"output0":    "",
+		"output1":    "",
 		"other/other_test.go": `package other_test
 import ("os"; "testing"; "fmt")
 func TestMain(m *testing.M) {
@@ -132,15 +136,24 @@ func BenchmarkOnly(b *testing.B) {}
 			t.Fatal(i)
 		}
 	}
-	plan := partition(all, nil, 4)
+	plan := partition(all, nil)
 	if err := verify(all, plan); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("WRANGLR_PLUGIN_SMOKE", "1")
+	encoded, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOutput := fmt.Sprintf("plan=%x\n", sha256.Sum256(encoded))
 	for index, shard := range plan {
-		out, err := exec.Command(binary, "-shards", "4", "-index", strconv.Itoa(index), "-costs", "costs.json").CombinedOutput()
+		path := "output" + strconv.Itoa(index)
+		out, err := exec.Command(binary, "-index", strconv.Itoa(index), "-costs", "costs.json", "-plan-output", path).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
+		}
+		if output, err := os.ReadFile(path); err != nil || string(output) != wantOutput {
+			t.Fatalf("shard %d plan output %q, want %q (%v)", index, output, wantOutput, err)
 		}
 		for _, i := range want {
 			if i.Name == "" {
@@ -161,7 +174,7 @@ func BenchmarkOnly(b *testing.B) {}
 	}
 	t.Run("unexpected selection", func(t *testing.T) {
 		t.Setenv("WRONG_SELECTION", "1")
-		out, err := exec.Command(binary, "-shards", "4", "-index", "0", "-costs", "costs.json").CombinedOutput()
+		out, err := exec.Command(binary, "-index", "1", "-costs", "costs.json").CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "unexpected test event") {
 			t.Fatalf("%v: %s", err, out)
 		}
