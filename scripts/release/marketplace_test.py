@@ -12,7 +12,7 @@ import marketplace as market
 from marketplace import INDEX, MANIFEST, STABLE, TAGS, git, publish
 
 
-def archive(tag, extra=None, *, identity="wranglr-local", link=None):
+def archive(tag, extra=None, *, identity="wranglr-local", link=None, tool="wranglr/tool"):
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as tar:
         def add(name, data, mode=0o644):
@@ -26,13 +26,13 @@ def archive(tag, extra=None, *, identity="wranglr-local", link=None):
         ]}).encode())
         add(MANIFEST, json.dumps({"name": "wranglr", "version": tag[1:]}).encode())
         if link:
-            item = tarfile.TarInfo("wranglr/tool")
+            item = tarfile.TarInfo(tool)
             item.type = link
             item.linkname = MANIFEST
             item.mode = 0o755
             tar.addfile(item)
         else:
-            add("wranglr/tool", b"\xff\x00archived", 0o755)
+            add(tool, b"\xff\x00archived", 0o755)
         if extra:
             tar.addfile(extra)
     return stream.getvalue()
@@ -64,11 +64,12 @@ class Marketplace(unittest.TestCase):
         git("commit", "-qm", "source")
         self.source = git("rev-parse", "HEAD")
 
-    def candidate(self, tag):
-        git("push", "-q", "origin", f"{self.source}:refs/tags/{tag}")
-        data = archive(tag)
-        tree = market.delivery_tree(data, self.source, tag)
-        return tag, self.source, hashlib.sha256(data).hexdigest(), tree
+    def candidate(self, tag, *, source=None, tool="wranglr/tool"):
+        source = source or self.source
+        git("push", "-q", "origin", f"{source}:refs/tags/{tag}")
+        data = archive(tag, tool=tool)
+        tree = market.delivery_tree(data, source, tag)
+        return tag, source, hashlib.sha256(data).hexdigest(), tree
 
     def bare(self, *args, **kwargs):
         return git("--git-dir=../fixture.git", *args, **kwargs)
@@ -149,9 +150,19 @@ class Marketplace(unittest.TestCase):
         self.assertEqual(git("rev-parse", "main"), self.source)
         self.assertEqual(git("status", "--porcelain"), "")
         self.assertEqual(publish(*first), "already complete")
-        second = self.candidate("v1.10.0")
+        # Stable must still be checked against the layout before the rename.
+        git("mv", "plugins/wranglr/tool", "plugins/wranglr/renamed")
+        git("commit", "-qm", "rename plugin tool")
+        second = self.candidate("v1.10.0", source=git("rev-parse", "HEAD"), tool="wranglr/renamed")
+        self.assertNotEqual(first[1], second[1])
         self.assertEqual(publish(*second), "published")
-        self.assertEqual(self.bare("rev-parse", STABLE + "^"), root)
+        tip = self.bare("rev-parse", STABLE)
+        self.assertEqual(self.bare("rev-list", "--parents", STABLE), f"{tip} {root}\n{root}")
+        self.assertEqual(self.bare("rev-parse", TAGS + second[0]), tip)
+        self.assertEqual(market.provenance(tip), second[:3])
+        for revision, tool in [(root, "wranglr/tool"), (tip, "wranglr/renamed")]:
+            self.assertEqual(self.bare("ls-tree", "-r", "--name-only", revision).splitlines(),
+                             sorted([INDEX, MANIFEST, tool]))
         self.assertEqual(publish(*first), "already complete")
         self.assertTrue(publish(*self.candidate("v1.9.9")).startswith("skipped"))
         self.assertNotIn(TAGS + "v1.9.9", self.bare("show-ref"))
