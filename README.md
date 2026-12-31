@@ -438,3 +438,15 @@ versions and attaches assets only after both native packaging jobs pass.
 For a failed or uncertain attachment,
 inspect the workflow and the release asset list before any owner-directed
 recovery.
+
+The official release workflow also publishes the Git marketplace when the
+owner sets the Actions variable `WRANGLR_PUBLISH_PLUGIN_MARKETPLACE` to
+`true`. This separate job advances `plugin-stable` and creates the immutable
+`plugin-vX.Y.Z` tag together. The archive remains available on the release.
+
+If marketplace publication fails after asset publication succeeds, retry
+only the marketplace job. It rechecks the original Linux Actions artifact,
+the published archive digest and the current Git refs. If the binding or
+that artifact is unavailable, expired or mismatched, stop for owner
+inspection. Do not rebuild, rerun the successful publish job or replace
+release assets.

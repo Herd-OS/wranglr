@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
 import {
-  digest, isCommit, isPublished, nativeArtifactIDs, releaseEvent, repository, verifiedAssets, verifyCheckout,
+  digest, isCommit, isPublished, nativeArtifactIDs, pluginAssetName, releaseEvent, repository, targets,
+  verifiedAssets, verifyCheckout,
 } from './inputs.mjs';
 
 const api = `https://api.github.com/repos/${repository}`;
 const uploads = `https://uploads.github.com/repos/${repository}`;
 
-async function github(url, token, body) {
+export async function github(url, token, body) {
   const response = await fetch(url, {
     method: body ? 'POST' : 'GET',
     headers: {
@@ -117,5 +119,14 @@ if (import.meta.main) {
     console.log(`ids=${nativeArtifactIDs(listing).join(',')}`);
   } else {
     await publish(source, assets, request);
+    if (process.env.GITHUB_OUTPUT) {
+      const ids = process.env.NATIVE_ARTIFACT_IDS.split(',');
+      const artifact = Number(ids[targets.indexOf('linux_amd64')]);
+      const archive = pluginAssetName(source.tag);
+      const binding = { ...source, artifact, archive, sha256: digest(assets.get(archive)) };
+      // GitHub Actions compares strings case-insensitively. Emit a canonical boolean here.
+      const optedIn = process.env.WRANGLR_PUBLISH_PLUGIN_MARKETPLACE === 'true';
+      appendFileSync(process.env.GITHUB_OUTPUT, `marketplace=${JSON.stringify(binding)}\nopted_in=${optedIn}\n`);
+    }
   }
 }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { assetName, checksumRow, pluginAssetName, targets } from './inputs.mjs';
+import { assetName, checksumRow, digest, pluginAssetName, targets } from './inputs.mjs';
 
 const tag = 'v0.1.0';
 const target = process.platform === 'darwin' ? 'darwin_arm64' : 'linux_amd64';
@@ -24,6 +24,23 @@ func main() {
     fmt.Println(cliVersion)
 }
 `;
+
+test('release workflow gates the marketplace job on exact publisher opt-in', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const publish = workflow.split('\n  publish:\n')[1].split(/^  \S/m)[0];
+  const [header, steps] = publish.split('\n    steps:\n');
+  assert.match(header, /^    outputs:\n(?:      .*\n)*      opted_in: \$\{\{ steps\.assets\.outputs\.opted_in \}\}$/m);
+  const assets = steps.split(/^      - id: assets\n/m)[1].split(/^      - /m)[0];
+  const [command, env] = assets.split('\n        env:\n');
+  assert.equal(command, '        run: node scripts/release/publish.mjs "$RUNNER_TEMP/wranglr-artifacts"');
+  assert.ok(env.split(/^        \S/m)[0].split('\n').includes(
+    '          WRANGLR_PUBLISH_PLUGIN_MARKETPLACE: ${{ vars.WRANGLR_PUBLISH_PLUGIN_MARKETPLACE }}'));
+
+  // With no status function in the job condition, Actions requires publish to succeed.
+  const marketplace = workflow.split('\n  marketplace:\n')[1].split(/^  \S|^    steps:/m)[0];
+  assert.match(marketplace, /^    needs: publish$/m);
+  assert.match(marketplace, /^    if: github\.repository == 'Herd-OS\/wranglr' && needs\.publish\.outputs\.opted_in == 'true'$/m);
+});
 
 test('release and publisher entry points enforce tag, binary and native row checks', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'wranglr-release-entrypoints-'));
@@ -121,15 +138,16 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
   })));
 
   const bundles = join(root, 'artifacts');
-  const pluginArchive = Buffer.from([0x1f, 0x8b]);
+  const pluginArchive = readFileSync(join(root, 'annotated', plugin));
   const binaries = targets.map((platform, index) => [assetName(tag, platform), Buffer.from([0x00, 0xff, index, 0xc1])]);
   for (const [index, [name, bytes]] of binaries.entries()) {
     const platform = targets[index];
     const dir = join(bundles, platform);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, name), bytes);
-    writeFileSync(join(dir, plugin), pluginArchive);
-    writeFileSync(join(dir, 'SHA256SUMS'), Buffer.concat([checksumRow(name, bytes), checksumRow(plugin, pluginArchive)]));
+    const archive = platform === 'linux_amd64' ? pluginArchive : Buffer.from('distinct Darwin fixture');
+    writeFileSync(join(dir, plugin), archive);
+    writeFileSync(join(dir, 'SHA256SUMS'), Buffer.concat([checksumRow(name, bytes), checksumRow(plugin, archive)]));
   }
   assert.throws(() => script('./publish.mjs', [bundles]), /missing publisher credential/);
   const transport = join(root, 'transport.mjs');
@@ -140,16 +158,19 @@ import { createHash } from 'node:crypto';
 const assets = [];
 const api = 'https://api.github.com/repos/Herd-OS/wranglr';
 const release = api + '/releases/123';
-globalThis.fetch = async (url, { body }) => {
+globalThis.fetch = async (url, { method, body }) => {
   const bytes = body === undefined ? undefined : Buffer.from(body);
-  appendFileSync(process.env.REQUESTS, JSON.stringify({ url, body: bytes?.toString('base64') }) + '\\n');
+  appendFileSync(process.env.REQUESTS, JSON.stringify({ method, url, body: bytes?.toString('base64') }) + '\\n');
   let data;
   if (url === release) {
     data = { id: 123, tag_name: 'v0.1.0', draft: false, prerelease: false, published_at: '2026-12-03T00:00:00Z' };
   } else if (url === release + '/assets?per_page=100&page=1') {
-    data = assets;
+    data = process.env.FAIL_FINAL && assets.length === 4 ? assets.slice(1) : assets;
   } else if (url === api + '/git/ref/tags/v0.1.0') {
     data = { ref: 'refs/tags/v0.1.0', object: { type: 'commit', sha: process.env.GITHUB_SHA } };
+  } else if (url === api + '/actions/artifacts/2') {
+    data = { id: 2, name: 'linux_amd64', expired: false, workflow_run: { id: 7, head_sha: process.env.GITHUB_SHA } };
+    Object.assign(data, JSON.parse(process.env.ARTIFACT_OVERRIDE ?? '{}'));
   } else if (url === api + '/actions/runs/7/artifacts?per_page=3') {
     const artifacts = ['darwin_arm64', 'linux_amd64'].map((name, index) => ({ name, id: index + 1, expired: false }));
     if (process.env.DUPLICATE) artifacts.push({ ...artifacts[0], id: 3 });
@@ -176,16 +197,73 @@ globalThis.fetch = async (url, { body }) => {
   }
   assert.equal(readFileSync(outputPath, 'utf8'), 'ids=1,2\n');
   assert.throws(() => publish('--artifact-ids', { DUPLICATE: '1' }), /exactly two native workflow artifacts/);
-  writeFileSync(requests, '');
-  publish(bundles);
-  const writes = readFileSync(requests, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
-    .filter((request) => request.body !== undefined);
+  const published = join(root, 'published');
+  const handoff = { GITHUB_OUTPUT: published, NATIVE_ARTIFACT_IDS: readFileSync(outputPath, 'utf8').trim().slice(4) };
+  writeFileSync(published, '');
+  assert.throws(() => publish(bundles, { ...handoff, FAIL_FINAL: '1' }), /expected one uploaded asset/);
+  assert.equal(readFileSync(published, 'utf8'), '');
+
+  const expectedBinding = JSON.stringify({
+    tag, commit: env.GITHUB_SHA, id: 123, artifact: 2, archive: plugin, sha256: digest(pluginArchive),
+  });
+  const readRequests = () => readFileSync(requests, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   const releaseAssets = [...binaries, [plugin, pluginArchive]];
   const summary = Buffer.concat(releaseAssets.map(([name, bytes]) => checksumRow(name, bytes)));
-  assert.deepEqual(writes, [...releaseAssets, ['SHA256SUMS', summary]].map(([name, body]) => ({
+  const uploads = [...releaseAssets, ['SHA256SUMS', summary]].map(([name, body]) => ({
+    method: 'POST',
     url: `https://uploads.github.com/repos/Herd-OS/wranglr/releases/123/assets?name=${name}`,
     body: body.toString('base64'),
-  })));
+  }));
+  for (const [value, expected] of [[undefined, false], ['false', false], ['True', false], ['true', true]]) {
+    writeFileSync(requests, '');
+    writeFileSync(published, '');
+    const optIn = value === undefined ? {} : { WRANGLR_PUBLISH_PLUGIN_MARKETPLACE: value };
+    publish(bundles, { ...handoff, ...optIn });
+    assert.deepEqual(readRequests().filter(({ method }) => method !== 'GET'), uploads, `opt-in: ${value}`);
+    assert.equal(readFileSync(published, 'utf8'), `marketplace=${expectedBinding}\nopted_in=${expected}\n`);
+  }
+  // Exercise the actual Linux tar layout and the successful publisher's retained output.
+  if (target === 'linux_amd64') {
+    const remote = join(root, 'marketplace.git');
+    git('init', '-q', '--bare', remote);
+    git('remote', 'add', 'origin', remote);
+    git('push', '-q', 'origin', `refs/tags/${tag}`);
+    const retained = join(root, 'retained');
+    const binding = readFileSync(published, 'utf8').split('\n')[0].slice('marketplace='.length);
+    const marketplace = (input, metadata = {}) => run(process.execPath,
+      ['--import', transport, fileURLToPath(new URL('./marketplace.mjs', import.meta.url)), input],
+      { GITHUB_RUN_ID: '7', REQUESTS: requests, GITHUB_OUTPUT: retained, MARKETPLACE_BINDING: binding,
+        ARTIFACT_OVERRIDE: JSON.stringify(metadata) });
+    const lookup = [{ method: 'GET', url: 'https://api.github.com/repos/Herd-OS/wranglr/actions/artifacts/2' }];
+    const refs = git('--git-dir', remote, 'show-ref');
+    for (const invalid of [{ expired: true }, { id: 3 }, { name: 'darwin_arm64' },
+      { workflow_run: { id: 8, head_sha: env.GITHUB_SHA } }, { workflow_run: { id: 7, head_sha: '0'.repeat(40) } }]) {
+      writeFileSync(requests, '');
+      writeFileSync(retained, '');
+      assert.throws(() => marketplace('--artifact-id', invalid), (error) => {
+        assert.match(error.stderr, /Linux artifact 2 missing, expired or mismatched/);
+        assert.equal(error.stdout, '');
+        return true;
+      });
+      assert.deepEqual(readRequests(), lookup);
+      assert.equal(readFileSync(retained, 'utf8'), '');
+      assert.equal(git('--git-dir', remote, 'show-ref'), refs);
+      assert.equal(git('status', '--porcelain'), '');
+    }
+    writeFileSync(requests, '');
+    marketplace('--artifact-id');
+    assert.deepEqual(readRequests(), lookup);
+    assert.equal(readFileSync(retained, 'utf8'), 'id=2\n');
+    assert.throws(() => marketplace(join(bundles, 'darwin_arm64')), /wrong digest/);
+    assert.match(marketplace(join(bundles, 'linux_amd64')), /: published$/);
+    assert.match(marketplace(join(bundles, 'linux_amd64')), /: already complete$/);
+    const stable = git('--git-dir', remote, 'rev-parse', 'refs/heads/plugin-stable');
+    assert.equal(git('--git-dir', remote, 'rev-parse', `refs/tags/plugin-${tag}`), stable);
+    for (const path of [indexPath, manifestPath]) {
+      assert.deepEqual(execFileSync('git', ['--git-dir', remote, 'show', `${stable}:${path}`], options),
+        execFileSync('tar', ['-xOzf', join(bundles, 'linux_amd64', plugin), path], options));
+    }
+  }
   const sums = join(bundles, target, 'SHA256SUMS');
   const good = readFileSync(sums);
   for (const [row, reason] of [
