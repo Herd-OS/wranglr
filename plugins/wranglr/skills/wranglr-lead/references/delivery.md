@@ -1,5 +1,34 @@
 # Host delivery and draft handoff
 
+## Staged delivery
+
+For staged jobs, verify focused receipts before every review and distinguish
+a pending final suite from a pass in status. Private collection and intermediate
+repairs use the focused list. Only a selected reviewed head may enter the
+offline final checker through opening or updating the managed draft.
+This includes documentation-only changes. Inspect each actual receipt and
+both streams. Label supplemental writer runs with candidate and command.
+They supply no gate evidence. Reviewers inspect evidence without running code.
+
+For a private pre-draft repair, first confirm removal, the pinned closure and
+all three reviews. In the inspection, name deferred final checks in
+`required_additional_checks` without a pass claim. Supply exact receipts for additional focused
+requirements. The terminal accept proposal pins the full inspection and runs
+the final suite before acceptance. On interruption repeat only the identical
+inspection to join a verified pass. Require that join before collecting the
+original job and inspecting the public payload. Stop on a missing, disputed
+or failed receipt. This route grants no validation writer.
+
+A classified failure in either stage spends the same single eligible repair
+permit. After correction inspect the new focused checks and reviews, close
+and inspect the corrected round when applicable, collect again, and inspect
+the exact outgoing history and payload. Select the corrected head explicitly
+for its own final run. Never reuse an old finding disposition. Reconcile
+uncertain effects by observation. Status, recovery and body edits do not
+launch checks. A deletion-only cleanup preserves the historical appendix.
+When input equivalence is uncertain require a final pass on the cleanup
+revision and verify GitHub CI on that exact final head.
+
 ## Collect and inspect
 
 For an original draft choice with `pre_draft_repair` and verified blockers,
@@ -781,7 +810,9 @@ publication decision must cover the accepted candidate and exact outbound
 history. Exclude private amendments, findings and evidence from that history
 and public text. Verify the sealed Managed Compose v2 repair used focused
 complexity, correctness and tests reviews at `C` with resolution disabled.
-Require passing receipts at that exact candidate in this order.
+For single-list jobs require passing receipts at that exact candidate in
+this order. For staged jobs verify these mappings across the sealed stages
+and include every additional sealed focused check in collection order.
 
 | Check | Literal argv | Deterministic failure exits |
 | --- | --- | --- |

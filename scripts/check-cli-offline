@@ -58,4 +58,9 @@ cp go.mod go.sum "$scratch/" || fail 'cannot copy module inputs'
 cmp -s go.mod "$scratch/go.mod" && cmp -s go.sum "$scratch/go.sum" ||
   fail 'offline dependencies require module file changes'
 
-exec ./scripts/check-cli
+if [ "$#" -eq 0 ]; then
+  exec ./scripts/check-cli
+fi
+[ "$#" -eq 1 ] && [ "$1" = --focused ] || fail 'expected no arguments or --focused'
+go build -o "$scratch/focused" ./scripts/focused || fail 'cannot build focused selector'
+exec "$scratch/focused"

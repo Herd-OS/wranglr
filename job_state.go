@@ -30,6 +30,8 @@ type jobRecordedOutcome struct {
 }
 
 type jobOutcome struct {
+	Focused                   string                  `json:"focused_validation,omitempty"`
+	Final                     string                  `json:"final_validation,omitempty"`
 	Preservation              *jobPreservationSummary `json:"preservation,omitempty"`
 	Resolution                *resolutionSummary      `json:"review_resolution,omitempty"`
 	Reviews                   []reviewSummary         `json:"reviews,omitempty"`

@@ -890,7 +890,10 @@ func managedPlanningFixtureWithOwner(t, owner *testing.T, reviews bool, checks [
 		t.Fatal(err)
 	}
 	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
-	if slices.Equal(checks, repairCheckNames) {
+	if slices.Equal(checks, stagedFixtureChecks) {
+		settings.Checks = slices.Concat(repairCheckPlan[:3], []implementationCheck{{Name: "check-cli-focused", Argv: []string{"./scripts/check-cli-offline", "--focused"}, FailureExits: []int{1}}}, repairCheckPlan[3:])
+		settings.SetupCheck = "offline-go"
+	} else if slices.Equal(checks, repairCheckNames) {
 		settings.Checks = repairCheckPlan
 		settings.SetupCheck = "offline-go"
 	}
@@ -2062,6 +2065,11 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 				`printf 'checker uid=%s gid=%s\n' "$(id -u)" "$(id -g)" >&2; exec "$@"`, "credential-observer", cmd.Path}, cmd.Args[1:]...)
 			cmd.Path = "/bin/sh"
 		}
+		if action == "check" {
+			if err := traceChecker(ctx, f.home, cmd); err != nil {
+				return composeNativeStatus{}, err
+			}
+		}
 		if action == "check" && (cmd.Path == "/usr/local/bin/wranglr-plugin-check" || cmd.Path == "/usr/local/bin/wranglr-go-check") {
 			// Simulate the image programs in the independent check checkout.
 			// Record the literal input and the revision each program actually saw.
@@ -2324,9 +2332,37 @@ func runManagedNativeFixture() int {
 		skill, _ := jobInstruction(executionSkillDir+"/SKILL.md", false)
 		result = jobResult{true, digestBytes(raw), readinessMarker(skill)}
 	case implementationResultSchema:
+		if _, err := os.Stat(filepath.Join(filepath.Dir(home), "fixture-focused")); err == nil {
+			repair := strings.Contains(prompt, "fresh Managed Compose validation repair")
+			if repair {
+				rootID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+			}
+			result = focusedFixtureWriter(dir, prompt, repair)
+			break
+		}
 		if strings.Contains(prompt, "fresh Managed Compose validation repair") {
 			rootID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-			result = fixtureValidationWriter(dir, filepath.Dir(home), prompt, true)
+			if strings.Contains(prompt, "Final check") {
+				if !strings.Contains(prompt, "Untrusted stderr") || !strings.Contains(prompt, "Diagnose before editing") || !strings.Contains(prompt, "Final check \"verify\" exited 1") {
+					panic("missing final repair assignment")
+				}
+				git := func(args ...string) string { return fixtureValue(composeGitOutput(context.Background(), dir, args...)) }
+				if !strings.Contains(prompt, strings.TrimSpace(git("rev-parse", "HEAD"))) {
+					panic("changed repair head")
+				}
+				original := filepath.Dir(filepath.Dir(filepath.Dir(home)))
+				if _, err := os.Stat(filepath.Join(original, "fixture-ineffective")); err == nil {
+					fixtureOK(os.WriteFile(filepath.Join(dir, "regression_test.go"), []byte("package main\n"), 0600))
+					git("add", "regression_test.go")
+				} else {
+					fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("final"), 0600))
+					git("add", "application.txt")
+				}
+				git("commit", "-qm", "correct application")
+				result = implementationResult{Candidate: new(strings.TrimSpace(git("rev-parse", "HEAD")))}
+			} else {
+				result = fixtureValidationWriter(dir, filepath.Dir(home), prompt, true)
+			}
 			break
 		}
 		if _, err := os.Stat(filepath.Join(filepath.Dir(home), "fixture-validation")); err == nil {
@@ -2379,7 +2415,12 @@ func runManagedNativeFixture() int {
 		git := func(args ...string) string {
 			return fixtureValue(composeGitOutput(context.Background(), dir, args...))
 		}
-		git("add", "--", "application.txt")
+		if string(value) == "docs-only" {
+			fixtureOK(os.Rename(filepath.Join(dir, "application.txt"), filepath.Join(dir, "guide.md")))
+			git("add", "--", "guide.md")
+		} else {
+			git("add", "--", "application.txt")
+		}
 		reviewFault := (composeDockerFixture{home: home}).reviewFault()
 		if reviewFault == "automatic-draft-findings" {
 			fixtureOK(os.WriteFile(filepath.Join(dir, "fixture-behavior.sh"),

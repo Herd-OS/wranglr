@@ -217,12 +217,28 @@ func (p preparedPlan) review() (reviewProposal, error) {
 	if err := saveProposal(copyPath, data); err != nil {
 		return reviewProposal{}, err
 	}
-	proposal := reviewProposal{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, digest, p.Limits.ValidationRepairs}, Copy: copyPath}
+	if p.Stages != nil {
+		project, err := projectAt(p.Source)
+		if err != nil {
+			return reviewProposal{}, err
+		}
+		book, err := project.match(p.Setup)
+		if err != nil {
+			return reviewProposal{}, err
+		}
+		if err := p.checkStages(book.Config); err != nil {
+			return reviewProposal{}, err
+		}
+	}
+	proposal := reviewProposal{Stages: p.Stages, Binding: proposalBinding{p.stageDigest(), p.JobID, p.SpecPath, p.BaseID, digest, p.Limits.ValidationRepairs}, Copy: copyPath}
 	if p.Setup.Runner == composeRunner {
 		proposal.ValidationRepairScope = "Zero additional validation repair writers per job."
 		if p.Limits.ValidationRepairs == grantRepair {
 			proposal.ValidationRepairScope = "One additional writer action per eligible job after the first verified deterministic required-check failure. Diagnose and repair only within the approved assignment, then rerun all checks. This may also cover the first candidate of a bounded reviewed continuation only when its exact approval covers the action."
 		}
+	}
+	if p.Stages != nil && p.Limits.ValidationRepairs == grantRepair {
+		proposal.ValidationRepairScope = "One additional writer per eligible job for the first classified focused or final failure. Recheck the exact correction, repeat focused reviews, inspect and select it separately, then run its final suite within the remaining time."
 	}
 	if p.isLocalReviewRepair() && !p.RepairProof.PreDraft {
 		proposal.LocalRepair, err = p.localReview(proposal.Binding)
@@ -297,7 +313,7 @@ func (p preparedPlan) requireUnsealed() error {
 
 func (p preparedPlan) checkApproval(approval planningApproval) error {
 	binding := approval.Binding
-	if binding != (proposalBinding{p.JobID, p.SpecPath, p.BaseID, binding.SHA256, p.Limits.ValidationRepairs}) || !proposalDigest.MatchString(binding.SHA256) {
+	if binding != (proposalBinding{p.stageDigest(), p.JobID, p.SpecPath, p.BaseID, binding.SHA256, p.Limits.ValidationRepairs}) || !proposalDigest.MatchString(binding.SHA256) {
 		return errors.New("approval binding does not match the job, spec path, base and a raw SHA-256 digest or validation repair allowance")
 	}
 	if strings.TrimSpace(approval.Decision) == "" {
@@ -358,7 +374,7 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 		if err != nil {
 			return approvedPlan{}, err
 		}
-		if err := book.Config.checkManagedPlan(p.planningBrief); err != nil {
+		if err := errors.Join(book.Config.checkManagedPlan(p.planningBrief), p.checkStages(book.Config)); err != nil {
 			return approvedPlan{}, err
 		}
 		draftRounds = p.supportsDraftRounds(book.Config)

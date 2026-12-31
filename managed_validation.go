@@ -56,7 +56,7 @@ type validationFailure struct {
 
 func (r jobExecution) canRepairValidation() bool {
 	return r.Setup.Runner == composeRunner && r.Limits.ValidationRepairs == grantRepair &&
-		r.Limits.CorrectionsPerCategory != nil && *r.Limits.CorrectionsPerCategory == 0 && r.Implementation != nil && !r.Implementation.ResolutionEnabled
+		r.Limits.CorrectionsPerCategory != nil && *r.Limits.CorrectionsPerCategory == 0 && r.Implementation != nil && r.Implementation.FinalRepair == nil && !r.Implementation.ResolutionEnabled
 }
 
 func (r jobExecution) validateFailedCandidate(ctx context.Context, approved approvedPlan) error {

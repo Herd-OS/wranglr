@@ -62,7 +62,21 @@ func runManagedReviewFixture(args []string) int {
 		panic("review candidate and check manifest disagree")
 	}
 	fault := f.reviewFault()
-	if fault == "owner-findings-empty-checks" {
+	if staged, err := readSealedJob(filepath.Dir(f.home)); err == nil && staged.Stages != nil {
+		if staged.successor {
+			if data, err := os.ReadFile(filepath.Join(staged.directory(), "fixture-corrected-review")); err == nil {
+				fault = string(data)
+			}
+		}
+		if !slices.Equal(reviewCheckNames(manifest), staged.RequiredChecks) || len(manifest.Unrun) != 0 {
+			panic("staged manifest changed")
+		}
+		for n, c := range manifest.Checks {
+			if c.Revision != candidate || !slices.Equal(c.Argv, staged.Stages.Focused[n].Argv) || string(c.Exit) != "0" {
+				panic("staged review lost focused evidence")
+			}
+		}
+	} else if fault == "owner-findings-empty-checks" {
 		if len(manifest.Checks) != 0 || len(manifest.Unrun) != 0 {
 			panic("empty sealed plan supplied check rows")
 		}

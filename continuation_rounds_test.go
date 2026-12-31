@@ -37,7 +37,7 @@ func fixtureRoundWriter(fault, dir string, git func(...string) string) {
 		fix = "case-1"
 	case "rounds-two", "rounds-two-with-note", "rounds-final-second", "rounds-oscillate":
 		fix = "case-2"
-	case "rounds-three":
+	case "rounds-three", "rounds-final-third":
 		fix = "case-3"
 	case "rounds-nonprogress", "rounds-rejected", "rounds-local-rejected", "rounds-local-gap", "rounds-local-nonprogress":
 		fixtureOK(os.WriteFile(filepath.Join(dir, "fixture-note.txt"), []byte("Record a different tree.\n"), 0600))
@@ -225,7 +225,7 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 	f, original, prior, d, journal, remote := origin.openDraft(t, "rounds-original")
 	var request, wantAllowance validationAllowance
 	switch scenario {
-	case "validation-repair", "validation-origin-changed":
+	case "validation-repair", "validation-origin-changed", "staged-correction", "staged-correction-stop", "staged-correction-rejected", "staged-correction-exhausted", "staged-correction-findings":
 		request, wantAllowance = grantRepair, grantRepair
 	case "validation-origin-legacy", "validation-origin-zero":
 		request, wantAllowance = grantRepair, "0"
@@ -266,13 +266,18 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 		return
 	}
 	expectedCharge := *prior.Consumption.ActiveSeconds + *d.PlanningSeconds
+	if original.Stages != nil {
+		_, pass, err := readFinal(ctx, original, false)
+		fixtureOK(err)
+		expectedCharge += pass.Seconds
+	}
 	var fixed []string
 	revisions := make(map[string]string)
 	max := 1
 	switch scenario {
 	case "second-round", "oscillation", "earlier-tree", "deferred-follow-up":
 		max = 2
-	case "exhaustion":
+	case "exhaustion", "staged-third":
 		max = 3
 	}
 	for n := 1; n <= max; n++ {
@@ -288,7 +293,9 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 		fault := []string{"", "rounds-one", "rounds-two", "rounds-three"}[n]
 		decision, reason, next := roundAdvance, "", fmt.Sprintf("case-%d", n+1)
 		switch {
-		case scenario == "first-round" || scenario == "validation-repair":
+		case scenario == "staged-third" && n == 3:
+			fault, decision, next = "rounds-final-third", roundAccept, ""
+		case scenario == "first-round" || scenario == "validation-repair" || strings.HasPrefix(scenario, "staged-correction"):
 			fault, decision, next = "rounds-final-first", roundAccept, ""
 		case scenario == "second-round" && n == 2:
 			fault, decision, next = "rounds-final-second", roundAccept, ""
@@ -322,6 +329,9 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 			outcome, exit = "blocked", 1
 		}
 		candidate := "final"
+		if strings.HasPrefix(scenario, "staged-correction") {
+			candidate = "intermediate"
+		}
 		if scenario == "validation-repair" {
 			candidate = "intermediate"
 			write(t, filepath.Join(p.directory(), "fixture-expected-assignment"), d.Assignment, 0600)
@@ -383,6 +393,10 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 		a := attempts[n-1]
 		if len(attempts) != n || a.claim != handoffDigest(sealed) {
 			t.Fatal("exact dispatch claim was not persisted")
+		}
+		if original.Stages != nil {
+			assertAbsent(t, filepath.Dir(sealed.finalDir(false)))
+			assertCommands(t, sealed.directory(), out.Candidate, d.Candidate, sealed.Stages.Focused)
 		}
 		if decision != roundAccept {
 			for _, options := range [][]string{nil, {"--for-draft"}} {
@@ -554,7 +568,109 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 			pub := continuationInspection{OriginalJob: original.JobID, NewJob: p.JobID, Old: prior.Candidate, New: out.Candidate,
 				RoundTip: view.Round.Previous, ScopeVerified: true, ExposureVerified: true, ChecksPreserved: true,
 				RepairDiffSHA256: view.Round.Patches.Predecessor, OutgoingDiffSHA256: view.Round.Patches.Outgoing}
+			if strings.HasPrefix(scenario, "staged-correction") {
+				findings := scenario == "staged-correction-findings"
+				if findings {
+					write(t, filepath.Join(p.directory(), "fixture-corrected-review"), "owner-findings", 0600)
+				}
+				rejected := scenario == "staged-correction-rejected"
+				if rejected {
+					write(t, filepath.Join(p.directory(), "fixture-corrected-review"), "report-candidate", 0600)
+				}
+				if _, err := publishContinuation(ctx, pub, remote); err == nil || !rejected && !findings && !strings.Contains(err.Error(), "fresh collection") || remote.pushes != 0 {
+					t.Fatalf("expected corrected selection, got %v", err)
+				}
+				if rejected {
+					out = requireJobState(t, f, p.JobID, "status", 0, "blocked", "removed")
+				} else if findings {
+					out = requireJobState(t, f, p.JobID, "status", 0, ownerFindingsOutcome, "removed")
+				} else {
+					out = requireJobState(t, f, p.JobID, "status", 0, "reviews_complete_no_findings", "removed")
+				}
+				if out.Candidate == pub.New || !out.ValidationRepairAttempted {
+					t.Fatal("missing round correction")
+				}
+				if _, err := collectJob(ctx, p.JobID, collectOptions{}); err == nil {
+					t.Fatal("old inspection accepted corrected head")
+				}
+				view = fixtureValue(closeContinuation(ctx, p.JobID))
+				if _, err := closeContinuationWithInspection(ctx, p.JobID, &i); err == nil {
+					t.Fatal("stale inspection")
+				}
+				if rejected {
+					stop := fixtureRoundInspection(t, sealed, a, view, out, roundStop, "ineligible_terminal", "")
+					view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &stop))
+					assertFixtureRoundStop(t, dir, sealed, view, a, remote, stop, out, continuationDigest(stop))
+					assertAbsent(t, filepath.Dir(fixtureValue(selectedPlan(sealed)).finalDir(false)))
+					return
+				}
+				fix := fixtureRoundFix(t, view, "case-1", "fixed", d.Candidate, "case-1.txt")
+				corrected := fixtureRoundInspection(t, sealed, a, view, out, roundAccept, "", "", fix)
+				if scenario == "staged-correction-exhausted" {
+					corrected.PlanningSeconds = new(*out.RemainingSeconds)
+				}
+				if findings {
+					corrected.Groups = fixtureRoundGroups(out, "case-2")
+					corrected.Groups[0].Disposition = "blocker"
+					corrected.Groups[0].Triage = &roundTriage{Priority: "P2", Relation: roundConcernNew}
+					if _, err := closeContinuationWithInspection(ctx, p.JobID, &corrected); err == nil {
+						t.Fatal("accepted finding-bearing correction")
+					}
+					corrected.Decision, corrected.Reason = roundStop, "finding_free_gate"
+					view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &corrected))
+					if _, err := collectJob(ctx, p.JobID, collectOptions{}); err == nil || remote.pushes != 0 {
+						t.Fatal("delivered stopped correction")
+					}
+					if _, _, _, err := verifyRoundEffect(ctx, dir, original, prior.Candidate, view.Round.Previous, p.JobID, roundStop); err != nil {
+						t.Fatal(err)
+					}
+					assertAbsent(t, filepath.Dir(fixtureValue(selectedPlan(sealed)).finalDir(false)))
+					return
+				}
+				if scenario == "staged-correction-stop" {
+					corrected.Decision, corrected.Reason, corrected.Scope = roundStop, "inspection_gate", false
+					corrected.GateEvidence = []roundGateEvidence{{Gate: "scope", Path: fix.Path, Before: fix.BeforeEntry, After: fix.AfterEntry, Evidence: "Assertion exceeds approved scope."}}
+					view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &corrected))
+					assertFixtureRoundStop(t, dir, sealed, view, a, remote, corrected, out, continuationDigest(corrected))
+					assertAbsent(t, filepath.Dir(fixtureValue(selectedPlan(sealed)).finalDir(false)))
+					return
+				}
+				view = fixtureValue(closeContinuationWithInspection(ctx, p.JobID, &corrected))
+				successor := fixtureValue(selectedPlan(sealed))
+				assertCommands(t, sealed.finalDir(false), pub.New, "", sealed.Stages.Final)
+				assertCommands(t, successor.executionDir(), out.Candidate, d.Candidate, sealed.Stages.Focused)
+				for _, path := range []string{filepath.Join(successor.executionDir(), correctedInspectionFile), filepath.Join(p.directory(), correctedInspectionPin), filepath.Join(p.directory(), correctedClosurePin)} {
+					saved := contents(t, path)
+					fixtureOK(os.Remove(path))
+					if _, err := closeContinuationWithInspection(ctx, p.JobID, &corrected); err == nil {
+						t.Fatal("replaced missing correction evidence", path)
+					}
+					write(t, path, saved, 0600)
+				}
+				fixtureValue(collectJob(ctx, p.JobID, collectOptions{}))
+				pub.New, pub.RepairDiffSHA256, pub.OutgoingDiffSHA256 = out.Candidate, view.Round.Patches.Predecessor, view.Round.Patches.Outgoing
+				if scenario == "staged-correction-exhausted" {
+					if _, err := publishContinuation(ctx, pub, remote); err == nil || !strings.Contains(err.Error(), "no remaining final validation time") || remote.pushes != 0 || finalStarted(successor.executionDir(), false) {
+						t.Fatalf("exhausted correction: %v", err)
+					}
+					return
+				}
+			}
+			if sealed.Stages != nil {
+				selected := fixtureValue(selectedPlan(sealed))
+				remote.beforePush = assertFinalPush(t, selected, out.Candidate)
+				path := filepath.Join(selected.executionDir(), roundStoreName, roundReceiptName)
+				saved := contents(t, path)
+				remote.afterObserve = func() { remote.afterObserve = nil; fixtureOK(os.Remove(path)) }
+				if _, err := publishContinuation(ctx, pub, remote); err == nil || remote.afterObserve != nil || remote.pushes != 0 {
+					t.Fatalf("missing terminal seed: %v", err)
+				}
+				write(t, path, saved, 0600)
+			}
 			got := fixtureValue(publishContinuation(ctx, pub, remote))
+			if scenario == "staged-correction" {
+				assertCorrectedBudget(t, sealed, 1)
+			}
 			if got.Outcome != "confirmed" || got.After.Refs.Draft != journal.Effects[1].Disposition.After.Refs.Draft ||
 				remote.pushes != 1 || got.After.Refs.Topic != out.Candidate ||
 				remote.oldValues[len(remote.oldValues)-1] != prior.Candidate {
@@ -601,13 +717,13 @@ func testManagedDraftRoundScenario(t *testing.T, scenario string, origin reviewe
 				contents(t, ledger) != beforeLedger || contents(t, publication) != beforePublication {
 				t.Fatal("stopped round changed claims or publication state, or reached the draft")
 			}
-			assertFixtureRoundStop(t, dir, sealed, view, a, remote, i, out)
+			assertFixtureRoundStop(t, dir, sealed, view, a, remote, i, out, "")
 		}
 	}
 }
 
 func assertFixtureRoundStop(t *testing.T, dir string, p approvedPlan, view continuationClosure, a roundAttempt,
-	remote *fixtureContinuationRemote, i roundInspection, out jobOutcome) {
+	remote *fixtureContinuationRemote, i roundInspection, out jobOutcome, wantInspection string) {
 	t.Helper()
 	ctx := t.Context()
 	request := managedDraftStopInput{OriginalJob: p.Repair.OriginalJob, RepairJob: p.JobID,
@@ -623,6 +739,9 @@ func assertFixtureRoundStop(t *testing.T, dir string, p approvedPlan, view conti
 	if err != nil || bound.RoundTip != request.RoundTip || remote.pushes != 0 {
 		t.Fatalf("safe stop binding failed: %v", err)
 	}
+	if bound.Inspection != wantInspection {
+		t.Errorf("stop inspection binding = %q, want %q", bound.Inspection, wantInspection)
+	}
 	var wantReason string
 	switch i.Reason {
 	case "nonprogress", "recurrence":
@@ -631,18 +750,18 @@ func assertFixtureRoundStop(t *testing.T, dir string, p approvedPlan, view conti
 		wantReason = "Automatic repair stopped because the active-time limit was reached."
 	case "attempt_limit":
 		wantReason = "Automatic repair stopped because the attempt limit was reached."
-	case "finding_free_gate":
+	case "finding_free_gate", "inspection_gate":
 		wantReason = "Automatic repair stopped because it could not safely continue."
 	case "ineligible_terminal":
 		wantReason = "Automatic repair stopped because it could not complete."
 	default:
 		return
 	}
-	exerciseRoundSummary(t, dir, request, remote, bound, wantReason, i.Reason == "recurrence")
+	exerciseRoundSummary(t, dir, request, remote, bound, wantInspection, wantReason, i.Reason == "recurrence")
 }
 
 func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput, remote *fixtureContinuationRemote,
-	binding managedDraftStopBinding, wantReason string, ambiguous bool) {
+	binding managedDraftStopBinding, wantInspection, wantReason string, ambiguous bool) {
 	t.Helper()
 	ctx := t.Context()
 	creation := binding.Original
@@ -660,12 +779,23 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 	wantRange := fmt.Sprintf("## Managed Draft Stop Summary\n\n%s\n\nVerification of the current published head %s: required checks passed. The complexity, correctness, and test reviews completed with open findings.\n\n**Open findings at the current published head**\n\n%s",
 		wantMessage, creation.New, bullets)
 	wantBody := strings.Replace(body, original, wantRange, 1)
+	checkPending := func() {
+		var pending managedDraftStopRecord
+		fixtureOK(readJobJSON(dir, managedDraftStopSummaryFile, &pending))
+		if pending.Disposition != nil || pending.Intent.Binding.RoundTip != input.RoundTip || pending.Intent.Binding.Inspection != wantInspection {
+			t.Error("summary lacked the exact pending chain and inspection intent")
+		}
+	}
 	var reads, patches int
+	var disrupt func()
 	routeStopSummaryAPI(t, host, func(w http.ResponseWriter, r *http.Request) {
 		encode := func(value any) { fixtureOK(json.NewEncoder(w).Encode(value)) }
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == apiRepo:
 			reads++
+			if disrupt != nil {
+				disrupt()
+			}
 			encode(map[string]any{"id": o.Draft.RepositoryID, "full_name": repo, "default_branch": strings.TrimPrefix(o.DefaultRef, "refs/heads/")})
 		case r.Method == http.MethodGet && r.URL.Path == prPath:
 			var baseSide, headSide publicationPullSide
@@ -687,11 +817,7 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 				strings.Contains(fields["body"], "Private optional note sentinel") {
 				t.Error("body PATCH did not match the exact expected bytes")
 			}
-			var pending managedDraftStopRecord
-			fixtureOK(readJobJSON(dir, managedDraftStopSummaryFile, &pending))
-			if pending.Disposition != nil || pending.Intent.Binding.RoundTip != input.RoundTip {
-				t.Error("body patch lacked an exact pending chain intent")
-			}
+			checkPending()
 			body = fields["body"]
 			if ambiguous {
 				body += "\nConflicting observation after edit."
@@ -728,6 +854,39 @@ func exerciseRoundSummary(t *testing.T, dir string, input managedDraftStopInput,
 	write(t, filepath.Join(dir, continuationFile), raw, 0600)
 	write(t, pin, beforePin, 0600)
 
+	if wantInspection != "" {
+		child := filepath.Join(filepath.Dir(dir), input.RepairJob)
+		path := filepath.Join(selectedExecution(child), correctedInspectionFile)
+		saved := contents(t, path)
+		disrupt = func() {
+			if reads == 1 {
+				fixtureOK(os.Remove(path))
+			}
+		}
+		if _, err := refreshManagedDraftStopSummary(ctx, input); err == nil || reads != 1 || patches != 0 {
+			t.Fatalf("lost stop before intent: %v", err)
+		}
+		assertAbsent(t, filepath.Join(dir, managedDraftStopSummaryFile))
+		assertAbsent(t, path)
+		assertAbsent(t, pushLog)
+		write(t, path, saved, 0600)
+		disrupt = nil
+		if input.Reason == "ineligible_terminal" {
+			pin := filepath.Join(child, correctedClosurePin)
+			disrupt = func() {
+				if reads == 3 {
+					fixtureOK(os.Remove(pin))
+				}
+			}
+			if _, err := refreshManagedDraftStopSummary(ctx, input); err == nil || reads != 3 || patches != 0 {
+				t.Fatalf("lost closure before PATCH: %v", err)
+			}
+			assertAbsent(t, pin)
+			checkPending()
+			assertAbsent(t, pushLog)
+			return
+		}
+	}
 	result, err := refreshManagedDraftStopSummary(ctx, input)
 	if ambiguous {
 		if err == nil || result.Outcome != "unresolved" || patches != 1 {

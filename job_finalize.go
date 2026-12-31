@@ -186,7 +186,31 @@ func (j publicationJournal) cleanupObservation(n int, after publicationObservati
 	return o
 }
 
-func (j publicationJournal) reconcile(ctx context.Context, dir string, remote finalizationRemote, result *finalizationResult) error {
+// Recheck the selected repair after observation, both for a new push and
+// before a recovery observation can settle an outstanding staged intent.
+func (j publicationJournal) replayCleanup(ctx context.Context, p approvedPlan, receipt continuationCollection) error {
+	dir := p.directory()
+	saved, fresh, err := loadFinalizationHistory(ctx, dir, p, &finalizationResult{}, false)
+	if err != nil || continuationDigest(saved) != continuationDigest(j) {
+		return errors.Join(err, errors.New("prepared delivery changed before cleanup push"))
+	}
+	_, replay, err := verifyPrivateRepair(ctx, dir, p, false, fresh)
+	if err != nil || replay != receipt {
+		return errors.Join(err, errors.New("accepted repair changed before cleanup push"))
+	}
+	return nil
+}
+
+func verifyCleanupPass(ctx context.Context, p approvedPlan, intent publicationIntent, expected string) error {
+	pass, err := publicationPass(ctx, p, intent, true)
+	if err != nil || pass != expected {
+		return errors.Join(err, errors.New("cleanup head or final pass changed during observation"))
+	}
+	return nil
+}
+
+func (j publicationJournal) reconcile(ctx context.Context, p approvedPlan, receipt continuationCollection, remote finalizationRemote, result *finalizationResult) error {
+	dir := p.directory()
 	e := j.Effects[2]
 	result.Effect = e.Disposition
 	n := len(j.Reconciliations)
@@ -194,6 +218,14 @@ func (j publicationJournal) reconcile(ctx context.Context, dir string, remote fi
 		result.Effect = &j.Reconciliations[n-1].Result
 	}
 	after, err := remote.observeBoundDraft(ctx, e.Intent)
+	if p.Stages != nil {
+		if replayErr := j.replayCleanup(ctx, p, receipt); replayErr != nil {
+			return replayErr
+		}
+		if err := verifyCleanupPass(ctx, p, e.Intent, e.Final); err != nil {
+			return err
+		}
+	}
 	if result.Effect != nil && result.Effect.Outcome == "confirmed" {
 		return errors.Join(err, e.Intent.checkAfter(after), syncDirectory(dir))
 	}
@@ -351,7 +383,7 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 		return result, err
 	}
 	result.Stage = "repair_evidence"
-	_, receipt, err := verifyPrivateRepair(ctx, dir, p, false, history)
+	accepted, receipt, err := verifyPrivateRepair(ctx, dir, p, false, history)
 	if err != nil {
 		return result, err
 	}
@@ -406,6 +438,11 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 		}
 	}
 	if j.Prepared == nil {
+		if p.Stages != nil {
+			if err := history.checkPublication(dir, p, history.original); err != nil {
+				return result, err
+			}
+		}
 		result.Stage = "prepare_cleanup"
 		result.Final, err = g.createCleanup(p, c)
 		if err != nil {
@@ -417,7 +454,7 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 	}
 	if len(j.Effects) == 3 {
 		result.Stage, result.NextAction = "reconcile_cleanup", reconcileCleanup
-		if err := j.reconcile(ctx, dir, remote, &result); err != nil {
+		if err := j.reconcile(ctx, p, receipt, remote, &result); err != nil {
 			return result, err
 		}
 	} else {
@@ -441,6 +478,29 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 		if err := g.requireFinal(p, c, result.Final, entry); err != nil {
 			return result, err
 		}
+		var cleanupPass string
+		if p.Stages != nil {
+			// Literal checks can read both the appendix and Git history. With no
+			// declared input exclusions the cleanup requires an exact-head run.
+			r, err := readOneOffContinuation(dir)
+			if err != nil {
+				return result, err
+			}
+			child, err := readSealedJob(filepath.Join(filepath.Dir(dir), r.Job))
+			if err != nil {
+				return result, err
+			}
+			parent, pass, err := readFinal(ctx, child, false)
+			if err != nil || parent.Revision != c || r.Local == nil || r.Local.Final == nil || r.Local.Final.Pass != continuationDigest(pass) {
+				return result, errors.Join(err, errors.New("missing published parent pass"))
+			}
+			if cleanupPass, err = ensureFinal(ctx, p, g.dir, result.Final, continuationDigest(accepted), j.cleanupBinding(result.Final), parent.Seconds-pass.Seconds, true, true); err != nil {
+				return result, err
+			}
+			fresh, stop := metadataContext(checkerParent(ctx))
+			defer stop()
+			ctx = fresh
+		}
 		result.Stage, result.NextAction = "cleanup_preconditions", reconcileDraft
 		before, err := observe(c)
 		if err != nil {
@@ -449,15 +509,8 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 		if err := g.requireFinal(p, c, result.Final, entry); err != nil {
 			return result, err
 		}
-		// The remote observation can outlive local evidence. Reopen and
-		// authenticate the journal, frozen run and collection before intent.
-		saved, fresh, err := loadFinalizationHistory(ctx, dir, p, &result, false)
-		if err != nil || continuationDigest(saved) != continuationDigest(j) {
-			return result, errors.Join(err, errors.New("prepared delivery changed before cleanup push"))
-		}
-		_, replay, err := verifyPrivateRepair(ctx, dir, p, false, fresh)
-		if err != nil || replay != receipt {
-			return result, errors.Join(err, errors.New("accepted repair changed before cleanup push"))
+		if err := j.replayCleanup(ctx, p, receipt); err != nil {
+			return result, err
 		}
 		if err := g.requireFinal(p, c, result.Final, entry); err != nil {
 			return result, err
@@ -466,12 +519,15 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 		intent.Before = before
 		result.Stage = "cleanup_push"
 		result.NextAction = reconcileCleanup
-		disposition, err := j.perform(dir, intent, func() (publicationObservation, error) {
+		disposition, err := j.perform(dir, intent, cleanupPass, func() (publicationObservation, error) {
 			if err := g.requireFinal(p, c, result.Final, entry); err != nil {
 				return publicationObservation{}, err
 			}
 			pushErr := remote.push(ctx, intent.Destination, g, c, result.Final)
 			after, observeErr := observe(result.Final)
+			if p.Stages != nil && pushErr == nil && observeErr == nil {
+				observeErr = verifyCleanupPass(ctx, p, intent, cleanupPass)
+			}
 			return after, errors.Join(pushErr, observeErr)
 		})
 		result.Effect = &disposition

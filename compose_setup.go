@@ -120,6 +120,14 @@ func (c cookbookConfig) checkManagedShape() error {
 }
 
 func (c cookbookConfig) checkManagedPlan(brief planningBrief) error {
+	if brief.FinalChecks != nil {
+		if c.Runner != composeRunner || !c.implementationEnabled() || !c.ImplementationReviews || c.ImplementationReviewResolution || brief.PublicationAuthorized || len(brief.RequiredChecks) == 0 || len(brief.FinalChecks) == 0 {
+			return errors.New("unsupported staged validation plan")
+		}
+		if _, err := c.resolveImplementationChecks(slices.Concat(brief.RequiredChecks, []string(brief.FinalChecks))); err != nil {
+			return err
+		}
+	}
 	if c.Runner != composeRunner {
 		if brief.Limits.ValidationRepairs == grantRepair {
 			return errors.New("validation_repairs requires Managed Compose")

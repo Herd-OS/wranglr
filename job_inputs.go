@@ -106,6 +106,18 @@ func readJobPreparation(dir string) (preparedPlan, error) {
 }
 
 func readSealedJob(dir string) (approvedPlan, error) {
+	if filepath.Base(filepath.Dir(dir)) == successorRoot && filepath.Base(filepath.Dir(filepath.Dir(dir))) == filepath.Base(dir) {
+		p, err := readSealedJob(filepath.Dir(filepath.Dir(dir)))
+		if err != nil {
+			return p, err
+		}
+		p.successor = true
+		var claim finalRepairClaim
+		if err := readJobJSON(dir, "claim.json", &claim); err != nil || p.Stages == nil || claim.Handoff != handoffDigest(p) {
+			return p, errors.New("missing final repair binding")
+		}
+		return p, nil
+	}
 	prepared, err := readJobPreparation(dir)
 	if err != nil {
 		return approvedPlan{}, err

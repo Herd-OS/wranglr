@@ -531,7 +531,7 @@ func TestPlanSealRejectsUnapprovedOrTamperedProposal(t *testing.T) {
 	writeDraft(t, job, "# Draft\n")
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("# Draft\n")))
 	zero, seconds := int64(0), int64(3)
-	binding := proposalBinding{job.JobID, job.SpecPath, job.BaseID, digest, ""}
+	binding := proposalBinding{"", job.JobID, job.SpecPath, job.BaseID, digest, ""}
 	approval := planningApproval{Binding: binding, Decision: "owner ok", Consumption: planningConsumption{&zero, &seconds}}
 	planFails(t, approval, "read approved review copy", "seal", job.JobID)
 	var proposal reviewProposal

@@ -25,6 +25,8 @@ type deliveryResult struct {
 	EvidenceDir            string `json:"evidence_dir"`
 	CollectionDir          string `json:"collection_dir"`
 	OwnerAcceptanceReceipt string `json:"owner_acceptance_receipt,omitempty"`
+	Focused                string `json:"focused_validation,omitempty"`
+	Final                  string `json:"final_validation,omitempty"`
 }
 
 type deliveryGitKey struct{}
@@ -64,7 +66,7 @@ func collectJob(ctx context.Context, id string, options collectOptions) (deliver
 		return deliveryResult{}, err
 	}
 	defer unlock()
-	result, err := collectLockedJob(ctx, dir, id, options, hostOwnerAcceptanceStorage)
+	result, err := collectLockedJob(ctx, selectedExecution(dir), id, options, hostOwnerAcceptanceStorage)
 	if err != nil {
 		return deliveryResult{}, fmt.Errorf("collect job %s: %w", id, err)
 	}
@@ -162,6 +164,9 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if err != nil {
 		return deliveryResult{}, err
 	}
+	if approved.successor && record.Outcome != "reviews_complete_no_findings" {
+		return deliveryResult{}, errors.New("a corrected candidate requires finding-free reviews")
+	}
 	if approved.isLocalReviewRepair() {
 		if err := verifyLocalContinuationCollection(ctx, approved, record.Implementation.Attempts[len(record.Implementation.Attempts)-1].Candidate, options); err != nil {
 			return deliveryResult{}, err
@@ -226,6 +231,9 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 		Candidate: selected.candidate, Validation: selected.validation, Outcome: record.Outcome,
 		EvidenceDir: evidence, CollectionDir: selected.collectionDir,
 		OwnerAcceptanceReceipt: receiptPath,
+	}
+	if approved.Stages != nil {
+		result.Focused, result.Final = selected.validation, "pending"
 	}
 	_, draftAuthorized := approved.draftAuthority()
 	var decision *nonblockingReceipt

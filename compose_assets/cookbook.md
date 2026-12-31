@@ -46,3 +46,65 @@ fresh owner-approved proof. The separate
 pre-release native acceptance gate requires its own authorization. The
 managed runner supports an initial implementation turn with explicit zero
 corrections and no focused reviews or checkpoints.
+Enable focused reviews for staged validation. Leave resolution disabled.
+
+## Wranglr offline example
+
+For a future job on a release supporting staged validation, retain the
+existing image and runtime pins. Include the following registry in the
+reviewed settings. The setup probe stays independent of the job checks.
+
+```toml
+implementation_reviews = true
+setup_check = "offline-go"
+
+[[checks]]
+name = "offline-go"
+argv = ["/usr/local/bin/wranglr-go-check", "probe"]
+failure_exits = []
+
+[[checks]]
+name = "status-collection"
+argv = ["/usr/local/bin/wranglr-go-check", "status-collection"]
+failure_exits = []
+
+[[checks]]
+name = "plugin-check"
+argv = ["/usr/local/bin/wranglr-plugin-check"]
+failure_exits = [1]
+
+[[checks]]
+name = "check-cli-focused"
+argv = ["./scripts/check-cli-offline", "--focused"]
+failure_exits = [1]
+
+[[checks]]
+name = "check-cli"
+argv = ["./scripts/check-cli-offline"]
+failure_exits = [1]
+```
+
+For a fresh personal kit choose **Set up a Docker sandbox** in
+`wranglr setup`. An ordinary launcher upgrade preserves saved settings.
+To change the registry use `wranglr setup --interactive`. Under its active
+attempt and bound launcher use `wranglr setup-compose ATTEMPT stage SETTINGS`
+(or `restage`). Inspect the preview, settings diff, literal checks, pins,
+backup, proof scope and revision containing this adapter. Follow login,
+boundary and exposure review. After **Install and verify**, run
+`wranglr setup-compose ATTEMPT install --owner-confirmed PREVIEW_ID REVISION REVIEW_TOKEN`
+(use `upgrade` for an intact verified installation), then
+`wranglr setup-proof ATTEMPT personal --owner-confirmed PREVIEW_ID REVISION`.
+After proof and cleanup, enter `/exit` to save verification and run
+`wranglr doctor`. Restaging or changing scope requires a new decision.
+Reconcile interrupted upgrades and uncertain cleanup before proceeding.
+Keep old approvals bound to their own frozen inputs and honor any live
+setup drift checks.
+
+On staged collection the supervisor supplies `WRANGLR_CHECK_BASE_OID`
+from the sealed execution start. Linked jobs compare with their predecessor,
+including after a validation correction. The focused command runs changed
+root tests and same-stem siblings, falling back to CLI smoke tests.
+Inspect the candidate report and both recorded streams. Exit 1 indicates
+a verified failure. Exit 2 indicates invalid inputs or insufficient evidence.
+The final command runs the unchanged offline suite, including
+`go test -timeout 20m ./...`.

@@ -13,7 +13,7 @@ func historicalPolicyInput() approvedPlan {
 	p.BaseID = strings.Repeat("a", 40)
 	p.Limits = planningLimits{new(int64(0)), new(int64(14400)), grantRepair}
 	p.DraftIntent = &draftIntent{"github.example.invalid/team/project", "https://github.example.invalid/team/project.git", "https", "refs/heads/main", "refs/heads/topic"}
-	p.Approval = planningApproval{Binding: proposalBinding{p.JobID, p.SpecPath, p.BaseID, strings.Repeat("b", 64), grantRepair}, Decision: "draft approved", DraftOwnerResponse: "1", Consumption: planningConsumption{new(int64(0)), new(int64(12))}}
+	p.Approval = planningApproval{Binding: proposalBinding{"", p.JobID, p.SpecPath, p.BaseID, strings.Repeat("b", 64), grantRepair}, Decision: "draft approved", DraftOwnerResponse: "1", Consumption: planningConsumption{new(int64(0)), new(int64(12))}}
 	return p
 }
 

@@ -86,6 +86,8 @@ func (config cookbookConfig) resolveImplementationChecks(names []string) ([]impl
 }
 
 type implementationDispatch struct {
+	FinalRepair  *finalRepairClaim      `json:"final_repair,omitempty"`
+	StagesSHA256 string                 `json:"validation_stages_sha256,omitempty"`
 	Grant        string                 `json:"validation_grant_sha256,omitempty"`
 	Failure      *validationFailure     `json:"validation_failure,omitempty"`
 	Context      *implementationContext `json:"context,omitempty"`
@@ -339,10 +341,13 @@ func syncImplementationInventory(dir, operation string, req jobRequest, saved bo
 			allowed["turn.json"] = smallFileLimit
 		}
 	case "collect":
-		allowed["collected.json"], allowed["blocked.json"] = smallFileLimit, smallFileLimit
-		allowed["candidate.bundle"] = implementationByteLimit
-		if saved {
-			allowed["candidate.diff"] = implementationByteLimit
+		allowed["collected.json"] = smallFileLimit
+		if req.Mode != finalMode {
+			allowed["blocked.json"] = smallFileLimit
+			allowed["candidate.bundle"] = implementationByteLimit
+			if saved {
+				allowed["candidate.diff"] = implementationByteLimit
+			}
 		}
 		for i := range *req.Implementation.Checks {
 			allowed[implementationLog(i, "stdout")] = implementationByteLimit

@@ -256,7 +256,7 @@ func TestLinkedFollowUpHandoffAndCollection(t *testing.T) {
 	fixtureOK(collectErr)
 	expected := deliveryResult{fresh.JobID, filepath.Join(fresh.directory(), "delivery.git"), fresh.branchRef(), q, fresh.CommitID, original.SpecPath,
 		original.Approval.Binding.SHA256, status.Candidate, "passed", "reviews_complete_no_findings", status.EvidenceDir,
-		filepath.Join(status.EvidenceDir, "implementation-1", "collect"), ""}
+		filepath.Join(status.EvidenceDir, "implementation-1", "collect"), "", "", ""}
 	if selected != expected || selected.DeliveryGitDir == old.DeliveryGitDir {
 		t.Fatalf("collection not bound to fresh job: %+v", selected)
 	}

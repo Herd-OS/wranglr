@@ -16,7 +16,7 @@ func (r jobExecution) checkImplementationLedger() error {
 	body := r.Implementation
 	if body == nil || len(body.Attempts) == 0 || !proposalDigest.MatchString(body.HandoffSHA256) ||
 		(body.RepairIntentSHA256 != "" && !proposalDigest.MatchString(body.RepairIntentSHA256)) ||
-		(body.ValidationDispatchSHA256 != "" && (!r.canRepairValidation() || len(body.Attempts) != 2 || !proposalDigest.MatchString(body.ValidationDispatchSHA256))) ||
+		(body.ValidationDispatchSHA256 != "" && ((!r.canRepairValidation() || len(body.Attempts) != 2) && body.FinalRepair == nil || !proposalDigest.MatchString(body.ValidationDispatchSHA256))) ||
 		(r.NativeSessionID != "" && !sessionPattern.MatchString(r.NativeSessionID)) ||
 		r.Limits.CorrectionsPerCategory == nil || (*r.Limits.CorrectionsPerCategory < int64(len(body.Attempts)-1) && !(r.canRepairValidation() && len(body.Attempts) == 2)) ||
 		r.CarriedConsumption.Corrections == nil || *r.CarriedConsumption.Corrections < 0 ||
@@ -28,6 +28,12 @@ func (r jobExecution) checkImplementationLedger() error {
 		return errors.New("invalid implementation record or active-time ledger")
 	}
 	remaining := *r.Limits.ActiveSeconds - *r.CarriedConsumption.ActiveSeconds
+	if claim := body.FinalRepair; claim != nil {
+		if claim.Spent <= 0 || claim.Spent >= remaining || len(body.Attempts) != 1 || claim.Handoff != body.HandoffSHA256 || r.Limits.ValidationRepairs != grantRepair || r.Setup.Runner != composeRunner {
+			return errors.New("invalid final repair charge")
+		}
+		remaining -= claim.Spent
+	}
 	for i, a := range body.Attempts {
 		last := i == len(body.Attempts)-1
 		if a.RepairRoot != "" && (!r.canRepairValidation() || i != 1 || !sessionPattern.MatchString(a.RepairRoot) || a.RepairRoot == r.NativeSessionID || a.TurnElapsed == nil) ||

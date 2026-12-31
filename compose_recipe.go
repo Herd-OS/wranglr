@@ -273,6 +273,9 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 	if err := validateComposeBinding(req.jobBinding); err != nil {
 		return err
 	}
+	if req.Mode == finalMode && op == "collect" {
+		return c.managedFinal(ctx, settings, req)
+	}
 	if req.Review != nil {
 		return c.managedComposeReview(ctx, op, settings, req)
 	}
@@ -291,7 +294,29 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		return errors.New("managed Compose requires an authorized foreground operation")
 	}
 	var dispatch *net.UnixConn
-	if req.Mode == validationRepairMode {
+	successor := implement && req.Implementation.FinalRepair != nil && op != "stop"
+	if op != "stop" && (filepath.Base(filepath.Dir(filepath.Dir(req.EvidenceDir))) == successorRoot) != successor {
+		return errors.New("invalid final repair operation")
+	}
+	if successor && op == "prepare" {
+		dir := filepath.Dir(req.EvidenceDir)
+		var r jobExecution
+		if err := readJobJSON(dir, jobRecordFile, &r); err != nil || r.Implementation == nil || r.Stage != "prepare" || r.EvidenceDir != req.EvidenceDir || !reflect.DeepEqual(req.Implementation.FinalRepair, r.Implementation.FinalRepair) {
+			return errors.New("missing repair preparation")
+		}
+		p, err := readSealedJob(dir)
+		if err != nil {
+			return err
+		}
+		if err := p.verifySuccessor(ctx, r); err != nil {
+			return err
+		}
+		bundle, err := finalBundle(ctx, req.EvidenceDir)
+		if err != nil || bundle != req.Implementation.FinalRepair.Bundle || req.Bundle != filepath.Join(req.EvidenceDir, "candidate.bundle") {
+			return errors.New("failed bundle changed")
+		}
+	}
+	if req.Mode == validationRepairMode || successor && op != "prepare" {
 		var err error
 		dispatch, err = openValidationDispatchPeer()
 		if err != nil {
@@ -355,7 +380,18 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		return errors.New("managed Compose operation lacks its preceding claim")
 	}
 	claim := op
-	if dispatch != nil {
+	if successor && dispatch != nil {
+		commitment, err := admitFinalRepair(ctx, op, req)
+		if err != nil {
+			return err
+		}
+		live, cancel, err := authorizeValidationDispatch(ctx, dispatch, commitment)
+		if err != nil {
+			return err
+		}
+		defer cancel()
+		ctx = live
+	} else if dispatch != nil {
 		commitment, err := e.admitValidationRepair(ctx, op, req)
 		if err != nil {
 			return err
@@ -388,7 +424,7 @@ func (c composeRecipe) managedJob(ctx context.Context, op string, settings compo
 		Skill: req.Skill, Seconds: req.Seconds, Mode: req.Mode, Attempt: req.Attempt, SessionID: req.SessionID, Prompt: req.Prompt}
 	if implement {
 		d := req.Implementation
-		wire.Implementation = &implementationDispatch{Grant: d.Grant, Failure: d.Failure, Context: d.Context, Role: d.Role, Identity: d.Identity, Head: d.Head}
+		wire.Implementation = &implementationDispatch{FinalRepair: d.FinalRepair, StagesSHA256: d.StagesSHA256, Grant: d.Grant, Failure: d.Failure, Context: d.Context, Role: d.Role, Identity: d.Identity, Head: d.Head}
 	}
 	env := composeGuestRequest{Version: jobAgreement, Job: wire}
 	switch op {

@@ -22,6 +22,7 @@ type publicationJournal struct {
 }
 
 type publicationEffect struct {
+	Final       string                  `json:"final_receipt_sha256,omitempty"`
 	Intent      publicationIntent       `json:"intent"`
 	Disposition *publicationDisposition `json:"disposition,omitempty"`
 }
@@ -121,6 +122,9 @@ func readOriginalDraft(dir string, p approvedPlan, candidate string) (publicatio
 }
 
 func (journal publicationJournal) confirmedPair(p approvedPlan, candidate, digest string) (publicationJournal, continuationDraft, string, error) {
+	if err := journal.checkFinalHistory(p); err != nil {
+		return journal, continuationDraft{}, "", err
+	}
 	push, create := journal.Effects[0], journal.Effects[1]
 	for _, effect := range journal.Effects[:2] {
 		intent := effect.Intent
@@ -239,7 +243,7 @@ func (e publicationEffect) verify() error {
 	return e.Intent.checkAfter(d.After)
 }
 
-func (j *publicationJournal) perform(dir string, intent publicationIntent, effect func() (publicationObservation, error)) (publicationDisposition, error) {
+func (j *publicationJournal) perform(dir string, intent publicationIntent, expectedPass string, effect func() (publicationObservation, error)) (publicationDisposition, error) {
 	var result publicationDisposition
 	if err := intent.checkBefore(); err != nil {
 		return result, err
@@ -249,7 +253,28 @@ func (j *publicationJournal) perform(dir string, intent publicationIntent, effec
 			return result, err
 		}
 	}
-	j.Effects = append(j.Effects, publicationEffect{Intent: intent})
+	p, err := readSealedJob(dir)
+	if err != nil {
+		return result, err
+	}
+	if handoffDigest(p) != intent.HandoffSHA256 {
+		return result, errors.New("publication handoff changed")
+	}
+	check, cancel := context.WithTimeout(context.Background(), operationTimeout)
+	defer cancel()
+	if p.Stages != nil {
+		if err := j.reopenSelection(check, p, intent); err != nil {
+			return result, err
+		}
+	}
+	pass, err := publicationPass(check, p, intent, true)
+	if err != nil {
+		return result, err
+	}
+	if pass != expectedPass {
+		return result, errors.New("final receipt changed after selection")
+	}
+	j.Effects = append(j.Effects, publicationEffect{Intent: intent, Final: pass})
 	if err := replaceJSON(dir, publicationFile, ".publication-", j, true); err != nil {
 		return result, fmt.Errorf("publication intent is uncertain: %w", err)
 	}
@@ -406,11 +431,17 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 			return result, errors.New("accepted repair requires the exact inspected payload without public findings")
 		}
 	} else {
-		out, err = verifiedContinuationTerminal(ctx, dir, p, input.Candidate)
+		if execution := selectedExecution(dir); execution != dir {
+			p, err = readSealedJob(execution)
+			if err != nil {
+				return result, err
+			}
+		}
+		out, err = verifiedContinuationTerminal(ctx, p.executionDir(), p, input.Candidate)
 		if err != nil {
 			return result, err
 		}
-		collection, _, err = verifyCollectionReceipt(dir, p, out, true)
+		collection, _, err = verifyCollectionReceipt(p.executionDir(), p, out, true)
 		if err != nil {
 			return result, err
 		}
@@ -423,15 +454,16 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	if err != nil {
 		return result, err
 	}
+	render := out
 	if collection.Nonblocking != nil {
-		if err := collection.replayNonblocking(ctx, dir, p, out); err != nil {
+		if err := collection.replayNonblocking(ctx, p.executionDir(), p, out); err != nil {
 			return result, err
 		}
 		if len(input.Findings) != 0 || input.Payload == nil {
 			return result, errors.New("nonblocking draft requires inspected public text and no public findings")
 		}
 		// Only the renderer's local copy omits the privately classified reports.
-		out.Reviews = nil
+		render.Reviews = nil
 	} else if !pending && input.Payload != nil {
 		return result, errors.New("unexpected nonblocking draft inspection")
 	}
@@ -443,12 +475,21 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 			return result, errors.Join(err, errors.New("repaired appendix differs from the approved entry"))
 		}
 	}
-	body, err := input.inspectedBodyAt(ctx, p, out, store.dir, locator)
+	body, err := input.inspectedBodyAt(ctx, p, render, store.dir, locator)
 	if err != nil {
 		return result, err
 	}
 	if input.Payload != nil && (input.Payload.TitleSHA256 != digestBytes([]byte(input.Title)) || input.Payload.BodySHA256 != digestBytes([]byte(body))) {
 		return result, errors.New("draft title or rendered body differs from the inspected public payload")
+	}
+	var pass string
+	if !pending && p.Stages != nil {
+		if pass, err = deliveryFinal(ctx, p, out, collection); err != nil {
+			return result, err
+		}
+		fresh, stop := metadataContext(checkerParent(ctx))
+		defer stop()
+		ctx = fresh
 	}
 	journal := publicationJournal{}
 	intent := originalPublicationIntent(p, collection, entry)
@@ -457,6 +498,12 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 		repair, err := readOneOffContinuation(dir)
 		if err != nil || continuationDigest(repair) != collection.RepairSHA256 {
 			return result, errors.Join(err, errors.New("private repair changed before publication"))
+		}
+		if p.Stages != nil {
+			if repair.Local == nil || repair.Local.Final == nil {
+				return result, errors.New("missing private pass")
+			}
+			pass = repair.Local.Final.Pass
 		}
 		intent.Finalization = &draftFinalization{Original: repair.Decision.Candidate, Version: 1, Candidate: out.Candidate, Locator: locator, Receipt: continuationDigest(collection), Repair: collection.RepairSHA256, Request: continuationDigest(input), Payload: *input.Payload}
 		if err := replaceJSON(dir, repairedRequestFile, ".publication-", input, true); err != nil {
@@ -467,7 +514,7 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	if err != nil {
 		return result, err
 	}
-	pushed, err := journal.perform(dir, intent, func() (publicationObservation, error) {
+	pushed, err := journal.perform(dir, intent, pass, func() (publicationObservation, error) {
 		pushErr := remote.push(ctx, intent.Destination, store, "", intent.New)
 		after, observeErr := remote.observeInitial(ctx, intent)
 		return after, errors.Join(pushErr, observeErr)
@@ -484,7 +531,7 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	if intent.Before.Refs != pushed.After.Refs {
 		return result, errors.New("repository and topic changed after the initial push")
 	}
-	return journal.perform(dir, intent, func() (publicationObservation, error) {
+	return journal.perform(dir, intent, pass, func() (publicationObservation, error) {
 		return remote.create(ctx, intent, body)
 	})
 }
