@@ -49,41 +49,70 @@ func (p project) inspectComposeDestination(ctx context.Context, attempt setupAtt
 			err = fmt.Errorf("occupied personal destination %q does not match an intact verified managed kit; inspect it and use explicit repair or review: %w", attempt.Personal, err)
 		}
 	}()
-	root, err := openComposePreview(attempt.Personal)
+	var record verification
+	if err := readJSON(p.state, "verified.json", &record); err != nil {
+		return directory, nil, err
+	}
+	kit, err := p.inspectSavedManagedKit(ctx, record, attempt.Personal, attempt.ManagedAuth)
 	if err != nil {
 		return directory, nil, err
 	}
-	defer root.Close()
-	record, book, err := p.verified()
-	if err != nil {
-		return directory, nil, err
-	}
-	if !record.hasBoundManagedRunner() || book.Dir != attempt.Personal {
-		return directory, nil, errors.New("no matching personal managed verification")
-	}
-	return inspectVerifiedCompose(ctx, root, book, attempt.ManagedAuth)
+	return kit.directory, kit.files, nil
 }
 
-func inspectVerifiedCompose(ctx context.Context, root *os.Root, book cookbook, auth string) (composeDirectoryID, []fileIdentity, error) {
+// An installed kit is checked against its saved identities, not the templates
+// bundled with the executable that is replacing it.
+func (p project) inspectSavedManagedKit(ctx context.Context, record verification, destination, auth string) (*managedUpgrade, error) {
+	if !record.hasBoundManagedRunner() || record.Root != p.root || record.Cookbook != destination {
+		return nil, errors.New("no matching personal managed verification")
+	}
+	root, err := openComposePreview(destination)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	info, err := root.Stat(".")
 	if err != nil {
-		return composeDirectoryID{}, nil, err
+		return nil, err
 	}
-	directory := composeDirID(info)
+	if err := checkComposeInventory(root); err != nil {
+		return nil, err
+	}
 	var files []fileIdentity
-	for _, file := range book.Files {
-		if file.Path == composeEntry {
-			files, err = identifyComposePreview(ctx, root, file, auth)
-			break
+	for _, name := range []string{"cookbook.md", "wranglr.toml", composeSettingsFile, composeTemplateFile, composeEntry} {
+		file, err := identifyInputFile(ctx, root, name, nil)
+		if err != nil {
+			return nil, err
 		}
+		if file.Target != filepath.Join(destination, name) {
+			return nil, fmt.Errorf("old managed file %q must be direct", name)
+		}
+		files = append(files, file)
 	}
+	if !matchComposeFiles(files, record.Files) || !composeDirectoryMatches(destination, info) {
+		return nil, errors.New("installed directory, inventory, bytes or modes changed during inspection")
+	}
+	raw, err := readBoundComposeSettings(root, files)
 	if err != nil {
-		return directory, nil, err
+		return nil, err
 	}
-	if !matchComposeFiles(files, book.Files) || !composeDirectoryMatches(book.Dir, info) {
-		return directory, nil, errors.New("installed directory, inventory, bytes or modes changed during inspection")
+	settings, err := parseComposeSettings(raw)
+	if err != nil {
+		return nil, err
 	}
-	return directory, files, nil
+	if err := settings.checkAuthBinding(auth); err != nil {
+		return nil, err
+	}
+	config := composeConfig(settings)
+	specDir, err := p.resolveCookbookSpecDir(config)
+	if err != nil {
+		return nil, err
+	}
+	if specDir != record.SpecDir || config.Boundary != record.Boundary || !slices.Equal(config.Prerequisites, record.Prerequisites) {
+		return nil, errors.New("the verified spec directory, boundary or prerequisites changed")
+	}
+	slices.SortFunc(files, func(a, b fileIdentity) int { return strings.Compare(a.Path, b.Path) })
+	return &managedUpgrade{destination: destination, specDir: specDir, directory: composeDirID(info), files: files, raw: raw, settings: settings}, nil
 }
 
 func (c cli) stageReviewedCompose(ctx context.Context, project project, dir string, attempt setupAttempt, settings []byte, launcher *os.Root, binary fileIdentity, restage bool, upgrade *managedUpgrade) (composeSetupReview, []fileIdentity, error) {

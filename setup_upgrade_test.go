@@ -403,6 +403,47 @@ func TestManagedUpgradeRoutingKeepsInteractiveEscape(t *testing.T) {
 	}
 }
 
+func TestManagedUpgradeAcrossCookbookTemplateChange(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		name := "intact previous release"
+		if edited {
+			name = "edited after verification"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, _, settings, record := verifiedOldManagedKit(t, false)
+			path := filepath.Join(f.p.personal, "cookbook.md")
+			current := contents(t, path)
+			// Model a different embedded template recorded by the previous release.
+			previous := "# Previous release cookbook\n"
+			write(t, path, previous, 0600)
+			for i := range record.Files {
+				if record.Files[i].Path == "cookbook.md" {
+					record.Files[i].SHA256 = digestBytes([]byte(previous))
+				}
+			}
+			fixtureOK(saveJSON(f.p.state, "verified.json", record))
+			if edited {
+				write(t, path, previous+"Unverified edit.\n", 0600)
+				f.checkCalls(t, []string{"setup"}, "1\n", 1, "no verification saved", append(modelFreeCalls[:len(modelFreeCalls):len(modelFreeCalls)], "--cd"), "")
+				if contents(t, path) == current {
+					t.Fatal("upgrade replaced an edited kit")
+				}
+				return
+			}
+			expect(t, 1, errStaleManagedLauncher.Error(), "doctor")
+			status, output := invoke("1\n", "setup")
+			if status != 0 || !strings.Contains(output, "Verification saved") {
+				t.Fatalf("upgrade failed: %s", output)
+			}
+			if contents(t, path) != current || contents(t, filepath.Join(f.p.personal, composeSettingsFile)) != settings {
+				t.Fatal("upgrade did not install the current template and preserve saved settings")
+			}
+			_, _, err := f.p.verified()
+			fixtureOK(err)
+		})
+	}
+}
+
 func TestManagedUpgradeCancelsWhileWaiting(t *testing.T) {
 	f, _, _, old := verifiedOldManagedKit(t, false)
 	recordPath := filepath.Join(f.p.state, "verified.json")

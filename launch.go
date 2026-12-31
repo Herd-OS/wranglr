@@ -86,7 +86,7 @@ func (c cli) doctor() int {
 	}
 	c.checkLine("Verified cookbook", fmt.Sprintf("%s at %s (%s)", record.Selection, book.Dir, record.Boundary), err)
 	if err != nil {
-		fmt.Fprintln(c.err, launchVerificationError(err))
+		fmt.Fprintln(c.err, p.managedVerificationError(record, err))
 		return 1
 	}
 	if record.Selection == "personal" && book.Config.Runner == composeRunner {
@@ -155,7 +155,7 @@ func (c *cli) leadProject(bare bool) (string, verification, error) {
 	}
 	record, book, err := p.verified()
 	if err != nil {
-		return "", verification{}, launchVerificationError(err)
+		return "", verification{}, p.managedVerificationError(record, err)
 	}
 	if record.Selection == "personal" && book.Config.Runner == composeRunner {
 		if err := book.verifyManagedExecutable(); err != nil {
