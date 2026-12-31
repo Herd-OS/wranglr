@@ -23,6 +23,17 @@ type managedUpgrade struct {
 	settings    composeSettings
 }
 
+func (p project) managedVerificationError(record verification, err error) error {
+	if record.hasBoundManagedRunner() {
+		if executable, exeErr := os.Executable(); exeErr == nil {
+			if launcher, launchErr := runningComposeLauncher(executable); launchErr == nil && p.detectManagedUpgrade(launcher, record) != nil {
+				return errStaleManagedLauncher
+			}
+		}
+	}
+	return launchVerificationError(err)
+}
+
 func (p project) detectManagedUpgrade(launcher fileIdentity, record verification) *managedUpgrade {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return nil
@@ -34,38 +45,21 @@ func (p project) detectManagedUpgrade(launcher fileIdentity, record verification
 			return nil
 		}
 	}
-	book, err := p.match(record)
-	if err != nil {
-		return nil
-	}
 	destination, err := p.personalDir()
-	if err != nil || destination != book.Dir {
-		return nil
-	}
-	root, err := openComposePreview(destination)
 	if err != nil {
 		return nil
 	}
-	defer root.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
-	directory, files, err := inspectVerifiedCompose(ctx, root, book, "")
+	kit, err := p.inspectSavedManagedKit(ctx, record, destination, "")
 	if err != nil {
 		return nil
 	}
-	raw, err := readBoundComposeSettings(root, book.Files)
-	if err != nil {
-		return nil
-	}
-	settings, err := parseComposeSettings(raw)
-	if err != nil {
-		return nil
-	}
-	attempt := setupAttempt{Personal: destination, ManagedAuth: settings.AuthFile}
+	attempt := setupAttempt{Personal: destination, ManagedAuth: kit.settings.AuthFile}
 	if err := p.checkComposeSetupScope(attempt); err != nil {
 		return nil
 	}
-	return &managedUpgrade{destination: destination, specDir: book.SpecDir, directory: directory, files: files, raw: raw, settings: settings}
+	return kit
 }
 
 func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, input *bufio.Reader, executable string, running fileIdentity, upgrade managedUpgrade) (err error) {
