@@ -38,6 +38,7 @@ const unrelatedValidationDiagnostic = "unrelated input metadata could not be rea
 
 const readinessFixtureScript = `#!/bin/sh
 set -eu
+git rev-parse HEAD
 attempt=$HOME/installation-attempt
 mkdir -p "$attempt/client/home"
 export HOME="$attempt/client/home"
@@ -136,8 +137,54 @@ func fixtureValidationApprovalRevision(git func(...string) string, spec, head st
 	return strings.TrimSpace(git("log", "-1", "--format=%H", head, "--", spec))
 }
 
+// Create an omitted-allowance plan for candidate-side preparation tests.
+// Historical identity and replay are covered by the captured approvals.
+func legacyValidationPreparation(t *testing.T, b planningBrief) preparedPlan {
+	t.Helper()
+	fixtureOK(b.validate())
+	source := planningGit{dir: b.Source}
+	format := fixtureValue(source.checkBase(b))
+	project := fixtureValue(projectAt(b.Source))
+	setup, book, err := project.verified()
+	fixtureOK(err)
+	fixtureOK(book.Config.checkManagedPlan(b))
+	p := fixtureValue(createPlan(fixtureValue(jobsDirectory()), b, setup, book, source, format, nil))
+	if strings.Contains(contents(t, filepath.Join(p.directory(), "prepared.json")), "validation_repairs") {
+		t.Fatal("legacy preparation gained a repair allowance")
+	}
+	return p
+}
+
+func sealValidationFixture(t *testing.T, b planningBrief, scenario string) approvedPlan {
+	t.Helper()
+	b.Limits.ActiveSeconds, b.Limits.CorrectionsPerCategory = new(int64(622)), new(int64(0))
+	if scenario == "omitted" || scenario == "second" || scenario == "unrelated" {
+		b.DraftIntent = fixtureDraftIntent(b)
+	}
+	var p preparedPlan
+	planSuccess(t, b, &p, "prepare")
+	writeDraft(t, p, validationFixtureSpec)
+	approval := reviewDraft(t, p)
+	approval.Consumption = planningConsumption{new(int64(0)), new(int64(22))}
+	if b.DraftIntent != nil {
+		approval.DraftOwnerResponse = "1"
+	}
+	var sealed approvedPlan
+	planSuccess(t, approval, &sealed, "seal", p.JobID)
+	want := b.Limits.ValidationRepairs
+	if scenario == "omitted" {
+		want = grantRepair
+	}
+	if sealed.Limits.ValidationRepairs != want || sealed.Approval.Binding.ValidationRepairs != want ||
+		sealed.hasPreDraftGrant() != (b.DraftIntent != nil) {
+		t.Fatal("wrong sealed validation or draft authority")
+	}
+	return sealed
+}
+
 func TestManagedValidationRepair(t *testing.T) {
 	requireOwnerFixtureHost(t)
+	legacy := historicalValidationApprovals(t)["local"]
 	for _, tc := range []struct {
 		scenario         string
 		allowance        validationAllowance
@@ -147,6 +194,7 @@ func TestManagedValidationRepair(t *testing.T) {
 	}{
 		{"lost", "1", "ambiguous", "quiescent_retained", 2, []string{"check_failed"}},
 		{"missing", "1", "ambiguous", "quiescent_retained", 1, nil},
+		{"omitted", "", "reviews_complete_no_findings", "removed", 2, []string{"check_failed", "passed"}},
 		{"fixed", "1", "reviews_complete_no_findings", "removed", 2, []string{"check_failed", "passed"}},
 		{"passing", "1", "reviews_complete_no_findings", "removed", 1, []string{"passed"}},
 		{"legacy", "", "validation_failed", "removed", 1, []string{"check_failed"}},
@@ -161,7 +209,17 @@ func TestManagedValidationRepair(t *testing.T) {
 		t.Run(tc.scenario, func(t *testing.T) {
 			f, b := managedPlanningFixtureWithReviews(t, true, repairCheckNames)
 			b.Limits.ValidationRepairs = tc.allowance
-			a := approveImplementationWithSpec(t, b, 600, 0, 0, validationFixtureSpec)
+			var a approvedPlan
+			if tc.scenario == "legacy" {
+				a = replayHistoricalValidationApproval(t, f, b, legacy, false)
+			} else {
+				a = sealValidationFixture(t, b, tc.scenario)
+			}
+			handoff := filepath.Join(a.directory(), handoffFile)
+			before := contents(t, handoff)
+			if tc.scenario == "legacy" && strings.Contains(before, "validation_repairs") {
+				t.Fatal("legacy handoff gained an allowance")
+			}
 			write(t, filepath.Join(a.directory(), "fixture-validation"), tc.scenario, 0600)
 			write(t, filepath.Join(a.directory(), "fixture-review-fault"), "validation-repair", 0600)
 			exit := 1
@@ -176,6 +234,12 @@ func TestManagedValidationRepair(t *testing.T) {
 			}
 			var record jobExecution
 			fixtureOK(readJobJSON(a.directory(), jobRecordFile, &record))
+			if contents(t, handoff) != before || record.Implementation.HandoffSHA256 != handoffDigest(a) ||
+				*record.CarriedConsumption.ActiveSeconds != 22 || *record.Limits.ActiveSeconds != 622 ||
+				*record.Limits.CorrectionsPerCategory != 0 || record.Limits.ValidationRepairs != a.Limits.ValidationRepairs {
+				t.Fatal("execution changed the handoff, budget or allowance")
+			}
+			fixtureOK(record.checkImplementationLedger())
 			attempts := record.Implementation.Attempts
 			if len(attempts) != tc.writers || !reflect.DeepEqual(record.Implementation.Checks, repairCheckPlan) {
 				t.Fatal("wrong frozen plan or claim")
@@ -193,7 +257,7 @@ func TestManagedValidationRepair(t *testing.T) {
 				}
 				dir := filepath.Join(record.implementationAttemptDir(i+1), "collect")
 				observed := fixtureValue(readCollectionReceipt(dir))
-				if len(observed.Checks) != len(repairCheckPlan) {
+				if observed.Candidate != attempt.Candidate || len(observed.Checks) != len(repairCheckPlan) {
 					t.Fatal("incomplete check rerun")
 				}
 				for j, check := range observed.Checks {
@@ -205,6 +269,11 @@ func TestManagedValidationRepair(t *testing.T) {
 					}
 					if check.Name != repairCheckNames[j] || check.Revision != attempt.Candidate || !reflect.DeepEqual(check.Argv, repairCheckPlan[j].Argv) {
 						t.Fatal("check order, arguments or revision changed")
+					}
+				}
+				if tc.scenario == "omitted" || tc.scenario == "fixed" {
+					if contents(t, filepath.Join(dir, implementationLog(3, "stdout"))) != attempt.Candidate+"\n" {
+						t.Fatal("executable fixture checked a different revision")
 					}
 				}
 				last := observed.Checks[3]
@@ -236,6 +305,7 @@ func TestManagedValidationRepair(t *testing.T) {
 					}
 				}
 				if tc.writers == 2 {
+					assertRepairBudget(t, record, out)
 					// A later passing receipt cannot replace any of the failed evidence.
 					log := filepath.Join(record.implementationAttemptDir(1), "collect", implementationLog(3, "stderr"))
 					saved := contents(t, log)
@@ -257,12 +327,29 @@ func TestManagedValidationRepair(t *testing.T) {
 					t.Fatalf("collection differs: %s %s", data, diag)
 				}
 				if tc.writers == 2 {
-					if git(t, receipt.DeliveryGitDir, "rev-parse", out.Candidate+"^") != attempts[0].Candidate+"\n" || git(t, receipt.DeliveryGitDir, "show", out.Candidate+":scripts/check-cli-offline") != strings.Replace(readinessFixtureScript, "$HOME/../interrupted", "$attempt/interrupted", 1) {
+					if git(t, receipt.DeliveryGitDir, "ls-tree", out.Candidate, "--", a.SpecPath) != git(t, receipt.DeliveryGitDir, "ls-tree", a.CommitID, "--", a.SpecPath) ||
+						git(t, receipt.DeliveryGitDir, "diff", "--name-only", attempts[0].Candidate, out.Candidate) != "scripts/check-cli-offline\n" ||
+						git(t, receipt.DeliveryGitDir, "rev-parse", out.Candidate+"^") != attempts[0].Candidate+"\n" || git(t, receipt.DeliveryGitDir, "show", out.Candidate+":scripts/check-cli-offline") != strings.Replace(readinessFixtureScript, "$HOME/../interrupted", "$attempt/interrupted", 1) {
 						t.Fatal("repair did not preserve the original assertion or candidate")
 					}
 				}
 			} else if len(attempts[tc.writers-1].Reviews) != 0 || strings.Contains(contents(t, trace), "review fixture") {
 				t.Fatal("review launched on failed candidate")
+			}
+			if a.DraftIntent != nil {
+				fixtureOK(unusedPrivateSlot(a.directory()))
+				if exit != 0 {
+					if _, err := collectJob(t.Context(), a.JobID, collectOptions{forDraft: true}); err == nil {
+						t.Fatal("collected a stopped draft")
+					}
+					remote := new(fixtureContinuationRemote)
+					input := draftPublicationInput{Candidate: attempts[len(tc.collections)-1].Candidate, Title: "Fixture", Body: "Original", Creator: "fixture"}
+					if _, err := openManagedDraft(t.Context(), a.JobID, input, remote); err == nil || remote.probes+remote.pushes+remote.creationCount != 0 {
+						t.Fatal("stopped draft reached publication")
+					}
+					assertAbsent(t, filepath.Join(a.directory(), "delivery.git"))
+				}
+				fixtureOK(unusedPrivateSlot(a.directory()))
 			}
 			if tc.scenario == "lost" {
 				// Simulate the same durable reservation before a terminal result was saved.
@@ -294,6 +381,66 @@ func TestManagedValidationRepair(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestManagedValidationRepairRefusesPreDraftClaim(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	f, brief := managedPlanningFixtureWithReviews(t, true, repairCheckNames)
+	remoteLog := installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), fixtureValue(exec.LookPath("git")))
+	p := sealValidationFixture(t, brief, "omitted")
+	dir := p.directory()
+	write(t, filepath.Join(dir, "fixture-validation"), "omitted", 0600)
+	write(t, filepath.Join(dir, "fixture-review-fault"), "validation-repair-findings", 0600)
+	requireJobState(t, f, p.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
+	out := requireJobState(t, f, p.JobID, "status", 0, ownerFindingsOutcome, "removed")
+	if !out.ValidationRepairAttempted || out.LastAttempt != 2 || out.Validation != "passed" {
+		t.Fatalf("expected a passing validation repair, got %+v", out)
+	}
+	assertFinalValidationReviewTrace(t, dir, out.Candidate, 2*len(repairCheckPlan))
+
+	var pick continuationSelection
+	for _, review := range out.Reviews {
+		if review.Pass == "tests" && len(review.Report.Findings) == 1 {
+			finding := review.Report.Findings[0]
+			if finding.Location.Reference != "scripts/check-cli-offline" || finding.Observation != "The fixture omits an alternate setup case." {
+				t.Fatalf("unexpected repair finding: %+v", finding)
+			}
+			pick = continuationSelection{review.Pass, review.EvidenceSHA256, 0, finding.Location}
+		}
+	}
+	const requirement = "Preserve the assertion that an interruption during readiness prevents\ninstallation."
+	d := preDraftDecision{localContinuationDecision{continuationDecision: continuationDecision{
+		OriginalJob: p.JobID, Candidate: out.Candidate, PlanningSeconds: new(int64(2)),
+		Decision: "Repair the missing alternate setup assertion", Requirement: requirement,
+		ScopeReason: "The alternate setup exercises the approved readiness interruption behavior.",
+		Assignment:  "Cover the alternate setup in the readiness check. " + requirement,
+		Findings:    []continuationSelection{pick},
+	}, Groups: []roundFindingGroup{{
+		ID: "alternate-setup", Disposition: "blocker", Requirement: requirement,
+		Evidence:    "The verified check script omits the alternate setup case.",
+		RepairPaths: []string{"scripts/check-cli-offline"}, Triage: &roundTriage{Priority: "P2", Relation: "new"},
+		Entries: []continuationSelection{pick},
+	}}}, preDraftBinding{handoffDigest(p), ownerFixtureDigests(out)}}
+	verified := fixtureValue(verifiedContinuationTerminal(t.Context(), dir, p, d.Candidate))
+	fixtureOK(d.verifyPrivateGroups(verified, validationFixtureSpec, true))
+	assignment := d.continuationDecision
+	assignment.Assignment = d.writerAssignment()
+	fixtureOK(assignment.verifyAssignment(dir, p))
+	if out.RemainingSeconds == nil || *out.RemainingSeconds <= *d.PlanningSeconds {
+		t.Fatal("private repair request lacks usable time")
+	}
+
+	jobs := fixtureValue(os.ReadDir(filepath.Dir(dir)))
+	trace := filepath.Join(dir, "compose-owner", "docker-trace")
+	before := contents(t, trace)
+	assertAbsent(t, filepath.Join(dir, "delivery.git"))
+	fixtureOK(unusedPrivateSlot(dir))
+	refusedPrivateWriter(t, p, d, "requires the original draft choice, first candidate and complete verified review set")
+	after := fixtureValue(os.ReadDir(filepath.Dir(dir)))
+	if !slices.EqualFunc(jobs, after, func(a, b os.DirEntry) bool { return a.Name() == b.Name() }) || contents(t, trace) != before {
+		t.Fatal("refused pre-draft request changed the jobs or writer trace")
+	}
+	checkLocalRemoteTripwire(t, t.Name(), remoteLog)
 }
 
 // Inject faults after the host synced invocation.json and before the actual
@@ -653,6 +800,11 @@ func assertContinuationRepair(t *testing.T, p approvedPlan, out, prior jobOutcom
 		p.RepairProof.Start != prior.Candidate || *r.CarriedConsumption.ActiveSeconds <= *prior.Consumption.ActiveSeconds {
 		t.Fatal("missing continuation grant, baseline, or repair evidence")
 	}
+	assertRepairBudget(t, r, out)
+}
+
+func assertRepairBudget(t *testing.T, r jobExecution, out jobOutcome) {
+	t.Helper()
 	used := *r.CarriedConsumption.ActiveSeconds
 	for i, a := range r.Implementation.Attempts {
 		if *a.TurnElapsed <= 0 || *a.CheckElapsed <= 0 || a.TurnSeconds != *r.Limits.ActiveSeconds-used || *a.CheckSeconds != a.TurnSeconds-*a.TurnElapsed {
@@ -692,26 +844,96 @@ func TestValidationRepairApproval(t *testing.T) {
 			}
 		}
 	}
+	t.Run("custom cookbook", func(t *testing.T) {
+		_, brief := sandboxFixture(t, "2", "success", implementationFixtureConfig)
+		brief.RequiredChecks = []string{"literal arguments"}
+		sealed := approveImplementation(t, brief, 600, 0)
+		if sealed.Limits.ValidationRepairs != "" || sealed.Approval.Binding.ValidationRepairs != "" {
+			t.Fatal("custom cookbook gained a repair allowance")
+		}
+		brief.Limits.ValidationRepairs = grantRepair
+		planFails(t, brief, "requires Managed Compose", "prepare")
+	})
+	t.Run("managed gates", func(t *testing.T) {
+		f, brief := managedPlanningFixture(t)
+		planFails(t, brief, "requires explicit limits", "prepare")
+		brief.Limits.CorrectionsPerCategory = new(int64(0))
+		for _, names := range [][]string{{"unknown"}, {"verify", "verify"}} {
+			brief.RequiredChecks = names
+			planFails(t, brief, "no distinct exact cookbook mapping", "prepare")
+		}
+		brief.RequiredChecks = []string{"literal"}
+		for _, revalidate := range []bool{false, true} {
+			linked := brief
+			linked.Repair = &repairInput{OriginalJob: "plan-original", Reservation: strings.Repeat("a", 64),
+				GitDir: f.root, Ref: "refs/heads/topic", Diagnostic: "fixture", RevalidateOnly: revalidate}
+			planFails(t, linked, "only the initial implementation turn", "prepare")
+		}
+		// No focused reviews or classified exits. The allowance can be
+		// disclosed, but this particular check cannot trigger a repair.
+		brief.DraftIntent = fixtureDraftIntent(brief)
+		var p preparedPlan
+		planSuccess(t, brief, &p, "prepare")
+		writeDraft(t, p, fixtureSpec)
+		a := reviewDraft(t, p)
+		a.Decision, a.DraftReviewSHA256 = "Seal locally", ""
+		var sealed approvedPlan
+		planSuccess(t, a, &sealed, "seal", p.JobID)
+		if _, ok := sealed.draftAuthority(); ok || sealed.Approval.Binding.ValidationRepairs != grantRepair {
+			t.Fatal("local seal changed validation or granted publication")
+		}
+		assertAbsent(t, filepath.Join(p.directory(), jobRecordFile))
+		assertAbsent(t, filepath.Join(p.directory(), jobAttemptDir))
+		path := filepath.Join(p.Setup.Cookbook, "wranglr.toml")
+		raw := contents(t, path)
+		write(t, path, "checkpoint_resume = true\n"+raw, 0600)
+		planFails(t, brief, "unsupported managed runner configuration", "prepare")
+		write(t, path, raw, 0600)
+		project := fixtureValue(projectAt(f.root))
+		fixtureOK(os.Remove(filepath.Join(project.state, "verified.json")))
+		planFails(t, brief, "no saved verification", "prepare")
+	})
 	for _, draft := range []bool{false, true} {
 		t.Run(fmt.Sprintf("draft-%t", draft), func(t *testing.T) {
 			_, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 			if draft {
 				brief.DraftIntent = fixtureDraftIntent(brief)
 			}
-			for _, grant := range []validationAllowance{"", "0", "1"} {
-				brief.Limits = planningLimits{new(int64(0)), new(int64(600)), grant}
+			for _, tc := range []struct {
+				input, want validationAllowance
+				legacy      bool
+			}{{"", grantRepair, false}, {"0", "0", false}, {"1", grantRepair, false}, {"", "", true}} {
+				grant := tc.want
+				brief.Limits = planningLimits{new(int64(0)), new(int64(600)), tc.input}
 				var p preparedPlan
-				planSuccess(t, brief, &p, "prepare")
+				if tc.legacy {
+					p = legacyValidationPreparation(t, brief)
+				} else {
+					planSuccess(t, brief, &p, "prepare")
+				}
+				stored := fixtureValue(readJobPreparation(p.directory()))
+				if stored.Limits.ValidationRepairs != grant || p.Limits.ValidationRepairs != grant {
+					t.Fatalf("input %q persisted the wrong allowance", tc.input)
+				}
 				writeDraft(t, p, fixtureSpec)
 				var review reviewProposal
 				planSuccess(t, nil, &review, "review", p.JobID)
-				if review.Binding.ValidationRepairs != grant || review.ValidationRepairScope == "" || draft && (review.RoundPolicy == nil || review.RoundPolicy.ValidationRepairs != grant) {
+				scope := "Zero additional validation repair writers"
+				if grant == grantRepair {
+					scope = "One additional writer action"
+				}
+				if review.Binding.ValidationRepairs != grant || !strings.HasPrefix(review.ValidationRepairScope, scope) ||
+					draft && (review.RoundPolicy == nil || review.RoundPolicy.ValidationRepairs != grant ||
+						review.DraftReviewSHA256 != p.roundsDraftReviewDigest(review.Binding)) {
 					t.Fatal("review did not disclose the exact grant")
 				}
 				if grant == "" && strings.Contains(string(fixtureValue(json.Marshal(review.Binding))), "validation_repairs") {
 					t.Fatal("legacy binding changed")
 				}
 				a := reviewDraft(t, p)
+				if a.Binding != review.Binding || string(a.DraftReviewSHA256) != review.DraftReviewSHA256 {
+					t.Fatal("re-review changed the recorded approval")
+				}
 				if draft {
 					a.DraftOwnerResponse = "1"
 				}
@@ -722,12 +944,22 @@ func TestValidationRepairApproval(t *testing.T) {
 					mismatch := a
 					mismatch.Binding.ValidationRepairs = other
 					planFails(t, mismatch, "approval binding", "seal", p.JobID)
+					if draft {
+						wrongReview := a
+						wrongReview.DraftReviewSHA256 = draftReviewHash(p.roundsDraftReviewDigest(mismatch.Binding))
+						planFails(t, wrongReview, "draft_review_sha256", "seal", p.JobID)
+					}
 					if p.localReviewDigest(a.Binding) == p.localReviewDigest(mismatch.Binding) || p.roundsDraftReviewDigest(a.Binding) == p.roundsDraftReviewDigest(mismatch.Binding) {
 						t.Fatal("review digest ignored repair grant")
 					}
 				}
 				var sealed approvedPlan
 				planSuccess(t, a, &sealed, "seal", p.JobID)
+				got := fixtureValue(readSealedJob(p.directory()))
+				if got.Approval.Binding != review.Binding || got.Limits.ValidationRepairs != grant ||
+					handoffDigest(got) != handoffDigest(sealed) || draft && !reflect.DeepEqual(got.draftDecisionEvidence().RoundPolicy, review.RoundPolicy) {
+					t.Fatal("handoff did not preserve the exact review")
+				}
 				for _, requested := range []validationAllowance{"", "0", "1"} {
 					decision := continuationDecision{ValidationRepairs: requested, AutomaticReviewRepair: draft}
 					if draft {
