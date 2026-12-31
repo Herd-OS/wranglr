@@ -1,9 +1,6 @@
-# Linux Go sharding benchmark draft
+# Linux Go sharding benchmark
 
-**Keep the required serial Linux job.** Local results were invalid and no
-hosted pair is available. Temporary comparison jobs run beside the existing
-Go matrix in this draft. Remove the temporary jobs and scaffolding before final
-review. The required check identities and settings remain unchanged.
+**Decision. Adopt two Linux shards.** The comparable hosted pair cleared the savings and timing-margin criteria. The existing Linux check name moves to the aggregate that requires both shards. No GitHub settings change is needed.
 
 ## Local evidence
 
@@ -58,20 +55,25 @@ The command retains worker streams, snapshots, caches and a new cost file under
 the given path. It exits unsuccessfully on an invalid comparison. On hosts with
 tight process limits, set a common `GOMAXPROCS` for the entire experiment.
 
-## Hosted evidence still needed
+## Hosted evidence
 
-No draft was published here. The live required status source, final draft head,
-merge checkout SHA, Linux and macOS outcomes, job links, timestamps, test-step
-timings and cache freshness are unavailable. Confirm them through authorized
-ordinary draft CI. Verify source and fixture parity with pinned main, identical
-helper coverage, matching toolchains and runners, fresh serial results and
-comparable cache setup including subprocess builds.
+Draft source commit `50c2e01fdda0a6dc22723d619affe9840fe5bf78` was tested through the verified merge checkout `34d196e71f049b2824242bf56309e70554dbc98e` against pinned main `34f21af6f8c2b9cb27735f956cf37b641464cc36`.
 
-Measure first start to last completion including the aggregate. Compare serial
-active time with the maximum active shard time plus aggregate active time.
-Record slowest shard and groups, skew, waiting and extra runner minutes. Adoption
-requires a successful lane, a shorter actual span, at least 20% and 120 seconds
-saved after queue adjustment and each proposed Linux job below 20 minutes under
-the 25-minute cap. For a serial timeout record its elapsed lower bound, cutoff,
-last group and unfinished checks. Keep the failed required status as a merge
-blocker and report savings only as lower bounds.
+Draft [#108](https://github.com/Herd-OS/wranglr/pull/108) ran one comparison on the same verified merge checkout. The Linux jobs used Go 1.27.4 and the same Ubuntu 26.04 image. Runner cache setup was disabled and no Go test-result cache hit appeared in the serial or sharded logs. Both shards completed their inventory checks and reported the same plan. The existing serial job served as the baseline.
+
+| Measurement | Elapsed |
+| --- | --- |
+| Serial Linux job | 19m 32s |
+| Sharded lane, first shard start to aggregate finish | 11m 28s |
+| Sharded lane, queue-adjusted | 11m 20s |
+| Slowest shard | 11m 17s |
+| Combined shard and aggregate runner time | 21m 03s |
+
+The hosted lane saved 8m 04s wall-clock time (41.3%) and 8m 12s after queue adjustment (42.0%). It used 1m 31s more runner time. The slowest shard finished 8m 43s below the 20-minute active-time criterion and 13m 43s below the job cap. These results clear the timing thresholds for this pair. The local measurements remain inconclusive, and the draft still uses serial Linux for its existing check.
+
+The serial Linux and macOS Go checks, both Linux shards, comparison gate, plugin check, and Linux release candidate passed. The macOS release candidate was cancelled before checkout because GitHub could not allocate a hosted arm64 runner. GitHub reported no branch protection or required-status rule on main during the observation. This run preceded the rollout and changed no settings.
+
+- [go (ubuntu-latest)](https://github.com/Herd-OS/wranglr/actions/runs/52857080296/job/163628979257)
+- [compare-0](https://github.com/Herd-OS/wranglr/actions/runs/52857080296/job/163628979244)
+- [compare-1](https://github.com/Herd-OS/wranglr/actions/runs/52857080296/job/163628978787)
+- [compare-linux](https://github.com/Herd-OS/wranglr/actions/runs/52857080296/job/163634705671)
