@@ -138,7 +138,7 @@ func rawCIFixture(t *testing.T, d ciDelivery, merge string) *ciFixture {
 			f.logs[id] += "2027-01-01T00:00:00Z " + line + "\n"
 		}
 		if len(steps) > 2 {
-			f.logs[id] += "2027-01-01T00:00:01.123Z ##[group]" + steps[2]["name"].(string) + "\n2027-01-01T00:00:01.2Z ##[endgroup]\n2027-01-01T00:00:01.234Z " + d.Base + "\n"
+			f.logs[id] += "2027-01-01T00:00:01.123Z ##[group]" + steps[2]["name"].(string) + "\n2027-01-01T00:00:01.2Z ##[endgroup]\n2027-01-01T00:00:02.234Z " + d.Base + "\n"
 		}
 	}
 	f.responses["actions/runs/12/attempts/2/jobs?per_page=100&page=1"] = ciJSON{"jobs": jobs, "total_count": len(jobs)}

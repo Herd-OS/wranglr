@@ -71,7 +71,12 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 			return errors.New("publication metadata differs from the previous observation")
 		}
 		if i.Kind == "edit" {
-			if last.Intent.Kind != "push" || !e.confirmedBodyEdit(last, body) {
+			// observationGrant verified the original unrestricted draft choice
+			// and its exact decision evidence when a response was retained.
+			// Neither a branch-only grant nor a stop summary covers this edit.
+			if p.DraftIntent == nil || !exactDraftSelection(p.Approval.DraftOwnerResponse, p.DraftIntent.Repository) ||
+				i.Base != first.Base || i.SpecSHA256 != first.SpecSHA256 || !i.Before.Refs.IsDraft ||
+				last.Intent.Kind != "push" || !e.confirmedBodyEdit(last, body) {
 				return errors.New("unverified publication body edit")
 			}
 			body = result.After.BodySHA256
@@ -246,12 +251,31 @@ func ciDownstreamDocs(diff, spec string) bool {
 		path, tail, ok := strings.Cut(rest, "\x00")
 		fields := strings.Fields(header)
 		if !ok || len(fields) != 5 || (fields[0] != ":100644" && fields[0] != ":000000") || fields[1] != "100644" ||
-			path == spec || !strings.HasSuffix(path, ".md") {
+			path == spec || !ciDocumentationPath(path) {
 			return false
 		}
 		diff = tail
 	}
 	return true
+}
+
+// The outgoing inspection establishes scope, without prescribing a layout
+// for plans. Exclude Markdown consumed as instructions or tool configuration.
+func ciDocumentationPath(path string) bool {
+	path = strings.ToLower(path)
+	if !strings.HasSuffix(path, ".md") {
+		return false
+	}
+	switch filepath.Base(path) {
+	case "agents.md", "agents.override.md", "skill.md", "claude.md", "gemini.md", "copilot-instructions.md":
+		return false
+	}
+	if strings.HasPrefix(path, "plugins/") && (strings.Contains(path, "/skills/") || strings.Contains(path, "/agents/") || strings.Contains(path, "/commands/")) {
+		return false
+	}
+	return !strings.HasSuffix(path, ".instructions.md") && path != "compose_assets/cookbook.md" &&
+		!strings.HasPrefix(path, ".github/workflows/") && !strings.HasPrefix(path, ".github/prompts/") &&
+		!strings.HasPrefix(path, ".codex/") && !strings.HasPrefix(path, ".claude/")
 }
 
 func verifyCIValidation(ctx context.Context, p approvedPlan, candidate string, e publicationEffect) error {

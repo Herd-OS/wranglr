@@ -10,6 +10,25 @@ import (
 
 var ciGitLog = regexp.MustCompile(`^\[command\](?:[^ ]*/)?git log -1 --format=(?:%H|'%H'|"%H")$`)
 
+var ciGitRevisionCommand = regexp.MustCompile(`(?:^|\[command\]|\s)(?:\S*/)?git\s+(?:.*\s)?(?:checkout|switch|reset|restore|fetch|log|rev-parse|show)(?:\s|$)`)
+
+// At second precision setup and the next step can overlap checkout. Their
+// output cannot supply a second checkout, input selection or revision.
+func ciCheckoutMarker(line string) bool {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "##[group]Run actions/checkout@") || revisionPattern.MatchString(line) || ciGitRevisionCommand.MatchString(line) {
+		return true
+	}
+	key, _, ok := strings.Cut(line, ":")
+	if ok {
+		switch key {
+		case "with", "ref", "repository", "persist-credentials", "path", "sparse-checkout", "filter", "github-server-url", "ssh-key", "submodules", "lfs", "fetch-tags", "fetch-depth", "clean", "revision":
+			return true
+		}
+	}
+	return false
+}
+
 func ciLogLine(row string, step ciStep) (string, bool) {
 	stamp, line, ok := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
 	at, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(stamp, "\ufeff"))
@@ -41,7 +60,7 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 			if line == "##[group]"+next.Name || line == "##[group]"+step.Name {
 				return "", false
 			}
-			if !at.Truncate(time.Second).After(step.Completed) && strings.Contains(line, "git log -1 --format=") {
+			if !at.Truncate(time.Second).After(step.Completed) && ciCheckoutMarker(line) {
 				return "", false
 			}
 			continue
@@ -88,6 +107,9 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 			return "", false
 		}
 		if !active {
+			if ciCheckoutMarker(line) {
+				return "", false
+			}
 			continue
 		}
 		if inputs {

@@ -97,7 +97,7 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 	var sandbox fixture
 	var brief planningBrief
 	switch grant {
-	case "pre-seal", "extensionless grant", "text reference", "opaque path":
+	case "pre-seal", "extensionless grant", "text reference", "word reference", "opaque path":
 		sandbox, brief = sandboxFixture(t, "2", "success", reviewFixtureConfig)
 		brief.RequiredChecks = []string{"literal arguments"}
 		brief.Limits = planningLimits{new(int64(3)), new(int64(142)), ""}
@@ -114,7 +114,7 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 		dest := fixtureDraftIntent(brief)
 		planSuccess(t, approval, &p, "seal", job.JobID)
 		owner := legacyDraftOwnerGrant{job.JobID, job.BaseID, p.CommitID, "host delivery", dest.Repository, dest.PushEndpoint, dest.BaseRef, dest.TopicRef, true, true}
-		if grant == "text reference" || grant == "opaque path" {
+		if grant == "text reference" || grant == "word reference" || grant == "opaque path" {
 			fixtureOK(saveJSON(job.directory(), draftDecisionFile, legacyDraftAuthorization{true, &owner}))
 		} else {
 			name := "owner-grant.json"
@@ -154,7 +154,9 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 	case "draft assignment":
 		*d.Draft = true
 	case "text reference":
-		d.Decision = "original host delivery approval / 17"
+		d.Decision = "original host delivery approval"
+	case "word reference":
+		d.Decision = "grant"
 	}
 	d.PR = continuationDraft{9, 4, "PR_node", "https://" + d.Destination.Repository + "/pull/4"}
 	if grant == "rounds" {
@@ -165,8 +167,15 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 	g := planningGit{dir: d.Store, bare: true}
 	d.Base = p.BaseID
 	parent := collected.Candidate
-	if grant == "alternate docs" || grant == "intervening source" {
+	if grant == "executable markdown" {
+		parent = ciLeadFile(t, g, p, parent, "plans/run.md", "100755")
+	}
+	if path, ok := strings.CutPrefix(grant, "path "); ok {
+		parent = ciLeadCommit(t, g, p, parent, path)
+	}
+	if grant == "alternate docs" || grant == "intervening source" || grant == "stale inspection" {
 		parent = ciLeadCommit(t, g, p, parent, "planning/roadmap.md")
+		parent = ciLeadCommit(t, g, p, parent, "plugins/example/docs/roadmap.md")
 		if grant == "intervening source" {
 			parent = ciLeadCommit(t, g, p, parent, "source.go")
 		}
@@ -180,6 +189,10 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 		parent = ciLeadCommit(t, g, p, parent, path)
 	}
 	d.Head = fixtureRepairDeletion(t, g.dir, parent, p.SpecPath, p.GitIdentity.environment())
+	if grant == "mixed deletion" {
+		extra := ciLeadCommit(t, g, p, d.Head, "roadmap.md")
+		d.Head = strings.TrimSpace(fixtureValue(g.input("mixed cleanup", p.GitIdentity.environment(), "commit-tree", extra+"^{tree}", "-p", parent)))
+	}
 	store := fixtureValue(continuationStoreIdentity(d.Store, d.Store))
 	i := publicationIntent{JobID: p.JobID, HandoffSHA256: handoffDigest(p), Decision: d.Decision, DraftReviewSHA256: p.Approval.DraftReviewSHA256, Destination: d.Destination, SpecCommit: p.CommitID, SpecPath: p.SpecPath, SpecSHA256: p.Approval.Binding.SHA256, SpecEntry: fixtureValue(p.git().output("ls-tree", "-z", p.CommitID, "--", p.SpecPath)), StoreIdentity: store}
 	i.Kind, i.Base, i.Old, i.New = "push", d.Base, collected.Candidate, d.Head
@@ -188,6 +201,9 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 	recordPush := func() publicationDisposition {
 		fixtureValue(g.output("update-ref", p.branchRef(), d.Head))
 		i.Outgoing = &draftInspection{d.Head, fixtureValue(continuationPatchDigest(t.Context(), d.Store, d.Base, d.Head)), true, true, "accepted"}
+		if grant == "stale inspection" {
+			i.Outgoing.DiffSHA256 = fixtureValue(continuationPatchDigest(t.Context(), d.Store, d.Base, collected.Candidate))
+		}
 		after := i.Before
 		after.Refs.Topic, after.Refs.GitTopic = d.Head, d.Head
 		after.AppendixSHA256 = i.SpecSHA256
@@ -228,13 +244,18 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 
 func ciLeadCommit(t *testing.T, g planningGit, p approvedPlan, parent, path string) string {
 	t.Helper()
+	return ciLeadFile(t, g, p, parent, path, "100644")
+}
+
+func ciLeadFile(t *testing.T, g planningGit, p approvedPlan, parent, path, mode string) string {
+	t.Helper()
 	idx, remove, err := g.temporaryIndex()
 	fixtureOK(err)
 	defer remove()
 	idx.bare = true
 	fixtureValue(idx.output("read-tree", parent))
 	blob := strings.TrimSpace(fixtureValue(g.input("updated prerequisite\n", nil, "hash-object", "-w", "--stdin")))
-	fixtureValue(idx.output("update-index", "--add", "--cacheinfo", "100644,"+blob+","+path))
+	fixtureValue(idx.output("update-index", "--add", "--cacheinfo", mode+","+blob+","+path))
 	tree := strings.TrimSpace(fixtureValue(idx.output("write-tree")))
 	return strings.TrimSpace(fixtureValue(g.input("Update affected plan", p.GitIdentity.environment(), "commit-tree", tree, "-p", parent)))
 }
@@ -563,6 +584,13 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 		grant, route string
 		pass         bool
 	}{
+		{"word reference", "draft", true},
+		{"executable markdown", "draft", false},
+		{"mixed deletion", "draft", false}, {"stale inspection", "draft", false},
+		{"path Architecture/Q1/rollout.md", "draft", true},
+		{"path plugins/example/skills/run/SKILL.md", "draft", false},
+		{"path nested/AGENTS.md", "draft", false},
+		{"path .github/workflows/check.yml", "draft", false},
 		{"alternate docs", "draft", true}, {"intervening source", "draft", false},
 		{"unbound ready", "follow-up", false}, {"opaque path", "draft", true},
 		{"docs", "draft", true}, {"implementation", "draft", false},
@@ -704,7 +732,7 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 					})
 				}
 			}
-			for _, name := range []string{"disconnected earlier push", "changed opening patch", "body edit", "body edit drift", "arbitrary edit confirmation", "missing appendix"} {
+			for _, name := range []string{"disconnected earlier push", "changed opening patch", "body edit without recorded response", "body edit drift", "arbitrary edit confirmation", "missing appendix"} {
 				t.Run(name, func(t *testing.T) {
 					path := filepath.Join(dir, publicationFile)
 					saved := contents(t, path)
@@ -741,7 +769,7 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 						}
 					}
 					fixtureOK(replaceJSON(dir, publicationFile, ".publication-", j, true))
-					run(t, route, in, name == "body edit")
+					run(t, route, in, false)
 				})
 			}
 			for _, key := range []string{"digest", "head", "base", "pr", "route", "store", "state"} {
@@ -804,6 +832,18 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 				fixtureOK(readJobJSON(dir, file, &owner))
 				fixtureOK(saveJSON(dir, draftDecisionFile, owner))
 				original := owner
+				if tc.grant == "extensionless grant" {
+					fixtureOK(os.Remove(filepath.Join(dir, file)))
+					if f.checkAuthority(tc.route, in["confirmation"].(publicationDisposition)) == nil {
+						t.Fatal("canonical evidence replaced missing owner-grant")
+					}
+				}
+				owner.Base = f.Head
+				fixtureOK(saveJSON(dir, file, owner))
+				if f.checkAuthority(tc.route, in["confirmation"].(publicationDisposition)) == nil {
+					t.Fatal("accepted wrong original base")
+				}
+				owner = original
 				owner.Spec = f.Original
 				fixtureOK(saveJSON(dir, file, owner))
 				if f.checkAuthority(tc.route, in["confirmation"].(publicationDisposition)) == nil {
@@ -816,6 +856,29 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 				}
 				fixtureOK(saveJSON(dir, file, original))
 			}
+			t.Run("description authority", func(t *testing.T) {
+				var journal publicationJournal
+				fixtureOK(readJobJSON(dir, publicationFile, &journal))
+				path := filepath.Join(dir, publicationFile)
+				defer write(t, path, contents(t, path), 0600)
+				ciAppendBodyEdit(&journal, journal.Effects[len(journal.Effects)-1])
+				fixtureOK(saveJSON(dir, publicationFile, journal))
+				confirmation := in["confirmation"].(publicationDisposition)
+				if err := f.checkAuthority(tc.route, confirmation); (err == nil) != (tc.grant == "rounds") {
+					t.Fatalf("edit authority = %v", err)
+				}
+				if tc.grant == "rounds" {
+					edit := journal.Effects[len(journal.Effects)-1].Disposition
+					if f.checkAuthority(tc.route, *edit) == nil {
+						t.Fatal("edit replaced push proof")
+					}
+					edit.After.Refs.GitBase = f.Head
+					fixtureOK(saveJSON(dir, publicationFile, journal))
+					if f.checkAuthority(tc.route, confirmation) == nil {
+						t.Fatal("accepted metadata drift")
+					}
+				}
+			})
 			seal := contents(t, filepath.Join(dir, handoffFile))
 			before := contents(t, filepath.Join(dir, publicationFile))
 			for _, state := range []string{"original", "changed", "absent"} {
@@ -856,8 +919,12 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			job["steps"].([]ciJSON)[0]["started_at"] = "2026-12-31T23:59:58Z"
 		}
 		const setup = "2026-12-31T23:59:59Z runner setup\n"
+		const start = "2027-01-01T00:00:00Z "
 		for name, prefix := range map[string]string{
+			"prefix command":            start + "[command]/usr/bin/git checkout other\n",
+			"prefix oid":                start + f.Head + "\n",
 			"valid setup":               setup,
+			"setup overlap":             start + "runner setup complete\n",
 			"premature checkout":        setup + "2026-12-31T23:59:59Z ##[group]Run actions/checkout@" + checkoutPin + "\n",
 			"backdated before checkout": "2027-01-01T00:00:00Z setup complete\n" + setup,
 			"backdated during setup":    setup + "2026-12-31T23:59:58Z earlier\n",
@@ -866,7 +933,7 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				f.logs[21] = prefix + raw + later
 				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				if r := f.result(); (r.Disposition == "green") != (prefix == setup) {
+				if r := f.result(); (r.Disposition == "green") != (name == "valid setup" || name == "setup overlap") {
 					t.Fatal(r.Disposition)
 				}
 			})
@@ -878,6 +945,35 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 				r := f.result()
 				if (r.Disposition == "green") != (tail == "") {
 					t.Fatal(r.Disposition)
+				}
+			})
+		}
+		beforeOutput, _, found := strings.Cut(raw, "2027-01-01T00:00:02.234Z ")
+		if !found {
+			t.Fatal("missing later project output")
+		}
+		for name, marker := range map[string]string{
+			"other pin":  "##[group]Run actions/checkout@" + f.Base,
+			"ref":        "    ref: other",
+			"input":      "  with:",
+			"repository": "    repository: other/project",
+			"revision":   f.Head,
+			"checkout":   "[command]/usr/bin/git checkout other",
+			"log":        "[command]/usr/bin/git log -1 --format=%H",
+		} {
+			t.Run("overlap "+name, func(t *testing.T) {
+				for _, tc := range []struct {
+					stamp string
+					pass  bool
+				}{
+					{"2027-01-01T00:00:01.3Z ", false},
+					{"2027-01-01T00:00:03Z ", true},
+				} {
+					f.logs[21] = beforeOutput + tc.stamp + marker + "\n"
+					f.Policy.Deadline = f.nowAt.Add(time.Second)
+					if r := f.result(); (r.Disposition == "green") != tc.pass {
+						t.Fatal(tc.stamp, r.Disposition)
+					}
 				}
 			})
 		}
