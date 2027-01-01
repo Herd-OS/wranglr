@@ -842,6 +842,30 @@ func testFinalizationRefusals(t *testing.T, f fixture, p approvedPlan, out jobOu
 				if saved.verifyCleanupRecord() == nil {
 					t.Fatal("accepted reordered cleanup observations")
 				}
+				var legacy publicationJournal
+				fixtureOK(readJobJSON(dir, publicationFile, &legacy))
+				e := &legacy.Effects[2]
+				e.Intent.BindCleanupRead = false
+				e.Disposition.CleanupReadSHA256 = ""
+				e.Disposition.IntentSHA256 = continuationDigest(e.Intent)
+				confirmed := legacy.Reconciliations[1].Result.After
+				failed := confirmed
+				failed.Refs.Base, failed.Refs.GitBase = p.CommitID, p.CommitID
+				first := cleanupObservation{Sequence: 1, Previous: continuationDigest(*e), Result: publicationDisposition{
+					IntentSHA256: continuationDigest(e.Intent), After: failed, Outcome: "unresolved",
+					Reason: "Git and GitHub must agree on the pinned open draft, repository, exact base and topic",
+				}}
+				first.Digest = continuationDigest(first)
+				second := cleanupObservation{Sequence: 2, Previous: first.Digest, Result: publicationDisposition{
+					IntentSHA256: continuationDigest(e.Intent), After: confirmed, Outcome: "confirmed",
+				}}
+				second.Digest = continuationDigest(second)
+				legacy.Reconciliations = []cleanupObservation{first, second}
+				writeJobRecord(t, dir, publicationFile, legacy)
+				got := fixtureValue(finalizeDraft(ctx, p.JobID, remote, true))
+				if got.Base != p.BaseID || got.Effect.Outcome != "confirmed" {
+					t.Fatalf("historical cleanup lost equality confirmation: %+v", got)
+				}
 			}
 			if remote.pushes != pushes || remote.creationCount != 1 || remote.body != body {
 				t.Fatal("unexpected publication effect")

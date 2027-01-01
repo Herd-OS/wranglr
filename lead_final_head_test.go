@@ -603,8 +603,12 @@ func checkForwardRuns(t *testing.T, passing leadCIObservation, remote string, oi
 		tree := strings.TrimSpace(fixtureValue(g.output("merge-tree", "--write-tree", f.oid[base], f.oid["F"])))
 		f.oid["merge-"+base] = strings.TrimSpace(fixtureValue(g.input("CI checkout", id.environment(), "commit-tree", tree, "-p", f.oid[base], "-p", f.oid["F"])))
 	}
+	current, cleanupRun := "L", "pending"
+	if f.oid["L"] == "" {
+		current, cleanupRun = "T", "passed"
+	}
 	for _, tc := range []struct{ base, checkout, want string }{
-		{"B", "merge-B", "pending"}, {"T_open", "merge-T_open", "pending"}, {"T", "merge-T", "pending"}, {"L", "queued", "pending"},
+		{"B", "merge-B", "pending"}, {"T_open", "merge-T_open", "pending"}, {"T", "merge-T", cleanupRun}, {"L", "queued", "pending"},
 		{"L", "wrong PR", "unbound"}, {"L", "merge-L", "passed"}, {"L", "F", "passed"},
 	} {
 		if f.oid[tc.base] == "" {
@@ -626,8 +630,8 @@ func checkForwardRuns(t *testing.T, passing leadCIObservation, remote string, oi
 		for n := range ci.Gates {
 			ci.Gates[n].Checkout, ci.Gates[n].CheckoutStep.Output = checkout, checkout
 		}
-		state := fixtureFirstDeliveryRun(t, f, "L", pr, ci, repository, "B", "T_open", "T")
-		if state != tc.want || handoff("L", state) != (state == "passed") {
+		state := fixtureFirstDeliveryRun(t, f, current, pr, ci, repository, "B", "T_open", "T")
+		if state != tc.want || handoff(current, state) != (state == "passed") {
 			t.Fatalf("checkout %s classified %s, expected %s", tc.checkout, state, tc.want)
 		}
 	}

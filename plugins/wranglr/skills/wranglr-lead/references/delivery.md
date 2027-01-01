@@ -994,7 +994,8 @@ against `F` before and after the push, starting from `T_open`, even if
 metadata, payload and raw appendix fixed. Confirm Git and GitHub at `C`
 before the push and at `F` afterward. Save the actual confirmed base as
 `T`. An uncertain cleanup blocks editing and CI until observation-only
-reconciliation confirms the recorded effect. Preserve the original intent
+[reconciliation](recovery.md#reconcile-one-outstanding-effect) confirms the
+recorded effect. Preserve the original intent
 and disposition. Managed repaired drafts retain their body unchanged.
 
 On the authorized draft path, recheck that the topic differs from the base and
@@ -1018,7 +1019,8 @@ Confirm the body on the same draft and that the permalink still resolves to
 the exact approved raw bytes. Treat push and body update as separate effects.
 Require the exact authorized new payload. Preserve the cleanup receipt and
 edit disposition and carry the last verified live base into CI. Fence any
-uncertain response, payload or identity until existing reconciliation.
+uncertain response, payload or identity until
+[reconciliation](recovery.md#reconcile-one-outstanding-effect).
 Later updates and repairs retain their own authorization rules.
 
 On the unpublished path, put the private delivery repository, topic ref and

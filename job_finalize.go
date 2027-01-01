@@ -92,7 +92,14 @@ func (i publicationIntent) checkCleanupObservation(o publicationObservation, hea
 	if err := o.Refs.check(i.Before.Refs.Draft, i.Destination, o.Refs.GitBase, head); err != nil {
 		return err
 	}
-	if !exactPublicationOID(i.Base, o.Refs.GitBase) || o.MatchingPRs != nil || o.Refs.DefaultRef != i.Before.Refs.DefaultRef || o.Title != i.Create.Title || o.BodySHA256 != i.Create.BodySHA256 || o.AppendixSHA256 != i.SpecSHA256 || o.Creator != i.Before.Creator || !o.Created.Equal(i.Before.Created) {
+	if !exactPublicationOID(i.Base, o.Refs.GitBase) || o.MatchingPRs != nil {
+		return errors.New("draft metadata, default branch, body or historical appendix changed")
+	}
+	return i.checkCleanupMetadata(o)
+}
+
+func (i publicationIntent) checkCleanupMetadata(o publicationObservation) error {
+	if o.Refs.DefaultRef != i.Before.Refs.DefaultRef || o.Title != i.Create.Title || o.BodySHA256 != i.Create.BodySHA256 || o.AppendixSHA256 != i.SpecSHA256 || o.Creator != i.Before.Creator || !o.Created.Equal(i.Before.Created) {
 		return errors.New("draft metadata, default branch, body or historical appendix changed")
 	}
 	return nil
@@ -145,6 +152,7 @@ func (j publicationJournal) verifyCleanupRecord() error {
 	}
 	want.Before.Refs.Base, want.Before.Refs.GitBase = e.Intent.Before.Refs.Base, e.Intent.Before.Refs.GitBase
 	want.Before.Proof = e.Intent.Before.Proof
+	want.BindCleanupRead = e.Intent.BindCleanupRead
 	if continuationDigest(e.Intent) != continuationDigest(want) {
 		return errors.New("cleanup intent differs from the prepared delivery")
 	}
@@ -157,6 +165,17 @@ func (j publicationJournal) verifyCleanupRecord() error {
 				return errors.New("confirmed push cannot have reconciliation evidence")
 			}
 			return errors.Join(e.verify(), j.verifyLive(d))
+		}
+		if e.Intent.BindCleanupRead {
+			admitted := ""
+			if d.After.Proof != nil {
+				admitted = d.After.Proof.Observed
+			}
+			if d.AdmittedCleanupBase != admitted || d.CleanupReadSHA256 != d.cleanupReadDigest() {
+				return errors.New("invalid unresolved cleanup observation binding")
+			}
+		} else if d.AdmittedCleanupBase != "" || d.CleanupReadSHA256 != "" || d.After.Proof != nil || e.Intent.Before.Proof != nil {
+			return errors.New("unbound forward cleanup observation")
 		}
 		if d.After.Proof != nil {
 			if err := e.Intent.checkAfter(d.After); err != nil {
@@ -189,8 +208,8 @@ func (j publicationJournal) verifyCleanupRecord() error {
 // Only that fully verified observation may tighten the next read's lower bound.
 func (j publicationJournal) cleanupPredecessor() string {
 	e := j.Effects[2]
-	if d := e.Disposition; d != nil && d.After.Proof != nil {
-		return d.After.Refs.GitBase
+	if d := e.Disposition; d != nil && d.AdmittedCleanupBase != "" {
+		return d.AdmittedCleanupBase
 	}
 	return e.Intent.Before.Refs.GitBase
 }
@@ -242,8 +261,21 @@ func (j publicationJournal) cleanupObservation(n int, after publicationObservati
 	d := publicationDisposition{IntentSHA256: continuationDigest(e.Intent), After: after, Outcome: "confirmed"}
 	if readError != "" {
 		d.Outcome, d.Reason = "unresolved", readError
-	} else if err := errors.Join(e.Intent.checkEffectState(after), e.Intent.checkBaseProof(after, j.cleanupPredecessor(), "cleanup-after")); err != nil {
-		d.Outcome, d.Reason = "unresolved", err.Error()
+	} else {
+		var err error
+		if !e.Intent.BindCleanupRead && after.Proof == nil && j.cleanupPredecessor() == e.Intent.Base {
+			// Historical reads pinned the tested base and recorded their exact
+			// failure reason. A failed read never changes that predecessor.
+			err = after.Refs.check(e.Intent.Before.Refs.Draft, e.Intent.Destination, e.Intent.Base, e.Intent.New)
+			if err == nil {
+				err = e.Intent.checkCleanupMetadata(after)
+			}
+		} else {
+			err = errors.Join(e.Intent.checkEffectState(after), e.Intent.checkBaseProof(after, j.cleanupPredecessor(), "cleanup-after"))
+		}
+		if err != nil {
+			d.Outcome, d.Reason = "unresolved", err.Error()
+		}
 	}
 	o := cleanupObservation{Sequence: n + 1, Previous: previous, ReadError: readError, Result: d}
 	o.Digest = continuationDigest(o)
@@ -276,7 +308,7 @@ func verifyCleanupPass(ctx context.Context, p approvedPlan, intent publicationIn
 func (i publicationIntent) observeCleanup(ctx context.Context, g planningGit, remote finalizationRemote, previous, stage, head string) (publicationObservation, error) {
 	return i.observeBase(ctx, g, remote, previous, stage, "", func() (publicationObservation, error) {
 		o, err := remote.observeBoundDraft(ctx, i)
-		return o, errors.Join(err, i.checkCleanupObservation(o, head))
+		return o, errors.Join(err, checkPublicationDefault(ctx, g, o.Refs.DefaultRef), i.checkCleanupObservation(o, head))
 	})
 }
 
@@ -614,6 +646,7 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 			return result, err
 		}
 		intent.Before = before
+		intent.BindCleanupRead = true
 		result.Stage = "cleanup_push"
 		result.NextAction = reconcileCleanup
 		disposition, err := j.perform(dir, intent, cleanupPass, func() (publicationObservation, error) {
@@ -622,8 +655,11 @@ func finalizeDraft(ctx context.Context, id string, remote finalizationRemote, co
 			}
 			pushErr := remote.push(ctx, intent.Destination, g, c, result.Final)
 			after, observeErr := intent.observeCleanup(ctx, g, remote, before.Refs.GitBase, "cleanup-after", result.Final)
-			if p.Stages != nil && pushErr == nil && observeErr == nil {
+			if p.Stages != nil && observeErr == nil {
 				observeErr = verifyCleanupPass(ctx, p, intent, cleanupPass)
+				if observeErr != nil {
+					after.Proof = nil
+				}
 			}
 			return after, errors.Join(pushErr, observeErr)
 		})

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,7 @@ type publicationEffect struct {
 }
 
 type publicationIntent struct {
+	BindCleanupRead   bool                    `json:"bind_cleanup_read,omitempty"`
 	Finalization      *draftFinalization      `json:"finalization,omitempty"`
 	Kind              string                  `json:"kind"`
 	JobID             string                  `json:"job_id"`
@@ -70,10 +72,12 @@ type draftCreation struct {
 }
 
 type publicationDisposition struct {
-	IntentSHA256 string                 `json:"intent_sha256"`
-	After        publicationObservation `json:"after"`
-	Outcome      string                 `json:"outcome"`
-	Reason       string                 `json:"reason,omitempty"`
+	AdmittedCleanupBase string                 `json:"admitted_cleanup_base,omitempty"`
+	CleanupReadSHA256   string                 `json:"cleanup_read_sha256,omitempty"`
+	IntentSHA256        string                 `json:"intent_sha256"`
+	After               publicationObservation `json:"after"`
+	Outcome             string                 `json:"outcome"`
+	Reason              string                 `json:"reason,omitempty"`
 }
 
 func modernDraftGrant(dir string, p approvedPlan, effects ...draftEffect) error {
@@ -178,6 +182,9 @@ func (o publicationObservation) checkUnopened(d draftIntent, repo int64, base, t
 }
 
 func (i publicationIntent) checkBefore() error {
+	if i.BindCleanupRead && i.Kind != "cleanup" {
+		return errors.New("unexpected cleanup observation binding")
+	}
 	if i.Continuation == nil {
 		previous := i.Base
 		if i.Kind != "push" && i.Before.Proof != nil {
@@ -227,7 +234,7 @@ func (i publicationIntent) checkAfter(o publicationObservation) error {
 }
 
 func (i publicationIntent) checkEffectState(o publicationObservation) error {
-	if i.Continuation == nil && o.Refs.DefaultRef != i.Before.Refs.DefaultRef {
+	if (i.Finalization != nil || i.Continuation == nil && (i.Before.Proof != nil || o.Proof != nil)) && o.Refs.DefaultRef != i.Before.Refs.DefaultRef {
 		return errors.New("default branch changed during publication")
 	}
 	if i.Kind == "cleanup" {
@@ -254,9 +261,21 @@ func (i publicationIntent) checkEffectState(o publicationObservation) error {
 	}
 }
 
+func checkPublicationDefault(ctx context.Context, store planningGit, ref string) error {
+	if !strings.HasPrefix(ref, "refs/heads/") || boundedImplementationGit(ctx, store.dir, io.Discard, "check-ref-format", ref) != nil {
+		return errors.New("invalid publication default branch ref")
+	}
+	return nil
+}
+
+func (d publicationDisposition) cleanupReadDigest() string {
+	d.CleanupReadSHA256 = ""
+	return continuationDigest(d)
+}
+
 func (e publicationEffect) verify() error {
 	d := e.Disposition
-	if d == nil || d.Outcome != "confirmed" || d.Reason != "" || d.IntentSHA256 != continuationDigest(e.Intent) {
+	if d == nil || d.AdmittedCleanupBase != "" || d.CleanupReadSHA256 != "" || d.Outcome != "confirmed" || d.Reason != "" || d.IntentSHA256 != continuationDigest(e.Intent) {
 		return errors.New("original effect intent and confirmed disposition are missing or contradictory")
 	}
 	if err := e.Intent.checkBefore(); err != nil {
@@ -304,6 +323,12 @@ func (j *publicationJournal) perform(dir string, intent publicationIntent, expec
 	result = publicationDisposition{IntentSHA256: continuationDigest(intent), After: after, Outcome: "confirmed"}
 	if err := errors.Join(effectErr, intent.checkAfter(after)); err != nil {
 		result.Outcome, result.Reason = "unresolved", err.Error()
+	}
+	if intent.BindCleanupRead && result.Outcome == "unresolved" {
+		if after.Proof != nil {
+			result.AdmittedCleanupBase = after.Proof.Observed
+		}
+		result.CleanupReadSHA256 = result.cleanupReadDigest()
 	}
 	j.Effects[len(j.Effects)-1].Disposition = &result
 	if err := replaceJSON(dir, publicationFile, ".publication-", j, true); err != nil {
@@ -541,6 +566,9 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 			if err != nil {
 				return o, err
 			}
+			if err := checkPublicationDefault(ctx, store, o.Refs.DefaultRef); err != nil {
+				return o, err
+			}
 			repo := o.Refs.Draft.RepositoryID
 			if intent.Before.Refs.Draft.RepositoryID != 0 {
 				repo = intent.Before.Refs.Draft.RepositoryID
@@ -582,6 +610,9 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 			o, err := remote.observeCreated(ctx, intent, id)
 			if o.Refs.Draft != id || !o.Created.Equal(created.Created) {
 				return o, errors.Join(err, errors.New("draft creation identity changed"))
+			}
+			if o.Refs.DefaultRef != intent.Before.Refs.DefaultRef {
+				return o, errors.Join(err, errors.New("default branch changed during publication"))
 			}
 			return o, errors.Join(err, intent.checkEffectState(o))
 		})

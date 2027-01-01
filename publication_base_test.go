@@ -111,6 +111,7 @@ func TestManagedDraftForwardBase(t *testing.T) {
 		{"conflict", 0, 0, ""},
 		{"repository", 0, 0, ""},
 		{"default", 0, 0, ""},
+		{"malformed default", 0, 0, ""},
 		{"ref", 0, 0, ""},
 		{"existing topic", 0, 0, ""},
 		{"existing PR", 0, 0, ""},
@@ -170,6 +171,8 @@ func TestManagedDraftForwardBase(t *testing.T) {
 				r.observation.Repository += "x"
 			case "default":
 				r.observation.DefaultRef = p.branchRef()
+			case "malformed default":
+				r.observation.DefaultRef = "refs/heads/bad name"
 			case "ref":
 				r.observation.BaseRef = "refs/heads/other"
 			case "existing PR":
@@ -287,10 +290,32 @@ func TestManagedDraftForwardBase(t *testing.T) {
 			if tc.name == "moving" && (push.Disposition.After.Refs.GitBase != post || create.Intent.Before.Refs.GitBase != before || got.After.Proof.Response != response || got.After.Proof.ResponseTree == "") {
 				t.Fatal("missing intermediate proof")
 			}
-			if tc.name == "equality" && strings.Contains(contents(t, path), "base_proof") {
-				t.Fatal("historical wire changed")
+			if tc.name == "equality" {
+				if strings.Contains(contents(t, path), "base_proof") {
+					t.Fatal("historical wire changed")
+				}
+				// An ordinary historical pair pinned the default only across
+				// the boundary from the confirmed push to the create intent.
+				push.Intent.Before.Refs.DefaultRef = "refs/heads/old-default"
+				push.Disposition.IntentSHA256 = continuationDigest(push.Intent)
+				create.Disposition.After.Refs.DefaultRef = "refs/heads/new-default"
+				j.Effects[0], j.Effects[1] = push, create
+				if _, _, _, err := j.confirmedPair(p, out.Candidate, ""); err != nil {
+					t.Fatalf("historical equality pair rejected: %v", err)
+				}
 			}
 			if tc.name == "six commits" {
+				var contradictory publicationJournal
+				fixtureOK(readJobJSON(dir, publicationFile, &contradictory))
+				e := &contradictory.Effects[1]
+				e.Intent.Before.Proof.Previous = p.BaseID
+				e.Intent.Before.Proof.Digest = e.Intent.baseDigest(e.Intent.Before)
+				e.Disposition.IntentSHA256 = continuationDigest(e.Intent)
+				fixtureOK(contradictory.Effects[0].verify())
+				fixtureOK(e.verify())
+				if _, _, _, err := contradictory.confirmedPair(p, out.Candidate, ""); err == nil {
+					t.Fatal("accepted broken link between individually valid effects")
+				}
 				for _, change := range []func(*publicationJournal){
 					func(j *publicationJournal) { j.Effects[1].Disposition.After.Proof = nil },
 					func(j *publicationJournal) { j.Effects[1].Disposition.After.Proof.Tree = p.BaseID },
@@ -401,6 +426,17 @@ func testForwardCleanup(t *testing.T, f fixture, p approvedPlan, out jobOutcome,
 					return
 				}
 				r.resetBase(t, pre)
+				var tampered publicationJournal
+				fixtureOK(readJobJSON(dir, publicationFile, &tampered))
+				d := tampered.Effects[2].Disposition
+				d.After.Proof = nil
+				d.CleanupReadSHA256 = d.cleanupReadDigest()
+				writeJobRecord(t, dir, publicationFile, tampered)
+				probes := r.probes
+				if _, err := finalizeManagedDraft(ctx, p.JobID, r); err == nil || r.probes != probes || r.pushes != 2 {
+					t.Fatalf("a removed proof reached reconciliation: %v", err)
+				}
+				writeJobRecord(t, dir, publicationFile, j)
 				if _, err := finalizeManagedDraft(ctx, p.JobID, r); err == nil {
 					t.Fatal("reconciled behind verified observation")
 				}
@@ -424,7 +460,10 @@ func testForwardCleanup(t *testing.T, f fixture, p approvedPlan, out jobOutcome,
 				command := cli{in: strings.NewReader(string(fixtureValue(json.Marshal(h)))), out: &output, err: &diag, finalRemote: r}
 				return command.run([]string{"job", "verify-managed-draft-handoff", p.JobID}) == 0
 			}
-			if !handoff(confirmed, "passed") {
+			if scenario == "clean" {
+				pr := leadTranscriptPR{Number: int(result.Draft.Number), BaseRef: p.DraftIntent.BaseRef, HeadRef: p.branchRef()}
+				checkForwardRuns(t, *transcript["final head"][0].CI, r.endpoint, map[string]string{"B": p.BaseID, "T_open": opened, "T": confirmed, "F": result.Final}, pr, int(result.Draft.RepositoryID), func(_ string, state string) bool { return handoff(confirmed, state) })
+			} else if !handoff(confirmed, "passed") {
 				t.Fatal("confirmed base rejected")
 			}
 			live := next()
