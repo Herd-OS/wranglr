@@ -46,6 +46,7 @@ type composeGuestState struct {
 type composeGuestRun struct {
 	dir, in, out  string
 	action        string
+	taskEvidence  composeTaskEvidence
 	req           composeGuestRequest
 	state         composeGuestState
 	chown         func(string, int) error
@@ -133,7 +134,7 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 	default:
 		return errors.New("unrecognized managed guest operation")
 	}
-	err = readComposeArchive(ctx, c.in, g.in, allowed)
+	err = readComposeArchive(ctx, c.in, g.in, allowed, nil)
 	timer.Stop()
 	if err != nil {
 		return err
@@ -213,7 +214,7 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 	}
 	transfer, cancelTransfer := context.WithTimeout(ctx, operationTimeout)
 	defer cancelTransfer()
-	return writeComposeArchive(transfer, c.out, files)
+	return writeComposeArchive(transfer, c.out, files, g.taskEvidence)
 }
 
 func (g *composeGuestRun) pinGuestOutput() error {

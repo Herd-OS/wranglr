@@ -84,16 +84,14 @@ func composeOfflineOperation(action string) bool {
 }
 
 type composeGuestRequest struct {
-	Version        int
-	Proof          recipeRequest
-	Job            jobRequest
-	Owner          string
-	Check          implementationCheck
-	Position       int
-	BudgetMS       int64
-	CheckBytesLeft int64                  `json:",omitempty"`
-	MoreChecks     bool                   `json:",omitempty"`
-	Review         *composePreparedReview `json:",omitempty"`
+	Version  int
+	Proof    recipeRequest
+	Job      jobRequest
+	Owner    string
+	Check    implementationCheck
+	Position int
+	BudgetMS int64
+	Review   *composePreparedReview `json:",omitempty"`
 }
 
 type composeTransferFile struct {
@@ -101,7 +99,7 @@ type composeTransferFile struct {
 	Path string
 }
 
-func writeComposeArchive(ctx context.Context, w io.Writer, files map[string]composeTransferFile) error {
+func writeComposeArchive(ctx context.Context, w io.Writer, files map[string]composeTransferFile, metrics composeTaskEvidence) error {
 	tw := tar.NewWriter(w)
 	var total int64
 	for _, name := range slices.Sorted(maps.Keys(files)) {
@@ -112,6 +110,16 @@ func writeComposeArchive(ctx context.Context, w io.Writer, files map[string]comp
 		}
 		err = packComposeFile(ctx, tw, name, root, file.Path, &total)
 		if err = errors.Join(err, root.Close()); err != nil {
+			return err
+		}
+	}
+	// Both 512 MiB streams and the small receipt fit with room to spare.
+	// Send metrics last, from memory, without opening another guest file.
+	if metrics.complete() && total+int64(len(metrics)) <= composeTransferLimit {
+		if err := tw.WriteHeader(&tar.Header{Name: composeTaskFile, Mode: 0600, Size: int64(len(metrics)), Typeflag: tar.TypeReg, Format: tar.FormatUSTAR}); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(tw, string(metrics)); err != nil {
 			return err
 		}
 	}
@@ -138,7 +146,7 @@ func packComposeFile(ctx context.Context, tw *tar.Writer, name string, root *os.
 	return ctx.Err()
 }
 
-func readComposeArchive(ctx context.Context, r io.Reader, dir string, allowed map[string]int64) error {
+func readComposeArchive(ctx context.Context, r io.Reader, dir string, allowed map[string]int64, metrics *composeTaskEvidence) error {
 	tr := tar.NewReader(r)
 	var total int64
 	for {
@@ -150,9 +158,22 @@ func readComposeArchive(ctx context.Context, r io.Reader, dir string, allowed ma
 			return err
 		}
 		limit, ok := allowed[h.Name]
+		isMetric := metrics != nil && h.Name == composeTaskFile
+		if isMetric {
+			limit, ok = composeTaskLimit, true
+		}
 		total += h.Size
 		if !ok || filepath.Base(h.Name) != h.Name || h.Typeflag != tar.TypeReg || h.Size < 0 || h.Size > limit || total > composeTransferLimit {
 			return errors.New("managed Compose returned an unapproved transfer entry")
+		}
+		if isMetric {
+			data := make([]byte, h.Size)
+			if _, err := io.ReadFull(contextReader{ctx, tr}, data); err != nil {
+				return err
+			}
+			*metrics = composeTaskEvidence(data)
+			metrics = nil // Reject duplicates through the normal allowlist.
+			continue
 		}
 		f, err := os.OpenFile(filepath.Join(dir, h.Name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
@@ -205,7 +226,7 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 		return err
 	}
 	defer input.Close()
-	if err := writeComposeArchive(ctx, input, files); err != nil {
+	if err := writeComposeArchive(ctx, input, files, ""); err != nil {
 		return err
 	}
 	if _, err := input.Seek(0, io.SeekStart); err != nil {
@@ -245,7 +266,11 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 	}
 	inventory := map[string]int64{composeBoundaryErrorFile: smallFileLimit}
 	maps.Copy(inventory, allowed)
-	if err := readComposeArchive(ctx, out, received, inventory); err != nil {
+	var metrics *composeTaskEvidence
+	if action == "check" || action == "proof-validate" {
+		metrics = new(composeTaskEvidence)
+	}
+	if err := readComposeArchive(ctx, out, received, inventory, metrics); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(received)
@@ -286,6 +311,9 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 		if _, err := os.Stat(filepath.Join(received, "prepared.json")); err != nil {
 			return errors.New("managed prepare did not return its required prepared evidence")
 		}
+	}
+	if metrics != nil {
+		metrics.retain(e.dir, req.Job.Attempt, req.Position)
 	}
 	return boundaryFailure
 }

@@ -466,16 +466,8 @@ func superviseComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, st
 		cmd.Stdout, cmd.Stderr = &taskOut, &taskErr
 	}
 	recordExhaustion := func() {
-		line := sample().diagnostic(before)
-		budget, ok := ctx.Value(composeDiagnosticKey{}).(composeDiagnosticBudget)
-		stdoutBytes := implementationByteLimit - stdoutCapture.left
-		stderrBytes := implementationByteLimit - stderrCapture.left
-		if ok && !budget.fits(status, stdoutBytes, stderrBytes, int64(len(line))) {
-			return
-		}
-		if int64(len(line)) <= stderrCapture.left {
-			// Best effort, before the supervisor hashes the original evidence.
-			_, _ = files[1].WriteString(line)
+		if evidence, ok := ctx.Value(composeDiagnosticKey{}).(*composeTaskEvidence); ok {
+			*evidence = composeTaskEvidence(sample().diagnostic(before))
 		}
 	}
 	cmd.Cancel = func() error {
@@ -503,8 +495,7 @@ func superviseComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, st
 		return status, reapErr
 	}
 	if taskOut.exhausted || taskErr.exhausted {
-		// Decide headroom after observing the outcome, before closing the files.
-		defer recordExhaustion()
+		recordExhaustion()
 	}
 	if stdoutCapture.failed || stderrCapture.failed {
 		return status, errors.New("process stream exceeded transfer limits or could not be captured")
@@ -557,7 +548,7 @@ func composeReap() error {
 	}
 }
 
-func (g composeGuestRun) check(control context.Context) (err error) {
+func (g *composeGuestRun) check(control context.Context) (err error) {
 	phase := composeGuestCheckInputs
 	defer func() {
 		if err != nil {
@@ -631,7 +622,8 @@ func (g composeGuestRun) check(control context.Context) (err error) {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: composeCheckUID, Gid: composeCheckUID}}
 	out, diagnostic := implementationLog(g.req.Position, "stdout"), implementationLog(g.req.Position, "stderr")
-	ctx = context.WithValue(ctx, composeDiagnosticKey{}, g.diagnosticBudget())
+	g.taskEvidence = ""
+	ctx = context.WithValue(ctx, composeDiagnosticKey{}, &g.taskEvidence)
 	status, err := g.process(ctx, cmd, g.out, out, diagnostic)
 	if err != nil {
 		return err

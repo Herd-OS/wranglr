@@ -35,33 +35,34 @@ func (s *composeTaskStream) Write(p []byte) (int, error) {
 
 type composeDiagnosticKey struct{}
 
-type composeDiagnosticBudget struct {
-	left       int64
-	moreChecks bool
-	proof      bool
+const (
+	composeTaskFile  = "task-metrics"
+	composeTaskLimit = 512
+)
+
+// A single independent item per check. Never include it in a stream digest,
+// the proof log, or an artifact inventory.
+type composeTaskEvidence string
+
+func (m composeTaskEvidence) complete() bool {
+	return len(m) <= composeTaskLimit && strings.HasPrefix(string(m), "\nchecker process capacity: pids.max=") &&
+		(strings.HasSuffix(string(m), " source=local\n") || strings.HasSuffix(string(m), " source=unknown\n"))
 }
 
-func (g composeGuestRun) diagnosticBudget() composeDiagnosticBudget {
-	if g.action == "proof-validate" {
-		// Setup concatenates both streams into one validation log.
-		return composeDiagnosticBudget{left: implementationByteLimit, proof: true}
+func (m composeTaskEvidence) retain(dir string, attempt, position int) {
+	if !m.complete() {
+		return
 	}
-	left := g.req.CheckBytesLeft
-	if g.req.Job.Mode != finalMode {
-		// Only optional diagnostics reserve the later candidate.diff.
-		left -= implementationByteLimit
+	name := fmt.Sprintf("attempt-%d-%s", attempt, implementationLog(position, "tasks"))
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return
 	}
-	return composeDiagnosticBudget{left: left, moreChecks: g.req.MoreChecks}
-}
-
-func (b composeDiagnosticBudget) fits(status composeNativeStatus, stdout, stderr, size int64) bool {
-	// Keep collected.json the same size, including after the owner digest rewrite.
-	if !b.proof && len(strconv.FormatInt(stderr, 10)) != len(strconv.FormatInt(stderr+size, 10)) {
-		return false
+	n, err := f.WriteString(string(m))
+	if f.Close() != nil || err != nil || n != len(m) {
+		_ = os.Remove(path)
 	}
-	used := stdout + stderr
-	// A passing check must leave all remaining space for later originals.
-	return (!b.moreChecks || status.code() != nil) && used <= b.left && size <= b.left-used
 }
 
 type composeTaskSample struct {

@@ -205,6 +205,7 @@ func TestManagedValidationRepair(t *testing.T) {
 		{"legacy", "", "validation_failed", "removed", 1, []string{"check_failed"}},
 		{"zero", "0", "validation_failed", "removed", 1, []string{"check_failed"}},
 		{"infrastructure", "1", "blocked", "removed", 1, []string{"unclassified_exit_2"}},
+		{"direct-eagain", "1", "blocked", "removed", 1, []string{"launch"}},
 		{"vet-capacity", "1", "blocked", "removed", 1, []string{"unclassified_exit_2"}},
 		{"timeout", "1", "timeout", "removed", 1, []string{"timeout"}},
 		{"second", "1", "validation_failed", "removed", 2, []string{"check_failed", "check_failed"}},
@@ -294,10 +295,21 @@ func TestManagedValidationRepair(t *testing.T) {
 					}
 					continue
 				}
-				if tc.scenario == "vet-capacity" {
+				if tc.scenario == "vet-capacity" || tc.scenario == "direct-eagain" {
 					log := contents(t, filepath.Join(dir, implementationLog(3, "stderr")))
-					if attempt.FailedExit != nil || !strings.Contains(log, "fork/exec") || !strings.Contains(log, "checker process capacity: pids.max=unknown") || !strings.Contains(log, "source=unknown") {
-						t.Fatalf("missing capacity evidence or repairable exit: %s", log)
+					metrics := contents(t, filepath.Join(a.directory(), "compose-owner", "attempt-1-check-0004.tasks"))
+					if attempt.FailedExit != nil || attempt.FailedCheck != 4 || !strings.Contains(metrics, "source=unknown") {
+						t.Fatalf("missing capacity evidence or repairable exit: %+v %q", attempt, metrics)
+					}
+					if tc.scenario == "direct-eagain" {
+						if last.Status != "launch" || code != nil || log != "" || contents(t, filepath.Join(dir, implementationLog(3, "stdout"))) != "" ||
+							!strings.Contains(metrics, "pids.max=1024 pids.peak=900") {
+							t.Fatalf("changed launch evidence: %+v %q", last, metrics)
+						}
+						continue
+					}
+					if log != vetCapacityReport || !strings.Contains(metrics, "pids.max=unknown") {
+						t.Fatalf("changed vet evidence: %q %q", log, metrics)
 					}
 				}
 				wantExit := map[string]int{"passed": 0, "check_failed": 1, "unclassified_exit_2": 2}[want]

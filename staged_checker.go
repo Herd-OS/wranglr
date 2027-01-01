@@ -138,7 +138,6 @@ func (c composeRecipe) managedFinal(ctx context.Context, settings composeSetting
 			return err
 		}
 		wire.Position, wire.Check, wire.BudgetMS = i, check, intent.Seconds*1000-receipt.Elapsed
-		wire.MoreChecks = i+1 < len(checks)
 		if wire.BudgetMS <= 0 {
 			return errors.New("final check time exhausted")
 		}
