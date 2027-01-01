@@ -519,11 +519,46 @@ HTTPS, disable Git HTTP redirects and verify the explicit repository URL and
 GitHub repository identity. For another approved transport, verify its host-to-
 repository mapping or stop. Keep authentication on the host.
 
-Check that the live base equals `B`, the topic differs from both the base and
-the repository's current default branch, the topic ref is absent, and there
-is no existing PR for the topic in any state. Match the full refs and head
-repository when inspecting results. A query failure, existing topic/PR or
-changed base blocks publication.
+### Verify the base during first delivery
+
+Keep `B` as the tested base for the sealed job and outgoing inspection. For
+the authorized first push and creation, start the last verified base at `B`.
+Use this same procedure for ordinary and managed openings, including an
+accepted private repair. The existing grant covers a verified clean advance
+on the same full ref. Preserve all check, collection and review receipts.
+Base movement alone calls for no new approval, validation, edit or CI rerun.
+
+At each stage read the approved full refs with `git ls-remote --refs` over
+the exact approved transport and endpoint. Require a single full commit OID
+for the base and the expected topic state. Reject unexpected or duplicate
+rows. Pin the repository ID, full name and default ref throughout. The topic
+must differ from the base and default branch. Immediately before pushing
+require that the topic ref is absent and there is no existing PR for the
+topic in any state. Enumerate all matches at each opening stage. Stop on
+incomplete reads, Git and GitHub disagreement or any identity change.
+
+Use complete history and the hardened object environment above. Require
+`B` to be an ancestor of the exact outbound commit. When the base is still
+`B` and has never advanced, no acquisition or merge probe is needed.
+Otherwise verify that both `B` and the last verified base are ancestors of
+the observed base, allowing equality. Use a private scratch repository with
+read-only access to verified delivery objects. Fetch missing objects only
+from the approved full base ref, without tags or submodules, and verify its
+fetched tip equals the observation. Disable inherited configuration, filters
+and custom merge drivers. Bound all operations. Run
+`git merge-tree --write-tree OBSERVED OUTBOUND` with full commit OIDs.
+Require success and an exact valid result tree. Never publish this tree or
+count it as validation. Re-read repository, refs, matching PRs and any
+numbered draft after the probe and require identical observations. Stop on
+conflict, rewind, unavailable proof or movement during the probe.
+
+Record each stage's predecessor, verified base, exact outbound OID and Git
+proof in the private effect history with the repository, refs and draft
+identity. Resume from the latest verified observation, including verified
+reads during an uncertain effect. Failed reads grant no advance. Keep each
+intent durable before its one write. Fence an uncertain effect even if the
+next read looks favorable. Preserve all receipts and use observation-only
+reconciliation without repeating the write.
 
 Write the body from the actual inspected changes before pushing. Include the
 checks completed and their revision, pending checks or limits, and the commit
@@ -624,16 +659,26 @@ Push only the approved topic using an explicit source OID and the absence
 lease `--force-with-lease="$topic_ref:"`, with
 `"$endpoint" "$candidate:$topic_ref"` as the endpoint and refspec. Disable
 follow-tags and submodule recursion. Verify the remote topic is exactly `C`
-and confirm the base and PR preconditions still hold. Use authorized read
+and repeat the base proof against `C` with no matching PR. Repeat these
+checks immediately before creation, chaining each verified advance. Use authorized read
 access to verify that the immutable remote permalink at `S` resolves to the
-raw bytes with the exact approved digest before creating the draft. Run
-`gh pr create --repo HOST/OWNER/REPO --draft --base BASE --head TOPIC --title TITLE --body-file BODY`
-with explicit values. Use the already pushed branch. Avoid automatic pushing,
+raw bytes with the exact approved digest before creating the draft.
+Choose a single create operation that returns the full PR identity, refs
+and OIDs. Use the repository-scoped create API if the CLI only returns a URL.
+Use the exact explicit arguments represented by
+`gh pr create --repo HOST/OWNER/REPO --draft --base BASE --head TOPIC --title TITLE --body-file BODY`.
+Use the already pushed branch. Avoid automatic pushing,
 forking, `--fill` and all review requests. Create the draft before full Lead
 acceptance or a separate local review by the owner.
 
 Verify the returned PR by its identity, including draft status, base and head
-repositories and refs, pinned base OID and head OID `C`. Verify the same
+repositories and refs, verified base OID and head OID `C`. Require the
+creation response to identify the exact draft, repository, refs and `C`.
+An incomplete response fences this effect. Never issue a second create.
+Require exactly one match and the same numbered open draft. If the
+response base differs from the current base, prove that it extends the
+pre-create base, merges cleanly with `C` and is ancestral to the confirmation
+base. Verify the confirmation against `C` and retain it as `T_open`. Verify the same
 exact title, body, appendix and creation metadata from the intent before
 publishing the disposition. Keep its number, node ID, repository ID and full
 name, host and URL in the private handoff context and use only that identity.
@@ -880,23 +925,27 @@ on a hold and lead with the blocker and available next action.
 
 After the command releases the lock, `ci_pending` means delivery remains
 unfinished. Follow only [Bind the check evidence](final-head.md#bind-the-check-evidence)
-on this numbered open draft at `B` and `F`. Require the approved Checks workflow,
+on this numbered open draft at live base `L` and `F`. The confirmed cleanup
+receipt pins the actual base `T` at confirmation. Start `L` there and preserve
+`T` on replay. Require the approved Checks workflow,
 current attempt, `go (ubuntu-latest)`, `go (macos-latest)`, `plugin-check` and
 all additional required gates. Verify each direct checkout or actual merge with ordered
-parents `B, F` under that policy. Retain source and tested revisions separately. Run
+parents `L, F` under that policy. Retain source and tested revisions separately. Run
 `wranglr job verify-managed-draft-handoff ORIGINAL_JOB < handoff.json`.
 Construct that private JSON object from the Lead's verified results.
 
 - Keep the command's complete JSON as `initial`. Record the independent
-  draft observation in `observation` using the same fields as
-  `initial.cleanup_push.after`, plus the verbatim historical link in
+  draft observation at verified `L` in `observation` using the same fields as
+  `initial.cleanup_push.after` with both base OIDs updated and the host's
+  internal `base_proof` omitted, plus the verbatim historical link in
   `appendix`. Include exact creation metadata and raw appendix digest.
 - Supply the full `source` OID and the Lead's `disposition`. Only `passed`
   can qualify. Keep the complete per-gate and checkout evidence in the
   private Lead observation described in the policy. The command checks
   the binding and repeats the draft reads. It cannot qualify CI itself.
 
-The adapter repeats confirmed finalization read-only after CI reads and
+The adapter replays confirmed finalization and records any verified live
+advance separately after CI reads and
 immediately at handoff. Require exit zero and `{"eligible":true}`. Keep pending results
 pending. Missing, ambiguous, stale or failed evidence or drift blocks completion.
 Report completion only when all gates succeed. Report the open draft URL,
@@ -934,18 +983,45 @@ Retain the approved contract in PR history. Before pushing `F`, repeat the
 rendered body and the encoded spec path at the full OID of `F`'s sole parent.
 Compare the linked blob byte for byte with the latest approved contract.
 
+### Confirm cleanup and the authorized description
+
+For both the managed finalizer and ordinary authorized delivery, only an
+exact deletion of the approved spec in a sole child `F` of `C` qualifies for
+a forward base on this push. Verify the prepared commit, publishability and
+every required check at `F` first. Apply [the base procedure](#verify-the-base-during-first-delivery)
+against `F` before and after the push, starting from `T_open`, even if
+`T_open` was already proved against `C`. Keep the exact numbered open draft,
+metadata, payload and raw appendix fixed. Confirm Git and GitHub at `C`
+before the push and at `F` afterward. Save the actual confirmed base as
+`T`. An uncertain cleanup blocks editing and CI until observation-only
+[reconciliation](recovery.md#reconcile-one-outstanding-effect) confirms the
+recorded effect. Preserve the original intent
+and disposition. Managed repaired drafts retain their body unchanged.
+
 On the authorized draft path, recheck that the topic differs from the base and
 the current default branch. Confirm the recorded PR's identity, draft status,
-base and head repositories and refs, pinned base `B` and remote topic and PR
+base and head repositories and refs, verified base and remote topic and PR
 head at `C`. Require `git merge-base --is-ancestor C F` and distinct OIDs. Push only `F` using the explicit
 endpoint, topic refspec and exact `--force-with-lease="$topic_ref:$candidate"`
 lease for `C`. Verify the remote ref and recheck that the same draft still
-has the approved repositories, refs and pinned base, with actual PR head at
-`F`. Update that draft's body by recorded identity with the final summary,
+has the approved repositories, refs and pinned base branch, with actual PR head at
+`F`. For separately approved documentation commits between `C` and `P`,
+keep the original exact `B` requirement for the cleanup push.
+
+For the ordinary authorized edit, begin at `T` or the latest verified
+live checkpoint. Verify the exact old payload before recording the edit
+intent. Apply the base procedure against `F` before editing and again at
+confirmation, allowing another clean advance. Keep the local topic, Git
+and numbered PR at `F`. Update that draft's body by recorded identity with the final summary,
 pending checks/limits and the appendix permalink derived from `F`'s parent.
 Follow the [open findings guidance](#unresolved-review-findings) when editing.
 Confirm the body on the same draft and that the permalink still resolves to
 the exact approved raw bytes. Treat push and body update as separate effects.
+Require the exact authorized new payload. Preserve the cleanup receipt and
+edit disposition and carry the last verified live base into CI. Fence any
+uncertain response, payload or identity until
+[reconciliation](recovery.md#reconcile-one-outstanding-effect).
+Later updates and repairs retain their own authorization rules.
 
 On the unpublished path, put the private delivery repository, topic ref and
 local appendix locator in the linked private record. In either case record `B`, `C`, `F`,

@@ -542,6 +542,9 @@ if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fi
 			t.Fatalf("first draft failed to reverify the check evidence before publication: %v", err)
 		}
 		assertAbsent(t, filepath.Join(dir, publicationFile))
+		t.Run("forward delivery", func(t *testing.T) {
+			testForwardCleanup(t, f, p, out, delivery.DeliveryGitDir, input, log, transcript)
+		})
 		t.Run("refuse unsafe finalization", func(t *testing.T) {
 			testFinalizationRefusals(t, f, p, out, delivery.DeliveryGitDir, input, stream, log)
 		})
@@ -839,6 +842,37 @@ func testFinalizationRefusals(t *testing.T, f fixture, p approvedPlan, out jobOu
 				if saved.verifyCleanupRecord() == nil {
 					t.Fatal("accepted reordered cleanup observations")
 				}
+				var legacy publicationJournal
+				fixtureOK(readJobJSON(dir, publicationFile, &legacy))
+				e := &legacy.Effects[2]
+				e.Intent.BindCleanupRead = false
+				e.Disposition.CleanupReadSHA256 = ""
+				e.Disposition.IntentSHA256 = continuationDigest(e.Intent)
+				confirmed := legacy.Reconciliations[1].Result.After
+				for _, tc := range []struct {
+					defaultRef, reason string
+				}{
+					{confirmed.Refs.DefaultRef, "Git and GitHub must agree on the pinned open draft, repository, exact base and topic"},
+					{"refs/heads/other-default", "default branch changed during publication"},
+				} {
+					failed := confirmed
+					failed.Refs.Base, failed.Refs.GitBase = p.CommitID, p.CommitID
+					failed.Refs.DefaultRef = tc.defaultRef
+					first := cleanupObservation{Sequence: 1, Previous: continuationDigest(*e), Result: publicationDisposition{
+						IntentSHA256: continuationDigest(e.Intent), After: failed, Outcome: "unresolved", Reason: tc.reason,
+					}}
+					first.Digest = continuationDigest(first)
+					second := cleanupObservation{Sequence: 2, Previous: first.Digest, Result: publicationDisposition{
+						IntentSHA256: continuationDigest(e.Intent), After: confirmed, Outcome: "confirmed",
+					}}
+					second.Digest = continuationDigest(second)
+					legacy.Reconciliations = []cleanupObservation{first, second}
+					writeJobRecord(t, dir, publicationFile, legacy)
+					got, err := finalizeDraft(ctx, p.JobID, remote, true)
+					if err != nil || got.Base != p.BaseID || got.Effect.Outcome != "confirmed" {
+						t.Fatalf("historical cleanup lost equality confirmation after %q: %+v, %v", tc.reason, got, err)
+					}
+				}
 			}
 			if remote.pushes != pushes || remote.creationCount != 1 || remote.body != body {
 				t.Fatal("unexpected publication effect")
@@ -944,7 +978,7 @@ func testBoundHandoffChanges(t *testing.T, valid draftHandoff) {
 	} {
 		h := valid
 		change(&h)
-		if h.verifyCI() == nil {
+		if h.verifyCI(valid.Observation) == nil {
 			t.Errorf("accepted %s", name)
 		}
 	}

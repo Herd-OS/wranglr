@@ -37,7 +37,7 @@ type cli struct {
 	verbose        bool
 	pluginHome     pluginClient
 	finalRemote    finalizationRemote
-	confirmedOnly  bool
+	liveDraft      *publicationObservation
 	in             io.Reader
 	out, err       io.Writer
 	setupAuthOwner composeAuthOwner

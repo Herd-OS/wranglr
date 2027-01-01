@@ -200,6 +200,32 @@ func addReleaseGate(c *leadCIObservation, checkout string) {
 func TestLeadFinalHeadTranscript(t *testing.T) {
 	var transcript map[string][]leadTranscriptEvent
 	fixtureOK(decodeJobJSON([]byte(contents(t, "testdata/lead-delivery-transcript.json")), &transcript))
+	t.Run("cleanup base remains current", func(t *testing.T) {
+		f, pr := forwardLeadDelivery(t, transcript["preauthorized findings"], "cleanup base current")
+		if f.oid["L"] != "" || !fixtureDraftAt(t, f, "T", "F", pr) {
+			t.Fatal("missing draft at the confirmed cleanup base")
+		}
+		handoffs := 0
+		checkForwardRuns(t, *transcript["final head"][0].CI, f.remote, f.oid, pr, 99, func(live, state string) bool {
+			if state != "passed" || live != "T" || !fixtureDraftAt(t, f, live, "F", pr) || bareTopic(t, f.store) != f.oid["F"] {
+				return false
+			}
+			handoffs++
+			return true
+		})
+		if handoffs != 1 {
+			t.Fatalf("expected one handoff at the confirmed cleanup base, got %d", handoffs)
+		}
+	})
+	t.Run("queued during first delivery", func(t *testing.T) {
+		f, pr := forwardLeadDelivery(t, transcript["preauthorized findings"], "forward")
+		if !fixtureDraftAt(t, f, "L", "F", pr) {
+			t.Fatal("missing live draft")
+		}
+		checkForwardRuns(t, *transcript["final head"][0].CI, f.remote, f.oid, pr, 99, func(live, state string) bool {
+			return state == "passed" && fixtureDraftAt(t, f, live, "F", pr) && bareTopic(t, f.store) == f.oid["F"]
+		})
+	})
 	f := newLeadDeliveryFixture(t, false)
 	published := transcript["published"]
 	if _, blocker := replayLeadDeliveryTranscript(t, f, published, true); blocker != "" {
@@ -562,4 +588,68 @@ func TestLeadFinalHeadTranscript(t *testing.T) {
 			t.Fatalf("read-only CI or a stale decision caused effects: %v", effects)
 		}
 	})
+}
+
+// A previously verified base is stale only when the entire run, including
+// the actual checkout and nonempty associations, binds to that earlier pair.
+func fixtureFirstDeliveryRun(t *testing.T, f leadDeliveryFixture, live string, pr leadTranscriptPR, ci leadCIObservation, repository int, previous ...string) string {
+	t.Helper()
+	state := fixtureCheckEvidence(t, f, live, "F", pr, ci, repository)
+	if state != "unbound" {
+		return state
+	}
+	for _, base := range previous {
+		if base != live && fixtureCheckEvidence(t, f, base, "F", pr, ci, repository) == "passed" {
+			return "pending"
+		}
+	}
+	return state
+}
+
+func checkForwardRuns(t *testing.T, passing leadCIObservation, remote string, oids map[string]string, pr leadTranscriptPR, repository int, handoff func(string, string) bool) {
+	t.Helper()
+
+	passing.RepositoryID = repository
+	f := leadDeliveryFixture{store: remote, oid: maps.Clone(oids)}
+	g := planningGit{dir: remote, bare: true}
+	id := planningIdentity{"Checks", "checks@fixture.invalid", "Checks", "checks@fixture.invalid"}
+	for _, base := range []string{"B", "T_open", "T", "L"} {
+		if f.oid[base] == "" {
+			continue
+		}
+		tree := strings.TrimSpace(fixtureValue(g.output("merge-tree", "--write-tree", f.oid[base], f.oid["F"])))
+		f.oid["merge-"+base] = strings.TrimSpace(fixtureValue(g.input("CI checkout", id.environment(), "commit-tree", tree, "-p", f.oid[base], "-p", f.oid["F"])))
+	}
+	current, cleanupRun := "L", "pending"
+	if f.oid["L"] == "" {
+		current, cleanupRun = "T", "passed"
+	}
+	for _, tc := range []struct{ base, checkout, want string }{
+		{"B", "merge-B", "pending"}, {"T_open", "merge-T_open", "pending"}, {"T", "merge-T", cleanupRun}, {"L", "queued", "pending"},
+		{"L", "wrong PR", "unbound"}, {"L", "merge-L", "passed"}, {"L", "F", "passed"},
+	} {
+		if f.oid[tc.base] == "" {
+			continue
+		}
+		ci := passing
+		ci.Gates = slices.Clone(passing.Gates)
+		ci.RunPRs = []leadCIAssociation{{pr.Number, repository, repository, pr.BaseRef, pr.HeadRef, tc.base, "F"}}
+		ci.SuitePRs = slices.Clone(ci.RunPRs)
+		checkout := tc.checkout
+		switch checkout {
+		case "wrong PR":
+			ci.RunPRs[0].Number++
+			checkout = "merge-L"
+		case "queued":
+			ci.Gates[0].Status = "queued"
+			checkout = "merge-L"
+		}
+		for n := range ci.Gates {
+			ci.Gates[n].Checkout, ci.Gates[n].CheckoutStep.Output = checkout, checkout
+		}
+		state := fixtureFirstDeliveryRun(t, f, current, pr, ci, repository, "B", "T_open", "T")
+		if state != tc.want || handoff(current, state) != (state == "passed") {
+			t.Fatalf("checkout %s classified %s, expected %s", tc.checkout, state, tc.want)
+		}
+	}
 }

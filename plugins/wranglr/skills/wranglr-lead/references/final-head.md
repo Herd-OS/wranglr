@@ -5,8 +5,12 @@ job, bound owner decision, accepted candidate `C`, pinned base `B`,
 spec commit `S`, appendix parent `P`, deletion commit `F` and raw spec digest.
 Keep these records immutable. Before publication-side reads, reconciliation or
 writes, match [sealed authority and the owner decision](delivery.md#verify-publication-authority)
-to the scope, exact transport, destination and refs. The accepted current PR
-base `T` starts at `B`.
+to the scope, exact transport, destination and refs. For first delivery keep cleanup's confirmed
+base `T` immutable. The live base `L` starts at `T` and advances only through
+[verified observations](delivery.md#verify-the-base-during-first-delivery)
+against exact `F`. Resume from the latest private checkpoint, including
+description and CI observations. Preserve each predecessor, admitted base
+and Git proof with the cleanup receipt, repository, refs and draft identity.
 For a local-only handoff, report PR CI as not observed. With authorized access
 unavailable, preserve the accepted delivery and report the publication or CI
 blocker.
@@ -21,9 +25,23 @@ verification gaps. The automatic repair path below applies only to the
 ordinary draft workflow. Apply [publication recovery](recovery.md) first
 whenever a pending effect would affect the observed binding.
 
+During first delivery bracket the gate reads with verified observations
+and recheck immediately before handoff. Require the same open draft, title,
+body, creation metadata and raw appendix at each observation. A verified
+advance during collection or at the final recheck invalidates earlier merge
+evidence. Record the new checkpoint and repeat the reads within the existing
+bound. A correctly attributed older run on this PR and `F` with a previous
+verified base is stale. Keep CI pending when no current matching merge run
+is available. Contradictory association or unavailable provenance blocks.
+A permitted direct checkout can still qualify after fresh verification.
+Never push, edit, rerun Actions or repeat validation solely for a clean
+advance or a pending gate. Opening and merge probes confer no CI result.
+For later owner or repair updates use their separately approved exact base
+`T` in place of `L` throughout these checks.
+
 1. In the hardened delivery environment, read the exact base and topic refs
    from the approved endpoint using `git ls-remote --refs`. Require one exact
-   row per full ref and the expected `T` and `F`. Match the direct local final
+   row per full ref and the verified `L` and `F`. Match the direct local final
    topic at `F`. Read the authorized repository's ID, owner/name and default
    branch, and the numbered PR's ID, URL, state and draft flag. Match the exact
    recorded open draft, both same-repository identities, full refs and GitHub
@@ -79,7 +97,7 @@ whenever a pending effect would affect the observed binding.
    `F`, including a same-run `release-candidate` job selecting the PR head.
    For a merge checkout, read the actual Git object or
    `repos/OWNER/REPO/git/commits/OID` and verify its full ID and exactly two
-   ordered parents `T, F` (`B, F` for the first repaired draft). Require one
+   ordered parents `L, F` for the current observation. Require one
    consistent merge OID among merge-tested jobs. Reject a predecessor such
    as `C` presented as a merge, an unexpected checkout kind or contradictory
    checkout outputs. The entire chain must hold even with empty association
@@ -103,7 +121,8 @@ whenever a pending effect would affect the observed binding.
    infrastructure or identity blocker prevents repair. Preserve the gates and
    their permissions.
 
-Keep a private observation with the original job and decision, numbered PR
+Keep a private observation with live base `L`, source `F`, the exact local
+validation revision, original job and decision, numbered PR
 identity, refs and OIDs, workflow/app/suite/run/attempt and job/check IDs,
 tested OID and revision kind, structured status/conclusion, read time,
 evidence locators, disposition and next action. Sanitize and bound a failure
