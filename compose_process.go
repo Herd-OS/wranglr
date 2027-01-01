@@ -431,6 +431,16 @@ func composeRunProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr s
 }
 
 func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string, reap func() error) (composeNativeStatus, error) {
+	// Only configured checks use implementationLog streams.
+	var sample func() composeTaskSample
+	if strings.HasPrefix(stderr, "check-") {
+		root, localEvents := composeTaskRoot()
+		sample = func() composeTaskSample { return sampleComposeTasks(root, localEvents) }
+	}
+	return superviseComposeProcess(ctx, cmd, out, stdout, stderr, reap, sample)
+}
+
+func superviseComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stderr string, reap func() error, sample func() composeTaskSample) (composeNativeStatus, error) {
 	var status composeNativeStatus
 	files := make([]*os.File, 0, 2)
 	for _, name := range []string{stdout, stderr} {
@@ -448,6 +458,20 @@ func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stde
 	stdoutCapture := &composeLimitedWriter{w: files[0], left: implementationByteLimit}
 	stderrCapture := &composeLimitedWriter{w: files[1], left: implementationByteLimit}
 	cmd.Stdout, cmd.Stderr = stdoutCapture, stderrCapture
+	var taskOut, taskErr composeTaskStream
+	var before composeTaskSample
+	if sample != nil {
+		before = sample()
+		taskOut.Writer, taskErr.Writer = stdoutCapture, stderrCapture
+		cmd.Stdout, cmd.Stderr = &taskOut, &taskErr
+	}
+	recordExhaustion := func() {
+		line := sample().diagnostic(before)
+		if int64(len(line)) <= stderrCapture.left {
+			// Best effort, before the supervisor hashes the original evidence.
+			_, _ = files[1].WriteString(line)
+		}
+	}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
@@ -460,6 +484,9 @@ func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stde
 		return status, err
 	}
 	if err := cmd.Start(); err != nil {
+		if sample != nil && errors.Is(err, syscall.EAGAIN) {
+			recordExhaustion()
+		}
 		status.Status, status.Elapsed = "launch", 1
 		return status, nil
 	}
@@ -468,6 +495,9 @@ func captureComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, stde
 	status.Elapsed = int64((time.Since(start) + time.Millisecond - 1) / time.Millisecond)
 	if reapErr := reap(); reapErr != nil {
 		return status, reapErr
+	}
+	if taskOut.exhausted || taskErr.exhausted {
+		recordExhaustion()
 	}
 	if stdoutCapture.failed || stderrCapture.failed {
 		return status, errors.New("process stream exceeded transfer limits or could not be captured")

@@ -346,6 +346,7 @@ type composeResource struct {
 		Tty, OpenStdin bool
 	}
 	HostConfig struct {
+		PidsLimit                  int64
 		PidMode, NetworkMode       string
 		Privileged, ReadonlyRootfs bool
 		Tmpfs                      map[string]string
@@ -403,6 +404,9 @@ func (e composeEngine) inspectResource(ctx context.Context, kind string, claim c
 }
 
 func (e composeEngine) verifyContainer(r composeResource, action string) error {
+	if r.HostConfig.PidsLimit != composeTaskLimit(action) {
+		return errors.New("Compose container differs from the approved task limit")
+	}
 	return e.verifyContainerLaunch(r, action, false, "")
 }
 
@@ -739,6 +743,15 @@ func composeVolume(target, subpath string, readOnly bool) map[string]any {
 	return map[string]any{"type": "volume", "source": "work", "target": target, "read_only": readOnly, "volume": options}
 }
 
+func composeTaskLimit(action string) int64 {
+	switch action {
+	case "check", "proof-validate":
+		return 1024
+	default:
+		return 512
+	}
+}
+
 func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	var model struct {
 		Services map[string]map[string]any `json:"services"`
@@ -751,6 +764,7 @@ func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	svc := model.Services["job"]
 	svc["image"], svc["container_name"] = e.owner.Image, name
 	svc["pull_policy"] = "never"
+	svc["pids_limit"] = composeTaskLimit(action)
 	svc["labels"] = map[string]string{composeOwnerLabel: e.owner.Name}
 	svc["entrypoint"], svc["command"] = []string{composeGuestBinary}, []string{composeRunner, "guest", action}
 	svc["network_mode"] = "none"

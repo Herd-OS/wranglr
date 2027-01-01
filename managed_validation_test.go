@@ -116,6 +116,10 @@ func fixtureValidationWriter(dir, job, prompt string, repair bool) implementatio
 		}
 	} else {
 		switch string(scenario) {
+		case "vet-capacity":
+			script = string(fixtureValue(os.ReadFile(filepath.Join(job, "fixture-vet"))))
+		case "timeout":
+			script = "#!/bin/sh\nwhile :; do :; done\n"
 		case "infrastructure":
 			script = "#!/bin/sh\nexit 2\n"
 		case "unrelated", "dirty-blocker", "committed-blocker":
@@ -184,6 +188,7 @@ func sealValidationFixture(t *testing.T, b planningBrief, scenario string) appro
 
 func TestManagedValidationRepair(t *testing.T) {
 	requireOwnerFixtureHost(t)
+	full := contents(t, "scripts/check-cli-full")
 	legacy := historicalValidationApprovals(t)["local"]
 	for _, tc := range []struct {
 		scenario         string
@@ -200,6 +205,8 @@ func TestManagedValidationRepair(t *testing.T) {
 		{"legacy", "", "validation_failed", "removed", 1, []string{"check_failed"}},
 		{"zero", "0", "validation_failed", "removed", 1, []string{"check_failed"}},
 		{"infrastructure", "1", "blocked", "removed", 1, []string{"unclassified_exit_2"}},
+		{"vet-capacity", "1", "blocked", "removed", 1, []string{"unclassified_exit_2"}},
+		{"timeout", "1", "timeout", "removed", 1, []string{"timeout"}},
 		{"second", "1", "validation_failed", "removed", 2, []string{"check_failed", "check_failed"}},
 		{"unrelated", "1", "blocked", "quiescent_retained", 2, []string{"check_failed"}},
 		{"dirty-blocker", "1", "ambiguous", "quiescent_retained", 2, []string{"check_failed"}},
@@ -219,6 +226,9 @@ func TestManagedValidationRepair(t *testing.T) {
 			before := contents(t, handoff)
 			if tc.scenario == "legacy" && strings.Contains(before, "validation_repairs") {
 				t.Fatal("legacy handoff gained an allowance")
+			}
+			if tc.scenario == "vet-capacity" {
+				write(t, filepath.Join(a.directory(), "fixture-vet"), vetCapacityFixture+full, 0600)
 			}
 			write(t, filepath.Join(a.directory(), "fixture-validation"), tc.scenario, 0600)
 			write(t, filepath.Join(a.directory(), "fixture-review-fault"), "validation-repair", 0600)
@@ -278,6 +288,18 @@ func TestManagedValidationRepair(t *testing.T) {
 				}
 				last := observed.Checks[3]
 				code := fixtureValue(last.normalExit())
+				if want == "timeout" {
+					if last.Status != "timeout" || code != nil || attempt.FailedExit != nil || attempt.FailedCheck != 4 {
+						t.Fatal("timeout acquired a project exit")
+					}
+					continue
+				}
+				if tc.scenario == "vet-capacity" {
+					log := contents(t, filepath.Join(dir, implementationLog(3, "stderr")))
+					if attempt.FailedExit != nil || !strings.Contains(log, "fork/exec") || !strings.Contains(log, "checker process capacity: pids.max=unknown") || !strings.Contains(log, "source=unknown") {
+						t.Fatalf("missing capacity evidence or repairable exit: %s", log)
+					}
+				}
 				wantExit := map[string]int{"passed": 0, "check_failed": 1, "unclassified_exit_2": 2}[want]
 				if code == nil || *code != wantExit || want != "passed" && attempt.FailedCheck != 4 {
 					t.Fatalf("missing classified exit %d for attempt %d: %+v", wantExit, i+1, last)
