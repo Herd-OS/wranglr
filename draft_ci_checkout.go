@@ -8,20 +8,158 @@ import (
 	"time"
 )
 
-var ciGitLog = regexp.MustCompile(`^\[command\](?:[^ ]*/)?git log -1 --format=(?:%H|'%H'|"%H")$`)
+const ciGitPrefix = `^\[command\](?:/(?:usr/bin|usr/local/bin|opt/homebrew/bin|opt/local/bin)/)?git `
 
-// Outside checkout action output, any Git invocation is ambiguous, including
-// aliases and commands with global options.
-var ciGitCommand = regexp.MustCompile(`(?i)(?:^|\[command\]|\s)(?:\S*[/\\])?git(?:\.exe)?(?:\s|$)`)
-var ciHeadAt = regexp.MustCompile(`^HEAD is now at ([0-9a-f]{4,40})(?:\s|$)`)
-var ciHeadLabel = regexp.MustCompile(`(?i)^HEAD\s+is\s+now\s+at\b`)
-var ciRevisionOutput = regexp.MustCompile(`(?i)\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b`)
+var ciGitLog = regexp.MustCompile(ciGitPrefix + `log -1 --format=(?:%H|'%H'|"%H")$`)
+var ciGitEcho = regexp.MustCompile(ciGitPrefix + `(.+)$`)
+var ciGitCommand = regexp.MustCompile(`(?i)\[command\]|\bgit(?:\.exe)?(?:\s|$)`)
+var ciHeadAt = regexp.MustCompile(`^HEAD is now at ([0-9a-f]{4,40})(?: (.+))?$`)
+var ciHeadValue = regexp.MustCompile(`^HEAD\s*[:=]\s*([0-9a-f]{4,40})$`)
+var ciScopeLabel = regexp.MustCompile(`(?i)\b(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|CONFIG\w*)|sparse-checkout|repository|ref|path)\s*[:=]`)
+var ciHeadLabel = regexp.MustCompile(`(?i)\bHEAD\b|\b(?:revision|commit|sha|oid)\b\s*(?:[:=]|is\b|at\b|detached\b|[0-9a-f]{4,}\b)|\bswitching to\b`)
+var ciRevisionOutput = regexp.MustCompile(`(?i)[0-9a-f]{40}`)
+var ciFetchResult = regexp.MustCompile(`^\* (?:\[new ref\]|branch)\s+([0-9a-f]{40})\s+-> (\S+)$`)
+var ciVersion = regexp.MustCompile(`^git version [0-9]+(?:\.[0-9]+){2,3}(?: \(Apple Git-[0-9.]+\))?$`)
+
+// Keep the longest corroborating prefix. Only git log supplies the tested OID.
+type ciCheckoutOutput struct {
+	prefix                       string
+	headAt, checkedOut, detached bool
+}
+
+func (out *ciCheckoutOutput) agree(value string) bool {
+	if strings.HasPrefix(value, out.prefix) {
+		out.prefix = value
+	}
+	return strings.HasPrefix(out.prefix, value)
+}
+
+func (out *ciCheckoutOutput) target(target, pull string) bool {
+	return pull != "" && target == pull || len(target) == 40 && revisionPattern.MatchString(target) && out.agree(target)
+}
+
+// Match complete argument lists. In particular, recognizing a Git subcommand
+// alone would also admit global options, pathspecs or a second command.
+func (out *ciCheckoutOutput) command(args string, d ciDelivery, direct bool, pull string) bool {
+	switch args {
+	case "version", "--version", "init", "remote add origin https://" + d.Destination.Repository,
+		"config --local gc.auto 0", "sparse-checkout disable", "config --local --unset-all extensions.worktreeConfig":
+		return true
+	}
+	if ciCheckoutAuth(args) {
+		return true
+	}
+	if path, ok := strings.CutPrefix(args, "config --global --add safe.directory "); ok {
+		return ciRunnerPath.MatchString(path)
+	}
+	if target, ok := strings.CutPrefix(args, "-c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin "); ok {
+		if direct {
+			return target == d.Head && out.agree(target)
+		}
+		oid, ref, ok := strings.Cut(target, ":")
+		return ok && ref == pull && len(oid) == 41 && oid[0] == '+' && revisionPattern.MatchString(oid[1:]) && out.agree(oid[1:])
+	}
+	for _, prefix := range []string{"checkout --progress --force ", "checkout --force "} {
+		if target, ok := strings.CutPrefix(args, prefix); ok {
+			if out.checkedOut {
+				return false
+			}
+			out.checkedOut = true
+			return out.target(target, pull)
+		}
+	}
+	return false
+}
+
+// checkout v6 stores its masked HTTP header in a temporary config file.
+const ciAuthFile = `/(?:[\w.-]+/)*(?:_temp|runner_temp)/git-credentials-[0-9a-f-]+\.config`
+
+var ciAuthHeader = regexp.MustCompile(`^config --file ` + ciAuthFile + ` http\.https://github\.com/\.extraheader AUTHORIZATION: basic \*\*\*$`)
+var ciAuthInclude = regexp.MustCompile(`^config --local includeIf\.gitdir:/(?:[\w.-]+/)+\.git(?:/modules/\*)?\.path ` + ciAuthFile + `$`)
+var ciRunnerPath = regexp.MustCompile(`^/(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+$`)
+
+func ciCheckoutAuth(args string) bool {
+	if ciAuthHeader.MatchString(args) || ciAuthInclude.MatchString(args) {
+		return true
+	}
+	switch args {
+	case `config --local --name-only --get-regexp ^includeIf\.gitdir:`,
+		`submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url`:
+		return true
+	}
+	for _, key := range []string{`core\.sshCommand`, `http\.https\:\/\/github\.com\/\.extraheader`} {
+		if args == "config --local --name-only --get-regexp "+key ||
+			args == `submodule foreach --recursive sh -c "git config --local --name-only --get-regexp '`+key+`' && git config --local --unset-all '`+key+`' || :"` {
+			return true
+		}
+	}
+	return false
+}
+
+func (out *ciCheckoutOutput) accept(line string, d ciDelivery, direct bool, pull string) bool {
+	if match := ciGitEcho.FindStringSubmatch(line); match != nil {
+		return out.command(match[1], d, direct, pull)
+	}
+	if out.detached && (line == "  git switch -c <new-branch-name>" || line == "  git switch -") {
+		return true
+	}
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "Syncing repository:") {
+		_, repository, _ := strings.Cut(d.Destination.Repository, "/")
+		return line == "Syncing repository: "+repository
+	}
+	if strings.HasPrefix(line, "From ") {
+		return line == "From https://"+d.Destination.Repository
+	}
+	if match := ciHeadAt.FindStringSubmatch(line); match != nil {
+		if out.headAt || !out.agree(match[1]) {
+			return false
+		}
+		out.headAt = true
+		// The generated merge subject names the parents, not another HEAD.
+		if !direct && match[2] == "Merge "+d.Head+" into "+d.Base {
+			return true
+		}
+		return !ciCheckoutMarker(match[2])
+	}
+	if match := ciHeadValue.FindStringSubmatch(line); match != nil {
+		return out.agree(match[1])
+	}
+	if match := ciFetchResult.FindStringSubmatch(line); match != nil {
+		if direct {
+			return strings.HasPrefix(line, "* branch ") && match[2] == "FETCH_HEAD" && out.agree(match[1])
+		}
+		return strings.HasPrefix(line, "* [new ref] ") && match[2] == strings.TrimPrefix(pull, "refs/remotes/") && out.agree(match[1])
+	}
+	if target, ok := strings.CutPrefix(line, "Note: switching to '"); ok {
+		target, ok = strings.CutSuffix(target, "'.")
+		return ok && out.target(target, pull)
+	}
+	// Git's own advice and version banner are not command echoes.
+	switch line {
+	case "You are in 'detached HEAD' state. You can look around, make experimental":
+		out.detached = true
+		return true
+	case "##[group]Getting Git version info", "Adding repository directory to the temporary git global config as a safe directory",
+		"hint: \tgit config --global init.defaultBranch <name>", "hint: \tgit branch -m <name>",
+		"hint:   git config --global init.defaultBranch <name>", "hint:   git branch -m <name>":
+		return true
+	}
+	if path, ok := strings.CutPrefix(line, "Initialized empty Git repository in "); ok {
+		return ciRunnerPath.MatchString(strings.TrimSuffix(path, "/")) && strings.HasSuffix(path, "/.git/")
+	}
+	if path, ok := strings.CutPrefix(line, "Temporarily overriding HOME='"); ok {
+		path, ok = strings.CutSuffix(path, "' before making global git config changes")
+		return ok && ciRunnerPath.MatchString(path)
+	}
+	return ciVersion.MatchString(line) || !ciCheckoutMarker(line)
+}
 
 // At second precision setup and the next step can overlap checkout. Their
 // output cannot supply a second checkout, input selection or revision.
 func ciCheckoutMarker(line string) bool {
 	line = strings.TrimSpace(line)
-	if strings.HasPrefix(line, "##[group]Run actions/checkout@") || ciHeadLabel.MatchString(line) || ciRevisionOutput.MatchString(line) || ciGitCommand.MatchString(line) {
+	if strings.HasPrefix(line, "##[group]Run actions/checkout@") || ciScopeLabel.MatchString(line) || ciHeadLabel.MatchString(line) || ciRevisionOutput.MatchString(line) || ciGitCommand.MatchString(line) {
 		return true
 	}
 	return ciCheckoutInput(line)
@@ -50,10 +188,17 @@ func ciLogLine(row string, step ciStep) (string, bool) {
 func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (string, bool) {
 	active, inputs, with, env, want := false, false, false, false, false
 	fields := map[string]string{}
-	oid, actionHead := "", ""
+	oid := ""
+	var output ciCheckoutOutput
+	pull := ""
+	if !g.Direct {
+		pull = fmt.Sprintf("refs/remotes/pull/%d/merge", d.PR.Number)
+	}
+	environment := map[string]bool{}
 	_, repository, _ := strings.Cut(d.Destination.Repository, "/")
 	var previous time.Time
 	nextGroup, ended := false, false
+	nextSection, needValue := "", false
 	for row := range strings.SplitSeq(strings.TrimSuffix(string(data), "\n"), "\n") {
 		stamp, line, ok := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
 		at, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(stamp, "\ufeff"))
@@ -87,23 +232,40 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 			if at.Truncate(time.Second).After(next.Completed) {
 				return "", false
 			}
-			if line == "##[endgroup]" {
+			switch line {
+			case "##[endgroup]":
+				if needValue {
+					return "", false
+				}
 				ended = true
-				continue
-			}
-			// The pinned next action can echo its own with/env headers.
-			// The entire group must be free of conflicting checkout evidence.
-			if line != "  with:" && ciCheckoutMarker(line) {
-				return "", false
-			}
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "##[group]") || strings.HasPrefix(trimmed, "[command]") {
-				return "", false
+			case "  with:", "  env:":
+				if needValue || nextSection == "  env:" || nextSection == line {
+					return "", false
+				}
+				nextSection, needValue = line, true
+			default:
+				if nextSection != "" {
+					key, value, ok := strings.Cut(line, ": ")
+					if !ok || !strings.HasPrefix(key, "    ") || strings.TrimSpace(key) == "" || value == "" {
+						return "", false
+					}
+					needValue = false
+					// The release job repeats its pinned source in setup-go.
+					if nextSection == "  env:" && g.Direct && line == "    CANDIDATE_COMMIT: "+d.Head {
+						continue
+					}
+				}
+				if ciCheckoutMarker(line) || strings.HasPrefix(strings.TrimSpace(line), "##[group]") {
+					return "", false
+				}
 			}
 			continue
 		}
 		if strings.HasPrefix(line, "##[group]Run ") {
 			if active {
+				if inputs || want || oid == "" {
+					return "", false
+				}
 				// API step times have second precision. In the overlap only
 				// the pinned next runner step can close checkout.
 				if line != "##[group]"+next.Name || at.Before(next.Started) || at.Truncate(time.Second).After(next.Completed) {
@@ -130,6 +292,9 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 		if inputs {
 			switch line {
 			case "##[endgroup]":
+				if env && len(environment) == 0 {
+					return "", false
+				}
 				inputs = false
 			case "  with:":
 				if with || env {
@@ -150,9 +315,11 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 					return "", false
 				}
 				if !with {
-					if key == "ref" || key == "persist-credentials" || key == "repository" {
+					if environment[key] || !(key == "GOTOOLCHAIN" && value == "local" ||
+						key == "CANDIDATE_COMMIT" && g.Direct && value == d.Head || key == "CI" && value == "true") {
 						return "", false
 					}
+					environment[key] = true
 					continue
 				}
 				if _, dup := fields[key]; dup {
@@ -161,7 +328,17 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 				// Non-default source or worktree selection would contradict
 				// the approved checkout even when the echoed SHA matches.
 				switch key {
-				case "path", "sparse-checkout", "filter", "github-server-url", "ssh-key":
+				case "repository", "ref", "persist-credentials":
+					// Checked against the delivery below.
+				case "token":
+					if value != "***" {
+						return "", false
+					}
+				case "ssh-user":
+					if value != "git" {
+						return "", false
+					}
+				case "path", "sparse-checkout", "filter", "github-server-url", "ssh-key", "ssh-known-hosts":
 					if value != "" {
 						return "", false
 					}
@@ -173,17 +350,19 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 					if value != "1" {
 						return "", false
 					}
-				case "clean":
+				case "clean", "ssh-strict", "sparse-checkout-cone-mode", "show-progress", "set-safe-directory":
 					if value != "true" {
 						return "", false
 					}
+				default:
+					return "", false
 				}
 				fields[key] = value
 			}
 			continue
 		}
 		if want {
-			if !revisionPattern.MatchString(line) || len(line) != 40 || oid != "" || !strings.HasPrefix(line, actionHead) {
+			if !revisionPattern.MatchString(line) || len(line) != 40 || oid != "" || !strings.HasPrefix(line, output.prefix) {
 				return "", false
 			}
 			oid = line
@@ -192,20 +371,12 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 		}
 		trimmed := strings.TrimSpace(line)
 		switch {
-		case oid != "" && (ciCheckoutMarker(line) || strings.HasPrefix(trimmed, "[command]") || strings.HasPrefix(trimmed, "##[group]")):
+		case oid != "" && (ciCheckoutMarker(line) || strings.HasPrefix(trimmed, "##[group]")):
 			return "", false
 		case ciGitLog.MatchString(line):
 			want = true
-		case revisionPattern.MatchString(trimmed), ciCheckoutInput(trimmed), strings.Contains(line, "git log -1 --format="):
+		case !output.accept(line, d, g.Direct, pull):
 			return "", false
-		case ciHeadLabel.MatchString(trimmed):
-			// Git may abbreviate HEAD during checkout. Only the subsequent
-			// canonical log command and full OID can establish the revision.
-			match := ciHeadAt.FindStringSubmatch(trimmed)
-			if match == nil || actionHead != "" {
-				return "", false
-			}
-			actionHead = match[1]
 		}
 	}
 	ref, hasRef := fields["ref"]

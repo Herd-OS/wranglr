@@ -1065,6 +1065,91 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 				t.Fatal(r.Disposition)
 			}
 		})
+		for name, input := range map[string]string{
+			"unknown revision":     "    revision: " + f.Head,
+			"unknown input":        "    other: git worktree add elsewhere",
+			"incomplete input":     "    ref:",
+			"empty environment":    "  env:",
+			"environment path":     "  env:\n" + start + "    path: other",
+			"environment command":  "  env:\n" + start + "    CI: git reset --hard",
+			"environment revision": "  env:\n" + start + "    CANDIDATE_COMMIT: " + f.Head,
+		} {
+			t.Run(name, func(t *testing.T) {
+				f.logs[21] = strings.Replace(raw, "##[endgroup]", input+"\n"+start+"##[endgroup]", 1)
+				f.Policy.Deadline = f.nowAt.Add(time.Second)
+				if r := f.result(); r.Disposition == "green" {
+					t.Fatal(r.Disposition)
+				}
+			})
+		}
+		t.Run("direct runner", func(t *testing.T) {
+			direct := f.logs[25]
+			defer func() { f.logs[25] = direct }()
+			f.logs[21] = raw
+			body := strings.Join([]string{
+				"  env:", "    CANDIDATE_COMMIT: " + f.Head, "##[endgroup]",
+				"[command]/opt/homebrew/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin " + f.Head,
+				" * branch            " + f.Head + " -> FETCH_HEAD",
+				"[command]/opt/homebrew/bin/git checkout --progress --force " + f.Head,
+				"Note: switching to '" + f.Head + "'.",
+				"HEAD is now at " + f.Head[:7] + " subject",
+			}, "\n"+start)
+			log := strings.Replace(direct, "##[endgroup]", body, 1)
+			f.logs[25] = strings.Replace(log, closeNext, echo+"  env:\n"+echo+"    CANDIDATE_COMMIT: "+f.Head+"\n"+closeNext, 1)
+			f.Policy.Deadline = f.nowAt.Add(time.Second)
+			if r := f.result(); r.Disposition != "green" {
+				t.Fatal(r.Disposition)
+			}
+		})
+		full := strings.Join([]string{
+			"    token: ***", "    ssh-strict: true", "    ssh-user: git", "    clean: true",
+			"    sparse-checkout-cone-mode: true", "    fetch-depth: 1", "    fetch-tags: false",
+			"    show-progress: true", "    lfs: false", "    submodules: false", "    set-safe-directory: true",
+			"  env:", "    GOTOOLCHAIN: local", "##[endgroup]",
+			"Syncing repository: example/project", "##[group]Getting Git version info",
+			"[command]/usr/bin/git version", "git version 2.52.0", "##[endgroup]",
+			"Temporarily overriding HOME='/home/runner/work/_temp/home' before making global git config changes",
+			"Adding repository directory to the temporary git global config as a safe directory",
+			"[command]/usr/bin/git config --global --add safe.directory /home/runner/work/project/project",
+			"##[group]Initializing the repository", "[command]/usr/bin/git init",
+			"Initialized empty Git repository in /home/runner/work/project/project/.git/",
+			"[command]/usr/bin/git remote add origin https://github.com/example/project", "##[endgroup]",
+			"##[group]Disabling automatic garbage collection", "[command]/usr/bin/git config --local gc.auto 0", "##[endgroup]",
+			"##[group]Setting up auth",
+			`[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand`,
+			`[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core\.sshCommand' || :"`,
+			`[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:`,
+			`[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader`,
+			"[command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-12345678-1234-1234-1234-123456789abc.config http.https://github.com/.extraheader AUTHORIZATION: basic ***",
+			"[command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/project/project/.git.path /home/runner/work/_temp/git-credentials-12345678-1234-1234-1234-123456789abc.config",
+			"##[endgroup]", "##[group]Fetching the repository",
+			"[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +" + f.merge + ":refs/remotes/pull/4/merge",
+			"From https://github.com/example/project", " * [new ref]         " + f.merge + " -> pull/4/merge", "##[endgroup]",
+			"##[group]Determining the checkout info", "##[endgroup]",
+			"[command]/usr/bin/git sparse-checkout disable", "[command]/usr/bin/git config --local --unset-all extensions.worktreeConfig",
+			"##[group]Checking out the ref", "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/4/merge",
+			"Note: switching to 'refs/remotes/pull/4/merge'.", "You are in 'detached HEAD' state. You can look around, make experimental",
+			"  git switch -c <new-branch-name>", "  git switch -",
+			"HEAD is now at " + f.merge[:7] + " Merge " + f.Head + " into " + f.Base, "##[endgroup]",
+			"[command]/usr/bin/git log -1 --format='%H'",
+		}, "\n"+start)
+		for name, replacement := range map[string][2]string{
+			"supported runner":      {},
+			"wrong pull":            {"pull/4/merge", "pull/5/merge"},
+			"wrong fetch":           {"+" + f.merge, "+" + f.Head},
+			"wrong fetch output":    {f.merge + " ->", f.Base + " ->"},
+			"wrong merge subject":   {"into " + f.Base, "into " + f.Head},
+			"extra config argument": {"gc.auto 0", "gc.auto 0 --file other"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				body := strings.Replace(full, replacement[0], replacement[1], 1)
+				f.logs[21] = strings.Replace(raw, "##[endgroup]\n"+start+"[command]/usr/bin/git log -1 --format=%H", body, 1)
+				f.Policy.Deadline = f.nowAt.Add(time.Second)
+				if r := f.result(); (r.Disposition == "green") != (name == "supported runner") {
+					t.Fatal(r.Disposition)
+				}
+			})
+		}
 		const lateEcho = "2027-01-01T00:00:02.1Z "
 		const lateClose = "2027-01-01T00:00:02.2Z ##[endgroup]"
 		const sparse = "git sparse-checkout set only-this"
@@ -1073,6 +1158,27 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			name, beforeLog, afterOID, nextInput, laterOutput string
 			pass                                              bool
 		}{
+			{name: "before repository", beforeLog: "Syncing repository: other/project"},
+			{name: "before worktree variable", beforeLog: "GIT_WORK_TREE=other"},
+			{name: "before bare switch", beforeLog: "git switch -"},
+			{name: "before worktree", beforeLog: "[command]/usr/bin/git worktree add other"},
+			{name: "before sparse", beforeLog: sparse},
+			{name: "before global option", beforeLog: "git -C other checkout --force " + f.merge},
+			{name: "before alias", beforeLog: "[command]git co other"},
+			{name: "fake executable", beforeLog: "[command]git -C other /usr/bin/git log -1 --format=%H"},
+			{name: "extra checkout args", beforeLog: "[command]/usr/bin/git checkout --progress --force " + f.merge + " -- path"},
+			{name: "wrong checkout", beforeLog: "[command]/usr/bin/git checkout --force " + f.Head},
+			{name: "malformed disable", beforeLog: "[command]/usr/bin/git sparse-checkout disable other"},
+			{name: "embedded oid", beforeLog: "notice: tested " + f.Head},
+			{name: "embedded label", beforeLog: "notice: HEAD is now at " + f.Head[:8]},
+			{name: "second label", beforeLog: "HEAD is now at " + f.merge[:7] + " HEAD=" + f.Head[:7]},
+			{name: "second oid", beforeLog: "HEAD is now at " + f.merge[:7] + " other " + f.Head},
+			{name: "head assignment", beforeLog: "HEAD=" + f.Head},
+			{name: "matching labels", beforeLog: "HEAD: " + f.merge + "\n" + start + "HEAD is now at " + f.merge[:8] + " merge", pass: true},
+			{name: "next incomplete with", nextInput: lateEcho + "  env:"},
+			{name: "next incomplete value", nextInput: lateEcho + "    go-version-file:"},
+			{name: "next embedded label", nextInput: lateEcho + "    other: HEAD=" + f.Head[:7]},
+			{name: "post embedded label", afterOID: "notice: HEAD is now at " + f.Head[:7]},
 			{name: "closed inputs sparse", beforeLog: "    sparse-checkout: only-this"},
 			{name: "post OID sparse", afterOID: sparse},
 			{name: "post OID worktree", afterOID: "/usr/bin/git worktree add other"},
