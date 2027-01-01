@@ -84,7 +84,7 @@ func localSuite(lane string) error {
 	}
 	stream := io.TeeReader(stdout, os.Stdout)
 	dec := json.NewDecoder(stream)
-	var failure, runtimeTimeout bool
+	var failure bool
 	for {
 		var e event
 		err = dec.Decode(&e)
@@ -113,15 +113,11 @@ func localSuite(lane string) error {
 	for _, v := range packages {
 		if err := v.finish(); err == errFailure {
 			failure = true
-			runtimeTimeout = runtimeTimeout || v.runtimeTimeout()
 		} else if err != nil {
 			return err
 		}
 	}
 	if failure && cmd.ProcessState.ExitCode() == 1 {
-		if runtimeTimeout {
-			return fmt.Errorf("%s: timed out test output", lane)
-		}
 		return errFailure
 	}
 	if failure || waitErr != nil {

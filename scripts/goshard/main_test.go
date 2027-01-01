@@ -299,7 +299,7 @@ func TestOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return check(json.NewDecoder(&buf), newValidation(root, []string{smoke}, enabled, false, false))
+		return check(json.NewDecoder(&buf), root, []string{smoke}, enabled)
 	}
 	start, pass, skip := "run:"+smoke, "pass:"+smoke, "skip:"+smoke
 	if stream(true, "start", start, pass, "pass") != nil || stream(false, "start", start, skip, "pass") != nil {
@@ -373,33 +373,27 @@ func TestLocalFailureOrder(t *testing.T) {
 
 func TestLocalTimeoutFragments(t *testing.T) {
 	const panicLine = "panic: test timed out after 20m0s\n"
-	const alarmFrame = "testing.(*M).startAlarm.func1()\n"
-	for _, line := range []string{panicLine, alarmFrame} {
-		for split := range len(line) {
-			v := validation{local: true}
-			if line == alarmFrame {
-				v.recordRuntimeOutput(panicLine)
-			}
-			v.recordRuntimeOutput(line[:split])
-			v.recordRuntimeOutput(line[split:])
-			if line == panicLine {
-				v.recordRuntimeOutput(alarmFrame)
-			}
-			if !v.runtimeTimeout() {
-				t.Fatalf("missed %q at %d", line, split)
+	for split := 1; split < len(panicLine); split++ {
+		v := newValidation(root, []string{"TestA"}, false, true, true)
+		var err error
+		for _, e := range []event{
+			{Package: root, Action: "start"},
+			{Package: root, Test: "TestA", Action: "run"},
+			{Package: root, Test: "TestA", Action: "output", Output: panicLine[:split]},
+			{Package: root, Test: "TestA", Action: "output", Output: panicLine[split:]},
+			{Package: root, Test: "TestA", Action: "output", Output: "testing.(*M).startAlarm.func1()\n"},
+			{Package: root, Action: "output", Output: "FAIL\t" + root + "\t20.000s\n"},
+			{Package: root, Action: "fail"},
+		} {
+			if err = v.accept(e); err != nil {
+				break
 			}
 		}
-	}
-	for _, output := range []string{
-		strings.Repeat("x", 1<<20) + panicLine + alarmFrame,
-		panicLine,
-		"    log: " + panicLine + alarmFrame,
-		"panic: test timed\n out after 20m0s\n" + alarmFrame,
-	} {
-		v := validation{local: true}
-		v.recordRuntimeOutput(output)
-		if v.runtimeTimeout() || len(v.line) > 64 {
-			t.Fatal("ordinary output treated as timeout or retained")
+		if err == nil {
+			err = v.finish()
+		}
+		if err == nil || err == errFailure {
+			t.Fatalf("accepted runtime termination with a split panic at %d: %v", split, err)
 		}
 	}
 	// cmd/go adds its kill diagnostic before the package summary, so it

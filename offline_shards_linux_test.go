@@ -54,7 +54,7 @@ func TestOfflineShards(t *testing.T) {
 		{"smoke-truncated", 2, "unexpected EOF"},
 		{"real-failure", 1, "deliberate fixture failure"},
 		{"failed-build", 2, "FailedBuild"},
-		{"split-timeout", 2, "timed out test output"},
+		{"split-timeout", 2, "unexpected package event"},
 		{"ordinary-output", 1, "verified test failure"},
 		{"held-invalid", 2, "invalid character"},
 		{"fifo-plan", 2, "shard 0: missing or invalid plan"},
@@ -81,7 +81,7 @@ func TestOfflineShards(t *testing.T) {
 		{"contradiction", 2, "invalid failure trailer"},
 		{"no-footer", 2, "unexpected package event"},
 		{"wrong-exit", 2, "inconsistent test failure"},
-		{"timeout", 2, "test timed out after"},
+		{"timeout", 2, "unexpected package event"},
 		{"missing-plan", 2, "invalid plan"},
 		{"duplicate", 2, "invalid plan"},
 		{"invalid", 2, "invalid plan"},
@@ -368,16 +368,27 @@ case "$MODE" in
 esac
 event "$test" run
 case "$MODE" in
-  split-timeout) event "$test" output 'pan'; event "$test" output 'ic: test timed'; event "$test" output ' out after 20m0s\n' ;;
+  split-timeout)
+    event "$test/sub" run
+    event "$test/sub" fail
+    event "$test" output 'pan'
+    event "$test" output 'ic: test timed'
+    event "$test" output ' out after 20m0s\n' ;;
   ordinary-output)
     event "$test" output '    fixture.go:1: panic: test timed out after 20m0s\n'
-    event "$test" output 'panic: test timed out after 20m0s\n' ;;
+    event "$test" output 'panic: test timed out after 20m0s\n'
+    event "$test" output 'testing.(*M).startAlarm.func1()\n' ;;
 esac
 if [ "$MODE" = timeout ]; then event "$test" output 'panic: test timed out after 20m0s\n'; fi
 case "$MODE" in
   timeout|split-timeout)
     event "$test" output 'goroutine 17 [running]:\n'
-    event "$test" output 'testing.(*M).startAlarm.func1()\n' ;;
+    event "$test" output 'testing.(*M).startAlarm.func1()\n'
+    # The panic aborts the test binary. Only cmd/go's summary and package
+    # failure follow, without the test terminal frame or testing footer.
+    event '' output "FAIL\t$p\t20.000s\n"
+    event '' fail
+    exit 1 ;;
 esac
 event "$test" fail
 if [ "$MODE" != no-footer ]; then

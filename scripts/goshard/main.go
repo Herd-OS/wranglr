@@ -27,7 +27,8 @@ type event struct {
 }
 
 // Only a complete failing invocation with the ordinary testing footer and
-// go test exit 1 can produce a local repair result.
+// go test exit 1 can produce a local repair result. A runtime panic leaves
+// the test sequence or the ordinary failure trailer unfinished.
 var errFailure = errors.New("verified test failure")
 
 type validation struct {
@@ -36,8 +37,7 @@ type validation struct {
 	pending                                   map[string]string
 	children, failedChild, paused, slashLabel map[string]bool
 	started, done, failed, footer, summary    bool
-	timeoutPanic, timeoutStack                bool
-	terminal, active, line                    string
+	terminal, active                          string
 	parallel                                  int
 	resumed                                   bool
 }
@@ -54,25 +54,6 @@ func newValidation(p string, names []string, enabled, local, raw bool) *validati
 	return v
 }
 
-// test2json can split runtime lines across records. Keep only the prefixes
-// needed to match the timeout panic and its testing alarm stack frame.
-func (v *validation) recordRuntimeOutput(output string) {
-	for len(output) > 0 {
-		part, rest, newline := strings.Cut(output, "\n")
-		v.line += strings.Clone(part[:min(len(part), 64-len(v.line))])
-		v.timeoutPanic = v.timeoutPanic || strings.HasPrefix(v.line, "panic: test timed out after ")
-		v.timeoutStack = v.timeoutStack || strings.HasPrefix(v.line, "testing.(*M).startAlarm.func1(")
-		if newline {
-			v.line = ""
-		}
-		output = rest
-	}
-}
-
-func (v *validation) runtimeTimeout() bool {
-	return v.timeoutPanic && v.timeoutStack
-}
-
 func (v *validation) accept(e event) error {
 	p, pending := v.pkg, v.pending
 	if e.Output != "" {
@@ -81,9 +62,6 @@ func (v *validation) accept(e event) error {
 		}
 		if e.Action != "output" {
 			return fmt.Errorf("invalid test output: %s", e.Output)
-		}
-		if v.local {
-			v.recordRuntimeOutput(e.Output)
 		}
 	}
 	if v.local && len(e.FailedBuild) > 0 {
@@ -281,7 +259,8 @@ func (v *validation) finish() error {
 	return nil
 }
 
-func check(dec *json.Decoder, v *validation) error {
+func check(dec *json.Decoder, p string, names []string, enabled bool) error {
+	v := newValidation(p, names, enabled, *localResult != "", false)
 	for {
 		var e event
 		if err := dec.Decode(&e); err == io.EOF {
@@ -338,8 +317,7 @@ func run(p string, names []string, enabled bool) error {
 		waited <- err
 	}()
 	dec := json.NewDecoder(stdout)
-	v := newValidation(p, names, enabled, *localResult != "", false)
-	checkErr := check(dec, v)
+	checkErr := check(dec, p, names, enabled)
 	if checkErr != nil && checkErr != errFailure {
 		// Persist evidence errors before draining a potentially still-running command.
 		complete("invalid")
@@ -359,9 +337,6 @@ func run(p string, names []string, enabled bool) error {
 	waitErr := <-waited
 	if checkErr == errFailure {
 		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
-			if v.runtimeTimeout() {
-				return fmt.Errorf("%s: timed out test output", p)
-			}
 			return errFailure
 		}
 		return fmt.Errorf("%s: inconsistent test failure, go test returned %v", p, waitErr)
