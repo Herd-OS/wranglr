@@ -325,14 +325,22 @@ func TestOutcomes(t *testing.T) {
 }
 
 func TestLocalFailureOrder(t *testing.T) {
-	checkFailure := func(actions string) error {
-		v := newValidation(root, []string{"TestA", "TestB"}, false, true, true)
+	checkFailure := func(actions string, names ...string) error {
+		if len(names) == 0 {
+			names = []string{"TestA", "TestB"}
+		}
+		v := newValidation(root, names, false, true, true)
 		if err := v.accept(event{Package: root, Action: "start"}); err != nil {
 			return err
 		}
 		for _, step := range strings.Fields(actions) {
 			action, test, _ := strings.Cut(step, ":")
-			if err := v.accept(event{Package: root, Action: action, Test: "Test" + test}); err != nil {
+			e := event{Package: root, Action: action, Test: test}
+			if action == "frame" {
+				e.Action = "output"
+				e.Output = "=== RUN   " + test + "\n"
+			}
+			if err := v.accept(e); err != nil {
 				return err
 			}
 		}
@@ -347,27 +355,51 @@ func TestLocalFailureOrder(t *testing.T) {
 		return v.finish()
 	}
 	for _, good := range []string{
-		"run:A fail:A run:B pass:B",
-		"run:A pause:A run:B pause:B cont:B cont:A run:A/sub run:A/sub/child fail:A/sub/child fail:A/sub pass:B fail:A",
-		"run:A run:A/sub pause:A/sub run:A/other pass:A/other cont:A/sub fail:A/sub fail:A run:B pass:B",
+		"run:TestA fail:TestA run:TestB pass:TestB",
+		"run:TestA pause:TestA run:TestB pause:TestB cont:TestB cont:TestA run:TestA/sub run:TestA/sub/child fail:TestA/sub/child fail:TestA/sub pass:TestB fail:TestA",
+		"run:TestA run:TestA/sub pause:TestA/sub run:TestA/other pass:TestA/other cont:TestA/sub fail:TestA/sub fail:TestA run:TestB pass:TestB",
 	} {
 		if err := checkFailure(good); err != errFailure {
 			t.Fatalf("%s: %v", good, err)
 		}
 	}
 	for _, bad := range []string{
-		"run:A run:B fail:A pass:B",
-		"run:A pause:A run:B cont:A fail:A pass:B",
-		"run:A pause:A cont:A fail:A run:B pass:B",
-		"run:A pause:A run:B pass:B cont:A pause:A cont:A fail:A",
-		"run:A run:A/sub pause:A/sub cont:A/sub pause:A/sub cont:A/sub fail:A/sub fail:A run:B pass:B",
-		"run:A run:A/missing/child fail:A/missing/child fail:A run:B pass:B",
-		"run:A run:A/sub pass:A/sub run:A/sub/child fail:A/sub/child fail:A run:B pass:B",
-		"run:A run:A/sub pause:A/sub run:A/sub/child fail:A/sub/child cont:A/sub fail:A/sub fail:A run:B pass:B",
+		"run:TestA run:TestB fail:TestA pass:TestB",
+		"run:TestA pause:TestA run:TestB cont:TestA fail:TestA pass:TestB",
+		"run:TestA pause:TestA cont:TestA fail:TestA run:TestB pass:TestB",
+		"run:TestA pause:TestA run:TestB pass:TestB cont:TestA pause:TestA cont:TestA fail:TestA",
+		"run:TestA run:TestA/sub pause:TestA/sub cont:TestA/sub pause:TestA/sub cont:TestA/sub fail:TestA/sub fail:TestA run:TestB pass:TestB",
+		"run:TestA run:TestA/missing/child fail:TestA/missing/child fail:TestA run:TestB pass:TestB",
+		"run:TestA run:TestA/sub pass:TestA/sub run:TestA/sub/child fail:TestA/sub/child fail:TestA run:TestB pass:TestB",
+		"run:TestA run:TestA/sub pause:TestA/sub run:TestA/sub/child fail:TestA/sub/child cont:TestA/sub fail:TestA/sub fail:TestA run:TestB pass:TestB",
 	} {
 		if err := checkFailure(bad); err == nil || err == errFailure {
 			t.Fatalf("accepted %s", bad)
 		}
+	}
+
+	for _, tc := range []struct {
+		name, actions, diagnostic string
+		names                     []string
+	}{
+		{"phases", "run:TestA pause:TestA cont:TestA fail:TestA run:FuzzA run:FuzzA/seed#0 pass:FuzzA/seed#0 pass:FuzzA run:Example pass:Example", "", []string{"TestA", "FuzzA", "Example"}},
+		{"paused-before-example", "run:TestA pause:TestA run:Example pass:Example cont:TestA fail:TestA", "out of order run: Example", []string{"TestA", "Example"}},
+		{"paused-before-fuzz", "run:TestA pause:TestA run:FuzzA pass:FuzzA cont:TestA fail:TestA", "out of order run: FuzzA", []string{"TestA", "FuzzA"}},
+		{"fuzz-after-example", "run:TestA fail:TestA run:Example pass:Example run:FuzzA pass:FuzzA", "out of order run: FuzzA", []string{"TestA", "FuzzA", "Example"}},
+		{"unfinished-child", "run:TestA run:TestA/sub run:TestA/sub/child fail:TestA/sub", "unfinished children of TestA/sub", []string{"TestA"}},
+		{"literal-label-before-prefix", "run:TestA run:TestA/sub/child frame:TestA/sub/child pause:TestA/sub/child run:TestA/sub pass:TestA/sub cont:TestA/sub/child fail:TestA/sub/child fail:TestA", "", []string{"TestA"}},
+		{"literal-label-after-prefix", "run:TestA run:TestA/sub pass:TestA/sub run:TestA/sub/child frame:TestA/sub/child fail:TestA/sub/child fail:TestA", "", []string{"TestA"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkFailure(tc.actions, tc.names...)
+			if tc.diagnostic == "" {
+				if err != errFailure {
+					t.Fatalf("expected verified failure, got %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("expected %q, got %v", tc.diagnostic, err)
+			}
+		})
 	}
 }
 

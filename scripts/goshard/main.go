@@ -38,7 +38,10 @@ type validation struct {
 	children, failedChild, paused, slashLabel map[string]bool
 	started, done, failed, footer, summary    bool
 	terminal, active                          string
-	parallel                                  int
+	parallel, pausedTop                       int
+	phase                                     int
+	parent                                    map[string]string
+	openChildren                              map[string]int
 	resumed                                   bool
 }
 
@@ -46,6 +49,10 @@ func newValidation(p string, names []string, enabled, local, raw bool) *validati
 	v := &validation{pkg: p, enabled: enabled, local: local, raw: raw,
 		empty: len(names) == 1 && names[0] == "", pending: map[string]string{},
 		children: map[string]bool{}, failedChild: map[string]bool{}, paused: map[string]bool{}, slashLabel: map[string]bool{}}
+	if local {
+		v.parent = map[string]string{}
+		v.openChildren = map[string]int{}
+	}
 	for _, name := range names {
 		if name != "" {
 			v.pending[name] = "run"
@@ -134,34 +141,23 @@ func (v *validation) accept(e event) error {
 		if pending[top] != "finish" {
 			return fmt.Errorf("subtest outside active test: %s", e.Test)
 		}
+		if e.Action == "run" && !v.children[e.Test] {
+			if v.local {
+				v.startChild(e.Test, top)
+			}
+			pending[e.Test] = "run"
+			v.children[e.Test] = true
+		}
 		if v.local {
-			// A single t.Run label may contain slashes. The nearest
-			// previously started ancestor must still be running.
-			parent := e.Test
-			if v.slashLabel[e.Test] {
-				// Without an intermediate run, require Go's framing for
-				// a literal slash-containing label (used by this suite).
+			if parent := v.parent[e.Test]; pending[parent] != "finish" {
+				return fmt.Errorf("inactive parent of %s", e.Test)
+			}
+			if v.slashLabel[e.Test] && e.Action != "run" {
 				if e.Action != "output" || e.Output != "=== RUN   "+e.Test+"\n" {
 					return fmt.Errorf("missing parent or run frame for %s", e.Test)
 				}
 				delete(v.slashLabel, e.Test)
 			}
-			for {
-				parent = parent[:strings.LastIndexByte(parent, '/')]
-				if parent == top || v.children[parent] {
-					break
-				}
-				if e.Action == "run" {
-					v.slashLabel[e.Test] = true
-				}
-			}
-			if pending[parent] != "finish" {
-				return fmt.Errorf("inactive parent of %s", e.Test)
-			}
-		}
-		if e.Action == "run" && !v.children[e.Test] {
-			pending[e.Test] = "run"
-			v.children[e.Test] = true
 		}
 	}
 	expected := "finish"
@@ -184,16 +180,24 @@ func (v *validation) accept(e event) error {
 		if !sub {
 			switch e.Action {
 			case "run":
-				if v.active != "" || v.parallel > 0 || (v.resumed && strings.HasPrefix(top, "Test")) {
+				phase := testPhase(top)
+				if v.active != "" || v.parallel > 0 || phase < v.phase ||
+					(phase > v.phase && v.pausedTop > 0) || (phase == ordinaryPhase && v.resumed) {
 					return fmt.Errorf("out of order run: %s", top)
 				}
+				v.phase = phase
 				v.active = top
 			case "pause":
+				if v.phase != ordinaryPhase {
+					return fmt.Errorf("pause outside ordinary test phase: %s", top)
+				}
+				v.pausedTop++
 				v.active = ""
 			case "cont":
 				if v.active != "" {
 					return fmt.Errorf("premature continue: %s", top)
 				}
+				v.pausedTop--
 				v.parallel++
 				v.resumed = true
 			case "pass", "skip", "fail":
@@ -214,12 +218,17 @@ func (v *validation) accept(e event) error {
 	case "cont":
 		pending[e.Test] = "finish"
 	case "pass", "skip", "fail":
+		if v.local && v.openChildren[e.Test] != 0 {
+			return fmt.Errorf("unfinished children of %s", e.Test)
+		}
 		if v.failedChild[e.Test] && e.Action != "fail" {
 			return fmt.Errorf("failed child of %s", e.Test)
 		}
 		if e.Action == "fail" {
-			if sub {
-				// Subtest names can themselves contain slashes.
+			if sub && v.local {
+				v.failedChild[v.parent[e.Test]] = true
+			} else if sub {
+				// Preserve hosted handling of slash-separated names.
 				for parent := e.Test; strings.Contains(parent, "/"); {
 					parent = parent[:strings.LastIndexByte(parent, '/')]
 					if pending[parent] != "" {
@@ -232,6 +241,9 @@ func (v *validation) accept(e event) error {
 		}
 		delete(pending, e.Test)
 		if sub {
+			if v.local {
+				v.openChildren[v.parent[e.Test]]--
+			}
 			return nil
 		}
 		if p == root && top == smoke && (e.Action == "fail" || (e.Action == "pass") != v.enabled) {
@@ -244,6 +256,38 @@ func (v *validation) accept(e event) error {
 		return fmt.Errorf("unexpected test action %q", e.Action)
 	}
 	return nil
+}
+
+const (
+	ordinaryPhase = iota
+	fuzzSeedPhase
+	examplePhase
+)
+
+func testPhase(name string) int {
+	switch {
+	case strings.HasPrefix(name, "Fuzz"):
+		return fuzzSeedPhase
+	case strings.HasPrefix(name, "Example"):
+		return examplePhase
+	default:
+		return ordinaryPhase
+	}
+}
+
+// A literal t.Run label can span several slash-separated components. Bind
+// its parent at the run event so a later sibling cannot change that link.
+func (v *validation) startChild(name, top string) {
+	lastSlash := strings.LastIndexByte(name, '/')
+	parent := name[:lastSlash]
+	for parent != top && v.pending[parent] != "finish" {
+		parent = parent[:strings.LastIndexByte(parent, '/')]
+	}
+	if len(parent) != lastSlash {
+		v.slashLabel[name] = true
+	}
+	v.parent[name] = parent
+	v.openChildren[parent]++
 }
 
 func (v *validation) finish() error {

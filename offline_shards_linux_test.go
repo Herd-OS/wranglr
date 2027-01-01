@@ -57,6 +57,7 @@ func TestOfflineShards(t *testing.T) {
 		{"split-timeout", 2, "unexpected package event"},
 		{"ordinary-output", 1, "verified test failure"},
 		{"held-invalid", 2, "invalid character"},
+		{"held-child", 2, "unfinished children of TestA"},
 		{"fifo-plan", 2, "shard 0: missing or invalid plan"},
 		{"oversized-plan", 2, "shard 0: missing or invalid plan"},
 		{"fifo-result", 2, "shard 0: runner or completion error"},
@@ -79,6 +80,7 @@ func TestOfflineShards(t *testing.T) {
 		{"wrong-package", 2, "unexpected event"},
 		{"wrong-order", 2, "unexpected test event"},
 		{"contradiction", 2, "invalid failure trailer"},
+		{"duplicate-trailer", 2, "invalid failure trailer"},
 		{"no-footer", 2, "unexpected package event"},
 		{"wrong-exit", 2, "inconsistent test failure"},
 		{"timeout", 2, "unexpected package event"},
@@ -190,7 +192,7 @@ echo $$ >adapter-pid
 					}
 				}
 			}
-			if tc.mode == "fail0" || tc.mode == "fail1" || tc.mode == "held-invalid" || tc.mode == "runner-peer" || tc.mode == "zero-exit-peer" || tc.mode == "real-failure" {
+			if tc.mode == "fail0" || tc.mode == "fail1" || tc.mode == "held-invalid" || tc.mode == "held-child" || tc.mode == "runner-peer" || tc.mode == "zero-exit-peer" || tc.mode == "real-failure" {
 				pid, err := strconv.Atoi(strings.TrimSpace(contents(t, filepath.Join(dir, "peer"))))
 				if err != nil || syscall.Kill(pid, 0) != syscall.ESRCH {
 					t.Fatalf("peer %d still present: %v", pid, err)
@@ -368,6 +370,12 @@ case "$MODE" in
 esac
 event "$test" run
 case "$MODE" in
+  held-child)
+    wait_for 1/result
+    /bin/sleep 3 & echo $! >peer
+    event "$test/child" run
+    event "$test" fail
+    exit 1 ;;
   split-timeout)
     event "$test/sub" run
     event "$test/sub" fail
@@ -398,6 +406,7 @@ fi
 case "$MODE" in
   failed-build) printf '{"Package":"%s","Action":"fail","FailedBuild":"%s"}\n' "$p" "$p" ;;
   incomplete) exit 1 ;;
+  duplicate-trailer) event '' output "FAIL\t$p\t0.1s\n"; event '' fail ;;
   contradiction) event '' pass ;;
   *) event '' fail ;;
 esac
