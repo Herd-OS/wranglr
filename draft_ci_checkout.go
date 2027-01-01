@@ -25,9 +25,24 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 	_, repository, _ := strings.Cut(d.Destination.Repository, "/")
 	var previous time.Time
 	nextGroup, ended := false, false
-	for row := range strings.SplitSeq(string(data), "\n") {
+	for row := range strings.SplitSeq(strings.TrimSuffix(string(data), "\n"), "\n") {
 		stamp, line, ok := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
 		at, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(stamp, "\ufeff"))
+		if ended {
+			// Runner timestamps overlap at second precision. Keep scanning for
+			// another apparent boundary, without treating later project output
+			// as checkout evidence.
+			if line == "##[group]"+next.Name || line == "##[group]"+step.Name {
+				return "", false
+			}
+			if !previous.Truncate(time.Second).After(next.Completed) {
+				if !ok || err != nil || at.Before(previous) || !at.Truncate(time.Second).After(step.Completed) && strings.Contains(line, "git log -1 --format=") {
+					return "", false
+				}
+				previous = at
+			}
+			continue
+		}
 		if !ok || err != nil {
 			if active {
 				return "", false
@@ -49,7 +64,7 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 			}
 			if line == "##[endgroup]" {
 				ended = true
-				break
+				continue
 			}
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "##[group]") || strings.HasPrefix(trimmed, "[command]") || revisionPattern.MatchString(trimmed) {

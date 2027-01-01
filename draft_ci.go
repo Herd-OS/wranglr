@@ -312,83 +312,23 @@ func (d ciDelivery) checkAuthority(route string, confirmation publicationDisposi
 	}
 	defer release()
 	p, err := readSealedJob(dir)
-	if err != nil || p.JobID != d.Job || p.Approval.Decision != d.Decision || p.BaseID != d.Original || p.Repair != nil || d.Destination.validate(p.planningBrief) != nil {
+	if err != nil || p.JobID != d.Job || !nonblank(d.Decision) || p.BaseID != d.Original || p.Repair != nil || d.Destination.validate(p.planningBrief) != nil {
 		return errors.New("delivery differs from sealed draft decision")
 	}
-	if err := errors.Join(checkContinuationTemps(dir), checkLocalDraftTemps(dir), d.observationGrant(dir, p)); err != nil {
+	if err := errors.Join(checkContinuationTemps(dir), checkLocalDraftTemps(dir), requireAbsent(dir, managedDraftStopSummaryFile), requireAbsent(dir, publicationBlockerFile)); err != nil {
 		return err
 	}
 	data, err := readBoundedJobFile(dir, publicationFile, true)
 	var j publicationJournal
-	if err != nil || decodeJobJSONWithKeys(data, &j, true) != nil || len(j.Effects) < 3 || j.Prepared != nil || len(j.Reconciliations) != 0 {
+	if err != nil || decodeJobJSONWithKeys(data, &j, true) != nil || len(j.Effects) < 3 || j.Effects[0].Intent.Decision != d.Decision || j.Prepared != nil || len(j.Reconciliations) != 0 {
 		return errors.New("missing final publication history")
-	}
-	// The opening pair binds the numbered PR and immutable B. The host
-	// fast-forward records its own accepted T before the effect.
-	first := j.Effects[0].Intent
-	_, pr, _, err := j.confirmedPairAt(p, d.Destination, first.New, digestBytes(data))
-	if err != nil || pr != d.PR || first.Finalization != nil || j.Effects[1].Intent.Finalization != nil {
-		return errors.New("publication differs from original draft")
-	}
-	for _, e := range j.Effects[2:] {
-		if !d.confirmedUpdate(e, first) {
-			return errors.New("unverified publication update")
-		}
-	}
-	e := j.Effects[len(j.Effects)-1]
-	i := e.Intent
-	if continuationDigest(e.Disposition) != continuationDigest(confirmation) || i.New != d.Head ||
-		i.Base != d.Base || i.Before.Refs.IsDraft != *d.Draft {
-		return errors.New("confirmation differs from the final recorded update")
-	}
-	if route == "follow-up" {
-		var record repairRecord
-		if readJobJSON(dir, repairRecordFile, &record) != nil || record.check(p) != nil || record.Repository != d.Destination.Repository || record.Publication != d.Decision || (continuationDraft{record.RepositoryID, record.PRNumber, record.PRID, record.PRURL}) != d.PR {
-			return errors.New("follow-up is not bound to the recorded PR")
-		}
-		n := len(record.Attempts) - 1
-		last, c := record.Attempts[n], i.Continuation
-		if last.Category != "follow_up" || last.Closed == nil || last.Claim == "" || last.Base != d.Base || last.Head != i.Old || c == nil || c.NewJob != last.Job || c.NewHandoffSHA256 != last.Claim || c.ReservationSHA256 != record.intentDigest(n) {
-			return errors.New("missing closed follow-up assignment for final update")
-		}
-	} else if route != "draft" || !*d.Draft || i.Continuation != nil || i.StoreIdentity != first.StoreIdentity || i.Old != j.Effects[len(j.Effects)-2].Intent.New {
-		return errors.New("not an ordinary draft update")
-	}
-	store, err := continuationStoreIdentity(d.Store, d.Store)
-	if err != nil || store != i.StoreIdentity || !filepath.IsAbs(d.Store) {
-		return errors.New("delivery store differs from publication")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
-	if err := d.checkLocalTopic(ctx); err != nil {
+	if err := d.observationGrant(dir, p); err != nil {
 		return err
 	}
-	entry, err := implementationGitOutput(ctx, p.Checkout, "ls-tree", "-z", p.CommitID, "--", p.SpecPath)
-	if err != nil || entry != first.SpecEntry {
-		return errors.New("publication differs from approved spec entry")
-	}
-	diff, err := continuationPatchDigest(ctx, d.Store, d.Base, d.Head)
-	if o := i.Outgoing; err != nil || o == nil || o.Candidate != d.Head || o.DiffSHA256 != diff || !o.ScopeVerified || !o.ExposureVerified || !nonblank(o.InspectionDecision) {
-		return errors.New("unverified outgoing delivery")
-	}
-	return nil
-}
-
-// Host updates can target an already-ready PR. Verify both observations
-// here without broadening the draft-only publication writer's checks.
-func (d ciDelivery) confirmedUpdate(e publicationEffect, original publicationIntent) bool {
-	i, result := e.Intent, e.Disposition
-	if result == nil || result.Outcome != "confirmed" || result.Reason != "" || result.IntentSHA256 != continuationDigest(i) ||
-		i.JobID != original.JobID || i.HandoffSHA256 != original.HandoffSHA256 || i.Decision != original.Decision ||
-		i.DraftReviewSHA256 != original.DraftReviewSHA256 || i.Destination != original.Destination ||
-		i.SpecCommit != original.SpecCommit || i.SpecPath != original.SpecPath || i.SpecSHA256 != original.SpecSHA256 || i.SpecEntry != original.SpecEntry ||
-		i.Kind != "push" || i.Finalization != nil || i.Create != nil || !proposalDigest.MatchString(i.StoreIdentity) ||
-		!revisionPattern.MatchString(i.Base) || !revisionPattern.MatchString(i.Old) || !revisionPattern.MatchString(i.New) || i.Old == i.New {
-		return false
-	}
-	before := i.Before.Refs
-	return before.checkOpenPR(d.PR, d.Destination, i.Base, i.Old, before.IsDraft) == nil &&
-		result.After.Refs.checkOpenPR(d.PR, d.Destination, i.Base, i.New, before.IsDraft) == nil
+	return d.verifyPublication(ctx, dir, p, j, route, confirmation)
 }
 
 type legacyDraftAuthorization struct {
@@ -415,18 +355,23 @@ func (a legacyDraftAuthorization) matches(want legacyDraftOwnerGrant) bool {
 
 func (d ciDelivery) observationGrant(dir string, p approvedPlan) error {
 	intent, authorized := p.draftAuthority()
-	if !authorized || intent != nil && *intent != d.Destination {
+	if !authorized || intent != nil && (*intent != d.Destination || p.Approval.Decision != d.Decision) {
 		return errors.New("missing original draft grant")
 	}
 	if intent == nil {
-		// A pre-seal owner grant is separate from the publication journal.
-		// Require its exact decision reference in the original seal. S is
-		// verified below against the bytes approved before it was committed.
-		raw, err := readBoundedJobFile(dir, draftDecisionFile, true)
-		var grant legacyDraftAuthorization
+		// The publication decision can be an opaque reference. Reopen
+		// the private owner evidence independently of the spec decision.
+		file := draftDecisionFile
+		if filepath.IsLocal(d.Decision) && filepath.Base(d.Decision) == d.Decision && requireAbsent(dir, d.Decision) != nil {
+			file = d.Decision
+		}
+		raw, err := readBoundedJobFile(dir, file, true)
+		var owner legacyDraftOwnerGrant
+		var saved legacyDraftAuthorization
 		dest := d.Destination
 		want := legacyDraftOwnerGrant{Job: p.JobID, Base: p.BaseID, Spec: p.Approval.Binding.SHA256, Scope: "host delivery", Repository: dest.Repository, Endpoint: dest.PushEndpoint, BaseRef: dest.BaseRef, TopicRef: dest.TopicRef, Draft: true, Update: true}
-		if err != nil || decodeJobJSONWithKeys(raw, &grant, true) != nil || !grant.matches(want) || continuationDigest(grant) != p.Approval.Decision {
+		standalone := decodeJobJSONWithKeys(raw, &owner, true) == nil && owner == want
+		if err != nil || !standalone && (decodeJobJSONWithKeys(raw, &saved, true) != nil || !saved.matches(want)) {
 			return errors.New("missing original pre-seal publication grant")
 		}
 	}

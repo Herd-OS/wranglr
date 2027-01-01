@@ -126,6 +126,12 @@ func (journal publicationJournal) confirmedPair(p approvedPlan, candidate, diges
 }
 
 func (journal publicationJournal) confirmedPairAt(p approvedPlan, destination draftIntent, candidate, digest string) (publicationJournal, continuationDraft, string, error) {
+	return journal.matchOpening(p, destination, p.Approval.Decision, candidate, digest)
+}
+
+// The observer can check an older publication reference separately from
+// the seal. Publication callers always use the sealed decision above.
+func (journal publicationJournal) matchOpening(p approvedPlan, destination draftIntent, decision, candidate, digest string) (publicationJournal, continuationDraft, string, error) {
 	if err := journal.checkFinalHistory(p); err != nil {
 		return journal, continuationDraft{}, "", err
 	}
@@ -133,7 +139,7 @@ func (journal publicationJournal) confirmedPairAt(p approvedPlan, destination dr
 	for _, effect := range journal.Effects[:2] {
 		intent := effect.Intent
 		if intent.JobID != p.JobID || intent.HandoffSHA256 != handoffDigest(p) ||
-			intent.Decision != p.Approval.Decision || intent.DraftReviewSHA256 != p.Approval.DraftReviewSHA256 ||
+			intent.Decision != decision || intent.DraftReviewSHA256 != p.Approval.DraftReviewSHA256 ||
 			intent.Destination != destination || intent.Base != p.BaseID || intent.SpecCommit != p.CommitID ||
 			intent.SpecPath != p.SpecPath || intent.SpecSHA256 != p.Approval.Binding.SHA256 ||
 			!proposalDigest.MatchString(intent.StoreIdentity) || intent.New != candidate || intent.Continuation != nil {
