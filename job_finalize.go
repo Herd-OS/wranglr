@@ -266,8 +266,9 @@ func (j publicationJournal) cleanupObservation(n int, after publicationObservati
 		if !e.Intent.BindCleanupRead && after.Proof == nil && j.cleanupPredecessor() == e.Intent.Base {
 			// Historical reads pinned the tested base and recorded their exact
 			// failure reason. A failed read never changes that predecessor.
-			err = after.Refs.check(e.Intent.Before.Refs.Draft, e.Intent.Destination, e.Intent.Base, e.Intent.New)
-			if err == nil {
+			if e.Intent.Finalization != nil && after.Refs.DefaultRef != e.Intent.Before.Refs.DefaultRef {
+				err = errors.New("default branch changed during publication")
+			} else if err = after.Refs.check(e.Intent.Before.Refs.Draft, e.Intent.Destination, e.Intent.Base, e.Intent.New); err == nil {
 				err = e.Intent.checkCleanupMetadata(after)
 			}
 		} else {

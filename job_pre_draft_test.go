@@ -849,22 +849,29 @@ func testFinalizationRefusals(t *testing.T, f fixture, p approvedPlan, out jobOu
 				e.Disposition.CleanupReadSHA256 = ""
 				e.Disposition.IntentSHA256 = continuationDigest(e.Intent)
 				confirmed := legacy.Reconciliations[1].Result.After
-				failed := confirmed
-				failed.Refs.Base, failed.Refs.GitBase = p.CommitID, p.CommitID
-				first := cleanupObservation{Sequence: 1, Previous: continuationDigest(*e), Result: publicationDisposition{
-					IntentSHA256: continuationDigest(e.Intent), After: failed, Outcome: "unresolved",
-					Reason: "Git and GitHub must agree on the pinned open draft, repository, exact base and topic",
-				}}
-				first.Digest = continuationDigest(first)
-				second := cleanupObservation{Sequence: 2, Previous: first.Digest, Result: publicationDisposition{
-					IntentSHA256: continuationDigest(e.Intent), After: confirmed, Outcome: "confirmed",
-				}}
-				second.Digest = continuationDigest(second)
-				legacy.Reconciliations = []cleanupObservation{first, second}
-				writeJobRecord(t, dir, publicationFile, legacy)
-				got := fixtureValue(finalizeDraft(ctx, p.JobID, remote, true))
-				if got.Base != p.BaseID || got.Effect.Outcome != "confirmed" {
-					t.Fatalf("historical cleanup lost equality confirmation: %+v", got)
+				for _, tc := range []struct {
+					defaultRef, reason string
+				}{
+					{confirmed.Refs.DefaultRef, "Git and GitHub must agree on the pinned open draft, repository, exact base and topic"},
+					{"refs/heads/other-default", "default branch changed during publication"},
+				} {
+					failed := confirmed
+					failed.Refs.Base, failed.Refs.GitBase = p.CommitID, p.CommitID
+					failed.Refs.DefaultRef = tc.defaultRef
+					first := cleanupObservation{Sequence: 1, Previous: continuationDigest(*e), Result: publicationDisposition{
+						IntentSHA256: continuationDigest(e.Intent), After: failed, Outcome: "unresolved", Reason: tc.reason,
+					}}
+					first.Digest = continuationDigest(first)
+					second := cleanupObservation{Sequence: 2, Previous: first.Digest, Result: publicationDisposition{
+						IntentSHA256: continuationDigest(e.Intent), After: confirmed, Outcome: "confirmed",
+					}}
+					second.Digest = continuationDigest(second)
+					legacy.Reconciliations = []cleanupObservation{first, second}
+					writeJobRecord(t, dir, publicationFile, legacy)
+					got, err := finalizeDraft(ctx, p.JobID, remote, true)
+					if err != nil || got.Base != p.BaseID || got.Effect.Outcome != "confirmed" {
+						t.Fatalf("historical cleanup lost equality confirmation after %q: %+v, %v", tc.reason, got, err)
+					}
 				}
 			}
 			if remote.pushes != pushes || remote.creationCount != 1 || remote.body != body {
