@@ -36,7 +36,7 @@ func (s *composeTaskStream) Write(p []byte) (int, error) {
 type composeDiagnosticKey struct{}
 
 const (
-	composeTaskFile  = "task-metrics"
+	composeTaskFile          = "task-metrics"
 	composeTaskEvidenceLimit = 512
 )
 
