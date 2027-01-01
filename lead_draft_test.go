@@ -86,11 +86,12 @@ func TestLeadApprovalPrompt(t *testing.T) {
 	assertImplementationMenu(t, local, false)
 	assertLeadPlanningContract(t, local, []string{"[exact spec](reviewed-spec.md)"})
 	specOnly := leadQuotedMessages(localGuidance)
-	if len(specOnly) != 1 || !strings.HasPrefix(specOnly[0], "Reply `Seal locally` to seal this spec without running a job.") ||
-		leadListMarker.MatchString(specOnly[0]) || strings.Contains(specOnly[0], "?") || strings.Count(specOnly[0], "Reply") != 1 {
-		t.Fatalf("expected one plain spec-only request, got %q", specOnly)
+	if len(specOnly) != 1 || !strings.HasPrefix(specOnly[0], "**Save the spec without starting implementation?**") ||
+		leadListMarker.MatchString(specOnly[0]) || strings.Count(specOnly[0], "?") != 1 || strings.Contains(specOnly[0], "Reply") {
+		t.Fatalf("expected one direct spec-only question, got %q", specOnly)
 	}
 	assertLeadPlanningContract(t, specOnly[0], []string{
+		"seal this spec locally", "no job will start", "nothing will be pushed", "no pr will be opened",
 		"[exact spec](reviewed-spec.md)", "checks verify", "reopening results restores your filters", "clearing them resets the results",
 	})
 	if strings.Contains(strings.ToLower(strings.Join(strings.Fields(planning), " ")), "in one approval turn, start with a short, change-specific question") {
@@ -101,14 +102,15 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		"resolve it through the revision flow below before asking for approval, sealing or committing",
 		"bind the publishability decision and supporting evidence to the exact spec sha-256",
 		"present the full reviewed contract through the exact-copy link for every approval",
-		"only for a menu of two or more available actions, start with a short, change-specific question",
-		"for a single approval, start with the applicable plain sentence showing the exact required reply",
+		"for a menu of two or more available actions, start with a short, change-specific question",
+		"for a single approval, ask directly and show any required verbatim reply",
 		"in every approval turn, include a plain-language summary of planned behavior and what validation will prove, and a clickable, owner-accessible link to the exact returned review copy",
 		"commit the exact approved contract before implementation begins",
 		"in the owner-facing prompt, render the markdown with a clickable link to the exact returned review copy",
 		"use the snapshot itself, never the live draft or a mutable branch",
-		"wait for the exact reply before sealing or starting work",
-		"`seal locally` permits sealing only. dispatch neither implementation nor repair",
+		"only on this direct question, accept “yes” or clear consent",
+		"apply the same planner quiescence and drift checks below",
+		"dispatch neither implementation nor repair",
 		"numbers apply only to the current reviewed menu and only where the workflow accepts them",
 		"a number or clear plain-language answer that selects one action on the current review is sufficient only where the menu permits that response",
 		"keep the stricter managed compose draft requirements below",
@@ -148,6 +150,43 @@ func TestLeadApprovalClarification(t *testing.T) {
 	})
 }
 
+func TestLeadFilterClarification(t *testing.T) {
+	planning := contents(t, filepath.Join(leadDraftReferences(), "planning.md"))
+	section, _, _ := strings.Cut(planning, "### Validation before approval")
+	questions := leadQuotedMessages(section)
+	if !slices.Equal(questions, []string{"What should happen to the saved filters when someone clears the search?", "Should clearing the search also clear saved filters?"}) {
+		t.Fatalf("unexpected planning questions %q", questions)
+	}
+	assertLeadPlanningContract(t, section, []string{"wait for the missing fact", "“yes” adds a reset of saved filters", "“no” keeps saved filters", "neither authorizes sealing, implementation or publication"})
+	for _, tc := range []struct{ reply, want string }{{"", ""}, {"Yes", "Reset saved filters."}, {"No", "Keep saved filters."}} {
+		t.Run("scope "+tc.reply, func(t *testing.T) {
+			_, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+			brief.Limits = planningLimits{new(int64(0)), new(int64(14400)), ""}
+			var job preparedPlan
+			planSuccess(t, brief, &job, "prepare")
+			if tc.reply == "" {
+				t.Log(questions[0], "waiting")
+				assertAbsent(t, filepath.Join(job.Checkout, job.SpecPath))
+			} else {
+				scope := "Keep saved filters."
+				if tc.reply == "Yes" {
+					scope = "Reset saved filters."
+				}
+				t.Log(questions[1], tc.reply, scope)
+				writeDraft(t, job, "# Clear search\n"+scope+"\n")
+				var proposal reviewProposal
+				planSuccess(t, nil, &proposal, "review", job.JobID)
+				if contents(t, proposal.Copy) != "# Clear search\n"+tc.want+"\n" {
+					t.Fatal("wrong proposed scope")
+				}
+			}
+			for _, file := range []string{handoffFile, pendingSeal, jobRecordFile, jobAttemptDir, publicationFile} {
+				assertAbsent(t, filepath.Join(job.directory(), file))
+			}
+		})
+	}
+}
+
 func assertLeadPlanningContract(t *testing.T, planning string, phrases []string) {
 	t.Helper()
 	normalized := strings.ToLower(strings.Join(strings.Fields(planning), " "))
@@ -164,6 +203,13 @@ func TestLeadDoctorDraftRetry(t *testing.T) {
 	deliveryGuide := contents(t, filepath.Join(reference, "delivery.md"))
 	example := leadDraftExample(t, planning)
 	effectsExample := leadEffectsExample(t, planning)
+	_, direct, _ := strings.Cut(planning, "For a spec-only review")
+	direct, _, _ = strings.Cut(direct, "Numbers apply only")
+	questions := leadQuotedMessages(direct)
+	if len(questions) != 1 || !strings.HasPrefix(questions[0], "**Save the spec without starting implementation?**") {
+		t.Fatal("missing direct spec review")
+	}
+	const paraphrase = "Do the work locally and leave it off GitHub."
 	runPlan := planSuccess
 	if binary := os.Getenv("WRANGLR_DRAFT_SMOKE_BINARY"); binary != "" {
 		runPlan = func(t *testing.T, input, result any, args ...string) {
@@ -197,7 +243,7 @@ func TestLeadDoctorDraftRetry(t *testing.T) {
 	for _, tc := range []struct {
 		name, response                                      string
 		omitDestination, unbound, staleEffects, missingSpec bool
-		seal, draft                                         bool
+		seal, draft, specOnly, staleSpec                    bool
 	}{
 		{name: "numbered draft choice", response: "1", seal: true, draft: true},
 		{name: "full draft label", response: "Start implementation and open a draft PR", seal: true, draft: true},
@@ -211,6 +257,15 @@ func TestLeadDoctorDraftRetry(t *testing.T) {
 		{name: "standard named draft", response: "Run the job and open a draft PR (in " + fixtureGitHubRepo + ")", seal: true, draft: true},
 		{name: "numbered local choice", response: "2", seal: true},
 		{name: "plain language local choice", response: "Keep it local", seal: true},
+		{name: "local paraphrase", response: paraphrase, seal: true},
+		{name: "save", specOnly: true, response: "yes", seal: true},
+		{name: "save in own words", specOnly: true, response: "Yes, save the spec", seal: true},
+		{name: "refuse save", specOnly: true, response: "Do not save it"},
+		{name: "no save", specOnly: true, response: "no"},
+		{name: "cancel save", specOnly: true, response: "cancel"},
+		{name: "ambiguous save", specOnly: true, response: "maybe"},
+		{name: "unbound save", specOnly: true, response: "yes", unbound: true},
+		{name: "stale save", specOnly: true, response: "yes", staleSpec: true},
 		{name: "numbered changes", response: "3"},
 		{name: "numbered cancel", response: "4"},
 		{name: "plain language decline", response: "No, cancel it"},
@@ -294,17 +349,22 @@ done`)
 				"reviewed-spec.md", specURL, "draft-review.md", effectsURL,
 				"github.example.invalid/team/project", repository,
 			).Replace(example)
-			if !strings.Contains(prompt, "[Exact spec]("+specURL+")") ||
+			if tc.specOnly {
+				prompt = strings.ReplaceAll(strings.ReplaceAll(questions[0], "`", ""), "reviewed-spec.md", specURL)
+				if !strings.Contains(prompt, "[Exact spec]("+specURL+")") || strings.Contains(prompt, effectsURL) {
+					t.Fatal("wrong spec-only review")
+				}
+			} else if !strings.Contains(prompt, "[Exact spec]("+specURL+")") ||
 				!strings.Contains(prompt, "[Reviewed effects and limits]("+effectsURL+")") ||
 				!strings.Contains(prompt, "against `"+strings.TrimPrefix(brief.PRBaseRef, "refs/heads/")+"`") {
 				t.Fatal("approval links or base missing")
 			}
 			spec, err := os.ReadFile(specPath)
-			current := err == nil && digestBytes(spec) == review.Binding.SHA256 &&
+			current := err == nil && digestBytes(spec) == review.Binding.SHA256 && (tc.specOnly ||
 				digestBytes([]byte(contents(t, effectsPath))) == binding.EffectsSHA256 &&
-				strings.Contains(prompt, "`"+brief.DraftIntent.Repository+"`") &&
-				strings.Contains(disclosure, "`"+binding.Destination.Repository+"`") &&
-				strings.Contains(disclosure, "against `"+strings.TrimPrefix(binding.Destination.BaseRef, "refs/heads/")+"`")
+					strings.Contains(prompt, "`"+brief.DraftIntent.Repository+"`") &&
+					strings.Contains(disclosure, "`"+binding.Destination.Repository+"`") &&
+					strings.Contains(disclosure, "against `"+strings.TrimPrefix(binding.Destination.BaseRef, "refs/heads/")+"`"))
 			var response string
 			if current {
 				prompts++
@@ -313,13 +373,40 @@ done`)
 					decisions++
 				}
 			}
-			var draftChoice, localChoice bool
-			if current && !tc.unbound {
-				draftChoice = exactDraftSelection(response, repository)
-				localChoice = response == "2" || response == "Keep it local"
+			// A revision after the question invalidates consent to the old copy.
+			shown := review.Binding
+			if tc.staleSpec {
+				writeDraft(t, job, "# Revised search behavior\n")
+				runPlan(t, nil, &review, "review", job.JobID)
+				if shown == review.Binding {
+					t.Fatal("revision failed to change binding")
+				}
 			}
+			var draftChoice, localChoice, save bool
+			if current && !tc.unbound && shown == review.Binding {
+				if tc.specOnly {
+					save = response == "yes" || response == "Yes, save the spec"
+				} else {
+					draftChoice = exactDraftSelection(response, repository)
+					localChoice = response == "2" || response == "Keep it local" || response == paraphrase
+					if localChoice && !strings.Contains(prompt, "2. **Start implementation without pushing**") {
+						t.Fatal("wrong local selection")
+					}
+					if response == "Run it and open the draft" {
+						_, clarification, _ := strings.Cut(planning, "If a clear draft reply falls outside")
+						ask := leadQuotedMessages(clarification)
+						if len(ask) != 1 || ask[0] != "Which number on the current menu should I use?" {
+							t.Fatal("clarify only current menu number")
+						}
+						binding.Prompt, binding.Reply = prompt, response
+						write(t, filepath.Join(f.base, "clarification.json"), string(fixtureValue(json.Marshal(binding))), 0600)
+						t.Log(prompt, response, ask[0])
+					}
+				}
+			}
+			t.Logf("prompt=%s reply=%q draft=%t local=%t save=%t", prompt, response, draftChoice, localChoice, save)
 			var sealed bool
-			if draftChoice || localChoice {
+			if draftChoice || localChoice || save {
 				binding.Prompt, binding.Reply = prompt, response
 				record := fixtureValue(json.Marshal(binding))
 				privatePath := filepath.Join(f.base, "private-decision.json")
@@ -358,18 +445,28 @@ done`)
 					}
 					fixtureOK(handoff.verifyDraftDecisionEvidence(job.directory(), draftInitialPush, draftCreate, draftFastForward, draftStopSummary))
 				} else {
+					if handoff.Approval.DraftOwnerResponse != "" || handoff.Approval.DraftReviewSHA256 != "" {
+						t.Fatal("private seal contains draft fields")
+					}
 					assertAbsent(t, filepath.Join(job.directory(), draftDecisionFile))
 				}
 				assertAbsent(t, probeLog)
 				// Restore file transport only after the probe-free seal.
 				t.Setenv("PATH", originalPath)
-				if response == "1" || response == "2" {
+				if save {
+					requireLeadDraftRefusal(t, job, draftPublicationInput{}, &fixtureContinuationRemote{}, "modern sealed draft decision")
+					for _, file := range []string{jobRecordFile, jobAttemptDir, publicationFile} {
+						assertAbsent(t, filepath.Join(job.directory(), file))
+					}
+				} else if response == "1" || response == "2" || response == paraphrase {
 					exerciseLeadDelivery(t, f, handoff, tc.draft, deliveryGuide)
 				}
 			} else {
 				assertAbsent(t, filepath.Join(job.directory(), handoffFile))
 				assertAbsent(t, filepath.Join(job.directory(), pendingSeal))
-				if tc.response == "3" || tc.response == "4" || tc.unbound {
+				assertAbsent(t, filepath.Join(job.directory(), draftDecisionFile))
+				assertAbsent(t, filepath.Join(job.directory(), publicationFile))
+				if tc.response == "3" || tc.response == "4" || tc.unbound || tc.response == "yes" || tc.response == "Run it and open the draft" {
 					out, code, diag := runSandboxCLI(t, f, job.JobID, "run", "--implement")
 					if code != 1 || out.Outcome != "refused" || !strings.Contains(diag, "approved handoff") {
 						t.Fatalf("unsealed dispatch: %s, exit %d, %s", out.Outcome, code, diag)

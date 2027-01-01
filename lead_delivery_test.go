@@ -255,12 +255,12 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	guide := contents(t, "plugins/wranglr/skills/wranglr-lead/references/delivery.md")
 	_, repair, _ := strings.Cut(guide, "### One private repair before the first draft")
 	repair, _, _ = strings.Cut(repair, "### Collect for a preauthorized draft")
-	blocked := leadQuotedMessages(repair)
-	if len(blocked) != 1 || !strings.HasPrefix(blocked[0], "**The draft is blocked on two missing tests.") {
-		t.Fatal("expected the update to lead with the draft hold")
+	authorized := leadQuotedMessages(repair)
+	if len(authorized) != 1 || !strings.HasPrefix(authorized[0], "**I’ll add the two missing tests before opening the draft.**") {
+		t.Fatal("expected the authorized repair next, without another approval")
 	}
-	assertLeadChoices(t, blocked[0])
-	assertLeadPlanningContract(t, blocked[0], []string{
+	assertLeadChoices(t, authorized[0])
+	assertLeadPlanningContract(t, authorized[0], []string{
 		"add tests for reopening saved filters and clearing the search", "rerun checks and reviews privately",
 		"local checks passed", "all three reviews finished", "the test review found both gaps",
 		"cleanup was confirmed", "nothing was pushed", "draft creation and pr ci have not started",
@@ -268,15 +268,65 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	_, local, _ := strings.Cut(guide, "### Collect with explicit local acceptance")
 	local, _, _ = strings.Cut(local, "### Inspect the private delivery")
 	messages := leadQuotedMessages(local)
-	if len(messages) != 2 {
+	if len(messages) != 3 {
 		t.Fatal("expected local acceptance and repair examples")
 	}
 	assertLeadChoices(t, messages[0],
 		[]string{"Import locally", "Reply `I accept`", "issue open", "Nothing will be pushed"},
 		[]string{"Hold", "Request changes", "Leave the changes in place"})
 	assertLeadChoices(t, messages[1],
-		[]string{"Fix remaining issues", "fix the issues", "rerun the checks", "Nothing will be pushed", "no PR will be opened"},
+		[]string{"Fix the help link", "Correct the link", "rerun checks and reviews privately", "Nothing will be pushed", "no PR will be opened"},
 		[]string{"Stop here", "Keep the evidence", "skip repair"})
+	assertLeadPlanningContract(t, messages[1], []string{"should i fix the help link?", "the help link opens the wrong page", "[exact spec](reviewed-spec.md)", "[candidate and bounded repair review](local-repair-review.md)"})
+	assertLeadChoices(t, messages[2])
+	assertLeadPlanningContract(t, messages[2], []string{"i’ll fix the help link and rerun checks and reviews privately", "nothing will be pushed and no pr will be opened"})
+	checkLeadPrivateDecisions(t, messages)
+	_, before, _ := strings.Cut(guide, "### Describe a repair decision before a draft")
+	before, _, _ = strings.Cut(before, "### One private repair before the first draft")
+	prompts := leadQuotedMessages(before)
+	if len(prompts) != 3 || !strings.HasPrefix(prompts[0], "**Should I fix the three review findings and continue toward the draft?**") || strings.Count(prompts[0], "?") != 1 {
+		t.Fatal("expected one repair decision")
+	}
+	assertLeadPlanningContract(t, prompts[0], []string{"private repair only", "require existing publication approval and passing delivery checks", "against `release`", "github.example.invalid/team/project"})
+	for _, prompt := range prompts[:2] {
+		assertLeadPlanningContract(t, prompt, []string{"local checks passed", "restore saved filters", "clear the old filter on reset", "add a test for reopening results", "repeat checks and reviews", "privately", "pr ci hasn’t started"})
+	}
+	assertLeadChoices(t, prompts[1])
+	assertLeadChoices(t, prompts[2])
+	assertLeadPlanningContract(t, prompts[2], []string{"draft is on hold until access to the approved repository is restored", "repository administrator can restore access"})
+	// Simulate the three-finding case only on an eligible route. Owner
+	// permission for a private fix cannot satisfy the publication gate.
+	for _, tc := range []struct {
+		name, reply, want                    string
+		approved, publication, missingAccess bool
+	}{
+		{name: "repair choice", reply: "Yes", want: "repair privately"},
+		{name: "declined repair", reply: "No", want: "hold"},
+		{name: "already covered", approved: true, publication: true, want: "repair privately"},
+		{name: "lost access", approved: true, publication: true, missingAccess: true, want: "hold"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt, next := prompts[0], "hold"
+			switch {
+			case tc.publication && tc.missingAccess:
+				prompt = prompts[2]
+			case tc.approved:
+				prompt, next = prompts[1], "repair privately"
+			case tc.reply == "Yes":
+				next = "repair privately"
+			}
+			t.Log(prompt, tc.reply, next)
+			if next != tc.want || strings.Contains(prompt, "?") != (tc.reply != "") {
+				t.Fatal("wrong next step for repair authority")
+			}
+			if !tc.publication {
+				_, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+				original := approveImplementationWithSpec(t, brief, 14400, 0, 0,
+					"# Search filters\nRestore saved filters, clear the old filter on reset and test reopening results.\n")
+				requireLeadDraftRefusal(t, original.preparedPlan, draftPublicationInput{}, &fixtureContinuationRemote{}, "modern sealed draft decision")
+			}
+		})
+	}
 	reference := strings.Join(strings.Fields(guide), " ")
 	for _, step := range []string{
 		"wranglr job collect JOB_ID", "git diff --no-ext-diff --no-textconv B C",
@@ -362,6 +412,27 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 			if f.oid[tc.remote] != bareTopic(t, f.remote) ||
 				leadFixtureGit(t, f.remote, "rev-parse", "refs/heads/main") != f.oid["B"]+"\n" {
 				t.Fatal("remote refs disagree with the recorded effects")
+			}
+			if tc.name == "preauthorized findings" {
+				// The original grant covers both the never-attempted first draft and
+				// the later update. Compare each status to the verified effects above.
+				recovery := contents(t, filepath.Join(leadDraftReferences(), "recovery.md"))
+				_, section, _ := strings.Cut(recovery, "### Describe the next verified effect")
+				section, _, _ = strings.Cut(section, "### First draft after private repair")
+				notices := leadQuotedMessages(strings.ReplaceAll(section, "github.example.invalid/team/project", fixtureGitHubRepo))
+				if len(notices) != 4 {
+					t.Fatal("missing recovery scenarios")
+				}
+				for _, i := range []int{0, 2} {
+					assertLeadChoices(t, notices[i])
+					assertLeadPlanningContract(t, notices[i], []string{"push `topic`", fixtureGitHubRepo, "stay in draft", "won’t request review"})
+				}
+				assertLeadPlanningContract(t, notices[0], []string{"open one draft against `main`"})
+				assertLeadPlanningContract(t, notices[2], []string{"update draft pr 17", "edit its description"})
+				t.Log(notices[0], effects[:5], notices[2], effects[5:])
+				assertLeadChoices(t, notices[1])
+				assertLeadPlanningContract(t, notices[1], []string{"on hold", "original push record is missing", "check the retained operation evidence"})
+				assertLeadPlanningContract(t, notices[3], []string{"should i update the description of draft pr 17?", "only the description will change", "stay in draft", "won’t request review"})
 			}
 			if tc.name == "uncertain push" {
 				stop := events[len(events)-1]
@@ -935,9 +1006,12 @@ func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResu
 			t.Fatalf("completed local work needs an owner decision: %s", decision)
 		}
 	}
-	const request = "Request a draft"
+	const request = "Prepare a draft PR for approval"
+	if strings.Contains(messages[1], "Request a draft") {
+		t.Fatal("review-only selection must not require a fixed reply")
+	}
 	assertLeadChoices(t, messages[1],
-		[]string{"Prepare a draft PR for approval", request, "review only", "Nothing will be pushed yet", "push or PR needs separate approval"},
+		[]string{request, "review only", "Nothing will be pushed yet", "push or PR needs separate approval"},
 		[]string{"Keep it private", "local", "skip review", "No push or PR"})
 	assertLeadChoices(t, messages[2],
 		[]string{"Open a draft PR", "one push", "`search-filter`", "`github.example.invalid/team/project`", "one draft against `release`"},
@@ -976,16 +1050,31 @@ func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResu
 				}
 				return
 			}
-			// Start the separate review from the delivered spec and candidate.
-			spec := leadFixtureGit(t, delivery.DeliveryGitDir, "cat-file", "blob", delivery.Candidate+":"+delivery.SpecPath)
-			if digestBytes([]byte(spec)) != delivery.SpecSHA256 || input.Outgoing.Candidate != tc.verifiedCandidate {
-				t.Fatal("review does not cover the unchanged implementation and approved spec")
+			// Only the review procedure is available for these scripted replies.
+			for _, reply := range []string{"1", "Please prepare the draft for my review", "2", "Keep it private", "yes"} {
+				action := "clarify"
+				switch reply {
+				case "1", "Please prepare the draft for my review":
+					action = "review only"
+				case "2", "Keep it private":
+					action = "keep private"
+				}
+				t.Log(message, reply, action)
+				if action != "review only" {
+					requireLeadDraftRefusal(t, a.preparedPlan, input, remote, denial)
+					continue
+				}
+				// Start the separate review from the delivered spec and candidate.
+				spec := leadFixtureGit(t, delivery.DeliveryGitDir, "cat-file", "blob", delivery.Candidate+":"+delivery.SpecPath)
+				if digestBytes([]byte(spec)) != delivery.SpecSHA256 || input.Outgoing.Candidate != tc.verifiedCandidate {
+					t.Fatal("review does not cover the unchanged implementation and approved spec")
+				}
 			}
 			// Even with the original draft review digest, this reply cannot
 			// authorize a draft or replace the completed local handoff.
 			upgrade := a.Approval
 			upgrade.DraftReviewSHA256 = draftReviewHash(a.roundsDraftReviewDigest(upgrade.Binding))
-			for _, reply := range []string{"Review a draft", request} {
+			for _, reply := range []string{"Review a draft", "Request a draft", "Please prepare the draft for my review"} {
 				upgrade.DraftOwnerResponse = reply
 				planFails(t, upgrade, "exact unrestricted standard draft choice", "seal", a.JobID)
 			}
@@ -996,6 +1085,113 @@ func checkLeadCompletedLocal(t *testing.T, a approvedPlan, delivery deliveryResu
 			if contents(t, filepath.Join(a.directory(), handoffFile)) != seal ||
 				leadFixtureGit(t, delivery.DeliveryGitDir, "rev-parse", delivery.TopicRef) != delivery.Candidate+"\n" {
 				t.Fatal("request changed the local seal or delivered candidate")
+			}
+		})
+	}
+}
+
+func leadPrivateReviewLinks(t *testing.T, prompt, spec, target, path string) string {
+	t.Helper()
+	for placeholder, file := range map[string]string{"reviewed-spec.md": spec, target: path} {
+		if contents(t, file) == "" || !strings.Contains(prompt, "("+placeholder+")") {
+			t.Fatal("missing private review or link")
+		}
+		prompt = strings.ReplaceAll(prompt, placeholder, (&url.URL{Scheme: "file", Path: file}).String())
+	}
+	return strings.NewReplacer("`[", "[", ")`", ")").Replace(prompt)
+}
+
+// Exercise scripted owner turns against the same private job and review
+// fixtures used for collection and local repair. Keep the chat evidence
+// separate from the decision sent to each CLI entry point.
+func checkLeadPrivateDecisions(t *testing.T, messages []string) {
+	t.Helper()
+	for _, reply := range []string{"1", "Import it locally", "I accept"} {
+		t.Run("findings "+reply, func(t *testing.T) {
+			f, a, status, input := newOwnerFindingsJob(t, "owner-findings")
+			finding := status.Reviews[1].Report.Findings[0]
+			prompt := strings.Replace(messages[0], "Clearing the search still leaves the old filter active.", finding.Observation+" "+finding.Impact, 1)
+			path := filepath.Join(f.base, "candidate-review.md")
+			write(t, path, string(fixtureValue(json.Marshal(status))), 0600)
+			prompt = leadPrivateReviewLinks(t, prompt, a.proposalPath(a.Approval.Binding.SHA256), "candidate-review.md", path)
+			write(t, filepath.Join(f.base, "owner-message"), prompt+"\n"+reply, 0600)
+			t.Log(prompt, reply)
+			if reply != "I accept" {
+				requireCollectRefusal(t, f, a, "without exact owner acceptance")
+				assertAbsent(t, filepath.Join(a.directory(), "delivery.git"))
+				return
+			}
+			requireDraftCollectRefusal(t, f, a, "requires sealed draft authority")
+			input.Rationale = ""
+			raw, diag, code := runCollectCLI(t, f, a.JobID, "--owner-acceptance", saveOwnerFixtureDecision(t, f, input))
+			if code != 0 {
+				t.Fatal(diag)
+			}
+			var result deliveryResult
+			fixtureOK(json.Unmarshal(raw, &result))
+			assertOwnerFixtureDelivery(t, result, a, status, input)
+			assertAbsent(t, filepath.Join(a.directory(), publicationFile))
+		})
+	}
+	for _, reply := range []string{"1", "Stop here", "yes"} {
+		t.Run("link "+reply, func(t *testing.T) {
+			requireOwnerFixtureHost(t)
+			git := fixtureValue(exec.LookPath("git"))
+			f, original, prior := setupLocalReviewOrigin(t, t, "validation-omitted", git)
+			log := installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), git)
+			defer checkLocalRemoteTripwire(t, "link repair", log)
+			// In this transcript the approved application input case-1 is the help link.
+			groups := fixtureRoundGroups(prior, "case-1")
+			groups[0].Disposition, groups[0].Triage = "blocker", &roundTriage{Priority: "P2", Relation: roundConcernNew}
+			assignment := fixtureRoundAssignment("case-1")
+			d := localContinuationDecision{continuationDecision: continuationDecision{
+				OriginalJob: original.JobID, Candidate: prior.Candidate, Decision: assignment.Decision,
+				Requirement: assignment.Requirement, Assignment: assignment.Assignment + " Correct the help link destination.", ScopeReason: assignment.ScopeReason,
+				PlanningSeconds: new(int64(3)), Findings: []continuationSelection{groups[0].Entries[0]},
+			}, Groups: groups}
+			var child preparedPlan
+			planSuccess(t, d, &child, "prepare", "--managed-local-review-repair")
+			var review reviewProposal
+			planSuccess(t, nil, &review, "review", child.JobID)
+			if review.LocalRepair == nil || !review.LocalRepair.LocalOnly || review.LocalRepair.Start != prior.Candidate || review.LocalRepair.SpecCommit != original.CommitID || review.Binding.SHA256 != original.Approval.Binding.SHA256 {
+				t.Fatal("wrong repair review")
+			}
+			path := filepath.Join(f.base, "local-repair-review.md")
+			write(t, path, string(fixtureValue(json.Marshal(review))), 0600)
+			prompt := leadPrivateReviewLinks(t, messages[1], review.Copy, "local-repair-review.md", path)
+			record := prompt + "\n" + reply
+			write(t, filepath.Join(f.base, "owner-message"), record, 0600)
+			t.Log(record)
+			if reply != "1" {
+				assertAbsent(t, filepath.Join(child.directory(), handoffFile))
+				assertAbsent(t, filepath.Join(child.directory(), jobRecordFile))
+				assertAbsent(t, filepath.Join(original.directory(), localClaimPin))
+				if contents(t, path) == "" || contents(t, review.Copy) == "" {
+					t.Fatal("missing retained review")
+				}
+				return
+			}
+			approval := planningApproval{
+				Binding: review.Binding, Decision: "owner message " + digestBytes([]byte(record)),
+				LocalRepairSHA256: review.LocalRepair.Digest,
+				Consumption:       planningConsumption{prior.Consumption.Corrections, new(*child.RepairProof.Carried.ActiveSeconds + 1)},
+			}
+			var sealed approvedPlan
+			planSuccess(t, approval, &sealed, "seal", child.JobID)
+			if _, granted := sealed.draftAuthority(); granted || sealed.Approval.Decision != approval.Decision {
+				t.Fatal("wrong local repair authority")
+			}
+			t.Log(messages[2])
+			for name, value := range map[string]string{
+				"fixture-candidate": "final", "fixture-review-fault": "rounds-local-final",
+				"fixture-expected-baseline": prior.Candidate, "fixture-expected-start": prior.Candidate,
+				"fixture-expected-assignment": d.writerAssignment(),
+			} {
+				write(t, filepath.Join(child.directory(), name), value, 0600)
+			}
+			out := requireJobState(t, f, child.JobID, "run", 0, "reviews_complete_no_findings", "removed", "--implement")
+			if out.Validation != "passed" || len(out.Reviews) != 3 {
+				t.Fatal("missing private checks or reviews")
 			}
 		})
 	}

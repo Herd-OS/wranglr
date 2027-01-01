@@ -49,6 +49,18 @@ network, Git, GitHub or credential probes through seal. Leave them to
 [delivery](delivery.md#verify-publication-authority), after its local
 authority check. Every new brief sets `publication_authorized` to false.
 
+If clearing the search is undefined, ask and wait for the missing fact.
+
+> What should happen to the saved filters when someone clears the search?
+
+If only the reset decision remains, ask instead:
+
+> Should clearing the search also clear saved filters?
+
+“Yes” adds a reset of saved filters to the proposed spec. “No” keeps saved
+filters when clearing the search. Both resolve scope only. Neither authorizes
+sealing, implementation or publication.
+
 ### Validation before approval
 
 For implementation, verify the selected version 2 runner, actual boundary
@@ -208,9 +220,9 @@ SHA-256. Keep this assessment and all digest checks private.
 
 Present the full reviewed contract through the exact-copy link for every
 approval. A summary alone is insufficient.
-Only for a menu of two or more available actions, start with a short,
-change-specific question. For a single approval, start with the applicable
-plain sentence showing the exact required reply. In every approval turn,
+For a menu of two or more available actions, start with a short,
+change-specific question. For a single approval, ask directly and show any
+required verbatim reply. In every approval turn,
 include a plain-language summary of planned behavior and what validation
 will prove, and a clickable, owner-accessible link to the exact returned
 review copy. Check that every link is current and accessible before approval.
@@ -326,22 +338,30 @@ restores your filters and clearing them resets the results.
 [Exact spec](reviewed-spec.md)
 ```
 
-For a spec-only review, ask only for permission to seal.
+For a spec-only review, ask only for permission to seal. Render the link
+to the current reviewed copy as clickable Markdown, even when draft intent
+was prepared earlier.
 
-> Reply `Seal locally` to seal this spec without running a job.
+> **Save the spec without starting implementation?**
+> I’ll seal this spec locally. No job will start, nothing will be pushed and
+> no PR will be opened.
 > The spec covers restoring saved search filters. Its planned checks verify
 > that reopening results restores your filters and clearing them resets the results.
 > `[Exact spec](reviewed-spec.md)`
 
-For spec-only sealing, wait for the exact reply before sealing or starting
-work. `Seal locally` permits sealing only. Dispatch neither implementation nor repair.
+Only on this direct question, accept “yes” or clear consent such as
+“Yes, save the spec” bound to the current exact reviewed copy. Respect
+refusal, “no” or “cancel”. Keep the actual owner message or decision
+reference with that review. Apply the same planner quiescence and drift
+checks below. Use the existing seal action without a new CLI token.
+Dispatch neither implementation nor repair.
 Numbers apply only to the current reviewed menu and only where the workflow accepts them.
 
 A number or clear plain-language answer that selects one action on the
 current review is sufficient only where the menu permits that response.
 Keep the stricter Managed Compose draft requirements below. Do not
 reconfirm a clear choice. A bare `yes` does not select an action on either
-menu. On any prompt, a bare yes, silence, cancellation, an
+menu. On any prompt, silence, cancellation, an
 incomplete review or an ambiguous, conflicting, stale or unbound reply
 authorizes no seal, dispatch or publication. A draft choice on a review that
 omits the destination grants no publication authority. Ask only for the
@@ -423,8 +443,12 @@ The seal accepts `1`, `Start implementation and open a draft PR`,
 `Open a draft PR`, `Run the job and open a draft PR` or
 `Run the job and open a draft PR (in HOST/OWNER/REPO)` with the exact
 reviewed repository. If a clear draft reply falls outside these verified
-inputs, explain the limits and ask only for the unresolved choice on the
-current menu. Never translate a custom or qualified reply into a standard grant.
+inputs, retain it unchanged privately. Hold sealing, dispatch and probes.
+Ask only for the valid number on this current menu.
+
+> Which number on the current menu should I use?
+
+Never translate a custom or qualified reply into a standard grant.
 Use the actual owner response and its native message reference. Preserve the
 private decision evidence emitted by the seal. The current review digest
 binds the Managed Draft Stop Summary body-only effect. Disclose this effect
