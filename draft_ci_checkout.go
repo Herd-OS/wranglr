@@ -28,6 +28,12 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 	for row := range strings.SplitSeq(strings.TrimSuffix(string(data), "\n"), "\n") {
 		stamp, line, ok := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
 		at, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(stamp, "\ufeff"))
+		// Validate chronology across setup, checkout and later output before
+		// deciding whether this row can contribute checkout evidence.
+		if !ok || err != nil || at.Before(previous) {
+			return "", false
+		}
+		previous = at
 		if ended {
 			// Runner timestamps overlap at second precision. Keep scanning for
 			// another apparent boundary, without treating later project output
@@ -35,26 +41,17 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 			if line == "##[group]"+next.Name || line == "##[group]"+step.Name {
 				return "", false
 			}
-			if !ok || err != nil || at.Before(previous) ||
-				!at.Truncate(time.Second).After(step.Completed) && strings.Contains(line, "git log -1 --format=") {
-				return "", false
-			}
-			previous = at
-			continue
-		}
-		if !ok || err != nil {
-			if active {
+			if !at.Truncate(time.Second).After(step.Completed) && strings.Contains(line, "git log -1 --format=") {
 				return "", false
 			}
 			continue
 		}
-		if !active && at.Before(step.Started) {
+		if at.Before(step.Started) {
+			if strings.HasPrefix(line, "##[group]Run actions/checkout@") {
+				return "", false
+			}
 			continue
 		}
-		if at.Before(previous) {
-			return "", false
-		}
-		previous = at
 		if nextGroup {
 			// Require the complete runner input group, including its close.
 			// A heading alone can be part of the action's own output.

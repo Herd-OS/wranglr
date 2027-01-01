@@ -359,14 +359,11 @@ func (d ciDelivery) observationGrant(dir string, p approvedPlan) error {
 		return errors.New("missing original draft grant")
 	}
 	if intent == nil {
-		// The publication decision can be an opaque reference. Reopen
-		// the private owner evidence independently of the spec decision.
+		// Only a single job-local filename can designate a private record.
+		// Resolve the recorded opening decision independently of which files
+		// still exist. Opaque references use the canonical owner evidence.
 		file := draftDecisionFile
-		// A named record stays authoritative even when it has disappeared.
-		if strings.HasSuffix(d.Decision, ".json") || filepath.IsLocal(d.Decision) && filepath.Base(d.Decision) == d.Decision && requireAbsent(dir, d.Decision) != nil {
-			if !filepath.IsLocal(d.Decision) || filepath.Base(d.Decision) != d.Decision {
-				return errors.New("invalid original grant file reference")
-			}
+		if filepath.IsLocal(d.Decision) && filepath.Base(d.Decision) == d.Decision {
 			file = d.Decision
 		}
 		raw, err := readBoundedJobFile(dir, file, true)

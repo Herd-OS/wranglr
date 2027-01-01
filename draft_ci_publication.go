@@ -246,7 +246,7 @@ func ciDownstreamDocs(diff, spec string) bool {
 		path, tail, ok := strings.Cut(rest, "\x00")
 		fields := strings.Fields(header)
 		if !ok || len(fields) != 5 || (fields[0] != ":100644" && fields[0] != ":000000") || fields[1] != "100644" ||
-			path == spec || !strings.HasSuffix(path, ".md") || !(strings.HasPrefix(path, "plans/") || strings.HasPrefix(path, "docs/plans/") || strings.HasPrefix(path, "docs/designs/")) {
+			path == spec || !strings.HasSuffix(path, ".md") {
 			return false
 		}
 		diff = tail
@@ -268,23 +268,30 @@ func verifyCIValidation(ctx context.Context, p approvedPlan, candidate string, e
 	return nil
 }
 
-// A closed follow-up binds its decision and private inspection locator in
-// the sealed reservation. Replay the original pinned PR observation there.
-// An opaque locator or the later publication observations cannot prove a
-// change of state. The observation alone never authorizes a follow-up.
+// The sealed repair intent binds the decision and evidence filename. For
+// a state transition that name must commit to the exact observation bytes.
+// A plain filename can corroborate an unchanged state only.
 func (a repairAttempt) matchesCIState(dir string, want continuationObservation, changed bool) bool {
 	if a.Category != "follow_up" || !filepath.IsLocal(a.Evidence) || filepath.Base(a.Evidence) != a.Evidence {
 		return !changed
 	}
-	if !changed && !strings.HasSuffix(a.Evidence, ".json") && requireAbsent(dir, a.Evidence) == nil {
+	digest := strings.TrimSuffix(a.Evidence, ".json")
+	bound := proposalDigest.MatchString(digest)
+	if changed && !bound {
+		return false
+	}
+	if !bound && digest == a.Evidence && requireAbsent(dir, a.Evidence) == nil {
 		return true
 	}
 	raw, err := readBoundedJobFile(dir, a.Evidence, true)
+	if err != nil || bound && digest != digestBytes(raw) {
+		return false
+	}
 	var observed continuationObservation
 	var flag struct {
 		Draft *bool `json:"is_draft"`
 	}
-	return err == nil && decodeJobJSONWithKeys(raw, &observed, true) == nil && json.Unmarshal(raw, &flag) == nil && flag.Draft != nil && observed == want
+	return decodeJobJSONWithKeys(raw, &observed, true) == nil && json.Unmarshal(raw, &flag) == nil && flag.Draft != nil && observed == want
 }
 
 func verifiedCILinkedPush(ctx context.Context, p approvedPlan, r repairRecord, n int, i publicationIntent) (approvedPlan, jobOutcome, error) {

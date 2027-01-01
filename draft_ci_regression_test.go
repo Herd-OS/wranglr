@@ -97,7 +97,7 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 	var sandbox fixture
 	var brief planningBrief
 	switch grant {
-	case "pre-seal", "text reference":
+	case "pre-seal", "extensionless grant", "text reference", "opaque path":
 		sandbox, brief = sandboxFixture(t, "2", "success", reviewFixtureConfig)
 		brief.RequiredChecks = []string{"literal arguments"}
 		brief.Limits = planningLimits{new(int64(3)), new(int64(142)), ""}
@@ -114,10 +114,14 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 		dest := fixtureDraftIntent(brief)
 		planSuccess(t, approval, &p, "seal", job.JobID)
 		owner := legacyDraftOwnerGrant{job.JobID, job.BaseID, p.CommitID, "host delivery", dest.Repository, dest.PushEndpoint, dest.BaseRef, dest.TopicRef, true, true}
-		if grant == "text reference" {
+		if grant == "text reference" || grant == "opaque path" {
 			fixtureOK(saveJSON(job.directory(), draftDecisionFile, legacyDraftAuthorization{true, &owner}))
 		} else {
-			fixtureOK(saveJSON(job.directory(), "owner-grant.json", owner))
+			name := "owner-grant.json"
+			if grant == "extensionless grant" {
+				name = "owner-grant"
+			}
+			fixtureOK(saveJSON(job.directory(), name, owner))
 		}
 	case "rounds":
 		sandbox, brief = managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
@@ -139,11 +143,17 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 		p = approveImplementation(t, brief, 90, 3)
 	}
 	d := ciDelivery{Job: p.JobID, Decision: p.Approval.Decision, Original: p.BaseID, Destination: *fixtureDraftIntent(p.planningBrief), Draft: new(route == "draft"), Store: filepath.Join(p.directory(), "delivery.git")}
-	if grant == "pre-seal" {
+	switch grant {
+	case "pre-seal":
 		d.Decision = "owner-grant.json"
 		*d.Draft = true
-	}
-	if grant == "text reference" {
+	case "extensionless grant":
+		d.Decision = "owner-grant"
+	case "opaque path":
+		d.Decision = "approvals/17.json"
+	case "draft assignment":
+		*d.Draft = true
+	case "text reference":
 		d.Decision = "original host delivery approval / 17"
 	}
 	d.PR = continuationDraft{9, 4, "PR_node", "https://" + d.Destination.Repository + "/pull/4"}
@@ -155,6 +165,13 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 	g := planningGit{dir: d.Store, bare: true}
 	d.Base = p.BaseID
 	parent := collected.Candidate
+	if grant == "alternate docs" || grant == "intervening source" {
+		parent = ciLeadCommit(t, g, p, parent, "planning/roadmap.md")
+		if grant == "intervening source" {
+			parent = ciLeadCommit(t, g, p, parent, "source.go")
+		}
+		parent = ciLeadCommit(t, g, p, parent, "DESIGN.md")
+	}
 	if grant == "docs" || grant == "implementation" {
 		path := "plans/affected.md"
 		if grant == "implementation" {
@@ -231,7 +248,7 @@ func ciLinkedCollection(t *testing.T, f fixture, p approvedPlan, status jobOutco
 	fixtureValue(seed.output("update-ref", p.branchRef(), d.Head))
 	input := repairInput{p.JobID, strings.Repeat("a", 64), seed.dir, p.branchRef(), "Owner assignment: complete the approved fixture value at " + d.Head, false, false}
 	a := repairIntent{ID: input.Reservation, repairTrigger: repairTrigger{d.Head, d.Base, "follow_up"}, Seed: d.Head, Input: input, Decision: "approved follow-up and base " + d.Base, Evidence: "owner decision on the open PR", Carried: *status.Consumption, ValidationRemaining: new(int64(3)), ReviewRemaining: new(int64(2)), Appendix: old.Candidate, AppendixDecision: d.Decision, SpecSHA256: old.SpecSHA256, SpecMode: "100644"}
-	if !*d.Draft && grant != "unapproved ready" {
+	if grant == "draft assignment" || !*d.Draft && grant != "unapproved ready" {
 		// Preserve the PR state reviewed with the assignment independently
 		// of either observation in the later push journal.
 		a.Evidence = "assignment-pr.json"
@@ -240,6 +257,10 @@ func ciLinkedCollection(t *testing.T, f fixture, p approvedPlan, status jobOutco
 		observed := j.Effects[len(j.Effects)-1].Disposition.After.Refs
 		observed.Base, observed.GitBase, observed.IsDraft = d.Base, d.Base, *d.Draft
 		observed.Topic, observed.GitTopic = d.Head, d.Head
+		if grant != "draft assignment" && grant != "unbound ready" {
+			raw := append(fixtureValue(json.Marshal(observed)), '\n')
+			a.Evidence = digestBytes(raw) + ".json"
+		}
 		fixtureOK(saveJSON(p.directory(), a.Evidence, observed))
 	}
 	if grant == "advance" {
@@ -542,6 +563,8 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 		grant, route string
 		pass         bool
 	}{
+		{"alternate docs", "draft", true}, {"intervening source", "draft", false},
+		{"unbound ready", "follow-up", false}, {"opaque path", "draft", true},
 		{"docs", "draft", true}, {"implementation", "draft", false},
 		{"unpublished", "follow-up", true}, {"unapproved ready", "follow-up", false},
 		{"external", "follow-up", true}, {"diverged", "follow-up", false},
@@ -554,6 +577,21 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			}
 		})
 	}
+	t.Run("coordinated state substitution", func(t *testing.T) {
+		f, in := ciRecordedCaller(t, "follow-up", "draft assignment")
+		dir := filepath.Join(fixtureValue(jobsDirectory()), f.Job)
+		fixtureOK(f.checkAuthority("follow-up", in["confirmation"].(publicationDisposition)))
+		var j publicationJournal
+		fixtureOK(readJobJSON(dir, publicationFile, &j))
+		last := &j.Effects[len(j.Effects)-1]
+		last.Intent.Before.Refs.IsDraft, last.Disposition.After.Refs.IsDraft, *f.Draft = false, false, false
+		fixtureOK(saveJSON(dir, "assignment-pr.json", last.Intent.Before.Refs))
+		last.Disposition.IntentSHA256 = continuationDigest(last.Intent)
+		fixtureOK(saveJSON(dir, publicationFile, j))
+		if f.checkAuthority("follow-up", *last.Disposition) == nil {
+			t.Fatal("accepted replacement observation without a changed assignment")
+		}
+	})
 	t.Run("accepted advance", func(t *testing.T) {
 		f, in := ciRecordedCaller(t, "draft", "advance")
 		dir := filepath.Join(fixtureValue(jobsDirectory()), f.Job)
@@ -602,7 +640,7 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			}
 			run(t, route, input, true)
 			if route == "follow-up" {
-				for _, name := range []string{"linked receipt", "linked claim", "disconnected with edit", "missing state evidence", "substituted state evidence"} {
+				for _, name := range []string{"linked receipt", "linked claim", "disconnected with edit", "missing state evidence", "substituted state evidence", "coordinated bound replacement", "observation head", "observation base", "observation PR"} {
 					t.Run(name, func(t *testing.T) {
 						var j publicationJournal
 						fixtureOK(readJobJSON(dir, publicationFile, &j))
@@ -613,15 +651,33 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 						defer write(t, path, saved, 0600)
 						in := ciCopy(input)
 						switch name {
-						case "missing state evidence", "substituted state evidence":
-							path := filepath.Join(dir, "assignment-pr.json")
+						case "missing state evidence", "substituted state evidence", "coordinated bound replacement", "observation head", "observation base", "observation PR":
+							var record repairRecord
+							fixtureOK(readJobJSON(dir, repairRecordFile, &record))
+							file := record.Attempts[0].Evidence
+							path := filepath.Join(dir, file)
 							defer write(t, path, contents(t, path), 0600)
 							if name == "missing state evidence" {
 								fixtureOK(os.Remove(path))
 							} else {
 								observed := last.Intent.Before.Refs
-								observed.IsDraft = true
-								fixtureOK(saveJSON(dir, "assignment-pr.json", observed))
+								switch name {
+								case "coordinated bound replacement":
+									observed.IsDraft = true
+									last.Intent.Before.Refs = observed
+									last.Disposition.After.Refs.IsDraft = true
+									last.Disposition.IntentSHA256 = continuationDigest(last.Intent)
+									in["draft"], in["confirmation"] = true, *last.Disposition
+								case "observation head":
+									observed.Topic, observed.GitTopic = f.Head, f.Head
+								case "observation base":
+									observed.Base, observed.GitBase = f.Original, f.Original
+								case "observation PR":
+									observed.Draft.NodeID = "another"
+								default:
+									observed.IsDraft = true
+								}
+								fixtureOK(saveJSON(dir, file, observed))
 							}
 						case "linked receipt":
 							receipt := filepath.Join(filepath.Dir(f.Store), jobAttemptDir, "implementation-1", "collect", "collected.json")
@@ -737,15 +793,13 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			run(t, route, input, false)
 		})
 	}
-	for _, tc := range []struct{ grant, route string }{{"rounds", "draft"}, {"text reference", "draft"}, {"pre-seal", "draft"}, {"pre-seal", "follow-up"}} {
+	for _, tc := range []struct{ grant, route string }{{"rounds", "draft"}, {"extensionless grant", "draft"}, {"text reference", "draft"}, {"pre-seal", "draft"}, {"pre-seal", "follow-up"}} {
 		t.Run(tc.grant+"/"+tc.route, func(t *testing.T) {
 			f, in := ciRecordedCaller(t, tc.route, tc.grant)
 			dir := filepath.Join(fixtureValue(jobsDirectory()), f.Job)
 			file := draftDecisionFile
-			if tc.grant == "pre-seal" {
+			if tc.grant == "pre-seal" || tc.grant == "extensionless grant" {
 				file = f.Decision
-			}
-			if tc.grant == "pre-seal" {
 				var owner legacyDraftOwnerGrant
 				fixtureOK(readJobJSON(dir, file, &owner))
 				fixtureOK(saveJSON(dir, draftDecisionFile, owner))
@@ -754,6 +808,11 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 				fixtureOK(saveJSON(dir, file, owner))
 				if f.checkAuthority(tc.route, in["confirmation"].(publicationDisposition)) == nil {
 					t.Fatal("accepted wrong spec commit")
+				}
+				owner.Spec = fixtureValue(readSealedJob(dir)).Approval.Binding.SHA256
+				fixtureOK(saveJSON(dir, file, owner))
+				if f.checkAuthority(tc.route, in["confirmation"].(publicationDisposition)) == nil {
+					t.Fatal("accepted proposal digest as spec commit")
 				}
 				fixtureOK(saveJSON(dir, file, original))
 			}
@@ -793,6 +852,25 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 		next := "##[group]" + ciFixtureSteps("linux-0")[2]["name"].(string) + "\n"
 		boundary := "2027-01-01T00:00:01Z " + next + "2027-01-01T00:00:01.01Z ##[endgroup]\n"
 		const later = "2027-01-01T00:00:04Z project output\n"
+		for _, job := range []ciJSON{f.responses["actions/jobs/21"].(ciJSON), f.list("jobs")[1]} {
+			job["steps"].([]ciJSON)[0]["started_at"] = "2026-12-31T23:59:58Z"
+		}
+		const setup = "2026-12-31T23:59:59Z runner setup\n"
+		for name, prefix := range map[string]string{
+			"valid setup":               setup,
+			"premature checkout":        setup + "2026-12-31T23:59:59Z ##[group]Run actions/checkout@" + checkoutPin + "\n",
+			"backdated before checkout": "2027-01-01T00:00:00Z setup complete\n" + setup,
+			"backdated during setup":    setup + "2026-12-31T23:59:58Z earlier\n",
+			"malformed checkout prefix": setup + "bad ##[group]Run actions/checkout@" + checkoutPin + "\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				f.logs[21] = prefix + raw + later
+				f.Policy.Deadline = f.nowAt.Add(time.Second)
+				if r := f.result(); (r.Disposition == "green") != (prefix == setup) {
+					t.Fatal(r.Disposition)
+				}
+			})
+		}
 		for name, tail := range map[string]string{"clean later output": "", "backdated command": conflict, "backdated oid": stamp + f.Head + "\n", "malformed late boundary": "bad ##[endgroup]\n", "late repeated group": "2027-01-01T00:00:05Z " + next} {
 			t.Run(name, func(t *testing.T) {
 				f.logs[21] = raw + later + tail
