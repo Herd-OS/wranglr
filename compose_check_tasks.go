@@ -37,7 +37,7 @@ type composeDiagnosticKey struct{}
 
 const (
 	composeTaskFile  = "task-metrics"
-	composeTaskLimit = 512
+	composeTaskEvidenceLimit = 512
 )
 
 // A single independent item per check. Never include it in a stream digest,
@@ -45,7 +45,7 @@ const (
 type composeTaskEvidence string
 
 func (m composeTaskEvidence) complete() bool {
-	return len(m) <= composeTaskLimit && strings.HasPrefix(string(m), "\nchecker process capacity: pids.max=") &&
+	return len(m) <= composeTaskEvidenceLimit && strings.HasPrefix(string(m), "\nchecker process capacity: pids.max=") &&
 		(strings.HasSuffix(string(m), " source=local\n") || strings.HasSuffix(string(m), " source=unknown\n"))
 }
 

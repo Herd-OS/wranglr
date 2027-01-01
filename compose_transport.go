@@ -160,7 +160,7 @@ func readComposeArchive(ctx context.Context, r io.Reader, dir string, allowed ma
 		limit, ok := allowed[h.Name]
 		isMetric := metrics != nil && h.Name == composeTaskFile
 		if isMetric {
-			limit, ok = composeTaskLimit, true
+			limit, ok = composeTaskEvidenceLimit, true
 		}
 		total += h.Size
 		if !ok || filepath.Base(h.Name) != h.Name || h.Typeflag != tar.TypeReg || h.Size < 0 || h.Size > limit || total > composeTransferLimit {

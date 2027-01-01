@@ -3482,7 +3482,7 @@ func TestManagedComposeOptionalTaskItem(t *testing.T) {
 		t.Fatal("accepted metrics outside a check")
 	}
 	archive.Reset()
-	write(t, filepath.Join(dir, "short"), strings.Repeat("x", composeTaskLimit+1), 0600)
+	write(t, filepath.Join(dir, "short"), strings.Repeat("x", composeTaskEvidenceLimit+1), 0600)
 	fixtureOK(writeComposeArchive(ctx, &archive, files, ""))
 	if readComposeArchive(ctx, &archive, t.TempDir(), allowed, &metrics) == nil {
 		t.Fatal("accepted oversized metrics")
