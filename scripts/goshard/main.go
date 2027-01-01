@@ -36,6 +36,7 @@ type validation struct {
 	pending                                   map[string]string
 	children, failedChild, paused, slashLabel map[string]bool
 	started, done, failed, footer, summary    bool
+	timeoutPanic, timeoutStack                bool
 	terminal, active, line                    string
 	parallel                                  int
 	resumed                                   bool
@@ -53,26 +54,23 @@ func newValidation(p string, names []string, enabled, local, raw bool) *validati
 	return v
 }
 
-// test2json can split a runtime line across output records. Keep only
-// the prefix needed to identify a timeout, ignoring quoted log text.
-func (v *validation) timedOut(output string) bool {
-	if !v.local {
-		return strings.Contains(output, "panic: test timed out after") || strings.Contains(output, "test killed with quit")
-	}
+// test2json can split runtime lines across records. Keep only the prefixes
+// needed to match the timeout panic and its testing alarm stack frame.
+func (v *validation) recordRuntimeOutput(output string) {
 	for len(output) > 0 {
 		part, rest, newline := strings.Cut(output, "\n")
 		v.line += strings.Clone(part[:min(len(part), 64-len(v.line))])
-		for _, prefix := range []string{"panic: test timed out after ", "*** Test killed with quit", "*** Test killed: ran too long", "test killed with quit"} {
-			if strings.HasPrefix(v.line, prefix) {
-				return true
-			}
-		}
+		v.timeoutPanic = v.timeoutPanic || strings.HasPrefix(v.line, "panic: test timed out after ")
+		v.timeoutStack = v.timeoutStack || strings.HasPrefix(v.line, "testing.(*M).startAlarm.func1(")
 		if newline {
 			v.line = ""
 		}
 		output = rest
 	}
-	return false
+}
+
+func (v *validation) runtimeTimeout() bool {
+	return v.timeoutPanic && v.timeoutStack
 }
 
 func (v *validation) accept(e event) error {
@@ -81,8 +79,11 @@ func (v *validation) accept(e event) error {
 		if !v.raw {
 			fmt.Fprint(os.Stderr, e.Output)
 		}
-		if e.Action != "output" || v.timedOut(e.Output) {
-			return fmt.Errorf("invalid or timed out test output: %s", e.Output)
+		if e.Action != "output" {
+			return fmt.Errorf("invalid test output: %s", e.Output)
+		}
+		if v.local {
+			v.recordRuntimeOutput(e.Output)
 		}
 	}
 	if v.local && len(e.FailedBuild) > 0 {
@@ -99,6 +100,8 @@ func (v *validation) accept(e event) error {
 		return nil
 	}
 	if v.footer {
+		// Diagnostics appended by go test when it kills the test binary
+		// also invalidate this trailer.
 		if !v.summary && e.Test == "" && e.Action == "output" {
 			duration, ok := strings.CutPrefix(e.Output, "FAIL\t"+p+"\t")
 			elapsed, err := time.ParseDuration(strings.TrimSuffix(duration, "\n"))
@@ -278,8 +281,7 @@ func (v *validation) finish() error {
 	return nil
 }
 
-func check(dec *json.Decoder, p string, names []string, enabled bool) error {
-	v := newValidation(p, names, enabled, *localResult != "", false)
+func check(dec *json.Decoder, v *validation) error {
 	for {
 		var e event
 		if err := dec.Decode(&e); err == io.EOF {
@@ -323,8 +325,7 @@ func run(p string, names []string, enabled bool) error {
 	}
 
 	// A fixture descendant may hold stdout long after the runner exits.
-	// Observe its status independently of EOF. An unsuccessful exit is
-	// unsafe to cancel until the entire failure sequence is verified.
+	// Observe its status independently of EOF and bound the pipe drain.
 	waited := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
@@ -337,10 +338,10 @@ func run(p string, names []string, enabled bool) error {
 		waited <- err
 	}()
 	dec := json.NewDecoder(stdout)
-	checkErr := check(dec, p, names, enabled)
+	v := newValidation(p, names, enabled, *localResult != "", false)
+	checkErr := check(dec, v)
 	if checkErr != nil && checkErr != errFailure {
-		// Persist evidence errors before draining a potentially still-running
-		// command so peer cancellation cannot mask them.
+		// Persist evidence errors before draining a potentially still-running command.
 		complete("invalid")
 		// Report before waiting for Go, including any output read ahead by Decode.
 		fmt.Fprintf(os.Stderr, "%s: %v\n", p, checkErr)
@@ -358,6 +359,9 @@ func run(p string, names []string, enabled bool) error {
 	waitErr := <-waited
 	if checkErr == errFailure {
 		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
+			if v.runtimeTimeout() {
+				return fmt.Errorf("%s: timed out test output", p)
+			}
 			return errFailure
 		}
 		return fmt.Errorf("%s: inconsistent test failure, go test returned %v", p, waitErr)

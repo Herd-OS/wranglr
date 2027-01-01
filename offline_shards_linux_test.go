@@ -62,12 +62,13 @@ func TestOfflineShards(t *testing.T) {
 		{"fifo-result", 2, "shard 0: runner or completion error"},
 		{"oversized-result", 2, "shard 0: runner or completion error"},
 		{"runner-peer", 2, "shard 1: runner or completion error"},
+		{"zero-exit-peer", 2, "i/o timeout"},
 		{"clean-missing0", 2, "shard 0: runner or completion error"},
 		{"clean-missing1", 2, "shard 1: runner or completion error"},
 		{"unsupported", 2, "invalid arguments"},
 		{"invalid-peer", 2, "shard 1: runner or completion error"},
-		{"fail0", 1, "shard 1: canceled after verified peer failure"},
-		{"fail1", 1, "shard 0: canceled after verified peer failure"},
+		{"fail0", 1, "shard 0: verified test failure"},
+		{"fail1", 1, "shard 1: verified test failure"},
 		{"bad-peer", 2, "invalid plan"},
 		{"missing0", 2, "shard 0: runner or completion error"},
 		{"missing1", 2, "shard 1: runner or completion error"},
@@ -174,10 +175,13 @@ echo $$ >adapter-pid
 					t.Fatal(out)
 				}
 			}
-			if tc.mode == "bad-peer" || tc.mode == "invalid-peer" || tc.mode == "runner-peer" {
+			if tc.mode == "bad-peer" || tc.mode == "invalid-peer" || tc.mode == "runner-peer" || tc.mode == "zero-exit-peer" {
 				if !strings.Contains(out, "shard 0: verified test failure") {
 					t.Fatal(out)
 				}
+			}
+			if tc.mode == "zero-exit-peer" && !strings.Contains(out, "shard 1: runner or completion error") {
+				t.Fatal(out)
 			}
 			if tc.mode == "success" {
 				for _, token := range []string{"[shard 0] plan=", "[shard 1] plan=", "TestPluginInstallSmoke skip", "TestB pass", "TestA pass"} {
@@ -186,7 +190,7 @@ echo $$ >adapter-pid
 					}
 				}
 			}
-			if tc.mode == "fail0" || tc.mode == "fail1" || tc.mode == "held-invalid" || tc.mode == "runner-peer" || tc.mode == "real-failure" {
+			if tc.mode == "fail0" || tc.mode == "fail1" || tc.mode == "held-invalid" || tc.mode == "runner-peer" || tc.mode == "zero-exit-peer" || tc.mode == "real-failure" {
 				pid, err := strconv.Atoi(strings.TrimSpace(contents(t, filepath.Join(dir, "peer"))))
 				if err != nil || syscall.Kill(pid, 0) != syscall.ESRCH {
 					t.Fatalf("peer %d still present: %v", pid, err)
@@ -314,14 +318,23 @@ case "$MODE:$n" in
     /bin/sleep 20 & echo $! >peer
     event '' start; event TestB run; event TestB pass; event '' pass
     exit 2 ;;
+  zero-exit-peer:0)
+    # Release the real failure only after the contradictory runner exited.
+    runner=$(cat 1/ready)
+    i=0
+    while kill -0 "$runner" 2>/dev/null; do
+      i=$((i+1))
+      [ "$i" -lt 300 ] || exit 92
+      /bin/sleep 0.005
+    done ;;
   held-invalid:0)
     wait_for 1/result
     /bin/sleep 20 & echo $! >peer
     echo '!invalid'; exec /bin/sleep 20 ;;
-  real-failure:1) echo $$ >peer; exec /bin/sleep 10 ;;
+  real-failure:1|fail0:1|fail1:0) echo $$ >peer ;;
   real-failure:0) wait_for peer; export GOCACHE="$REALCACHE"; exec "$REALGO" "$@" ;;
-  fail0:1|fail1:0|bad-peer:1)
-    if [ "$MODE" = bad-peer ]; then echo extra >> "$n/plan"; fi
+  bad-peer:1)
+    echo extra >> "$n/plan"
     echo $$ >peer
     exec /bin/sleep 4 ;;
   fail0:0|fail1:1|bad-peer:0) wait_for peer ;;
@@ -344,8 +357,8 @@ if [ "$n" = 0 ]; then
   event TestPluginInstallSmoke skip
 fi
 case "$MODE:$n" in
-  fail1:1) ;;
-  *:1|success:*|default:*|smoke-*:*|fifo-*:*|oversized-*:*|missing-plan:*|invalid:*|duplicate:*|mismatch:*|missing1:0)
+  fail1:1|zero-exit-peer:1) ;;
+  *:1|fail1:0|success:*|default:*|smoke-*:*|fifo-*:*|oversized-*:*|missing-plan:*|invalid:*|duplicate:*|mismatch:*|missing1:0)
     event "$test" run; event "$test" pass; event '' pass; exit 0 ;;
 esac
 case "$MODE" in
@@ -356,9 +369,16 @@ esac
 event "$test" run
 case "$MODE" in
   split-timeout) event "$test" output 'pan'; event "$test" output 'ic: test timed'; event "$test" output ' out after 20m0s\n' ;;
-  ordinary-output) event "$test" output '    fixture.go:1: panic: test timed out after 20m0s\n' ;;
+  ordinary-output)
+    event "$test" output '    fixture.go:1: panic: test timed out after 20m0s\n'
+    event "$test" output 'panic: test timed out after 20m0s\n' ;;
 esac
 if [ "$MODE" = timeout ]; then event "$test" output 'panic: test timed out after 20m0s\n'; fi
+case "$MODE" in
+  timeout|split-timeout)
+    event "$test" output 'goroutine 17 [running]:\n'
+    event "$test" output 'testing.(*M).startAlarm.func1()\n' ;;
+esac
 event "$test" fail
 if [ "$MODE" != no-footer ]; then
   event '' output 'FAIL\n'
@@ -371,6 +391,12 @@ case "$MODE" in
   *) event '' fail ;;
 esac
 if [ "$MODE" = malformed ]; then echo '{'; fi
+if [ "$MODE:$n" = zero-exit-peer:1 ]; then
+  # Hold the Go stdout pipe open after emitting the full failure trailer
+  # and exiting zero, long enough for the shard reader's deadline.
+  /bin/sleep 3 & echo $! >peer
+  exit 0
+fi
 if [ "$MODE" = wrong-exit ]; then exit 0; fi
 exit 1
 `

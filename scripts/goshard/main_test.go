@@ -269,6 +269,27 @@ EOF
 	}
 }
 
+func TestHostedShardTimeoutLikeOutput(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	const pkg = "example.test/hosted"
+	if err := os.WriteFile("go.mod", []byte("module "+pkg+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("hosted_test.go", []byte(`package hosted
+import "testing"
+func TestLogsTimeout(t *testing.T) {
+	t.Log("expected diagnostic: panic: test timed out after 20m0s")
+}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(pkg, []string{"TestLogsTimeout"}, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOutcomes(t *testing.T) {
 	stream := func(enabled bool, actions ...string) error {
 		var buf bytes.Buffer
@@ -278,7 +299,7 @@ func TestOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return check(json.NewDecoder(&buf), root, []string{smoke}, enabled)
+		return check(json.NewDecoder(&buf), newValidation(root, []string{smoke}, enabled, false, false))
 	}
 	start, pass, skip := "run:"+smoke, "pass:"+smoke, "skip:"+smoke
 	if stream(true, "start", start, pass, "pass") != nil || stream(false, "start", start, skip, "pass") != nil {
@@ -351,18 +372,42 @@ func TestLocalFailureOrder(t *testing.T) {
 }
 
 func TestLocalTimeoutFragments(t *testing.T) {
-	for _, line := range []string{"panic: test timed out after 20m0s\n", "*** Test killed with quit: ran too long (21m0s).\n", "*** Test killed: ran too long (21m0s).\n"} {
+	const panicLine = "panic: test timed out after 20m0s\n"
+	const alarmFrame = "testing.(*M).startAlarm.func1()\n"
+	for _, line := range []string{panicLine, alarmFrame} {
 		for split := range len(line) {
 			v := validation{local: true}
-			if !v.timedOut(line[:split]) && !v.timedOut(line[split:]) {
+			if line == alarmFrame {
+				v.recordRuntimeOutput(panicLine)
+			}
+			v.recordRuntimeOutput(line[:split])
+			v.recordRuntimeOutput(line[split:])
+			if line == panicLine {
+				v.recordRuntimeOutput(alarmFrame)
+			}
+			if !v.runtimeTimeout() {
 				t.Fatalf("missed %q at %d", line, split)
 			}
 		}
 	}
-	v := validation{local: true}
-	for _, s := range []string{strings.Repeat("x", 1<<20), "panic: test timed out after 20m0s\n", "    log: panic: test timed out after 20m0s\n", "panic: test timed\n", " out after 20m0s\n"} {
-		if v.timedOut(s) || len(v.line) > 64 {
+	for _, output := range []string{
+		strings.Repeat("x", 1<<20) + panicLine + alarmFrame,
+		panicLine,
+		"    log: " + panicLine + alarmFrame,
+		"panic: test timed\n out after 20m0s\n" + alarmFrame,
+	} {
+		v := validation{local: true}
+		v.recordRuntimeOutput(output)
+		if v.runtimeTimeout() || len(v.line) > 64 {
 			t.Fatal("ordinary output treated as timeout or retained")
+		}
+	}
+	// cmd/go adds its kill diagnostic before the package summary, so it
+	// cannot complete the ordinary failure trailer even if FAIL was printed.
+	for _, line := range []string{"*** Test killed with quit: ran too long (21m0s).\n", "*** Test killed: ran too long (21m0s).\n"} {
+		v := validation{pkg: root, local: true, raw: true, started: true, failed: true, footer: true}
+		if err := v.accept(event{Package: root, Action: "output", Output: line}); err == nil {
+			t.Fatalf("accepted kill diagnostic in failure trailer: %q", line)
 		}
 	}
 }

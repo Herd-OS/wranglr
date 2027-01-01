@@ -40,10 +40,9 @@ func shardCommand(scratch string, index int) *exec.Cmd {
 }
 
 type child struct {
-	index    int
-	cmd      *exec.Cmd
-	canceled bool
-	waited   bool
+	index  int
+	cmd    *exec.Cmd
+	waited bool
 }
 
 type completion struct {
@@ -163,10 +162,6 @@ func agree(scratch string) error {
 
 func (c *child) outcome(scratch string, err error) int {
 	data, readErr := evidence(filepath.Join(scratch, strconv.Itoa(c.index), "result"), 8)
-	if c.canceled && os.IsNotExist(readErr) && c.cmd.ProcessState != nil && c.cmd.ProcessState.Sys().(syscall.WaitStatus).Signal() == syscall.SIGTERM {
-		fmt.Fprintf(os.Stderr, "shard %d: canceled after verified peer failure\n", c.index)
-		return 0
-	}
 	if readErr == nil && err == nil && string(data) == "pass\n" {
 		return 0
 	}
@@ -235,27 +230,28 @@ func coordinate(ctx context.Context, scratch string, command func(string, int) *
 		remaining--
 		code = max(code, done.child.outcome(scratch, done.err))
 	}
-	for remaining > 0 && code == 0 {
+	for remaining > 0 && code < 2 {
 		select {
 		case done := <-finished:
+			previous := code
 			observe(done)
+			if previous == 0 && code == 1 && remaining > 0 {
+				if err := agree(scratch); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					code = 2
+				}
+			}
 		case <-ctx.Done():
 			code = 2
 		}
 	}
 
-	// A plan is written before execution. Only cancel a peer as repairable
-	// when the failure and both plans have already been verified.
+	// A verified failure still needs the peer's terminal outcome. Only a
+	// validation error or cancellation can stop a running shard here.
 	deadline := time.Now().Add(2 * time.Second)
-	if err := agree(scratch); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		code = 2
-	}
 	for _, c := range children {
 		if !c.waited {
-			if err := c.cmd.Process.Signal(syscall.SIGTERM); err == nil && code == 1 {
-				c.canceled = true
-			}
+			_ = c.cmd.Process.Signal(syscall.SIGTERM)
 		}
 	}
 	grace := time.After(100 * time.Millisecond)
