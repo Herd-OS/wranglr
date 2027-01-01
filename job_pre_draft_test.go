@@ -904,7 +904,20 @@ func testRepairedDraftCI(t *testing.T, p approvedPlan, store string, result fina
 		}
 		state := fixtureCheckEvidence(t, f, "B", "F", pr, ci, repository)
 		sim := rawCIFixture(t, ciDelivery{Destination: *p.DraftIntent, Store: store, PR: result.Draft, Draft: &result.Effect.After.Refs.IsDraft, Original: p.BaseID, Base: p.BaseID, Head: result.Final}, merge)
-		h := draftHandoff{Policy: sim.Policy, Initial: result, Observation: result.Effect.After, Appendix: result.Appendix, Source: f.oid[ci.Source], Disposition: state}
+		// The transcript remains an independent historical assertion. Exercise
+		// the actual command with raw reads, never with the transcript verdict.
+		if tc.checkout == "C" {
+			sim.logs[21] = strings.Replace(sim.logs[21], merge, result.Candidate, 1)
+		}
+		if tc.row == 1 {
+			sim.fail(1)
+			sim.step(1, 5, "failure")
+			sim.logs[21] += ciFailureLog
+		}
+		if tc.wrongSuite {
+			sim.responses["check-runs/121"].(ciJSON)["check_suite"] = ciJSON{"id": 99}
+		}
+		h := draftHandoff{Policy: sim.Policy, Initial: result, Observation: result.Effect.After, Appendix: result.Appendix, Source: f.oid[ci.Source]}
 		var output, diagnostic bytes.Buffer
 		command := cli{ciReads: &sim.ciReads, in: bytes.NewReader(fixtureValue(json.Marshal(h))), out: &output, err: &diagnostic, finalRemote: remote}
 		code := command.run([]string{"job", "verify-managed-draft-handoff", p.JobID})

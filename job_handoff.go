@@ -56,7 +56,7 @@ func (c cli) repairedCI(id string, h draftHandoff) error {
 		return errors.New("missing sealed repair binding")
 	}
 	draft := true
-	d := ciDelivery{Job: id, Decision: handoffDigest(p), Destination: *p.DraftIntent, Store: filepath.Join(dir, "delivery.git"), PR: h.Initial.Draft, Draft: &draft, Original: p.BaseID, Base: p.BaseID, Head: h.Initial.Final, Policy: h.Policy}
+	d := ciDelivery{Job: id, Decision: p.Approval.Decision, Destination: *p.DraftIntent, Store: filepath.Join(dir, "delivery.git"), PR: h.Initial.Draft, Draft: &draft, Original: p.BaseID, Base: p.BaseID, Head: h.Initial.Final, Policy: h.Policy}
 	r := c.pollCI(d, false)
 	if err := json.NewEncoder(c.err).Encode(r); err != nil {
 		return err

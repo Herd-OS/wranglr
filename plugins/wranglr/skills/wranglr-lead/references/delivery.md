@@ -842,12 +842,9 @@ repair and the general procedure below. Follow [recovery](recovery.md#publicatio
 on a hold and lead with the blocker and available next action.
 
 After the command releases the lock, `ci_pending` means delivery remains
-unfinished. Follow only [Bind the check evidence](final-head.md#bind-the-check-evidence)
-on this numbered open draft at `B` and `F`. Require the approved Checks workflow,
-current attempt, `go (ubuntu-latest)`, `go (macos-latest)`, `plugin-check` and
-all additional required gates. Verify each direct checkout or actual merge with ordered
-parents `B, F` under that policy. Retain source and tested revisions separately. Run
-`wranglr job verify-managed-draft-handoff ORIGINAL_JOB < handoff.json`.
+unfinished. Use only the shared observer for the
+[CI evidence joins](final-head.md#bind-the-check-evidence) at `B` and `F`.
+Run `wranglr job verify-managed-draft-handoff ORIGINAL_JOB < handoff.json`.
 Construct that private JSON object from the confirmed cleanup and approved policy.
 
 - Keep the command's complete JSON as `initial`. Record the independent

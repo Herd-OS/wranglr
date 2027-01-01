@@ -2,46 +2,101 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 )
 
-var ciGitLog = regexp.MustCompile(`^\[command\](?:[^ ]*/)?git log -1 --format=['"]?%H['"]?$`)
+var ciGitLog = regexp.MustCompile(`^\[command\](?:[^ ]*/)?git log -1 --format=(?:%H|'%H'|"%H")$`)
 
-// Only the first action following runner setup can supply the checkout.
-// Stop at the next step even if the expected git command never appeared.
-func checkoutRevision(data []byte, g ciGate, head string, step ciStep) (string, bool) {
-	start := "##[group]Run actions/checkout@" + g.Pin
-	active, want, persist, ref := false, false, false, false
+func ciLogLine(row string, step ciStep) (string, bool) {
+	stamp, line, ok := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(stamp, "\ufeff"))
+	return line, ok && err == nil && !at.Before(step.Started) && !at.Truncate(time.Second).After(step.Completed)
+}
+
+// Runner input echo and action output are separate regions. A command in
+// the former, or after another step starts, cannot establish a revision.
+func checkoutRevision(data []byte, g ciGate, d ciDelivery, step ciStep) (string, bool) {
+	active, inputs, with, env, want := false, false, false, false, false
+	fields := map[string]string{}
 	oid := ""
+	_, repository, _ := strings.Cut(d.Destination.Repository, "/")
 	for row := range strings.SplitSeq(string(data), "\n") {
-		stamp, line, ok := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
+		line, ok := ciLogLine(row, step)
 		if !ok {
+			if active {
+				break
+			}
 			continue
-		}
-		at, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(stamp, "\ufeff"))
-		if err != nil {
-			continue
-		}
-		// The Jobs API reports whole seconds. The runner log has subsecond precision.
-		if at.Before(step.Started) {
-			continue
-		}
-		if at.Truncate(time.Second).After(step.Completed) {
-			break
 		}
 		if strings.HasPrefix(line, "##[group]Run ") {
 			if active {
 				break
 			}
-			if line != start {
+			if line != "##[group]"+step.Name {
 				return "", false
 			}
-			active = true
+			active, inputs = true, true
 			continue
 		}
 		if !active {
+			continue
+		}
+		if inputs {
+			switch line {
+			case "##[endgroup]":
+				inputs = false
+			case "  with:":
+				if with || env {
+					return "", false
+				}
+				with = true
+			case "  env:":
+				if !with || env {
+					return "", false
+				}
+				with, env = false, true
+			default:
+				if !strings.HasPrefix(line, "    ") {
+					return "", false
+				}
+				key, value, ok := strings.Cut(line[4:], ": ")
+				if !ok || key == "" || strings.TrimSpace(key) != key || (!with && !env) {
+					return "", false
+				}
+				if !with {
+					if key == "ref" || key == "persist-credentials" || key == "repository" {
+						return "", false
+					}
+					continue
+				}
+				if _, dup := fields[key]; dup {
+					return "", false
+				}
+				// Non-default source or worktree selection would contradict
+				// the approved checkout even when the echoed SHA matches.
+				switch key {
+				case "path", "sparse-checkout", "filter", "github-server-url", "ssh-key":
+					if value != "" {
+						return "", false
+					}
+				case "submodules", "lfs", "fetch-tags":
+					if value != "false" {
+						return "", false
+					}
+				case "fetch-depth":
+					if value != "1" {
+						return "", false
+					}
+				case "clean":
+					if value != "true" {
+						return "", false
+					}
+				}
+				fields[key] = value
+			}
 			continue
 		}
 		if want {
@@ -52,82 +107,139 @@ func checkoutRevision(data []byte, g ciGate, head string, step ciStep) (string, 
 			want = false
 			continue
 		}
+		trimmed := strings.TrimSpace(line)
 		switch {
-		case strings.HasPrefix(strings.TrimSpace(line), "persist-credentials:"):
-			if persist || strings.TrimSpace(line) != "persist-credentials: false" {
-				return "", false
-			}
-			persist = true
-		case strings.HasPrefix(strings.TrimSpace(line), "ref:"):
-			if ref || !g.Direct || strings.TrimSpace(line) != "ref: "+head {
-				return "", false
-			}
-			ref = true
 		case ciGitLog.MatchString(line):
 			want = true
-		case revisionPattern.MatchString(line):
+		case revisionPattern.MatchString(trimmed), strings.HasPrefix(trimmed, "ref:"), strings.HasPrefix(trimmed, "persist-credentials:"), strings.HasPrefix(trimmed, "repository:"), strings.Contains(line, "git log -1 --format="):
 			return "", false
 		}
 	}
-	return oid, oid != "" && !want && persist && ref == g.Direct
+	ref, hasRef := fields["ref"]
+	return oid, oid != "" && !want && !inputs && fields["persist-credentials"] == "false" && fields["repository"] == repository && hasRef == g.Direct && (!hasRef || ref == d.Head)
 }
+
 func (o *ciObserver) checkout(j ciJob, g ciGate, e *ciEvidence) (string, bool) {
-	if len(j.Steps) < 3 {
+	if len(j.Steps) < 2 {
 		return "", false
 	}
-	step := j.Steps[1]
-	if step.Started.IsZero() || step.Completed.Before(step.Started) || step.Number != 2 || step.Name != "Run actions/checkout@"+g.Pin || step.Status != "completed" || step.Conclusion != "success" {
+	setup, step := j.Steps[0], j.Steps[1]
+	if setup.Number != 1 || setup.Name != "Set up job" || setup.Status != "completed" || setup.Conclusion != "success" || setup.Started.IsZero() || setup.Completed.Before(setup.Started) || step.Started.Before(setup.Completed) || step.Started.IsZero() || step.Completed.Before(step.Started) || step.Number != 2 || step.Name != "Run actions/checkout@"+g.Pin || step.Status != "completed" || step.Conclusion != "success" {
 		return "", false
 	}
 	var data []byte
 	if o.read(func(ctx context.Context) error { var err error; data, err = o.log(ctx, o.ciDelivery, j.ID); return err }) != nil {
 		return "", false
 	}
-	oid, ok := checkoutRevision(data, g, o.Head, step)
+	oid, ok := checkoutRevision(data, g, o.ciDelivery, step)
 	if !ok {
 		return "", false
 	}
-	if j.Conclusion == "failure" && g.Project != "" {
-		e.Diagnostic = projectDiagnostic(data, g.Project)
-	}
 	if oid == o.Head {
-		return oid, g.Direct
+		if !g.Direct {
+			return "", false
+		}
+	} else {
+		if g.Direct || oid == o.Base || oid == o.Original {
+			return "", false
+		}
+		var commit struct {
+			SHA     string
+			Parents []struct{ SHA string }
+		}
+		if !o.get("git/commits/"+oid, &commit) || commit.SHA != oid || len(commit.Parents) != 2 || commit.Parents[0].SHA != o.Base || commit.Parents[1].SHA != o.Head || !o.workflow(&g, j.Name, oid) {
+			return "", false
+		}
 	}
-	if g.Direct || oid == o.Base || oid == o.Original {
-		return "", false
+	if j.Conclusion == "failure" {
+		if failed, ok := ciProjectSteps(j, g); ok {
+			if diag := projectDiagnostic(data, failed); diag != "" {
+				e.Diagnostic = fmt.Sprintf("job %d step %d at %s: %s", j.ID, failed.Number, oid, diag)
+			}
+		}
 	}
-	var commit struct {
-		SHA     string
-		Parents []struct{ SHA string }
-	}
-	return oid, o.get("git/commits/"+oid, &commit) && commit.SHA == oid && len(commit.Parents) == 2 && commit.Parents[0].SHA == o.Base && commit.Parents[1].SHA == o.Head && o.workflow(g, oid)
+	return oid, true
 }
 
-// Emit only recognized diagnostic categories. Raw runner text can contain
-// credentials, control sequences, signed URLs or instructions.
-func projectDiagnostic(data []byte, step string) string {
-	active := false
+// For failures, require one failed project step with successful prerequisites.
+// For green, all approved steps must have run successfully in order.
+func ciProjectSteps(j ciJob, g ciGate) (ciStep, bool) {
+	var failed ciStep
+	if len(g.steps) == 0 || len(j.Steps) < 2+len(g.steps) {
+		return failed, false
+	}
+	prev := j.Steps[1].Completed
+	for i, s := range j.Steps[2:] {
+		if s.Number <= j.Steps[i+1].Number || s.Status != "completed" {
+			return failed, false
+		}
+		if i < len(g.steps) {
+			if s.Name != g.steps[i] || s.Number != i+3 {
+				return failed, false
+			}
+		} else if s.Name == g.Project || strings.HasPrefix(s.Name, "Run actions/checkout@") {
+			return failed, false
+		}
+		if s.Conclusion == "skipped" && (failed.Number != 0 || i >= len(g.steps)) {
+			continue
+		}
+		if s.Started.Before(prev) || s.Completed.Before(s.Started) {
+			return failed, false
+		}
+		prev = s.Completed
+		if s.Conclusion == "success" {
+			continue
+		}
+		if s.Conclusion != "failure" || j.Conclusion != "failure" || s.Name != g.Project || failed.Number != 0 {
+			return failed, false
+		}
+		failed = s
+	}
+	return failed, j.Conclusion == "success" || failed.Number != 0
+}
+
+// Only emit recognized categories. Neither a generic nonzero exit nor raw
+// runner text identifies a project defect.
+func projectDiagnostic(data []byte, step ciStep) string {
+	active, output := false, false
+	diag := ""
 	for row := range strings.SplitSeq(string(data), "\n") {
-		_, line, _ := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
-		if strings.HasPrefix(line, "##[group]Run ") {
+		line, ok := ciLogLine(row, step)
+		if !ok {
 			if active {
 				break
 			}
-			active = line == "##[group]"+step
+			continue
+		}
+		if strings.HasPrefix(line, "##[group]Run ") {
+			if line == "##[group]"+step.Name {
+				if active {
+					return ""
+				}
+				active = true
+			} else if active {
+				break
+			}
+			continue
 		}
 		if !active {
 			continue
 		}
+		if line == "##[endgroup]" {
+			output = true
+			continue
+		}
+		if !output {
+			continue
+		}
 		switch {
 		case strings.HasPrefix(line, "--- FAIL: "):
-			return "Go test failure"
+			diag = "Go test failure"
 		case strings.HasPrefix(line, "not ok "):
-			return "TAP test failure"
+			diag = "TAP test failure"
 		case strings.Contains(line, "[build failed]"):
-			return "Go build failure"
-		case strings.HasPrefix(line, "##[error]Process completed with exit code "):
-			return "project command exited unsuccessfully"
+			diag = "Go build failure"
 		}
 	}
-	return ""
+	return diag
 }

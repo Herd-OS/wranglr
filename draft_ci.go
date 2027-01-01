@@ -26,6 +26,7 @@ type ciDelivery struct {
 	Policy      ciPolicy          `json:"policy"`
 }
 type ciPolicy struct {
+	Profile    string            `json:"profile"`
 	Checks     int64             `json:"checks_workflow_id"`
 	App        int64             `json:"app_id"`
 	Additional map[string]ciGate `json:"additional"`
@@ -33,12 +34,15 @@ type ciPolicy struct {
 	Deadline   time.Time         `json:"deadline"`
 }
 type ciGate struct {
-	Workflow int64  `json:"workflow_id"`
-	Path     string `json:"path"`
-	Digest   string `json:"sha256"`
-	Pin      string `json:"checkout_pin"`
-	Direct   bool   `json:"direct_head"`
-	Project  string `json:"project_step"`
+	steps     []string
+	aggregate bool
+	parent    string
+	Workflow  int64  `json:"workflow_id"`
+	Path      string `json:"path"`
+	Digest    string `json:"sha256"`
+	Pin       string `json:"checkout_pin"`
+	Direct    bool   `json:"direct_head"`
+	Project   string `json:"project_step"`
 }
 type ciEvidence struct {
 	RevisionKind                                                    string
@@ -71,6 +75,7 @@ type ciObserver struct {
 	host, repo string
 	gates      map[string]ciGate
 	cache      map[string]json.RawMessage
+	known      map[string]bool
 }
 
 const (
@@ -88,7 +93,7 @@ func (o *ciObserver) configure(follow bool) bool {
 	o.host, o.repo, _ = strings.Cut(d.Repository, "/")
 	if d.validate(planningBrief{TopicBranch: strings.TrimPrefix(d.TopicRef, "refs/heads/")}) != nil || !nonblank(o.Job) || !nonblank(o.Decision) || !filepath.IsAbs(o.Store) ||
 		o.PR.Number <= 0 || o.PR.RepositoryID <= 0 || !nonblank(o.PR.NodeID) || o.PR.URL != fmt.Sprintf("https://%s/pull/%d", d.Repository, o.PR.Number) ||
-		o.Draft == nil || (!follow && !*o.Draft) || o.Policy.Checks <= 0 || o.Policy.App <= 0 || len(o.Policy.Additional) > 24 {
+		o.Draft == nil || (!follow && !*o.Draft) || o.Policy.App <= 0 || len(o.Policy.Additional) > 24 {
 		return false
 	}
 	for _, v := range []string{o.Head, o.Base, o.Original} {
@@ -97,29 +102,37 @@ func (o *ciObserver) configure(follow bool) bool {
 		}
 	}
 	o.gates = map[string]ciGate{}
-	// The digest pins the complete workflow, including needs, step order and inputs.
-	for _, name := range []string{linuxGate, macGate, "plugin-check", "linux-0", "linux-1"} {
-		g := ciGate{Workflow: o.Policy.Checks, Path: checksPath, Digest: checksDigest, Pin: checkoutPin}
-		switch name {
-		case macGate:
-			g.Project = "Run PATH=\"$PWD/scripts/plugin-check/node_modules/.bin:$PATH\" ./scripts/check-cli"
-		case "linux-0":
-			g.Project = "Run PATH=\"$PWD/scripts/plugin-check/node_modules/.bin:$PATH\" ./scripts/check-cli --linux-shard-0"
-		case "linux-1":
-			g.Project = "Run go run ./scripts/goshard -index 1 -plan-output \"$GITHUB_OUTPUT\""
-		case "plugin-check":
-			g.Project = "Run npm --prefix scripts/plugin-check run check"
+	o.known = map[string]bool{}
+	switch o.Policy.Profile {
+	case "wranglr":
+		if o.Policy.Checks <= 0 {
+			return false
 		}
-		o.gates[name] = g
+		for _, name := range []string{linuxGate, macGate, "plugin-check", "linux-0", "linux-1"} {
+			o.gates[name] = checksGate(name, o.Policy.Checks)
+		}
+	case "generic":
+		if o.Policy.Checks != 0 || len(o.Policy.Additional) == 0 {
+			return false
+		}
+	default:
+		return false
 	}
 	for name, g := range o.Policy.Additional {
 		if _, exists := o.gates[name]; exists || !nonblank(name) || len(name) > 200 || g.Workflow <= 0 || !workflowPath.MatchString(g.Path) || !proposalDigest.MatchString(g.Digest) || !revisionPattern.MatchString(g.Pin) || len(g.Pin) != 40 {
 			return false
 		}
-		if g.Workflow == o.Policy.Checks || g.Path == checksPath {
-			if g.Workflow != o.Policy.Checks || g.Path != checksPath || g.Digest != checksDigest || g.Pin != checkoutPin || !g.Direct || !strings.HasPrefix(name, "release-candidate (") {
+		if o.Policy.Profile == "wranglr" && (g.Workflow == o.Policy.Checks || g.Path == checksPath) {
+			if g.Workflow != o.Policy.Checks || g.Path != checksPath || g.Digest != checksDigest || g.Pin != checkoutPin || !g.Direct || (name != "release-candidate (ubuntu-latest, linux_amd64)" && name != "release-candidate (macos-latest, darwin_arm64)") {
 				return false
 			}
+			pinned := checksGate(name, o.Policy.Checks)
+			if g.Project != "" && g.Project != pinned.Project {
+				return false
+			}
+			g = pinned
+		} else if !nonblank(g.Project) {
+			return false
 		}
 		o.gates[name] = g
 	}
@@ -195,8 +208,19 @@ func (o *ciObserver) bound() bool {
 	return live.checkOpenPR(o.PR, d, o.Base, o.Head, *o.Draft) == nil
 }
 func (c cli) observeDraftCI(route string) int {
-	var d ciDelivery
-	if err := decodePlanningInput(c.in, &d); err != nil {
+	var input struct {
+		ciDelivery
+		Route        string                 `json:"route"`
+		Confirmation publicationDisposition `json:"confirmation"`
+	}
+	if err := decodePlanningInput(c.in, &input); err != nil {
+		return c.report(err)
+	}
+	d := input.ciDelivery
+	if input.Route != route || d.Draft == nil || input.Confirmation.Outcome != "confirmed" || input.Confirmation.After.Refs.checkOpenPR(d.PR, d.Destination, d.Base, d.Head, *d.Draft) != nil {
+		return c.report(errors.New("missing confirmed final delivery for this route"))
+	}
+	if err := d.checkAuthority(route); err != nil {
 		return c.report(err)
 	}
 	r := c.pollCI(d, route == "follow-up")
@@ -231,13 +255,12 @@ func (c cli) pollCI(d ciDelivery, follow bool) ciResult {
 			r.Disposition = "binding unavailable or changed"
 			return r
 		}
-		r.Gates = o.batch()
+		r.Gates = o.batch(r.Gates)
 		r.ReadAt = o.now()
 		if !o.bound() || !o.bound() {
 			for i := range r.Gates {
-				if r.Gates[i].Kind == "success" {
-					r.Gates[i].Kind = "unverified"
-					r.Gates[i].Reason = "binding not rechecked after CI"
+				if r.Gates[i].Kind != "unverified" && r.Gates[i].Kind != "pending" {
+					r.Gates[i].invalidate("binding not rechecked after CI")
 				}
 			}
 			if !o.now().Before(o.end) {
@@ -257,7 +280,9 @@ func (c cli) pollCI(d ciDelivery, follow bool) ciResult {
 		if failed {
 			r.Disposition = "failed"
 			r.Next = "Hand back the bound failure and gaps. Do not repair on this observation alone."
-			if !follow {
+			if follow {
+				r.Next = "Hand back the bound failure and gaps to the owner. Follow-up CI is read-only."
+			} else {
 				r.Next += " Apply existing final-head admission rules where eligible."
 			}
 			return r
@@ -273,4 +298,29 @@ func (c cli) pollCI(d ciDelivery, follow bool) ciResult {
 	}
 	r.Disposition = "deadline"
 	return r
+}
+
+// Match the original decision while holding its lock, then release before polling.
+// Neither a confirmation nor a successful read creates publication authority.
+func (d ciDelivery) checkAuthority(route string) error {
+	dir, release, err := lockJob(d.Job)
+	if err != nil {
+		return err
+	}
+	defer release()
+	p, err := readSealedJob(dir)
+	if err != nil || p.JobID != d.Job || p.Approval.Decision != d.Decision || p.BaseID != d.Original || p.DraftIntent == nil || *p.DraftIntent != d.Destination || p.Approval.DraftReviewSHA256 == "" {
+		return errors.New("delivery differs from sealed draft decision")
+	}
+	if route == "follow-up" {
+		var record repairRecord
+		if readJobJSON(dir, repairRecordFile, &record) != nil || record.check(p) != nil || (continuationDraft{record.RepositoryID, record.PRNumber, record.PRID, record.PRURL}) != d.PR {
+			return errors.New("follow-up is not bound to the recorded PR")
+		}
+		last := record.Attempts[len(record.Attempts)-1]
+		if last.Category != "follow_up" || last.Closed == nil || last.Claim == "" || last.Base != d.Base {
+			return errors.New("missing closed follow-up assignment for accepted base")
+		}
+	}
+	return nil
 }

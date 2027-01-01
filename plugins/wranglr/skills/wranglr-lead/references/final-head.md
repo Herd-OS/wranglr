@@ -21,7 +21,18 @@ Build private `ci.json` from those records. Copy the original `job` and
 `draft`, `original_base` B, independently accepted `accepted_base` T and
 `source` H. Never fill a pin from a new live observation.
 
-In `policy` supply the approved numeric `checks_workflow_id` and Actions
+For the ordinary and owner follow-up commands include `route` matching the
+command argument and `confirmation` copied from the confirmed final delivery
+disposition. Its `outcome` must be `confirmed` and its `after.refs` must record
+the same PR, repositories, refs, Git and GitHub OIDs, open state and draft
+flag. The adapter checks the original sealed decision and destination. For
+`follow-up` it also checks the closed assignment in the original repair record.
+Keep the existing delivery verification and independent appendix checks.
+
+In `policy` set `profile` from the approved project configuration. Use
+`wranglr` for Wranglr with the approved numeric `checks_workflow_id`.
+Use `generic` for other projects, omit that ID and specify all approved
+gates in `additional`. Both profiles require the approved Actions
 `app_id`, exact approved signed-log HTTPS hostnames in `log_hosts`, and any
 earlier job or user wall `deadline` in RFC 3339. The built-in Checks policy
 pins the workflow bytes, checkout inputs, Linux dependencies, macOS and
@@ -29,7 +40,11 @@ plugin jobs. Include every additional approved brief/config gate in
 `additional`, keyed by exact job name. Each entry pins `workflow_id`, `path`,
 `sha256` of approved workflow bytes, `checkout_pin` (full action OID),
 `direct_head` (true for explicit source checkout, false for PR merge), and
-the exact approved `project_step` name if known. Require the first action
+the exact approved `project_step` name for independent workflows. The
+observer supports simple block-style `on: pull_request` workflows with
+literal job IDs as names, `runs-on`, `steps`, the pinned checkout and
+single-line run steps. Unsupported layouts remain unverifiable.
+Require the first action
 to be that checkout with credentials persistence disabled. Use the Checks
 pins and direct head for required release-candidate matrix jobs. Unknown
 required gates block until their approved policy is available.
