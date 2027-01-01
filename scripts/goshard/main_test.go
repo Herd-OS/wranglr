@@ -336,9 +336,27 @@ func TestLocalFailureOrder(t *testing.T) {
 		for _, step := range strings.Fields(actions) {
 			action, test, _ := strings.Cut(step, ":")
 			e := event{Package: root, Action: action, Test: test}
-			if action == "frame" {
+			switch action {
+			case "frame", "error-frame", "untyped-frame":
 				e.Action = "output"
 				e.Output = "=== RUN   " + test + "\n"
+				wire := map[string]string{
+					"Package": e.Package, "Test": e.Test,
+					"Action": e.Action, "Output": e.Output,
+				}
+				switch action {
+				case "frame":
+					wire["OutputType"] = "frame"
+				case "error-frame":
+					wire["OutputType"] = "error"
+				}
+				data, err := json.Marshal(wire)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(data, &e); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := v.accept(e); err != nil {
 				return err
@@ -378,6 +396,7 @@ func TestLocalFailureOrder(t *testing.T) {
 		}
 	}
 
+	const overlapping = "run:TestA run:TestA/sub run:TestA/sub/child frame:TestA/sub/child fail:TestA/sub/child pass:TestA/sub fail:TestA"
 	for _, tc := range []struct {
 		name, actions, diagnostic string
 		names                     []string
@@ -389,6 +408,9 @@ func TestLocalFailureOrder(t *testing.T) {
 		{"unfinished-child", "run:TestA run:TestA/sub run:TestA/sub/child fail:TestA/sub", "unfinished children of TestA/sub", []string{"TestA"}},
 		{"literal-label-before-prefix", "run:TestA run:TestA/sub/child frame:TestA/sub/child pause:TestA/sub/child run:TestA/sub pass:TestA/sub cont:TestA/sub/child fail:TestA/sub/child fail:TestA", "", []string{"TestA"}},
 		{"literal-label-after-prefix", "run:TestA run:TestA/sub pass:TestA/sub run:TestA/sub/child frame:TestA/sub/child fail:TestA/sub/child fail:TestA", "", []string{"TestA"}},
+		{"overlap-typed-frame", overlapping, "", []string{"TestA"}},
+		{"overlap-error-frame", strings.Replace(overlapping, "frame:", "error-frame:", 1), "invalid run frame type", []string{"TestA"}},
+		{"overlap-untyped-frame", strings.Replace(overlapping, "frame:", "untyped-frame:", 1), "invalid run frame type", []string{"TestA"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkFailure(tc.actions, tc.names...)

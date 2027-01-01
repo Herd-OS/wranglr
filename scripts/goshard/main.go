@@ -23,7 +23,7 @@ const smoke = "TestPluginInstallSmoke"
 type event struct {
 	Package, Test, Action, Output string
 	Elapsed                       float64
-	FailedBuild                   json.RawMessage
+	FailedBuild, OutputType       json.RawMessage
 }
 
 // Only a complete failing invocation with the ordinary testing footer and
@@ -151,22 +151,29 @@ func (v *validation) accept(e event) error {
 			v.children[e.Test] = true
 		}
 		if v.local {
-			if runFrame == e.Test && e.Action == "output" && e.Output == "=== RUN   "+e.Test+"\n" {
-				// A framed run with multiple possible parents can be a
-				// literal label under the top-level test. The stream carries
-				// no evidence that the longer prefix owns this child.
-				v.openChildren[v.parent[e.Test]]--
-				v.parent[e.Test] = top
-				v.openChildren[top]++
+			needsFrame := v.slashLabel[e.Test] && e.Action != "run"
+			if needsFrame || runFrame == e.Test {
+				isRunFrame := e.Action == "output" && e.Output == "=== RUN   "+e.Test+"\n"
+				if needsFrame && !isRunFrame {
+					return fmt.Errorf("missing parent or run frame for %s", e.Test)
+				}
+				if isRunFrame {
+					var outputType string
+					if err := json.Unmarshal(e.OutputType, &outputType); err != nil || outputType != "frame" {
+						return fmt.Errorf("invalid run frame type for %s", e.Test)
+					}
+					if runFrame == e.Test {
+						// A framed run with multiple possible parents can be a
+						// literal label under the top-level test.
+						v.openChildren[v.parent[e.Test]]--
+						v.parent[e.Test] = top
+						v.openChildren[top]++
+					}
+					delete(v.slashLabel, e.Test)
+				}
 			}
 			if parent := v.parent[e.Test]; pending[parent] != "finish" {
 				return fmt.Errorf("inactive parent of %s", e.Test)
-			}
-			if v.slashLabel[e.Test] && e.Action != "run" {
-				if e.Action != "output" || e.Output != "=== RUN   "+e.Test+"\n" {
-					return fmt.Errorf("missing parent or run frame for %s", e.Test)
-				}
-				delete(v.slashLabel, e.Test)
 			}
 		}
 	}
