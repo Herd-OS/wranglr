@@ -81,6 +81,11 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 				ended = true
 				continue
 			}
+			// The pinned next action can echo its own with/env headers.
+			// Checkout inputs and commands still conflict in the shared second.
+			if !at.Truncate(time.Second).After(step.Completed) && line != "  with:" && ciCheckoutMarker(line) {
+				return "", false
+			}
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "##[group]") || strings.HasPrefix(trimmed, "[command]") || revisionPattern.MatchString(trimmed) {
 				return "", false
@@ -177,7 +182,7 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 		}
 		trimmed := strings.TrimSpace(line)
 		switch {
-		case oid != "" && strings.HasPrefix(trimmed, "[command]"):
+		case oid != "" && (ciCheckoutMarker(line) || strings.HasPrefix(trimmed, "[command]") || strings.HasPrefix(trimmed, "##[group]")):
 			return "", false
 		case ciGitLog.MatchString(line):
 			want = true

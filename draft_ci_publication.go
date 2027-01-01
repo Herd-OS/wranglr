@@ -75,7 +75,7 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 			// and its exact decision evidence when a response was retained.
 			// Neither a branch-only grant nor a stop summary covers this edit.
 			if p.DraftIntent == nil || !exactDraftSelection(p.Approval.DraftOwnerResponse, p.DraftIntent.Repository) ||
-				i.Base != first.Base || i.SpecSHA256 != first.SpecSHA256 || !i.Before.Refs.IsDraft ||
+				i.Base != last.Intent.Base || !i.Before.Refs.IsDraft ||
 				last.Intent.Kind != "push" || !e.confirmedBodyEdit(last, body) {
 				return errors.New("unverified publication body edit")
 			}
