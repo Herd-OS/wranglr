@@ -18,28 +18,63 @@ func ciLogLine(row string, step ciStep) (string, bool) {
 
 // Runner input echo and action output are separate regions. A command in
 // the former, or after another step starts, cannot establish a revision.
-func checkoutRevision(data []byte, g ciGate, d ciDelivery, step ciStep) (string, bool) {
+func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (string, bool) {
 	active, inputs, with, env, want := false, false, false, false, false
 	fields := map[string]string{}
 	oid := ""
 	_, repository, _ := strings.Cut(d.Destination.Repository, "/")
+	var previous time.Time
+	nextGroup, ended := false, false
 	for row := range strings.SplitSeq(string(data), "\n") {
-		line, ok := ciLogLine(row, step)
-		if !ok {
+		stamp, line, ok := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
+		at, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(stamp, "\ufeff"))
+		if !ok || err != nil {
 			if active {
+				return "", false
+			}
+			continue
+		}
+		if !active && at.Before(step.Started) {
+			continue
+		}
+		if at.Before(previous) {
+			return "", false
+		}
+		previous = at
+		if nextGroup {
+			// Require the complete runner input group, including its close.
+			// A heading alone can be part of the action's own output.
+			if at.Truncate(time.Second).After(next.Completed) {
+				return "", false
+			}
+			if line == "##[endgroup]" {
+				ended = true
 				break
+			}
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "##[group]") || strings.HasPrefix(trimmed, "[command]") || revisionPattern.MatchString(trimmed) {
+				return "", false
 			}
 			continue
 		}
 		if strings.HasPrefix(line, "##[group]Run ") {
 			if active {
-				break
+				// API step times have second precision. In the overlap only
+				// the pinned next runner step can close checkout.
+				if line != "##[group]"+next.Name || at.Before(next.Started) || at.Truncate(time.Second).After(next.Completed) {
+					return "", false
+				}
+				nextGroup = true
+				continue
 			}
-			if line != "##[group]"+step.Name {
+			if line != "##[group]"+step.Name || at.Truncate(time.Second).After(step.Completed) {
 				return "", false
 			}
 			active, inputs = true, true
 			continue
+		}
+		if at.Truncate(time.Second).After(step.Completed) {
+			return "", false
 		}
 		if !active {
 			continue
@@ -109,6 +144,8 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step ciStep) (string,
 		}
 		trimmed := strings.TrimSpace(line)
 		switch {
+		case oid != "" && strings.HasPrefix(trimmed, "[command]"):
+			return "", false
 		case ciGitLog.MatchString(line):
 			want = true
 		case revisionPattern.MatchString(trimmed), strings.HasPrefix(trimmed, "ref:"), strings.HasPrefix(trimmed, "persist-credentials:"), strings.HasPrefix(trimmed, "repository:"), strings.Contains(line, "git log -1 --format="):
@@ -116,22 +153,26 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step ciStep) (string,
 		}
 	}
 	ref, hasRef := fields["ref"]
-	return oid, oid != "" && !want && !inputs && fields["persist-credentials"] == "false" && fields["repository"] == repository && hasRef == g.Direct && (!hasRef || ref == d.Head)
+	return oid, ended && oid != "" && !want && !inputs && fields["persist-credentials"] == "false" && fields["repository"] == repository && hasRef == g.Direct && (!hasRef || ref == d.Head)
 }
 
 func (o *ciObserver) checkout(j ciJob, g ciGate, e *ciEvidence) (string, bool) {
-	if len(j.Steps) < 2 {
+	if len(j.Steps) < 3 || len(g.steps) == 0 {
 		return "", false
 	}
 	setup, step := j.Steps[0], j.Steps[1]
 	if setup.Number != 1 || setup.Name != "Set up job" || setup.Status != "completed" || setup.Conclusion != "success" || setup.Started.IsZero() || setup.Completed.Before(setup.Started) || step.Started.Before(setup.Completed) || step.Started.IsZero() || step.Completed.Before(step.Started) || step.Number != 2 || step.Name != "Run actions/checkout@"+g.Pin || step.Status != "completed" || step.Conclusion != "success" {
 		return "", false
 	}
+	next := j.Steps[2]
+	if next.Number != 3 || next.Name != g.steps[0] || next.Started.Before(step.Completed) || next.Completed.Before(next.Started) {
+		return "", false
+	}
 	var data []byte
 	if o.read(func(ctx context.Context) error { var err error; data, err = o.log(ctx, o.ciDelivery, j.ID); return err }) != nil {
 		return "", false
 	}
-	oid, ok := checkoutRevision(data, g, o.ciDelivery, step)
+	oid, ok := checkoutRevision(data, g, o.ciDelivery, step, next)
 	if !ok {
 		return "", false
 	}

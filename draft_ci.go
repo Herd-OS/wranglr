@@ -166,21 +166,24 @@ func (o *ciObserver) get(path string, target any) bool {
 	}
 	return json.Unmarshal(data, target) == nil
 }
+func (o ciDelivery) checkLocalTopic(ctx context.Context) error {
+	d := o.Destination
+	for _, ref := range []string{d.BaseRef, d.TopicRef} {
+		if _, err := implementationGitOutput(ctx, o.Store, "check-ref-format", ref); err != nil {
+			return err
+		}
+	}
+	head, err := implementationGitOutput(ctx, o.Store, "symbolic-ref", "--no-recurse", "HEAD")
+	refs, refErr := implementationGitOutput(ctx, o.Store, "for-each-ref", "--format=%(objectname) %(refname) %(symref)", d.TopicRef)
+	if err != nil || refErr != nil || head != d.TopicRef+"\n" || refs != o.Head+" "+d.TopicRef+" \n" {
+		return errors.New("local topic moved")
+	}
+	return nil
+}
+
 func (o *ciObserver) bound() bool {
 	d := o.Destination
-	err := o.read(func(ctx context.Context) error {
-		for _, ref := range []string{d.BaseRef, d.TopicRef} {
-			if _, err := implementationGitOutput(ctx, o.Store, "check-ref-format", ref); err != nil {
-				return err
-			}
-		}
-		head, err := implementationGitOutput(ctx, o.Store, "symbolic-ref", "--no-recurse", "HEAD")
-		refs, refErr := implementationGitOutput(ctx, o.Store, "for-each-ref", "--format=%(objectname) %(refname) %(symref)", d.TopicRef)
-		if err != nil || refErr != nil || head != d.TopicRef+"\n" || refs != o.Head+" "+d.TopicRef+" \n" {
-			return errors.New("local topic moved")
-		}
-		return nil
-	})
+	err := o.read(o.checkLocalTopic)
 	if err != nil {
 		return false
 	}
@@ -220,7 +223,7 @@ func (c cli) observeDraftCI(route string) int {
 	if input.Route != route || d.Draft == nil || input.Confirmation.Outcome != "confirmed" || input.Confirmation.After.Refs.checkOpenPR(d.PR, d.Destination, d.Base, d.Head, *d.Draft) != nil {
 		return c.report(errors.New("missing confirmed final delivery for this route"))
 	}
-	if err := d.checkAuthority(route); err != nil {
+	if err := d.checkAuthority(route, input.Confirmation); err != nil {
 		return c.report(err)
 	}
 	r := c.pollCI(d, route == "follow-up")
@@ -302,25 +305,139 @@ func (c cli) pollCI(d ciDelivery, follow bool) ciResult {
 
 // Match the original decision while holding its lock, then release before polling.
 // Neither a confirmation nor a successful read creates publication authority.
-func (d ciDelivery) checkAuthority(route string) error {
+func (d ciDelivery) checkAuthority(route string, confirmation publicationDisposition) error {
 	dir, release, err := lockJob(d.Job)
 	if err != nil {
 		return err
 	}
 	defer release()
 	p, err := readSealedJob(dir)
-	if err != nil || p.JobID != d.Job || p.Approval.Decision != d.Decision || p.BaseID != d.Original || p.DraftIntent == nil || *p.DraftIntent != d.Destination || p.Approval.DraftReviewSHA256 == "" {
+	if err != nil || p.JobID != d.Job || p.Approval.Decision != d.Decision || p.BaseID != d.Original || p.Repair != nil || d.Destination.validate(p.planningBrief) != nil {
 		return errors.New("delivery differs from sealed draft decision")
+	}
+	if err := errors.Join(checkContinuationTemps(dir), checkLocalDraftTemps(dir), d.observationGrant(dir, p)); err != nil {
+		return err
+	}
+	data, err := readBoundedJobFile(dir, publicationFile, true)
+	var j publicationJournal
+	if err != nil || decodeJobJSONWithKeys(data, &j, true) != nil || len(j.Effects) < 3 || j.Prepared != nil || len(j.Reconciliations) != 0 {
+		return errors.New("missing final publication history")
+	}
+	// The opening pair binds the numbered PR and immutable B. The host
+	// fast-forward records its own accepted T before the effect.
+	first := j.Effects[0].Intent
+	_, pr, _, err := j.confirmedPairAt(p, d.Destination, first.New, digestBytes(data))
+	if err != nil || pr != d.PR || first.Finalization != nil || j.Effects[1].Intent.Finalization != nil {
+		return errors.New("publication differs from original draft")
+	}
+	for _, e := range j.Effects[2:] {
+		if !d.confirmedUpdate(e, first) {
+			return errors.New("unverified publication update")
+		}
+	}
+	e := j.Effects[len(j.Effects)-1]
+	i := e.Intent
+	if continuationDigest(e.Disposition) != continuationDigest(confirmation) || i.New != d.Head ||
+		i.Base != d.Base || i.Before.Refs.IsDraft != *d.Draft {
+		return errors.New("confirmation differs from the final recorded update")
 	}
 	if route == "follow-up" {
 		var record repairRecord
-		if readJobJSON(dir, repairRecordFile, &record) != nil || record.check(p) != nil || (continuationDraft{record.RepositoryID, record.PRNumber, record.PRID, record.PRURL}) != d.PR {
+		if readJobJSON(dir, repairRecordFile, &record) != nil || record.check(p) != nil || record.Repository != d.Destination.Repository || record.Publication != d.Decision || (continuationDraft{record.RepositoryID, record.PRNumber, record.PRID, record.PRURL}) != d.PR {
 			return errors.New("follow-up is not bound to the recorded PR")
 		}
-		last := record.Attempts[len(record.Attempts)-1]
-		if last.Category != "follow_up" || last.Closed == nil || last.Claim == "" || last.Base != d.Base {
-			return errors.New("missing closed follow-up assignment for accepted base")
+		n := len(record.Attempts) - 1
+		last, c := record.Attempts[n], i.Continuation
+		if last.Category != "follow_up" || last.Closed == nil || last.Claim == "" || last.Base != d.Base || last.Head != i.Old || c == nil || c.NewJob != last.Job || c.NewHandoffSHA256 != last.Claim || c.ReservationSHA256 != record.intentDigest(n) {
+			return errors.New("missing closed follow-up assignment for final update")
 		}
+	} else if route != "draft" || !*d.Draft || i.Continuation != nil || i.StoreIdentity != first.StoreIdentity || i.Old != j.Effects[len(j.Effects)-2].Intent.New {
+		return errors.New("not an ordinary draft update")
+	}
+	store, err := continuationStoreIdentity(d.Store, d.Store)
+	if err != nil || store != i.StoreIdentity || !filepath.IsAbs(d.Store) {
+		return errors.New("delivery store differs from publication")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
+	defer cancel()
+	if err := d.checkLocalTopic(ctx); err != nil {
+		return err
+	}
+	entry, err := implementationGitOutput(ctx, p.Checkout, "ls-tree", "-z", p.CommitID, "--", p.SpecPath)
+	if err != nil || entry != first.SpecEntry {
+		return errors.New("publication differs from approved spec entry")
+	}
+	diff, err := continuationPatchDigest(ctx, d.Store, d.Base, d.Head)
+	if o := i.Outgoing; err != nil || o == nil || o.Candidate != d.Head || o.DiffSHA256 != diff || !o.ScopeVerified || !o.ExposureVerified || !nonblank(o.InspectionDecision) {
+		return errors.New("unverified outgoing delivery")
 	}
 	return nil
+}
+
+// Host updates can target an already-ready PR. Verify both observations
+// here without broadening the draft-only publication writer's checks.
+func (d ciDelivery) confirmedUpdate(e publicationEffect, original publicationIntent) bool {
+	i, result := e.Intent, e.Disposition
+	if result == nil || result.Outcome != "confirmed" || result.Reason != "" || result.IntentSHA256 != continuationDigest(i) ||
+		i.JobID != original.JobID || i.HandoffSHA256 != original.HandoffSHA256 || i.Decision != original.Decision ||
+		i.DraftReviewSHA256 != original.DraftReviewSHA256 || i.Destination != original.Destination ||
+		i.SpecCommit != original.SpecCommit || i.SpecPath != original.SpecPath || i.SpecSHA256 != original.SpecSHA256 || i.SpecEntry != original.SpecEntry ||
+		i.Kind != "push" || i.Finalization != nil || i.Create != nil || !proposalDigest.MatchString(i.StoreIdentity) ||
+		!revisionPattern.MatchString(i.Base) || !revisionPattern.MatchString(i.Old) || !revisionPattern.MatchString(i.New) || i.Old == i.New {
+		return false
+	}
+	before := i.Before.Refs
+	return before.checkOpenPR(d.PR, d.Destination, i.Base, i.Old, before.IsDraft) == nil &&
+		result.After.Refs.checkOpenPR(d.PR, d.Destination, i.Base, i.New, before.IsDraft) == nil
+}
+
+type legacyDraftAuthorization struct {
+	Sealed bool                   `json:"sealed"`
+	Owner  *legacyDraftOwnerGrant `json:"owner,omitempty"`
+}
+
+type legacyDraftOwnerGrant struct {
+	Job        string `json:"job"`
+	Base       string `json:"base"`
+	Spec       string `json:"spec"`
+	Scope      string `json:"scope"`
+	Repository string `json:"repository"`
+	Endpoint   string `json:"endpoint"`
+	BaseRef    string `json:"base_ref"`
+	TopicRef   string `json:"topic_ref"`
+	Draft      bool   `json:"draft"`
+	Update     bool   `json:"update"`
+}
+
+func (a legacyDraftAuthorization) matches(want legacyDraftOwnerGrant) bool {
+	return a.Sealed && a.Owner != nil && *a.Owner == want
+}
+
+func (d ciDelivery) observationGrant(dir string, p approvedPlan) error {
+	intent, authorized := p.draftAuthority()
+	if !authorized || intent != nil && *intent != d.Destination {
+		return errors.New("missing original draft grant")
+	}
+	if intent == nil {
+		// A pre-seal owner grant is separate from the publication journal.
+		// Require its exact decision reference in the original seal. S is
+		// verified below against the bytes approved before it was committed.
+		raw, err := readBoundedJobFile(dir, draftDecisionFile, true)
+		var grant legacyDraftAuthorization
+		dest := d.Destination
+		want := legacyDraftOwnerGrant{Job: p.JobID, Base: p.BaseID, Spec: p.Approval.Binding.SHA256, Scope: "host delivery", Repository: dest.Repository, Endpoint: dest.PushEndpoint, BaseRef: dest.BaseRef, TopicRef: dest.TopicRef, Draft: true, Update: true}
+		if err != nil || decodeJobJSONWithKeys(raw, &grant, true) != nil || !grant.matches(want) || continuationDigest(grant) != p.Approval.Decision {
+			return errors.New("missing original pre-seal publication grant")
+		}
+	}
+	if p.Approval.DraftOwnerResponse != "" {
+		return modernDraftGrant(dir, p, draftInitialPush, draftCreate, draftFastForward)
+	}
+	// Older digest-bound approvals did not persist a separate owner response.
+	// readSealedJob checked the original preparation and exact approval digest.
+	spec, _, err := readPlanningFile(dir, filepath.Base(p.proposalPath(p.Approval.Binding.SHA256)))
+	if err != nil || digestBytes(spec) != p.Approval.Binding.SHA256 {
+		return errors.New("missing approved draft review")
+	}
+	return p.verifySpecCommit(p.CommitID, p.Approval.Binding.SHA256)
 }

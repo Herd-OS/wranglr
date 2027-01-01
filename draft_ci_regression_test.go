@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -86,27 +89,117 @@ func ciFind(t *testing.T, r ciResult, name string) ciEvidence {
 }
 
 func ciCaller(t *testing.T, route string) (*ciFixture, ciJSON) {
-	_, brief := sandboxFixture(t, "2", "success", reviewFixtureConfig)
-	brief.RequiredChecks = []string{"literal arguments"}
-	brief.DraftIntent = fixtureDraftIntent(brief)
-	p := approveImplementation(t, brief, 90, 3)
-	seed := newCIFixture(t)
-	git(t, seed.Store, "branch", "-m", p.TopicBranch)
-	d := seed.ciDelivery
-	d.Destination, d.Job, d.Decision, d.Original = *p.DraftIntent, p.JobID, p.Approval.Decision, p.BaseID
-	d.PR.URL = "https://" + d.Destination.Repository + "/pull/4"
-	*d.Draft = route == "draft"
-	if route == "follow-up" {
-		record := repairRecord{Version: 1, HandoffSHA256: handoffDigest(p), Repository: d.Destination.Repository, RepositoryID: d.PR.RepositoryID, PRNumber: 4, PRID: d.PR.NodeID, PRURL: d.PR.URL, Publication: d.Decision,
-			Attempts: []repairAttempt{{repairIntent: repairIntent{ID: strings.Repeat("a", 64), repairTrigger: repairTrigger{seed.Original, d.Base, "follow_up"}, Seed: seed.Original, Decision: "approved follow-up", Evidence: "bound ready PR", Carried: p.Approval.Consumption, ValidationRemaining: new(int64(3)), ReviewRemaining: new(int64(3))}, Job: "linked", PreparedSHA256: strings.Repeat("b", 64), Claim: strings.Repeat("c", 64), Closed: &repairClosure{Consumption: p.Approval.Consumption, Validation: new(int64), Review: new(int64), Evidence: "accepted"}}}}
-		fixtureOK(saveJSON(p.directory(), repairRecordFile, record))
+	return ciRecordedCaller(t, route, "combined")
+}
+
+func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
+	var p approvedPlan
+	switch grant {
+	case "pre-seal":
+		_, brief := planningFixture(t, "")
+		source := planningGit{dir: brief.Source}
+		format := fixtureValue(source.checkBase(brief))
+		setup, book, err := fixtureValue(projectAt(brief.Source)).verified()
+		fixtureOK(err)
+		fixtureOK(brief.validate())
+		brief.PublicationAuthorized = true
+		job := fixtureValue(createPlan(fixtureValue(jobsDirectory()), brief, setup, book, source, format, nil))
+		writeDraft(t, job, fixtureSpec)
+		approval := reviewDraft(t, job)
+		dest := fixtureDraftIntent(brief)
+		auth := leadTranscriptAuthorization{true, &leadTranscriptOwnerGrant{job.JobID, job.BaseID, approval.Binding.SHA256, "host delivery", dest.Repository, dest.PushEndpoint, dest.BaseRef, dest.TopicRef, true, true}}
+		approval.Decision = continuationDigest(auth)
+		fixtureOK(saveJSON(job.directory(), draftDecisionFile, auth))
+		planSuccess(t, approval, &p, "seal", job.JobID)
+	case "rounds":
+		_, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+		brief.DraftIntent = fixtureDraftIntent(brief)
+		brief.Limits = planningLimits{new(int64), new(int64(142)), ""}
+		var prepared preparedPlan
+		planSuccess(t, brief, &prepared, "prepare")
+		writeDraft(t, prepared, fixtureSpec)
+		approval := reviewDraft(t, prepared)
+		approval.Consumption = planningConsumption{new(int64), new(int64(22))}
+		approval.DraftOwnerResponse = "1"
+		approval.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
+		seedHistoricalDraftSeal(t, prepared, approval)
+		planSuccess(t, approval, &p, "seal", prepared.JobID)
+	default:
+		_, brief := sandboxFixture(t, "2", "success", reviewFixtureConfig)
+		brief.RequiredChecks = []string{"literal arguments"}
+		brief.DraftIntent = fixtureDraftIntent(brief)
+		p = approveImplementation(t, brief, 90, 3)
 	}
-	f := rawCIFixture(t, d, seed.merge)
+	d := ciDelivery{Job: p.JobID, Decision: p.Approval.Decision, Original: p.BaseID, Destination: *fixtureDraftIntent(p.planningBrief), Draft: new(route == "draft"), Store: filepath.Join(p.directory(), "delivery.git")}
+	d.PR = continuationDraft{9, 4, "PR_node", "https://" + d.Destination.Repository + "/pull/4"}
+	fixtureOK(os.CopyFS(d.Store, os.DirFS(filepath.Join(p.Checkout, ".git"))))
+	git(t, d.Store, "config", "core.bare", "true")
+	g := planningGit{dir: d.Store, bare: true}
+	commit := func(name string, args ...string) string {
+		return strings.TrimSpace(fixtureValue(g.input(name, p.GitIdentity.environment(), append([]string{"commit-tree"}, args...)...)))
+	}
+	candidate := commit("candidate", p.CommitID+"^{tree}", "-p", p.CommitID)
+	d.Base = commit("accepted base", p.BaseID+"^{tree}", "-p", p.BaseID)
+	d.Head = commit("final", p.BaseID+"^{tree}", "-p", candidate, "-p", d.Base)
+	merge := commit("tested", d.Head+"^{tree}", "-p", d.Base, "-p", d.Head)
+	fixtureValue(g.output("update-ref", p.branchRef(), d.Head))
+	store := fixtureValue(continuationStoreIdentity(d.Store, d.Store))
+	i := publicationIntent{JobID: p.JobID, HandoffSHA256: handoffDigest(p), Decision: d.Decision, DraftReviewSHA256: p.Approval.DraftReviewSHA256, Destination: d.Destination, SpecCommit: p.CommitID, SpecPath: p.SpecPath, SpecSHA256: p.Approval.Binding.SHA256, SpecEntry: fixtureValue(p.git().output("ls-tree", "-z", p.CommitID, "--", p.SpecPath)), StoreIdentity: store}
+	i.Kind, i.Base, i.Old, i.New = "push", d.Base, candidate, d.Head
+	i.Outgoing = &draftInspection{d.Head, fixtureValue(continuationPatchDigest(t.Context(), d.Store, d.Base, d.Head)), true, true, "accepted"}
+	refs := continuationObservation{Draft: d.PR, Repository: d.Destination.Repository, BaseRepositoryID: 9, TopicRepositoryID: 9, BaseRef: d.Destination.BaseRef, TopicRef: d.Destination.TopicRef, DefaultRef: "refs/heads/main", Base: d.Base, Topic: i.Old, GitBase: d.Base, GitTopic: i.Old, State: "open", IsDraft: *d.Draft}
+	i.Before.Refs = refs
+	if route == "follow-up" {
+		attempt := repairAttempt{
+			repairIntent: repairIntent{
+				ID: strings.Repeat("a", 64), repairTrigger: repairTrigger{candidate, d.Base, "follow_up"},
+				Seed: candidate, Decision: "approved follow-up", Evidence: "bound ready PR",
+				Carried: p.Approval.Consumption, ValidationRemaining: p.Limits.CorrectionsPerCategory, ReviewRemaining: p.Limits.CorrectionsPerCategory,
+			},
+			Job: "linked", PreparedSHA256: strings.Repeat("b", 64), Claim: strings.Repeat("c", 64),
+			Closed: &repairClosure{Consumption: p.Approval.Consumption, Validation: new(int64), Review: new(int64), Evidence: "accepted"},
+		}
+		record := repairRecord{
+			Version: 1, HandoffSHA256: handoffDigest(p), Repository: d.Destination.Repository, RepositoryID: d.PR.RepositoryID,
+			PRNumber: d.PR.Number, PRID: d.PR.NodeID, PRURL: d.PR.URL, Publication: d.Decision, Attempts: []repairAttempt{attempt},
+		}
+		fixtureOK(saveJSON(p.directory(), repairRecordFile, record))
+		i.Continuation = &continuationPushIntent{ReservationSHA256: record.intentDigest(0), NewJob: attempt.Job, NewHandoffSHA256: attempt.Claim}
+	}
+	f := rawCIFixture(t, d, merge)
 	var input ciJSON
 	fixtureOK(json.Unmarshal(fixtureValue(json.Marshal(f.ciDelivery)), &input))
 	input["route"] = route
-	input["confirmation"] = publicationDisposition{Outcome: "confirmed", After: publicationObservation{Refs: continuationObservation{Draft: d.PR, Repository: d.Destination.Repository, BaseRepositoryID: 9, TopicRepositoryID: 9, BaseRef: d.Destination.BaseRef, TopicRef: d.Destination.TopicRef, DefaultRef: "refs/heads/main", Base: d.Base, Topic: d.Head, GitBase: d.Base, GitTopic: d.Head, State: "open", IsDraft: *d.Draft}}}
+	refs.Topic, refs.GitTopic = d.Head, d.Head
+	confirmation := publicationDisposition{IntentSHA256: continuationDigest(i), Outcome: "confirmed", After: publicationObservation{Refs: refs}}
+	journal := ciInitialPublication(t, p, i)
+	journal.Effects = append(journal.Effects, publicationEffect{Intent: i, Disposition: &confirmation})
+	fixtureOK(replaceJSON(p.directory(), publicationFile, ".publication-", journal, true))
+	input["confirmation"] = confirmation
 	return f, input
+}
+
+// Exercise the durable publication writer with local observations. The final
+// host fast-forward is recorded separately, as it is in the delivery guide.
+func ciInitialPublication(t *testing.T, p approvedPlan, final publicationIntent) publicationJournal {
+	var j publicationJournal
+	i := final
+	i.Base, i.Old, i.Continuation = p.BaseID, "", nil
+	i.Kind, i.New = "push", final.Old
+	i.Outgoing = &draftInspection{i.New, fixtureValue(continuationPatchDigest(t.Context(), filepath.Join(p.directory(), "delivery.git"), p.BaseID, i.New)), true, true, "inspected candidate"}
+	r := final.Before.Refs
+	i.Before = publicationObservation{MatchingPRs: new(int), Refs: continuationObservation{Draft: continuationDraft{RepositoryID: r.Draft.RepositoryID}, Repository: r.Repository, BaseRef: r.BaseRef, TopicRef: r.TopicRef, DefaultRef: r.DefaultRef, GitBase: p.BaseID}}
+	after := i.Before
+	after.Refs.GitTopic = i.New
+	fixtureValue(j.perform(p.directory(), i, "", func() (publicationObservation, error) { return after, nil }))
+	i.Kind, i.Old, i.Before = "create", i.New, after
+	i.Before.AppendixSHA256 = i.SpecSHA256
+	i.Create = &draftCreation{"draft", digestBytes(nil), "fixture", time.Unix(100, 0).UTC()}
+	r.Base, r.GitBase, r.IsDraft = p.BaseID, p.BaseID, true
+	fixtureValue(j.perform(p.directory(), i, "", func() (publicationObservation, error) {
+		return publicationObservation{Refs: r, MatchingPRs: new(1), Title: i.Create.Title, BodySHA256: i.Create.BodySHA256, Creator: i.Create.Creator, Created: i.Create.Started, AppendixSHA256: i.SpecSHA256}, nil
+	}))
+	return j
 }
 
 func ciRawRegressions(t *testing.T) {
@@ -336,4 +429,139 @@ func ciDeadlines(t *testing.T) {
 	if r := f.result(); r.Disposition != "green" || f.refsRead-before != 3 {
 		t.Fatal(r)
 	}
+}
+
+func TestDraftCIObserverContinuation(t *testing.T) {
+	for _, route := range []string{"draft", "follow-up"} {
+		t.Run(route, func(t *testing.T) {
+			f, input := ciCaller(t, route)
+			dir := filepath.Dir(f.Store)
+			run := func(t *testing.T, route string, in ciJSON, pass bool) {
+				t.Helper()
+				reads := f.ciReads
+				calls := 0
+				reads.api = func(ctx context.Context, h, path string, v any) error {
+					if calls == 0 {
+						_, release, err := lockJob(f.Job)
+						fixtureOK(err)
+						release()
+					}
+					calls++
+					return f.api(ctx, h, path, v)
+				}
+				var out, diag bytes.Buffer
+				c := cli{ciReads: &reads, in: bytes.NewReader(fixtureValue(json.Marshal(in))), out: &out, err: &diag}
+				code := c.run([]string{"job", "observe-draft-ci", route})
+				if (code == 0) != pass || !pass && (calls != 0 || out.Len() != 0) {
+					t.Fatalf("status %d, reads %d, %s", code, calls, diag.String())
+				}
+				if pass {
+					var r ciResult
+					fixtureOK(json.Unmarshal(out.Bytes(), &r))
+					if r.Disposition != "green" || r.OriginalBase != f.Original || r.AcceptedBase != f.Base || r.Source != f.Head {
+						t.Fatal(r)
+					}
+				}
+			}
+			run(t, route, input, true)
+			for _, key := range []string{"digest", "head", "base", "pr", "route", "store", "state"} {
+				t.Run(key, func(t *testing.T) {
+					in := ciCopy(input)
+					conf := input["confirmation"].(publicationDisposition)
+					r := &conf.After.Refs
+					cmd := route
+					switch key {
+					case "digest":
+						conf.IntentSHA256 = strings.Repeat("f", 64)
+					case "head":
+						in["source"], r.Topic, r.GitTopic = f.Base, f.Base, f.Base
+					case "base":
+						in["accepted_base"], r.Base, r.GitBase = f.Original, f.Original, f.Original
+					case "pr":
+						r.Draft.NodeID = "another"
+						in["pr"] = r.Draft
+					case "route":
+						if route == "draft" {
+							cmd = "follow-up"
+						} else {
+							cmd = "draft"
+							in["draft"], r.IsDraft = true, true
+						}
+						in["route"] = cmd
+					case "store":
+						other := t.TempDir()
+						fixtureOK(os.CopyFS(other, os.DirFS(f.Store)))
+						in["delivery_git_dir"] = other
+					case "state":
+						in["draft"], r.IsDraft = !*f.Draft, !*f.Draft
+					}
+					in["confirmation"] = conf
+					run(t, cmd, in, false)
+				})
+			}
+			var journal publicationJournal
+			fixtureOK(readJobJSON(dir, publicationFile, &journal))
+			last := &journal.Effects[len(journal.Effects)-1]
+			last.Intent.Base = f.Original
+			fixtureOK(replaceJSON(dir, publicationFile, ".publication-", journal, true))
+			run(t, route, input, false)
+			last.Disposition.IntentSHA256 = continuationDigest(last.Intent)
+			input["confirmation"] = *last.Disposition
+			fixtureOK(replaceJSON(dir, publicationFile, ".publication-", journal, true))
+			run(t, route, input, false)
+			fixtureOK(os.Remove(filepath.Join(dir, publicationFile)))
+			run(t, route, input, false)
+		})
+	}
+	for _, tc := range []struct{ grant, route string }{{"rounds", "draft"}, {"pre-seal", "draft"}, {"pre-seal", "follow-up"}} {
+		t.Run(tc.grant+"/"+tc.route, func(t *testing.T) {
+			f, in := ciRecordedCaller(t, tc.route, tc.grant)
+			dir := filepath.Dir(f.Store)
+			before := contents(t, filepath.Join(dir, publicationFile))
+			for _, state := range []string{"original", "changed", "absent"} {
+				pass := state == "original"
+				if state == "changed" {
+					var changed ciJSON
+					fixtureOK(readJobJSON(dir, draftDecisionFile, &changed))
+					if tc.grant == "pre-seal" {
+						changed["owner"].(ciJSON)["endpoint"] = f.Destination.PushEndpoint + "/elsewhere"
+					} else {
+						changed["response"] = "no"
+					}
+					fixtureOK(saveJSON(dir, draftDecisionFile, changed))
+				}
+				if state == "absent" {
+					fixtureOK(os.Remove(filepath.Join(dir, draftDecisionFile)))
+				}
+				f.refsRead = 0
+				var out, diag bytes.Buffer
+				c := cli{ciReads: &f.ciReads, in: bytes.NewReader(fixtureValue(json.Marshal(in))), out: &out, err: &diag}
+				if (c.run([]string{"job", "observe-draft-ci", tc.route}) == 0) != pass || !pass && f.refsRead != 0 || contents(t, filepath.Join(dir, publicationFile)) != before {
+					t.Fatal(pass, diag.String())
+				}
+			}
+		})
+	}
+	t.Run("checkout boundary", func(t *testing.T) {
+		f := newCIFixture(t)
+		raw := f.logs[21]
+		const stamp = "2027-01-01T00:00:00.5Z "
+		conflict := stamp + "[command]/usr/bin/git log -1 --format=%H\n" + stamp + f.Head + "\n"
+		next := "##[group]" + ciFixtureSteps("linux-0")[2]["name"].(string) + "\n"
+		for name, gap := range map[string]string{
+			"valid": "", "malformed": "bad row\n", "later git": conflict,
+			"hidden": "bad row\n" + conflict, "false group": stamp + "##[group]Run misleading\n" + conflict,
+			"early next": stamp + next + conflict,
+			"false next": "2027-01-01T00:00:01Z " + next + strings.ReplaceAll(conflict, stamp, "2027-01-01T00:00:01Z "),
+		} {
+			t.Run(name, func(t *testing.T) {
+				f.logs[21] = strings.Replace(raw, "2027-01-01T00:00:01.123Z", gap+"2027-01-01T00:00:01.123Z", 1)
+				f.Policy.Deadline = f.nowAt.Add(time.Second)
+				r := f.result()
+				if (r.Disposition == "green") != (gap == "") || gap == "" && ciFind(t, r, "linux-0").Tested != f.merge {
+					t.Fatal(r.Disposition)
+				}
+			})
+		}
+	})
 }

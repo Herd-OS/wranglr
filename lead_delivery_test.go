@@ -167,23 +167,8 @@ type leadTranscriptEvent struct {
 
 const fixtureGitHubRepo = "fixture.invalid/owner/repo"
 
-type leadTranscriptAuthorization struct {
-	Sealed bool                      `json:"sealed"`
-	Owner  *leadTranscriptOwnerGrant `json:"owner,omitempty"`
-}
-
-type leadTranscriptOwnerGrant struct {
-	Job        string `json:"job"`
-	Base       string `json:"base"`
-	Spec       string `json:"spec"`
-	Scope      string `json:"scope"`
-	Repository string `json:"repository"`
-	Endpoint   string `json:"endpoint"`
-	BaseRef    string `json:"base_ref"`
-	TopicRef   string `json:"topic_ref"`
-	Draft      bool   `json:"draft"`
-	Update     bool   `json:"update"`
-}
+type leadTranscriptAuthorization = legacyDraftAuthorization
+type leadTranscriptOwnerGrant = legacyDraftOwnerGrant
 
 type leadTranscriptPR struct {
 	Number         int    `json:"number"`
@@ -762,7 +747,7 @@ func replayLeadDeliveryTranscript(t *testing.T, f leadDeliveryFixture, events []
 				BaseRef: "refs/heads/main", TopicRef: "refs/heads/topic", Draft: true, Update: true,
 			}
 			got := row.Authorization
-			authorized = got.Sealed && got.Owner != nil && *got.Owner == want
+			authorized = got.matches(want)
 			if authorized != expectAuthorization {
 				t.Fatalf("transcript authorization differs from the simulated owner decision: %+v", got)
 			}

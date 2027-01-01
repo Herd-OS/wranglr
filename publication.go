@@ -33,7 +33,7 @@ type publicationIntent struct {
 	JobID             string                  `json:"job_id"`
 	HandoffSHA256     string                  `json:"handoff_sha256"`
 	Decision          string                  `json:"decision"`
-	DraftReviewSHA256 draftReviewHash         `json:"draft_review_sha256"`
+	DraftReviewSHA256 draftReviewHash         `json:"draft_review_sha256,omitempty"`
 	Destination       draftIntent             `json:"destination"`
 	Base              string                  `json:"base"`
 	SpecCommit        string                  `json:"spec_commit"`
@@ -122,6 +122,10 @@ func readOriginalDraft(dir string, p approvedPlan, candidate string) (publicatio
 }
 
 func (journal publicationJournal) confirmedPair(p approvedPlan, candidate, digest string) (publicationJournal, continuationDraft, string, error) {
+	return journal.confirmedPairAt(p, *p.DraftIntent, candidate, digest)
+}
+
+func (journal publicationJournal) confirmedPairAt(p approvedPlan, destination draftIntent, candidate, digest string) (publicationJournal, continuationDraft, string, error) {
 	if err := journal.checkFinalHistory(p); err != nil {
 		return journal, continuationDraft{}, "", err
 	}
@@ -130,7 +134,7 @@ func (journal publicationJournal) confirmedPair(p approvedPlan, candidate, diges
 		intent := effect.Intent
 		if intent.JobID != p.JobID || intent.HandoffSHA256 != handoffDigest(p) ||
 			intent.Decision != p.Approval.Decision || intent.DraftReviewSHA256 != p.Approval.DraftReviewSHA256 ||
-			intent.Destination != *p.DraftIntent || intent.Base != p.BaseID || intent.SpecCommit != p.CommitID ||
+			intent.Destination != destination || intent.Base != p.BaseID || intent.SpecCommit != p.CommitID ||
 			intent.SpecPath != p.SpecPath || intent.SpecSHA256 != p.Approval.Binding.SHA256 ||
 			!proposalDigest.MatchString(intent.StoreIdentity) || intent.New != candidate || intent.Continuation != nil {
 			return journal, continuationDraft{}, "", errors.New("original publication effect differs from the exact sealed draft decision")

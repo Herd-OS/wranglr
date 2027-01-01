@@ -133,9 +133,12 @@ func rawCIFixture(t *testing.T, d ciDelivery, merge string) *ciFixture {
 			oid = d.Head
 			lines = append(lines, "    ref: "+oid)
 		}
-		lines = append(lines, "##[endgroup]", "[command]/usr/bin/git log -1 --format=%H", oid, "##[group]Run project", d.Base)
+		lines = append(lines, "##[endgroup]", "[command]/usr/bin/git log -1 --format=%H", oid)
 		for _, line := range lines {
 			f.logs[id] += "2027-01-01T00:00:00Z " + line + "\n"
+		}
+		if len(steps) > 2 {
+			f.logs[id] += "2027-01-01T00:00:01.123Z ##[group]" + steps[2]["name"].(string) + "\n2027-01-01T00:00:01.2Z ##[endgroup]\n2027-01-01T00:00:01.234Z " + d.Base + "\n"
 		}
 	}
 	f.responses["actions/runs/12/attempts/2/jobs?per_page=100&page=1"] = ciJSON{"jobs": jobs, "total_count": len(jobs)}
@@ -402,7 +405,7 @@ func checkIndependentWorkflow(t *testing.T) {
 	f.responses["check-runs/145"] = check
 	f.responses["actions/runs/42/attempts/4/jobs?per_page=100&page=1"] = ciJSON{"jobs": []ciJSON{ciCopy(job)}, "total_count": 1}
 	f.responses["check-suites/41/check-runs?filter=all&per_page=100&page=1"] = ciJSON{"check_runs": []ciJSON{ciCopy(check)}, "total_count": 1}
-	f.logs[45] = f.logs[25]
+	f.logs[45] = strings.Replace(f.logs[25], ciFixtureSteps(macGate)[2]["name"].(string), "Run true", 1)
 	if r := f.result(); r.Disposition != "green" {
 		t.Fatal(r)
 	}
