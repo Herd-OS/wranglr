@@ -21,6 +21,16 @@ const inputs = {
   PLAN_A: '${{ needs.linux-0.outputs.plan }}',
   PLAN_B: '${{ needs.linux-1.outputs.plan }}',
 };
+const gateNames = {
+  linux: 'go (ubuntu-latest)',
+  go: 'go (macos-latest)',
+};
+const gatePredicate = new RegExp(
+  String.raw`^[ \t\n]*test[ \t]+"\$FIRST"[ \t]+=[ \t]+success` +
+  String.raw`[ \t]*&&[ \t\n]*test[ \t]+"\$SECOND"[ \t]+=[ \t]+success` +
+  String.raw`[ \t]*&&[ \t\n]*test[ \t]+-n[ \t]+"\$PLAN_A"` +
+  String.raw`[ \t]*&&[ \t\n]*test[ \t]+"\$PLAN_A"[ \t]+=[ \t]+"\$PLAN_B"(?=[ \t]*(?:\n|$)|[ \t]+#)`,
+);
 
 function decode(text) {
   const doc = parseDocument(text, { uniqueKeys: true });
@@ -55,22 +65,38 @@ function failurePolicy(value, path) {
   }
 }
 
+function executionEnvironment(value, path) {
+  if (Object.hasOwn(value, 'env')) {
+    mapping(value.env, `${path}.env`);
+    absent(value.env, `${path}.env`, 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'PATH', 'GOFLAGS', 'GOENV');
+  }
+}
+
 function gateScript(text) {
   const workflow = decode(text);
   mapping(workflow, 'workflow');
   absent(workflow, 'workflow', 'defaults');
+  executionEnvironment(workflow, 'workflow');
   const { jobs } = workflow;
   mapping(jobs, 'jobs');
   for (const [id, job] of Object.entries(jobs)) {
     mapping(job, id);
-    if (id !== 'linux') assert.notEqual(job.name, 'go (ubuntu-latest)', `${id}.name duplicates linux`);
-    if (id !== 'go') assert.notEqual(job.name, 'go (macos-latest)', `${id}.name duplicates go`);
+    const name = Object.hasOwn(job, 'name') ? job.name : id;
+    assert.ok(typeof name === 'string' && !name.includes('${{'), `${id}.name must be static`);
+    for (const [gate, protectedName] of Object.entries(gateNames)) {
+      if (id === gate) continue;
+      assert.notEqual(name, protectedName, `${id}.name duplicates ${gate}`);
+      if (Object.hasOwn(job.strategy ?? {}, 'matrix')) {
+        assert.ok(!protectedName.startsWith(`${name} (`), `${id}.name matrix suffix could duplicate ${gate}`);
+      }
+    }
   }
 
   for (const id of [...Object.keys(commands), 'linux']) {
     const job = jobs[id];
     mapping(job, id);
-    absent(job, id, 'strategy', 'defaults');
+    absent(job, id, 'strategy', 'defaults', 'container');
+    executionEnvironment(job, id);
     failurePolicy(job, id);
     assert.equal(job['timeout-minutes'], 25, `${id}.timeout-minutes`);
     assert.equal(job['runs-on'], id === 'go' ? 'macos-latest' : 'ubuntu-latest', `${id}.runs-on`);
@@ -80,6 +106,7 @@ function gateScript(text) {
       mapping(step, path);
       failurePolicy(step, path);
       absent(step, path, 'shell', 'working-directory');
+      executionEnvironment(step, path);
       if (id !== 'linux') absent(step, path, 'if');
       if (Object.hasOwn(step, 'run')) {
         absent(step, path, 'uses');
@@ -93,7 +120,7 @@ function gateScript(text) {
     const runs = job.steps.filter(step => Object.hasOwn(step, 'run')).map(step => step.run);
     assert.deepEqual(runs, commands[id], `${id}.steps run sequence`);
     if (id === 'go') {
-      assert.equal(job.name, 'go (macos-latest)', 'go.name');
+      assert.equal(job.name, gateNames.go, 'go.name');
     } else {
       absent(job, id, 'name');
       assert.equal(job.outputs?.plan, '${{ steps.shard.outputs.plan }}', `${id}.outputs.plan`);
@@ -105,15 +132,20 @@ function gateScript(text) {
   }
 
   const gate = jobs.linux;
-  assert.equal(gate.name, 'go (ubuntu-latest)', 'linux.name');
+  assert.equal(gate.name, gateNames.linux, 'linux.name');
   assert.ok(Array.isArray(gate.needs), 'linux.needs');
   assert.deepEqual([...gate.needs].sort(), ['linux-0', 'linux-1'], 'linux.needs');
   assert.equal(gate.if, always, 'linux.if');
   assert.equal(gate.steps.length, 1, 'linux.steps count');
   const [step] = gate.steps;
   assert.equal(step.if, always, 'linux.steps[0].if');
-  assert.deepEqual(step.env, inputs, 'linux.steps[0].env');
   assert.equal(typeof step.run, 'string', 'linux.steps[0].run');
+  for (const [key, binding] of Object.entries(inputs)) {
+    assert.equal(step.env?.[key], binding, `linux.steps[0].env.${key}`);
+  }
+  assert.ok(!step.run.includes('${{'), 'linux.steps[0].run must not contain Actions expressions');
+  // Require the predicate before any other command, then exercise the entire script.
+  assert.match(step.run, gatePredicate, 'linux.steps[0].run must start with the gate predicate');
   return step.run;
 }
 
@@ -156,6 +188,11 @@ for (const style of [Scalar.QUOTE_SINGLE, Scalar.QUOTE_DOUBLE]) {
       workflow.jobs.linux.needs.reverse();
       workflow.jobs.linux['continue-on-error'] = false;
       workflow.jobs['linux-0'].steps.at(-1)['continue-on-error'] = false;
+      workflow.env = { CI_LABEL: 'checks' };
+      workflow.jobs.go.env.CI_LABEL = 'serial';
+      const [step] = workflow.jobs.linux.steps;
+      step.env.CI_LABEL = 'gate';
+      step.run = step.run.replaceAll(' &&', '\t&&').replace('&&\n', flow ? '&& ' : '&&\n\n  ');
       const doc = new Document(workflow);
       doc.getIn(['jobs', 'linux', 'needs']).flow = flow;
       checkWorkflow(doc.toString({ defaultKeyType: style, defaultStringType: style, lineWidth: 0 }));
@@ -183,6 +220,15 @@ for (const id of ['linux', 'go']) {
     workflow.jobs.extra = { name: workflow.jobs[id].name };
   }, /extra\.name duplicates/);
 }
+rejectChange('dynamic check name', ({ workflow }) => {
+  workflow.jobs.extra = { name: 'go (${{ matrix.os }})', strategy: { matrix: { os: ['ubuntu-latest'] } } };
+}, /extra\.name must be static/);
+rejectChange('matrix suffix on an explicit name', ({ workflow }) => {
+  workflow.jobs.extra = { name: 'go', strategy: { matrix: { os: ['ubuntu-latest'] } } };
+}, /extra\.name matrix suffix could duplicate linux/);
+rejectChange('matrix suffix on a fallback name', ({ workflow }) => {
+  workflow.jobs.go = { strategy: { matrix: { os: ['ubuntu-latest'] } } };
+}, /go\.name matrix suffix could duplicate linux/);
 rejectChange('renamed shard', ({ first }) => { first.name = 'other'; }, /linux-0\.name/);
 for (const needs of [['linux-0'], ['linux-1', 'linux-1'], ['linux-0', 'linux-1', 'go']]) {
   rejectChange(`needs ${needs}`, ({ linux }) => { linux.needs = needs; }, /linux\.needs/);
@@ -211,6 +257,19 @@ for (const id of ['go', 'linux-0', 'linux-1', 'linux']) {
 }
 rejectChange('workflow defaults', ({ workflow }) => { workflow.defaults = { run: { shell: 'bash' } }; }, /workflow\.defaults/);
 rejectChange('job defaults', ({ go }) => { go.defaults = { run: { shell: 'bash' } }; }, /go\.defaults/);
+rejectChange('checked job container', ({ linux }) => { linux.container = 'node:26'; }, /linux\.container/);
+rejectChange('workflow Bash startup', ({ workflow }) => {
+  workflow.env = { ...workflow.env, BASH_ENV: './startup.sh' };
+}, /workflow\.env\.BASH_ENV/);
+rejectChange('job Go flags', ({ second }) => {
+  second.env = { ...second.env, GOFLAGS: '-tags=other' };
+}, /linux-1\.env\.GOFLAGS/);
+rejectChange('step Go flags', ({ first }) => {
+  first.steps.at(-1).env = { GOFLAGS: '-tags=other' };
+}, /linux-0\.steps\[\d+\]\.env\.GOFLAGS/);
+rejectChange('gate step Bash startup', ({ step }) => {
+  step.env.BASH_ENV = './startup.sh';
+}, /linux\.steps\[0\]\.env\.BASH_ENV/);
 rejectChange('shell override', ({ step }) => { step.shell = 'bash {0}'; }, /linux\.steps\[0\]\.shell/);
 rejectChange('directory override', ({ first }) => {
   first.steps.at(-1)['working-directory'] = 'scripts';
@@ -231,8 +290,14 @@ rejectChange('duplicate plan', ({ step }) => { step.env.PLAN_B = step.env.PLAN_A
 rejectChange('success after blank line', ({ step }) => {
   step.run += '\n\nexit 0\n';
 }, /linux verification .*expected status 1, got 0/);
+rejectChange('quiet rejection before the predicate', ({ step }) => {
+  step.run = 'if [ "$FIRST" = failure ]; then exit 1; fi\n' + step.run;
+}, /linux\.steps\[0\]\.run must start with the gate predicate/);
+rejectChange('Actions expression in a shell comment', ({ step }) => {
+  step.run += '\n# ${{ github.ref }}\n';
+}, /linux\.steps\[0\]\.run must not contain Actions expressions/);
 rejectChange('execution error on rejection', ({ step }) => {
-  step.run = 'if [ "$FIRST" = failure ]; then exit 127; fi\n' + step.run;
+  step.run += '\nif [ "$FIRST" = failure ]; then exit 127; fi\n';
 }, /linux verification .*expected status 1, got 127/);
 
 for (const [path, key] of [
