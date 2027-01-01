@@ -300,7 +300,7 @@ func checkSkills(root string, required ...string) error {
 			}
 			for _, name := range required {
 				if err := requireSkill(skills, name); err != nil {
-					return err
+					return requiredSkillError{err}
 				}
 			}
 			return nil
@@ -308,6 +308,9 @@ func checkSkills(root string, required ...string) error {
 	}
 	return fmt.Errorf("Codex did not return its local skills list: %w", errors.Join(io.ErrUnexpectedEOF, reader.Err(), ctx.Err()))
 }
+
+// Only locally constructed skill guidance is safe for the public checklist.
+type requiredSkillError struct{ error }
 
 func requireSkill(skills []nativeSkill, name string) error {
 	for _, skill := range skills {

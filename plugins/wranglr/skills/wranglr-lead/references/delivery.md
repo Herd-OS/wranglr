@@ -81,6 +81,34 @@ Collection preserves the raw outcome and reports. It grants no publication
 authority and cannot convert an owner-accepted import or a `--for-draft`
 collection. Use neither option with this file.
 
+### Describe a repair decision before a draft
+
+Only if an existing route requires a decision for an eligible in-scope
+repair, ask once using that route's reply rules. This example adds no
+repair option to a stopped job.
+
+> **Should I fix the three review findings and continue toward the draft?**
+> Local checks passed. Reviews found three issues. I’ll restore saved filters,
+> clear the old filter on reset and add a test for reopening results.
+> I’ll repeat checks and reviews privately. PR CI hasn’t started.
+> This decision covers private repair only. Pushing the approved branch to
+> `github.example.invalid/team/project` and opening a draft against `release`
+> require existing publication approval and passing delivery checks.
+> `[Review findings](candidate-review.md)` · `[Exact spec](reviewed-spec.md)`
+
+If already authorized, proceed under the existing limits.
+
+> **I’ll fix the three review findings privately and repeat checks and reviews.**
+> Local checks passed. I’ll restore saved filters, clear the old filter on reset
+> and add a test for reopening results. Nothing was pushed. PR CI hasn’t started.
+> No action needed.
+
+If publication is authorized and repository access is genuinely missing:
+
+> **The draft is on hold until access to the approved repository is restored.**
+> The repository administrator can restore access to `github.example.invalid/team/project`.
+> No action needed.
+
 ### One private repair before the first draft
 
 When the exact original **Draft PR** choice includes `pre_draft_repair`,
@@ -92,10 +120,10 @@ on their ordinary paths. Never use `--for-draft`, local acceptance or a
 different mode to publish blockers under this grant.
 
 After steps 1 and 2 confirm the grant, eligibility and findings, explain
-the hold and proceed with the authorized repair. This example assumes
+the next step and proceed with the authorized repair. This example assumes
 two verified gaps in test coverage.
 
-> **The draft is blocked on two missing tests.** I’ll add tests for reopening
+> **I’ll add the two missing tests before opening the draft.** I’ll add tests for reopening
 > saved filters and clearing the search, then rerun checks and reviews privately.
 > Local checks passed. All three reviews finished. The test review found
 > both gaps. Cleanup was confirmed. Nothing was pushed. Draft creation and
@@ -247,7 +275,9 @@ Summarize the risk in chat and bind the reply privately to that review.
 > Import waits for acceptance. `[Candidate and findings](candidate-review.md)` ·
 > `[Exact spec](reviewed-spec.md)`
 
-A number alone cannot accept findings. An explicit “I accept” from the owner in direct response to that
+Neither a number nor a paraphrase can accept findings. Keep the owner's
+reply separate from the structured collection decision. An explicit
+“I accept” from the owner in direct response to that
 request, with the exact candidate and its findings presented, is sufficient.
 A request for changes, silence, prior approval, or a generic go-ahead leaves the
 candidate and its evidence in place. Do not invoke collection with acceptance in
@@ -320,15 +350,22 @@ private reviews before asking for a distinct owner decision. That decision
 covers all verified in-scope blockers in one assignment regardless of count.
 The original approval and Lead decision alone cannot authorize this child.
 
-> **Should I fix the remaining issue?**
+> **Should I fix the help link?**
 > Local checks passed and cleanup was confirmed. All three reviews finished.
-> Clearing the search leaves the old filter active. PR CI was not observed.
+> The help link opens the wrong page. PR CI was not observed.
 >
-> 1. **Fix remaining issues** — I’ll fix the issues and rerun the checks. Nothing will be pushed, and no PR will be opened.
+> 1. **Fix the help link** — Correct the link and rerun checks and reviews privately. Nothing will be pushed and no PR will be opened.
 > 2. **Stop here** — Keep the evidence and skip repair.
 >
 > Repair waits for approval. `[Exact spec](reviewed-spec.md)` ·
 > `[Candidate and bounded repair review](local-repair-review.md)`
+
+If the owner stops, preserve the evidence and skip repair. If repair is
+unavailable, omit the menu and report the applicable stop. If this exact
+child already has approval, proceed without asking again.
+
+> **I’ll fix the help link and rerun checks and reviews privately.**
+> Nothing will be pushed and no PR will be opened. No action needed.
 
 Run `wranglr plan seal JOB_ID` only with the new decision reference,
 exact child binding,
@@ -948,13 +985,15 @@ Offer the following only after verifying an existing, available standalone
 project procedure for this exact candidate under independent authorization.
 
 If only a separate review can start, offer this choice. A review-only
-reply never authorizes publication.
+reply never authorizes publication. Accept a number or clear selection where
+permitted. Preserve any exact reply required by the project's standalone
+procedure for its separate outbound review.
 
 > **Should I prepare a draft PR for your approval?**
 > Local checks passed. All three reviews finished with no open issues.
 > Cleanup was confirmed. Nothing was pushed. PR CI was not observed.
 >
-> 1. **Prepare a draft PR for approval** — Reply `Request a draft` to start review only. Nothing will be pushed yet. A push or PR needs separate approval.
+> 1. **Prepare a draft PR for approval** — Start review only. Nothing will be pushed yet. A push or PR needs separate approval.
 > 2. **Keep it private** — Leave the changes local and skip review. No push or PR.
 >
 > `[Local delivery and checks](local-delivery.md)` · `[Exact spec](reviewed-spec.md)`

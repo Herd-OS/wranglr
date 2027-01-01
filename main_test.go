@@ -43,7 +43,7 @@ func TestRun(t *testing.T) {
 
 func TestHelpListsSetupAndLaunchCommands(t *testing.T) {
 	_, help := invoke("", "--help")
-	for _, command := range []string{"(none)", "setup", "fork SESSION_ID", "doctor", "plan", "job"} {
+	for _, command := range []string{"(none)", "setup [--interactive] [--verbose]", "fork SESSION_ID", "doctor [--verbose]", "plan", "job"} {
 		if !strings.Contains(help, command) {
 			t.Fatalf("help does not describe %q: %s", command, help)
 		}
