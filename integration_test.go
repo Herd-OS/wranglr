@@ -247,7 +247,7 @@ func fakeCodex(args []string) int {
 				if err != nil || len(matches) != 1 {
 					panic("failed to locate proof artifact for removal")
 				}
-				os.Remove(matches[0])
+				fixtureOK(os.RemoveAll(matches[0]))
 			}
 			if status == 0 && os.Getenv("WRANGLR_BLOCK_SAVE") == "yes" {
 				fixtureOK(os.Mkdir(filepath.Join(filepath.Dir(attempt), "verified.json"), 0700))
@@ -911,7 +911,7 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	}
 	for _, artifact := range []string{"readiness.json", "stop-*/stopped.json"} {
 		t.Setenv("WRANGLR_REMOVE_EVIDENCE", artifact)
-		failedHandoff("setup handoff proof evidence", "Inspect the retained attempt")
+		failedHandoff("setup handoff proof evidence", "Run wranglr setup to review and complete a fresh proof")
 	}
 	t.Setenv("WRANGLR_REMOVE_EVIDENCE", "")
 	t.Setenv("WRANGLR_BAD_HANDOFF", "yes")
@@ -960,6 +960,23 @@ func TestInteractiveSetupSaveFailure(t *testing.T) {
 	}
 	assertTranscriptOrder(t, stdout, "Exit the setup session to save verification", "Checking the setup handoff")
 	assertTranscriptOrder(t, stderr, "Could not save verification.", "Check space and write permissions", f.p.state)
+}
+
+func TestSetupMissingEvidenceOmitsAttemptLocator(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	t.Setenv("WRANGLR_REMOVE_EVIDENCE", ".")
+	stdout, stderr, code := callManagedCLI("setup", "--interactive")
+	assertTranscriptOrder(t, stdout, "Exit the setup session to save verification", "Checking the setup handoff")
+	attempt := filepath.Join(f.p.state, contents(t, filepath.Join(f.p.state, "setup.lock")))
+	assertAbsent(t, attempt)
+	assertAbsent(t, filepath.Join(f.p.state, "verified.json"))
+	if code != 1 || strings.Contains(stdout, "Verified personal") || strings.Contains(stdout+stderr, "Verification saved.") ||
+		strings.Contains(stdout+stderr, attempt) || strings.Contains(stderr, "retained attempt") || strings.Contains(stderr, "Private evidence:") {
+		t.Fatal(code, stdout, stderr)
+	}
+	assertTranscriptOrder(t, stderr, "Cannot confirm setup handoff proof evidence", "Run wranglr setup to review and complete a fresh proof")
 }
 
 func TestDoctorMissingVerification(t *testing.T) {
@@ -1114,9 +1131,14 @@ func TestSetupRefusesPreviousActiveProofBeforeCleanupMarker(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
-	f.checkCalls(t, []string{"setup"}, "", 1,
-		fmt.Sprintf("a previous setup proof is still active. Wait for it to finish cleanup before running setup again. Private evidence: %q", filepath.Join(attempt, "evidence")),
-		nil, "")
+	const blocker = "a previous setup proof is still active. Wait for it to finish cleanup before running setup again."
+	_, stderr, code := callManagedCLI("setup")
+	if code != 1 || strings.TrimSpace(stderr) != blocker {
+		t.Fatal(code, stderr)
+	}
+	evidence := filepath.Join(attempt, "evidence")
+	mkdir(t, evidence)
+	f.checkCalls(t, []string{"setup"}, "", 1, fmt.Sprintf("%s\nPrivate evidence: %q", blocker, evidence), nil, "")
 	entries, err := filepath.Glob(filepath.Join(f.p.state, "setup-*"))
 	if err != nil || !slices.Equal(entries, []string{attempt}) {
 		t.Fatalf("blocked setup created another attempt: %v %v", entries, err)

@@ -82,6 +82,7 @@ type upgradeTranscript struct {
 	beforeChoice func(string)
 	onPreview    func()
 	onInstalled  func()
+	onFinalSave  func()
 	shortInline  bool
 }
 
@@ -105,6 +106,9 @@ func (w *upgradeTranscript) Write(data []byte) (int, error) {
 	}
 	if w.onInstalled != nil && strings.Contains(string(data), "Installed managed Compose") {
 		w.onInstalled()
+	}
+	if w.onFinalSave != nil && strings.Contains(part, "Proof and cleanup confirmed. Rechecking inputs and saving verification.") {
+		w.onFinalSave()
 	}
 	return w.buffer.Write(data)
 }
@@ -164,6 +168,8 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 		{"proof readiness failure", "yes\n", "setup proof failed", 1, true},
 		{"cleanup failure", "yes\n", "proof cleanup is unconfirmed", 1, true},
 		{"final revision recheck failure", "yes\n", "Git revision changed", 1, true},
+		{"evidence lost before final save", "yes\n", "Cannot confirm setup handoff proof evidence", 1, true},
+		{"prepare evidence lost before final save", "yes\n", "Cannot confirm setup handoff proof evidence", 1, true},
 		{"missing login", "yes\n", "isolated native login file is missing", 1, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -321,6 +327,19 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 					link := filepath.Join(f.root, "project specs")
 					fixtureOK(os.Remove(link))
 					fixtureOK(os.Symlink("alternate specs", link))
+				}
+			}
+			if test.name == "evidence lost before final save" || test.name == "prepare evidence lost before final save" {
+				out.onFinalSave = func() {
+					var handoff setupHandoff
+					fixtureOK(readJSON(attempt, "handoff.json", &handoff))
+					fixtureOK(verifyEvidence(attempt, f.root, handoff.Verified.Proof))
+					assertAbsent(t, filepath.Join(attempt, "evidence", "cleanup-pending"))
+					lost := filepath.Join(attempt, "evidence")
+					if test.name == "prepare evidence lost before final save" {
+						lost = filepath.Join(lost, "prepare")
+					}
+					fixtureOK(os.RemoveAll(lost))
 				}
 			}
 			args := []string{"setup"}
@@ -495,8 +514,41 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				}
 				expect(t, 1, "previous managed install was interrupted", "setup")
 			case "proof readiness failure":
-				assertTranscriptOrder(t, transcript, "before prepare", "Reconcile the destination", "Upgrade not verified.")
-				expect(t, 1, "before prepare", "setup")
+				assertTranscriptOrder(t, transcript, "proof prepare evidence is missing", "Reconcile the destination", "Upgrade not verified.")
+				expect(t, 1, "proof prepare evidence is missing", "setup")
+			case "evidence lost before final save":
+				assertTranscriptOrder(t, stderr, "Upgrade not verified.", "wranglr setup --interactive", "Final verification or save failed", "Cannot confirm setup handoff proof evidence", "complete a fresh proof", "Proof cleanup confirmed.")
+				for _, unexpected := range []string{"before prepare", "Reconcile", "Private evidence:", attempt} {
+					if strings.Contains(stderr, unexpected) {
+						t.Fatal(stderr)
+					}
+				}
+				assertAbsent(t, attempt)
+			case "prepare evidence lost before final save":
+				assertTranscriptOrder(t, stderr, "Upgrade not verified.", "wranglr setup --interactive", "Cannot confirm setup handoff proof evidence", "complete a fresh proof", "Proof cleanup confirmed.")
+				if strings.Contains(stderr, "Reconcile") {
+					t.Fatal(stderr)
+				}
+				var handoff setupHandoff
+				fixtureOK(readJSON(attempt, "handoff.json", &handoff))
+				evidence := filepath.Join(attempt, "evidence")
+				stopped := filepath.Join(evidence, handoff.Verified.Proof.StopEvidence, "stopped.json")
+				receipt := contents(t, stopped)
+				write(t, stopped, strings.Replace(receipt, handoff.Verified.Proof.ID, "setup-unrelated", 1), 0600)
+				expect(t, 1, "proof prepare evidence is missing", "setup", "--interactive")
+				write(t, stopped, receipt, 0600)
+				marker := filepath.Join(evidence, "cleanup-pending")
+				mkdir(t, marker)
+				code, out := invoke("", "setup", "--interactive")
+				if code != 1 || !strings.Contains(out, fmt.Sprintf("proof cleanup is unconfirmed for setup attempt %q", filepath.Base(attempt))) ||
+					!strings.Contains(out, "Restore access to its cleanup marker") || strings.Contains(out, marker) {
+					t.Fatal(code, out)
+				}
+				fixtureOK(os.Remove(marker))
+				expect(t, 1, "Setup cancelled or incomplete", "setup", "--interactive")
+				if contents(t, recordPath) != before || contents(t, stopped) != receipt {
+					t.Fatal("retry changed verification or retained cleanup evidence")
+				}
 			case "cleanup failure":
 				if !strings.HasPrefix(stderr, "proof cleanup is unconfirmed.") {
 					t.Fatal(stderr)

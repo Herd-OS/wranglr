@@ -49,6 +49,16 @@ func fakeManagedSetupConversation(prompt, scenario string) int {
 	if code != 0 {
 		return code
 	}
+	if scenario == "repository proof interrupted" {
+		// Discover the repository cookbook after staging. Its presence at
+		// startup would skip the fresh managed login choice.
+		fixtureOK(os.Rename(filepath.Join(filepath.Dir(settings), "repository-fixture"), filepath.Join(attempt.Root, ".wranglr")))
+		code := c.run([]string{"setup-proof", dir, "repository", "--owner-confirmed"})
+		if code != 0 {
+			panic("repository proof did not reach handoff")
+		}
+		return 1
+	}
 	var review composeSetupReview
 	fixtureOK(readJSON(dir, composeReviewRecord, &review))
 	fmt.Println("Install and verify or Stop?")
@@ -112,6 +122,138 @@ func fakeManagedSetupConversation(prompt, scenario string) int {
 		fmt.Println("Owner: /exit")
 	}
 	return code
+}
+
+func TestSetupStagedManagedReviewAllowsRepositoryProof(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("managed Compose boundary fixture requires Linux amd64")
+	}
+	f, auth := setupLoginFixture(t)
+	f.expectSetupLoginBinding(t, auth)
+	mkdir(t, filepath.Dir(auth))
+	f.provisionComposeLogin(t, auth)
+	f.writeCookbook(t, filepath.Join(f.base, "repository-fixture"), "", "")
+	settings := filepath.Join(f.base, "managed-input.toml")
+	write(t, settings, marshalManagedSettings(t, managedTestSettings(auth), true), 0600)
+	t.Setenv("WRANGLR_MANAGED_SETUP_SETTINGS", settings)
+	t.Setenv("WRANGLR_MANAGED_SETUP_TRANSCRIPT", "repository proof interrupted")
+	code, out := invoke("1\n", "setup")
+	assertTranscriptOrder(t, out, "Staged managed Compose", "Exit the setup session to save verification", "Setup ended without saving verification")
+	attempt := filepath.Join(f.p.state, contents(t, filepath.Join(f.p.state, "setup.lock")))
+	var review composeSetupReview
+	fixtureOK(readJSON(attempt, composeReviewRecord, &review))
+	stage, err := os.Lstat(filepath.Join(attempt, composeStage))
+	fixtureOK(err)
+	var handoff setupHandoff
+	fixtureOK(readJSON(attempt, "handoff.json", &handoff))
+	fixtureOK(verifyEvidence(attempt, f.root, handoff.Verified.Proof))
+	if code != 1 || review.Destination != f.p.personal || review.Stage != composeDirID(stage) ||
+		handoff.Verified.Selection != "repository" || !strings.Contains(out, fmt.Sprintf("Private evidence: %q", filepath.Join(attempt, "evidence"))) ||
+		strings.Contains(out, "Managed install state is uncertain") || strings.Contains(out, "Upgrade not verified") {
+		t.Fatal(code, out)
+	}
+	assertAbsent(t, f.p.personal)
+	assertAbsent(t, filepath.Join(attempt, composeInstallIntent))
+	assertAbsent(t, filepath.Join(f.p.state, "verified.json"))
+
+	var earlier setupAttempt
+	fixtureOK(readJSON(attempt, "attempt.json", &earlier))
+	binary := fileIdentity{SHA256: earlier.LauncherSHA256, Mode: earlier.LauncherMode}
+	fixtureOK(installManagedTestKit(t.Context(), filepath.Join(attempt, composeStage), f.tool, f.p.personal, binary))
+	f.expectSetupLoginBinding(t, "")
+	t.Setenv("WRANGLR_MANAGED_SETUP_TRANSCRIPT", "")
+	t.Setenv("WRANGLR_SELECTION", "repository")
+	code, out = invoke("", "setup", "--interactive")
+	if code != 0 || !strings.Contains(out, "Verified repository cookbook.") || !strings.Contains(out, "Verification saved.") {
+		t.Fatal(code, out)
+	}
+	fixtureOK(verifyEvidence(attempt, f.root, handoff.Verified.Proof))
+	fixtureOK(f.p.checkPreviousSetup())
+}
+
+func TestRetainedManagedReviewUsesExactInstallIdentity(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		uncertain bool
+	}{
+		{"unrelated destination", false},
+		{"matching unattributed copy at destination", false},
+		{"unrelated backup", false},
+		{"old directory at exact backup", true},
+		{"old directory at exact backup with unreadable attempt", true},
+		{"install publication marker", true},
+		{"malformed review", true},
+		{"absent review", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := canonicalTempDir(t)
+			dir := filepath.Join(base, "setup-retained")
+			stage := filepath.Join(dir, composeStage)
+			dest := filepath.Join(base, "personal")
+			mkdir(t, dir)
+			attempt := setupAttempt{ID: filepath.Base(dir), Root: base, Personal: dest}
+			review := composeSetupReview{Destination: dest}
+			switch test.name {
+			case "unrelated destination", "matching unattributed copy at destination":
+				executable, err := os.Executable()
+				fixtureOK(err)
+				pin, err := runningComposeLauncher(executable)
+				fixtureOK(err)
+				attempt.LauncherSHA256, attempt.LauncherMode = pin.SHA256, pin.Mode
+				attempt.ManagedAuth = filepath.Join(base, "separate-native-login.json")
+				settings := filepath.Join(base, "input.toml")
+				write(t, settings, marshalManagedSettings(t, managedTestSettings(attempt.ManagedAuth), true), 0600)
+				fixtureOK(stageManagedTestKit(t.Context(), stage, executable, settings, pin))
+				preview, err := openComposePreview(stage)
+				fixtureOK(err)
+				defer preview.Close()
+				stageInfo, err := preview.Stat(".")
+				fixtureOK(err)
+				files, err := identifyComposePreview(t.Context(), preview, pin, attempt.ManagedAuth)
+				fixtureOK(err)
+				review.ID, review.Stage = composePreviewID(files), composeDirID(stageInfo)
+				if test.name == "matching unattributed copy at destination" {
+					fixtureOK(installManagedTestKit(t.Context(), stage, executable, dest, pin))
+					installed, err := os.Lstat(dest)
+					fixtureOK(err)
+					if os.SameFile(stageInfo, installed) {
+						t.Fatal("fresh install must use a new directory")
+					}
+				} else {
+					mkdir(t, dest)
+				}
+			case "unrelated backup", "old directory at exact backup", "old directory at exact backup with unreadable attempt":
+				mkdir(t, dest)
+				old, err := os.Lstat(dest)
+				fixtureOK(err)
+				review.OldDirectory = composeDirID(old)
+				review.Backup = dest + ".backup-" + attempt.ID
+				if test.uncertain {
+					fixtureOK(os.Rename(dest, review.Backup))
+				} else {
+					mkdir(t, review.Backup)
+				}
+			case "install publication marker":
+				write(t, filepath.Join(dir, publicationMarker(composeInstallPrefix)), "", 0600)
+			}
+			if test.name == "old directory at exact backup with unreadable attempt" {
+				mkdir(t, filepath.Join(dir, "attempt.json"))
+			} else {
+				fixtureOK(saveJSON(dir, "attempt.json", attempt))
+			}
+			switch test.name {
+			case "malformed review":
+				write(t, filepath.Join(dir, composeReviewRecord), "{", 0600)
+			case "absent review":
+			default:
+				fixtureOK(saveJSON(dir, composeReviewRecord, review))
+			}
+			err := checkRetainedAttempt(dir)
+			if (err != nil) != test.uncertain || err != nil && !strings.Contains(err.Error(), "Could not check retained managed setup state") {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestManagedSetupApprovalTranscripts(t *testing.T) {

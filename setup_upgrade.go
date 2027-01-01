@@ -67,6 +67,7 @@ func (p project) detectManagedUpgrade(launcher fileIdentity, record verification
 func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, input *bufio.Reader, executable string, running fileIdentity, upgrade managedUpgrade) (err error) {
 	fmt.Fprintln(c.out, "Preparing the managed upgrade preview and checking the isolated login pin.")
 	stage := "preview"
+	cleanupConfirmed := false
 	defer func() {
 		if err == nil {
 			return
@@ -74,7 +75,9 @@ func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, 
 		// Sanitize proof failures before looking up any install state. The
 		// private helper error chain is never a launcher diagnostic.
 		if stage == "proof" || stage == "cleanup" || stage == "verification save" {
-			err = postInstallError(stage, err, c.verbose)
+			failure := postInstallError(stage, err, c.verbose)
+			failure.quiescent = failure.quiescent || cleanupConfirmed
+			err = failure
 			return
 		}
 		if errors.Is(err, errComposeLoginMissing) {
@@ -161,6 +164,7 @@ func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, 
 	if err := checkPendingCleanup(filepath.Join(dir, "evidence")); err != nil {
 		return err
 	}
+	cleanupConfirmed = true
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -323,7 +327,11 @@ func (e setupProofFailure) stage() string {
 }
 
 func reconcileSetup(dir, reason string) error {
-	return fmt.Errorf("%s. Reconcile the destination, backup and retained attempt at %q using the cookbook agreement. Confirm execution has stopped and temporary resources and credential copies are gone before retrying.", reason, dir)
+	paths := "the destination and backup"
+	if readableSetupDirectory(dir) {
+		paths = fmt.Sprintf("the destination, backup and retained attempt at %q", dir)
+	}
+	return fmt.Errorf("%s. Reconcile %s using the cookbook agreement. Confirm execution has stopped and temporary resources and credential copies are gone before retrying.", reason, paths)
 }
 
 // A completed installation means an absent intent is unexpected. Keep
