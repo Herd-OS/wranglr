@@ -217,7 +217,7 @@ func TestManagedDraftForwardBase(t *testing.T) {
 					}
 				}
 			case "disagreement":
-				step()
+				initial = step()
 				r.drift = func(o *publicationObservation) { o.Refs.Base = p.BaseID }
 			case "changed body":
 				step()
@@ -258,6 +258,15 @@ func TestManagedDraftForwardBase(t *testing.T) {
 			fixtureOK(readJobJSON(dir, publicationFile, &j))
 			if len(j.Effects) != tc.pushes+tc.creates || j.Effects[len(j.Effects)-1].Disposition.Outcome != tc.outcome {
 				t.Fatalf("unexpected journal %+v", j)
+			}
+			if tc.name == "disagreement" {
+				push, create := j.Effects[0], j.Effects[1]
+				after := create.Disposition.After
+				if push.Disposition.Outcome != "confirmed" || create.Intent.Kind != "create" || after.Proof != nil ||
+					after.Refs.Base != p.BaseID || after.Refs.GitBase != initial ||
+					!strings.Contains(create.Disposition.Reason, "Git and GitHub must agree") {
+					t.Fatalf("base disagreement did not fence the creation disposition: %+v", create.Disposition)
+				}
 			}
 			probes := r.probes
 			if _, err := openManagedDraft(t.Context(), p.JobID, input, r); err == nil || r.probes != probes || r.pushes != 1 || r.creationCount != tc.creates {
