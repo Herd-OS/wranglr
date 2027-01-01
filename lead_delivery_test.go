@@ -334,6 +334,9 @@ func TestLeadDeliveryTranscript(t *testing.T) {
 	}
 	var transcript map[string][]leadTranscriptEvent
 	fixtureOK(decodeJobJSON([]byte(contents(t, "testdata/lead-delivery-transcript.json")), &transcript))
+	for _, scenario := range []string{"forward", "documentation parent", "lost edit", "wrong edit", "changed identity"} {
+		t.Run(scenario, func(t *testing.T) { forwardLeadDelivery(t, transcript["preauthorized findings"], scenario) })
+	}
 	t.Run("removed private evidence", func(t *testing.T) {
 		f := buildLeadDeliveryFixture(t, false, "C")
 		for _, tip := range []string{"C", "F"} {
@@ -1276,4 +1279,112 @@ func checkLeadRepairChoices(t *testing.T, messages, prompts []string) {
 			}
 		})
 	}
+}
+
+// Replay the existing authorized opening, then exercise the ordinary Lead
+// procedure with independent base movement around each remaining write.
+func forwardLeadDelivery(t *testing.T, events []leadTranscriptEvent, scenario string) (leadDeliveryFixture, leadTranscriptPR) {
+	t.Helper()
+	f := newLeadDeliveryFixture(t, false)
+	prefix, blocker := replayLeadDeliveryTranscript(t, f, events[:9], true)
+	if blocker != "" || strings.Join(prefix, ",") != "discover,push C,gh create,gh view" || !events[0].Authorization.Owner.Update {
+		t.Fatal("missing authorized opening")
+	}
+	pr := *events[7].PR
+	if !fixtureDraftAt(t, f, "B", "C", pr) {
+		t.Fatal("missing exact numbered draft")
+	}
+	id := planningIdentity{"Lead", "lead@fixture.invalid", "Lead", "lead@fixture.invalid"}
+	if scenario != "documentation parent" {
+		f.oid["P"] = f.oid["C"]
+		f.oid["F"] = fixtureRepairDeletion(t, f.store, f.oid["P"], deliverySpecPath, id.environment())
+	}
+	c, parent, final := f.oid["C"], f.oid["P"], f.oid["F"]
+	if leadFixtureGit(t, f.store, "rev-list", "-1", "--parents", final) != final+" "+parent+"\n" ||
+		leadFixtureGit(t, f.store, "diff-tree", "--no-renames", "--no-commit-id", "-r", "--name-status", "-z", parent, final) != "D\x00"+deliverySpecPath+"\x00" {
+		t.Fatal("wrong cleanup")
+	}
+	render := strings.NewReplacer("{C}", c, "{S}", f.oid["S"], "{P}", parent)
+	proposal := func(row leadTranscriptEvent, tip string) leadFixtureProposal {
+		p, hold := inspectLeadProposal(t, f, f.store, tip, f.oid[row.Revision], render.Replace(strings.Replace(row.Detail, " and reconcile plans/affected.md", "", 1)), render.Replace(row.Link))
+		if hold != "" || !strings.Contains(p.body, "Unresolved review findings at "+c) {
+			t.Fatal("lost findings")
+		}
+		return p
+	}
+	old, next := proposal(events[3], c), proposal(events[12], final)
+	body := old.body
+	g := planningGit{dir: f.store, bare: true}
+	d := draftIntent{Repository: fixtureGitHubRepo, PushEndpoint: f.remote, Transport: "file", BaseRef: pr.BaseRef, TopicRef: pr.HeadRef}
+	leadFixtureGit(t, f.store, "update-ref", "--no-deref", d.TopicRef, parent, c)
+	leadFixtureGit(t, f.store, "update-ref", "--no-deref", d.TopicRef, final, parent)
+	intent := publicationIntent{Destination: d, Base: f.oid["B"], Old: c, New: final}
+	previous := intent.Base
+	advance := func(label string) {
+		f.oid[label] = advanceFixtureBase(t, f.remote, d.BaseRef, "other.txt")
+		pr.Base = label
+	}
+	observe := func(stage, head string, payload leadFixtureProposal) (publicationObservation, error) {
+		if parent != c && f.oid[pr.Base] != intent.Base {
+			return publicationObservation{}, fmt.Errorf("documentation cleanup needs pinned base")
+		}
+		o, err := intent.observeBase(t.Context(), g, hostContinuationRemote{}, previous, stage, "", func() (publicationObservation, error) {
+			if !fixtureDraftAt(t, f, pr.Base, head, pr) || bareTopic(t, f.store) != final || body != payload.body {
+				return publicationObservation{}, fmt.Errorf("numbered draft changed")
+			}
+			assertFixturePermalink(t, f, payload.link, payload.appendix)
+			base := f.oid[pr.Base]
+			return publicationObservation{Refs: continuationObservation{Draft: continuationDraft{99, int64(pr.Number), "node", pr.URL}, Repository: d.Repository, BaseRef: d.BaseRef, TopicRef: d.TopicRef, Base: base, GitBase: base, Topic: f.oid[head], GitTopic: f.oid[head]}, BodySHA256: digestBytes([]byte(body))}, nil
+		})
+		if err == nil {
+			fixtureOK(intent.checkBaseProof(o, previous, stage))
+			previous = o.Refs.GitBase
+		}
+		return o, err
+	}
+	advance("pre")
+	before, err := observe("cleanup-before", "C", old)
+	if scenario == "documentation parent" {
+		if err == nil || bareTopic(t, f.remote) != c {
+			t.Fatal("forward exception extended to documentation")
+		}
+		return f, pr
+	}
+	fixtureOK(err)
+	if before.Proof.Tip != final || before.Proof.Previous != intent.Base || events[14].Lease != "C" {
+		t.Fatal("wrong cleanup lease or proof")
+	}
+	fixtureOK((hostContinuationRemote{}).push(t.Context(), d, g, c, final))
+	pr.Head = "F"
+	advance("T")
+	cleanup := fixtureValue(observe("cleanup-after", "F", old))
+	advance("edit")
+	edit := fixtureValue(observe("edit-before", "F", old))
+	if edit.Proof.Previous != cleanup.Refs.GitBase || edit.BodySHA256 != digestBytes([]byte(old.body)) || !strings.HasPrefix(events[16].Detail, "pr edit 17 ") {
+		t.Fatal("unbound edit intent")
+	}
+	// A missing response or contradictory read leaves this one intent open.
+	edits := 0
+	body = next.body
+	edits++
+	pr.BodyAppendix = "P"
+	advance("L")
+	switch scenario {
+	case "wrong edit":
+		body = old.body
+	case "changed identity":
+		pr.Number++
+	}
+	after, readErr := observe("edit-after", "F", next)
+	confirmed := scenario != "lost edit" && readErr == nil
+	if edits != 1 || confirmed != (scenario == "forward") {
+		t.Fatal("incorrect edit fence")
+	}
+	if !confirmed {
+		return f, pr
+	}
+	if after.Proof.Previous != edit.Refs.GitBase || previous != f.oid["L"] || cleanup.Refs.GitBase != f.oid["T"] || after.BodySHA256 != digestBytes([]byte(next.body)) || bareTopic(t, f.remote) != final {
+		t.Fatal("edit lost live binding")
+	}
+	return f, pr
 }

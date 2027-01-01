@@ -542,6 +542,9 @@ if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fi
 			t.Fatalf("first draft failed to reverify the check evidence before publication: %v", err)
 		}
 		assertAbsent(t, filepath.Join(dir, publicationFile))
+		t.Run("forward delivery", func(t *testing.T) {
+			testForwardCleanup(t, f, p, out, delivery.DeliveryGitDir, input, log, transcript)
+		})
 		t.Run("refuse unsafe finalization", func(t *testing.T) {
 			testFinalizationRefusals(t, f, p, out, delivery.DeliveryGitDir, input, stream, log)
 		})
@@ -944,7 +947,7 @@ func testBoundHandoffChanges(t *testing.T, valid draftHandoff) {
 	} {
 		h := valid
 		change(&h)
-		if h.verifyCI() == nil {
+		if h.verifyCI(valid.Observation) == nil {
 			t.Errorf("accepted %s", name)
 		}
 	}

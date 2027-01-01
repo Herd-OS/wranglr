@@ -696,6 +696,16 @@ for arg do
 done
 case "$effect" in
 	'') ;;
+	fetch)
+		if test -n "$local_endpoint" && test -n "${WRANGLR_TEST_PRIVATE_DRAFT_BASE:-}"; then
+			case "$*" in
+				*" fetch --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance -- $local_endpoint $WRANGLR_TEST_PRIVATE_DRAFT_BASE:refs/wranglr/observed-base")
+					exec %s "$@" ;;
+			esac
+		fi
+		printf 'git fetch\n' >> %s
+		exit 97
+		;;
 	ls-remote|push)
 		if test -n "$local_endpoint"; then exec %s "$@"; fi
 		printf 'git %%s\n' "$effect" >> %s
@@ -707,7 +717,7 @@ case "$effect" in
 		;;
 esac
 exec %s "$@"
-`, quote(git), quote(log), quote(log), quote(git)), 0700)
+`, quote(git), quote(log), quote(git), quote(log), quote(log), quote(git)), 0700)
 	write(t, filepath.Join(bin, "gh"), fmt.Sprintf(`#!/bin/sh
 printf 'GitHub access\n' >> %s
 exit 97
