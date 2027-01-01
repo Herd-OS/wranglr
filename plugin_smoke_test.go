@@ -112,9 +112,23 @@ func TestPluginInstallSmoke(t *testing.T) {
 			}
 			cwd, err := os.Getwd()
 			fixtureOK(err)
-			if err := checkSkills(cwd, leadSkill); err != nil {
+			client := fixtureValue(resolvePluginClient(cwd))
+			defer client.anchor.Close()
+			if err := client.requireInstalled(leadSkill); err != nil {
 				t.Fatal(err)
 			}
+			installed := filepath.Join(client.home, "plugins/cache/wranglr-local/wranglr", pluginVersion, compatibilityFile)
+			original := contents(t, installed)
+			if original != string(fixtureValue(shippedPlugin.ReadFile("plugins/wranglr/"+compatibilityFile))) {
+				t.Fatal("Codex did not copy packaged compatibility file")
+			}
+			write(t, installed, "{}", 0600)
+			check := exec.Command(binary, "plugin", "install")
+			check.Env = env
+			if out, err := check.CombinedOutput(); err == nil || !strings.Contains(string(out), "invalid compatibility metadata") {
+				t.Fatalf("CLI did not verify installed contract: %v %s", err, out)
+			}
+			write(t, installed, original, 0600)
 			if selection == "explicit" {
 				t.Run("disabled-setup", func(t *testing.T) {
 					fixtureOK(os.Remove(fetchLog))
@@ -136,6 +150,7 @@ func checkDisabledSetupStartup(t *testing.T, binary, codex, fetchLog string) {
 	t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", "0")
 	expect(t, 0, "Verified personal", "setup")
 
+	t.Setenv("CODEX_HOME", home)
 	config := filepath.Join(home, "config.toml")
 	cache := filepath.Join(home, "plugins/cache/wranglr-local/wranglr", pluginVersion, "skills")
 	setupPath := filepath.Join(cache, "wranglr-setup", "SKILL.md")

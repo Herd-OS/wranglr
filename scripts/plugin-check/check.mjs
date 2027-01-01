@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCompatibility } from './compatibility.mjs';
 import { marketplace, plugin, validatePackage } from './validate.mjs';
 
 export const selector = `${plugin}@${marketplace}`;
@@ -31,6 +32,14 @@ export function assertInstalled(list) {
   assert.ok(installed, `Codex did not report ${selector} as installed`);
 }
 
+export function assertInstalledFiles(env, source, result) {
+  const { version } = validatePackage(source);
+  const root = join(realpathSync(env.CODEX_HOME), 'plugins/cache', marketplace, plugin, version);
+  assert.equal(result.installedPath, root);
+  assert.equal(result.version, version);
+  assert.deepEqual(readCompatibility(root), readCompatibility(join(source, plugin)));
+}
+
 function smoke(checkout, marketplaceRoot) {
   const scratch = mkdtempSync(join(tmpdir(), 'wranglr-plugin-'));
   try {
@@ -44,7 +53,7 @@ function smoke(checkout, marketplaceRoot) {
     });
     assertCodexVersion(run('--version'));
     run('plugin', 'marketplace', 'add', '--json', marketplaceRoot);
-    run('plugin', 'add', '--json', selector);
+    assertInstalledFiles(env, marketplaceRoot, JSON.parse(run('plugin', 'add', '--json', selector)));
     assertInstalled(JSON.parse(run('plugin', 'list', '--json', '--marketplace', marketplace)));
     console.log(`Codex installed ${selector} from the local checkout.`);
   } finally {

@@ -9,10 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import marketplace as market
-from marketplace import INDEX, MANIFEST, STABLE, TAGS, git, publish
+from marketplace import CONTRACT, INDEX, MANIFEST, STABLE, TAGS, git, publish
 
 
-def archive(tag, extra=None, *, identity="wranglr-local", link=None, tool="wranglr/tool"):
+CONTRACT_BYTES = (Path(__file__).resolve().parents[2] / "plugins" / CONTRACT).read_bytes()
+
+
+def archive(tag, extra=None, *, contract=CONTRACT_BYTES, identity="wranglr-local", link=None, tool="wranglr/tool"):
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as tar:
         def add(name, data, mode=0o644):
@@ -25,6 +28,8 @@ def archive(tag, extra=None, *, identity="wranglr-local", link=None, tool="wrang
             {"name": "wranglr", "source": {"source": "local", "path": "./wranglr"}}
         ]}).encode())
         add(MANIFEST, json.dumps({"name": "wranglr", "version": tag[1:]}).encode())
+        if contract is not None:
+            add(CONTRACT, contract)
         if link:
             item = tarfile.TarInfo(tool)
             item.type = link
@@ -59,6 +64,7 @@ class Marketplace(unittest.TestCase):
             path = Path("plugins", name)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("source")
+        Path("plugins", CONTRACT).write_bytes(CONTRACT_BYTES)
         Path("plugins/wranglr/tool").chmod(0o755)
         git("add", "plugins")
         git("commit", "-qm", "source")
@@ -73,6 +79,13 @@ class Marketplace(unittest.TestCase):
 
     def bare(self, *args, **kwargs):
         return git("--git-dir=../fixture.git", *args, **kwargs)
+
+    def test_contract(self):
+        for value in [None, b"{}", b'{"contract":"wranglr-cli-skills-v01"}',
+                      b'{"contract":"wranglr-cli-skills-v999999991"}',
+                      b'{"contract":"wranglr-cli-skills-v1","contract":"wranglr-cli-skills-v2"}']:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                market.delivery_tree(archive("v1.2.3", contract=value), self.source, "v1.2.3")
 
     def test_archive(self):
         tag = "v1.2.3"
@@ -162,7 +175,7 @@ class Marketplace(unittest.TestCase):
         self.assertEqual(market.provenance(tip), second[:3])
         for revision, tool in [(root, "wranglr/tool"), (tip, "wranglr/renamed")]:
             self.assertEqual(self.bare("ls-tree", "-r", "--name-only", revision).splitlines(),
-                             sorted([INDEX, MANIFEST, tool]))
+                             sorted([INDEX, MANIFEST, CONTRACT, tool]))
         self.assertEqual(publish(*first), "already complete")
         self.assertTrue(publish(*self.candidate("v1.9.9")).startswith("skipped"))
         self.assertNotIn(TAGS + "v1.9.9", self.bare("show-ref"))

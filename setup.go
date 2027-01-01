@@ -93,10 +93,15 @@ func (c cli) setup(interactive bool) (setupErr error) {
 	if upgrade != nil {
 		auth = upgrade.settings.AuthFile
 	} else {
-		if _, err := checkCodex(); err != nil {
+		c.pluginHome, err = resolvePluginClient(root)
+		if err != nil {
 			return err
 		}
-		if err := checkSkills(root, setupSkill); err != nil {
+		defer c.pluginHome.anchor.Close()
+		if _, err := c.pluginHome.checkVersion(); err != nil {
+			return err
+		}
+		if err := c.pluginHome.requireInstalled(setupSkill); err != nil {
 			return err
 		}
 		auth, err = c.setupManagedAuth(p, input, previous, previousErr)

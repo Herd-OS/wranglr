@@ -123,6 +123,10 @@ func TestCheckpointSeparateInvocationsAndExactContext(t *testing.T) {
 	write(t, filepath.Join(f.p.personal, "recipe"), "replacement", 0600)
 	write(t, filepath.Join(f.p.state, "verified.json"), "unrelated setup", 0600)
 	write(t, strings.TrimSpace(contents(t, filepath.Join(f.base, "live-skill"))), "unrelated plugin", 0600)
+	// Pre-contract evidence has no host compatibility field. Even unusable
+	// metadata in a refreshed host cache cannot become part of a frozen resume.
+	liveRoot := filepath.Join(os.Getenv("CODEX_HOME"), "plugins/cache/wranglr-local/wranglr", pluginVersion)
+	write(t, filepath.Join(liveRoot, compatibilityFile), "invalid refreshed host contract", 0600)
 	finish := requireJobState(t, f, job.JobID, "resume", 0, "completed", "removed")
 	checkLedger(t, finish, 24, 6, 0)
 	wantReadiness := append(beforeStatus, []string{"readiness", filepath.Join(start.EvidenceDir, "cookbook")})
@@ -398,6 +402,7 @@ func TestCheckpointStopAndLegacyCompatibility(t *testing.T) {
 	if code != 0 || call.Outcome != "ready" {
 		t.Fatalf("default changed on capable cookbook: %+v %s", call, diag)
 	}
+	write(t, filepath.Join(os.Getenv("CODEX_HOME"), "plugins/cache/wranglr-local/wranglr", pluginVersion, compatibilityFile), "{}", 0600)
 	// Remove the new journal to exercise a readiness record from before recovery.
 	if err := os.Remove(filepath.Join(legacy.directory(), jobCleanupFile)); err != nil {
 		t.Fatal(err)

@@ -55,19 +55,25 @@ func (p project) matchCookbook(record verification, pinnedSpecDir string) (cookb
 func (c cli) doctor() int {
 	git, gitErr := checkGit()
 	c.checkLine("Git (2.0.0+)", git, gitErr)
-	codex, codexErr := checkCodex()
-	c.checkLine("Codex (0.172.0+)", codex, codexErr)
+
 	root, rootErr := gitRoot("")
 	if gitErr != nil {
 		rootErr = gitErr
 	}
+	var codex string
+	client, codexErr := resolvePluginClient(root)
+	if codexErr == nil {
+		defer client.anchor.Close()
+		codex, codexErr = client.checkVersion()
+	}
+	c.checkLine("Codex (0.172.0+)", codex, codexErr)
 	c.checkLine("Git project", root, rootErr)
 	if rootErr != nil {
 		fmt.Fprintln(c.err, "Run wranglr doctor from the project's Git checkout.")
 	}
 	var skillsErr error
 	if codexErr == nil && rootErr == nil {
-		skillsErr = checkSkills(root, setupSkill, leadSkill)
+		skillsErr = client.requireInstalled(setupSkill, leadSkill)
 		c.checkLine("Installed Codex skills", "$"+setupSkill+", $"+leadSkill, skillsErr)
 	}
 	if rootErr != nil {
@@ -165,21 +171,17 @@ func (c *cli) leadProject(bare bool) (string, verification, error) {
 	if err := book.prerequisites(); err != nil {
 		return "", verification{}, err
 	}
+	c.pluginHome, err = resolvePluginClient(root)
+	if err != nil {
+		return "", verification{}, err
+	}
 	if bare {
-		c.pluginHome, err = resolvePluginClient(root)
-		if err == nil {
-			err = c.ensurePlugin(&c.pluginHome, true)
-		}
-		if err != nil {
-			return "", verification{}, err
-		}
-	} else {
-		if _, err := checkCodex(); err != nil {
-			return "", verification{}, err
-		}
-		if err := checkSkills(root, leadSkill); err != nil {
-			return "", verification{}, err
-		}
+		err = c.ensurePlugin(&c.pluginHome, true)
+	} else if _, err = c.pluginHome.checkVersion(); err == nil {
+		err = c.pluginHome.requireInstalled(leadSkill)
+	}
+	if err != nil {
+		return "", verification{}, err
 	}
 	if err := book.ready(root); err != nil {
 		return "", verification{}, err

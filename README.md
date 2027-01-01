@@ -1,6 +1,6 @@
 # Wranglr
 
-Wranglr ships a small Go CLI and a local Codex plugin. The [Wranglr design](docs/designs/wranglr.md)
+Wranglr ships a small Go CLI and a Codex plugin. The [Wranglr design](docs/designs/wranglr.md)
 describes interactive setup, native Lead conversations, and the planned sandboxed
 job workflow.
 
@@ -56,10 +56,12 @@ Verify that `--version` prints `wranglr X.Y.Z` for the selected tag.
 ### Codex plugin
 
 With Codex CLI 0.172.0 or newer on PATH, run `wranglr plugin install`.
-It downloads the matching release archive and checksums, verifies the package,
+For a clean first install it downloads the matching release archive and
+checksums, verifies the package,
 and registers a persistent private directory under your Codex home. Keep
 that directory. Installation needs no login, GitHub CLI, or root access.
-An enabled matching installation needs no download. Bare interactive startup
+An enabled compatible installation needs no archive download. The command
+reports the release loaded from the installed cache. Bare interactive startup
 can also offer this step for an already verified project.
 
 Use the same Codex home throughout. Leave `CODEX_HOME` unset for the default,
@@ -74,6 +76,64 @@ plugin or explicit setting exists, then run
 `codex plugin add --json wranglr@wranglr-local`. If the source changed or
 the records disagree, inspect the effective project and user settings and
 resolve the conflict before proceeding. Never delete the whole Codex home.
+
+#### Compatibility and upgrades
+
+For the first upgrade from a legacy release, install the first contract-capable
+binary and its corresponding plugin together. Use the verified archive below
+or the optional Git migration. Older binaries still require the exact release
+and reject Git registrations. A missing contract requires a paired upgrade
+even when versions match. For invalid metadata, check the intended home and
+reinstall from a verified source.
+
+Later binary and plugin releases can upgrade independently when their
+contracts match. The CLI embeds the same
+[plugin-root metadata](plugins/wranglr/wranglr-compatibility.json) shipped
+in both sources. It reads the installed copy separately. This UTF-8 JSON
+object has one string field, `contract`, in the form `wranglr-cli-skills-vN`.
+N has one to nine ASCII digits and starts with a nonzero digit. Bump N for
+breaking changes to commands or arguments used by the skills, their input
+or output formats, or required execution behavior including approval and
+handoff semantics. Keep N for compatible changes. Release tags still set
+the real CLI and plugin versions. Sealed jobs retain their frozen inputs
+and exact package and executable requirements across host upgrades.
+
+#### Optional Git marketplace
+
+The verified archive remains the default pending live qualification. In a
+clean, disposable Codex home with a contract-capable binary and an eligible
+published release, run these commands from your target project.
+
+```sh
+codex plugin marketplace add Herd-OS/wranglr --ref plugin-stable
+codex plugin add wranglr@wranglr-local
+wranglr plugin install
+```
+
+For a deliberate pin, replace `plugin-stable` with an eligible immutable
+`plugin-vX.Y.Z` tag. Confirm the source and effective enablement, compare the
+reported installed version with the actual skill paths, then start a new
+session. The marketplace can advertise a newer version during refresh.
+For ordinary upgrades keep the registration. Check startup and sign-in
+first. If needed, run `codex plugin marketplace upgrade wranglr-local` and
+verify again. Native offline discovery with a real Git installation is
+still unqualified. Interactive sessions may need authentication and network
+access.
+
+For a one-time switch from the archive, verify the original registration
+and effective settings in the selected home. Retain the verified archive,
+binary and source for recovery. Remove only that registration with
+`codex plugin marketplace remove wranglr-local`. Confirm it is gone with
+`codex plugin marketplace list --json` before adding the Git source above.
+Codex 0.172.0 may retain the installed copy. If its provenance or enablement
+is unclear, inspect the scoped listing. Run
+`codex plugin remove wranglr@wranglr-local` to remove only that plugin,
+then add it again.
+Recheck the source, installed release, contract and enabled skills. Stop if
+managed settings prevent the switch, a command refuses it or the result is
+partial. Preserve unrelated plugins, credentials, configuration and job
+evidence. Use the same targeted switch to change pins or return to the
+matching verified binary and archive below.
 
 #### Manual install and upgrade
 
@@ -116,7 +176,8 @@ source. First run
 `codex plugin marketplace list --json` and confirm that `wranglr-local` is
 the intended Wranglr marketplace. Remove it with
 `codex plugin marketplace remove --json wranglr-local`, then use the block
-above for the selected release. If you previously verified and extracted that
+above for the selected release after confirming removal. Verify the installed
+copy with `wranglr plugin install`. If you previously verified and extracted that
 release, reuse its directory for the two `codex plugin` commands instead.
 For releases without a plugin archive, use the installation instructions in
 that release's tagged README. Preserve other Codex config, caches and
@@ -153,8 +214,10 @@ installation requires no login.
 ```sh
 codex plugin marketplace add --json "$PWD/plugins"
 codex plugin add --json wranglr@wranglr-local
+"$out/wranglr" plugin install
 ```
 
+The development binary uses the source manifest version and the shared contract.
 To switch an existing installation to the checkout, first run
 `codex plugin marketplace list --json` and confirm that `wranglr-local` is
 the intended Wranglr marketplace. Follow the targeted removal instructions
@@ -173,7 +236,7 @@ requirements apply. In a prompt, type `$` and select the skill by name, or use
 
 ## Set up and launch a project
 
-Use Git 2.0+ and the matching installed plugin. Put `wranglr` on PATH or
+Use Git 2.0+ and a compatible installed plugin. Put `wranglr` on PATH or
 invoke it by absolute path. Run these from a
 Git checkout.
 

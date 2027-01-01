@@ -21,7 +21,12 @@ import (
 
 var pluginDiscoveryCalls = []string{"--version", "app-server", "rpc:initialize", "rpc:initialized", "rpc:config/read", "rpc:skills/list"}
 var pluginInspectCalls = append(slices.Clone(pluginDiscoveryCalls), "plugin", "plugin")
-var leadCalls = append(slices.Clone(pluginInspectCalls), "--cd")
+
+func handoffCalls(before []string, command string) []string {
+	return append(slices.Concat(before, pluginInspectCalls[1:]), command)
+}
+
+var leadCalls = handoffCalls(pluginInspectCalls, "--cd")
 
 func fixturePluginHome(t *testing.T, f fixture) {
 	t.Helper()
@@ -30,8 +35,45 @@ func fixturePluginHome(t *testing.T, f fixture) {
 	t.Setenv("CODEX_HOME", home)
 }
 
+func fixtureSource(market string) pluginSource {
+	if os.Getenv("WRANGLR_GIT_REF") != "" {
+		return pluginSource{SourceType: "git", Source: "Herd-OS/wranglr"}
+	}
+	return pluginSource{SourceType: "local", Source: market}
+}
+
+func fixtureInstalledVersion() string {
+	if v := os.Getenv("WRANGLR_CACHE_VERSION"); v != "" {
+		return v
+	}
+	return pluginVersion
+}
+
+func fixtureInstalledFiles(home, market, version string) {
+	cache := filepath.Join(home, "plugins/cache/wranglr-local/wranglr", version)
+	if _, err := os.Lstat(filepath.Join(cache, ".codex-plugin", "plugin.json")); !os.IsNotExist(err) {
+		return
+	}
+	put := func(path string, data []byte) {
+		fixtureOK(os.MkdirAll(filepath.Dir(path), 0700))
+		fixtureOK(os.WriteFile(path, data, 0600))
+	}
+	if os.Getenv("WRANGLR_FIRST_INSTALL") == "" {
+		put(filepath.Join(market, marketManifest), fixtureValue(shippedPlugin.ReadFile("plugins/"+marketManifest)))
+		put(filepath.Join(market, pluginManifest), sourcePluginManifest)
+	}
+	put(filepath.Join(cache, ".codex-plugin/plugin.json"), bytes.Replace(sourcePluginManifest, []byte(pluginVersion), []byte(version), 1))
+	put(filepath.Join(cache, compatibilityFile), fixtureValue(shippedPlugin.ReadFile("plugins/wranglr/"+compatibilityFile)))
+	for _, name := range []string{"wranglr-setup", "wranglr-lead"} {
+		put(filepath.Join(cache, "skills", name, "SKILL.md"), []byte(name))
+	}
+}
+
 func fixturePluginState() (string, bool) {
 	home := os.Getenv("CODEX_HOME")
+	if os.Getenv("WRANGLR_GIT_REF") != "" {
+		return filepath.Join(home, ".tmp/marketplaces", localMarket), os.Getenv("WRANGLR_AVAILABLE") == ""
+	}
 	if os.Getenv("WRANGLR_SKILL") == "missing" {
 		return "", false
 	}
@@ -47,7 +89,15 @@ func fixturePluginConfig() {
 	market, installed := fixturePluginState()
 	plugins, markets := map[string]any{}, map[string]any{}
 	if market != "" {
-		markets[localMarket] = map[string]string{"source": market, "source_type": "local"}
+		src := fixtureSource(market)
+		cfg := map[string]string{"source": src.Source, "source_type": src.SourceType}
+		if ref := os.Getenv("WRANGLR_GIT_REF"); ref != "" {
+			cfg["ref"] = ref
+		}
+		if os.Getenv("WRANGLR_LIST_FAULT") == "config" {
+			cfg["source"] = "Other/wranglr"
+		}
+		markets[localMarket] = cfg
 	}
 	mode := os.Getenv("WRANGLR_FIRST_INSTALL")
 	if late, _ := os.ReadFile(filepath.Join(os.Getenv("CODEX_HOME"), "late")); string(late) == "disabled" || string(late) == "explicit" {
@@ -74,7 +124,7 @@ func fixturePluginCommand(args []string) int {
 		}
 		rows := []any{}
 		if market != "" {
-			entry := map[string]any{"name": localMarket, "root": market, "marketplaceSource": pluginSource{"local", market}}
+			entry := map[string]any{"name": localMarket, "root": market, "marketplaceSource": fixtureSource(market)}
 			rows = append(rows, entry)
 			if mode == "duplicate" {
 				rows = append(rows, entry)
@@ -86,11 +136,32 @@ func fixturePluginCommand(args []string) int {
 			fmt.Println("{}")
 			return 0
 		}
-		rows := []any{}
+		rows, available := []any{}, []any{}
+		row := map[string]any{"name": "wranglr", "pluginId": pluginID, "marketplaceName": localMarket,
+			"version": fixtureInstalledVersion(), "installed": installed, "enabled": installed,
+			"source": map[string]string{"source": "local", "path": market + "/wranglr"}, "marketplaceSource": fixtureSource(market)}
 		if installed {
-			rows = append(rows, map[string]any{"name": "wranglr", "pluginId": pluginID, "marketplaceName": localMarket, "version": pluginVersion, "installed": true, "enabled": true, "source": map[string]string{"source": "local", "path": market + "/wranglr"}, "marketplaceSource": pluginSource{"local", market}})
+			rows = append(rows, row)
+			switch os.Getenv("WRANGLR_LIST_FAULT") {
+			case "duplicate":
+				rows = append(rows, row)
+			case "disabled":
+				row["enabled"] = false
+			case "path":
+				row["installedPath"] = cache + "/elsewhere"
+			case "version":
+				row["installedVersion"] = "0.0.9"
+			case "catalog":
+				row["version"] = pluginVersion
+			case "source":
+				row["marketplaceSource"] = pluginSource{SourceType: "git", Source: "Other/wranglr"}
+			case "inner":
+				row["source"] = map[string]string{"source": "local", "path": market + "/other"}
+			}
+		} else if os.Getenv("WRANGLR_AVAILABLE") != "" {
+			available = append(available, row)
 		}
-		fixtureOK(json.NewEncoder(os.Stdout).Encode(map[string]any{"installed": rows, "available": []any{}}))
+		fixtureOK(json.NewEncoder(os.Stdout).Encode(map[string]any{"installed": rows, "available": available}))
 	case len(args) == 4 && slices.Equal(args[:3], []string{"marketplace", "add", "--json"}):
 		if market != "" || mode == "market-fail" {
 			return 1
@@ -166,6 +237,7 @@ func TestPluginInstallStates(t *testing.T) {
 		{"market-fail", "marketplace add", 2, 1},
 		{"plugin-fail", "plugin add", 2, 2},
 		{"discovery-fail", "verify installed Lead", 2, 2},
+		{"wrong-release", "exact requested release", 2, 2},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newFixture(t)
@@ -177,6 +249,8 @@ func TestPluginInstallStates(t *testing.T) {
 			registration := filepath.Join(home, "registration")
 			data := archive
 			switch tc.mode {
+			case "wrong-release":
+				t.Setenv("WRANGLR_CACHE_VERSION", "1.3.5")
 			case "duplicate", "partial":
 				write(t, registration, home+"/existing", 0600)
 			case "cache":
@@ -280,9 +354,17 @@ func TestPluginArchiveContract(t *testing.T) {
 			t.Fatal("bad checksum accepted")
 		}
 	}
-	for _, mode := range []string{"path", "symlink", "unknown", "version", "duplicate", "oversized", "market", "skill"} {
+	for _, mode := range []string{"path", "symlink", "unknown", "version", "duplicate", "oversized", "market", "skill", "contract", "malformed-contract"} {
 		t.Run(mode, func(t *testing.T) {
 			data := pluginFixture(t, func(h *tar.Header, b []byte) []byte {
+				if h.Name == "wranglr/"+compatibilityFile {
+					switch mode {
+					case "contract":
+						return []byte(`{"contract":"wranglr-cli-skills-v999999998"}`)
+					case "malformed-contract":
+						return []byte("{}")
+					}
+				}
 				if h.Name == marketManifest && mode == "market" {
 					return bytes.Replace(b, []byte("./wranglr"), []byte("../other"), 1)
 				}
@@ -441,6 +523,7 @@ func TestPluginDefaultHome(t *testing.T) {
   done
   test "$held" = yes || exit 98
 fi
+rm -rf "$HOME/host-codex/plugins" "$HOME/host-codex/source"
 rmdir "$HOME/host-codex" && mkdir "$HOME/host-codex"`
 				case "replace":
 					action = `mv "$HOME/host-codex" "$HOME/held" && mkdir "$HOME/host-codex"`

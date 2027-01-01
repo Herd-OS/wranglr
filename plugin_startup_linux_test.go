@@ -24,6 +24,9 @@ func TestPluginStartupConsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := os.Getenv("CODEX_HOME")
+	for _, dir := range []string{"plugins", "source"} {
+		fixtureOK(os.RemoveAll(filepath.Join(home, dir)))
+	}
 	mkdir(t, filepath.Join(home, "child"))
 	mkdir(t, filepath.Join(f.root, "sub"))
 	t.Chdir(filepath.Join(f.root, "sub"))

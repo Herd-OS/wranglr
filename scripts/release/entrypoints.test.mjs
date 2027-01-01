@@ -11,15 +11,20 @@ const tag = 'v0.1.0';
 const target = process.platform === 'darwin' ? 'darwin_arm64' : 'linux_amd64';
 const indexPath = '.agents/plugins/marketplace.json';
 const manifestPath = 'wranglr/.codex-plugin/plugin.json';
+const contractPath = 'wranglr/wranglr-compatibility.json';
+const contract = readFileSync(new URL(`../../plugins/${contractPath}`, import.meta.url));
 const plugin = pluginAssetName(tag);
 const main = `package main
 import (_ "embed"; "fmt"; "os"; "strings")
 //go:embed plugins/${manifestPath}
 var embeddedManifest []byte
+//go:embed plugins/${contractPath}
+var embeddedContract []byte
 var cliVersion = "wranglr 0.0.0-dev"
 var pluginVersion = strings.TrimPrefix(cliVersion, "wranglr ")
 func main() {
     if os.Args[1] == "--help" { fmt.Println("Usage: wranglr [command]"); return }
+    if os.Args[1] == "fixture-contract" { os.Stdout.Write(embeddedContract); return }
     if os.Args[1] == "fixture-manifest" { os.Stdout.Write(embeddedManifest); return }
     fmt.Println(cliVersion)
 }
@@ -106,6 +111,7 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
     if !bytes.Equal(data, embeddedManifest) { t.Fatal("embedded plugin bytes mismatch") }
 }
 `);
+  writeFileSync(join(cwd, 'plugins', contractPath), contract);
   const sourceManifest = '{"version":"0.0.1","name":"wranglr"}';
   writeFileSync(join(cwd, 'plugins', manifestPath), sourceManifest);
   git('init', '-q');
@@ -123,6 +129,8 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
     assert.deepEqual(readFileSync(join(output, 'SHA256SUMS')), Buffer.concat([
       checksumRow(name, readFileSync(join(output, name))), checksumRow(plugin, readFileSync(join(output, plugin))),
     ]));
+    assert.deepEqual(execFileSync('tar', ['-xOzf', join(output, plugin), contractPath], options), contract);
+    assert.deepEqual(execFileSync(join(output, name), ['fixture-contract'], options), contract);
     const archivedIndex = execFileSync('tar', ['-xOzf', join(output, plugin), indexPath], options);
     assert.deepEqual(archivedIndex, committedIndex);
     assert.equal(JSON.parse(archivedIndex).plugins[0].source.path, './wranglr');
@@ -259,7 +267,7 @@ globalThis.fetch = async (url, { method, body }) => {
     assert.match(marketplace(join(bundles, 'linux_amd64')), /: already complete$/);
     const stable = git('--git-dir', remote, 'rev-parse', 'refs/heads/plugin-stable');
     assert.equal(git('--git-dir', remote, 'rev-parse', `refs/tags/plugin-${tag}`), stable);
-    for (const path of [indexPath, manifestPath]) {
+    for (const path of [indexPath, manifestPath, contractPath]) {
       assert.deepEqual(execFileSync('git', ['--git-dir', remote, 'show', `${stable}:${path}`], options),
         execFileSync('tar', ['-xOzf', join(bundles, 'linux_amd64', plugin), path], options));
     }
@@ -330,4 +338,8 @@ exec "$REAL_GO" "$@"
   commit('incorrect reported CLI version');
   git('tag', '-f', tag);
   rejectPackage('linked-version', /incorrect release CLI version/);
+  writeFileSync(join(cwd, 'main.go'), main.replace(`//go:embed plugins/${contractPath}`, ''));
+  commit('omit the compatibility metadata from the compiled CLI');
+  git('tag', '-f', tag);
+  rejectPackage('missing-contract', /binary lacks the exact packaged plugin contract/);
 });

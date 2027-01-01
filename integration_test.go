@@ -185,15 +185,17 @@ func fakeCodex(args []string) int {
 					fmt.Printf(`{"id":%d,"result":{}}`+"\n", request.ID)
 					continue
 				}
-				version := pluginVersion
+				version := fixtureInstalledVersion()
 				if status == "old" {
 					version = "0.0.0-m1.2"
 				}
 				base := filepath.Join(root, "installed")
 				if request.ID == 3 {
 					base = filepath.Join(os.Getenv("CODEX_HOME"), "plugins/cache/wranglr-local/wranglr")
-					if _, installed := fixturePluginState(); !installed || os.Getenv("WRANGLR_FIRST_INSTALL") == "discovery-fail" {
+					if market, installed := fixturePluginState(); !installed || os.Getenv("WRANGLR_FIRST_INSTALL") == "discovery-fail" {
 						status = "missing"
+					} else if status != "other-marketplace" && status != "old" {
+						fixtureInstalledFiles(os.Getenv("CODEX_HOME"), market, version)
 					}
 				}
 				for _, name := range []string{"wranglr-lead", "wranglr-setup"} {
@@ -206,6 +208,15 @@ func fakeCodex(args []string) int {
 					}
 					skills = append(skills, map[string]any{"name": "wranglr:" + name, "pluginId": plugin, "enabled": status != "disabled",
 						"path": filepath.Join(base, version, "skills", name, "SKILL.md")})
+				}
+				if status == "duplicate" {
+					skills = append(skills, skills[0])
+				}
+				if status == "mixed" {
+					skills[1]["path"] = filepath.Join(base, "1.3.8", "skills", "wranglr-setup", "SKILL.md")
+				}
+				if status == "escape" {
+					skills[0]["path"] = base + "/../" + filepath.Base(base) + "/" + version + "/skills/wranglr-lead/SKILL.md"
 				}
 				if request.ID == 3 {
 					fixtureLatePluginChange()
@@ -494,6 +505,8 @@ func newFixtureWithOwner(t, owner *testing.T) fixture {
 	owner.Setenv("GIT_CONFIG_COUNT", "0")
 	owner.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	owner.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	owner.Setenv("CODEX_HOME", filepath.Join(base, "fixture-codex"))
+	mkdir(t, os.Getenv("CODEX_HOME"))
 	owner.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
 	owner.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
 	p, err := projectAt(root)
@@ -706,7 +719,7 @@ func fixtureCalls(t *testing.T, path string) [][]string {
 	return calls
 }
 
-var modelFreeCalls = []string{"--version", "app-server", "rpc:initialize", "rpc:initialized", "rpc:skills/list"}
+var modelFreeCalls = slices.Clone(pluginInspectCalls)
 
 func (f fixture) checkCalls(t *testing.T, args []string, input string, status int, message string, native []string, dir string, operations ...string) ([][]string, string) {
 	t.Helper()
@@ -776,8 +789,8 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 	setupArgs := []string{"setup"}
 	doctorArgs := []string{"doctor"}
 	forkArgs := []string{"fork", fixtureID}
-	setupCalls := append(slices.Clone(modelFreeCalls), "--cd")
-	forkCalls := append(slices.Clone(modelFreeCalls), "fork")
+	setupCalls := handoffCalls(modelFreeCalls, "--cd")
+	forkCalls := handoffCalls(modelFreeCalls, "fork")
 	launchPrefix := []string{"-c", autoReviewOverride, "--cd", f.root, "--"}
 	proof := []string{"readiness", "prepare", "start", "resume", "collect", "stop"}
 	f.checkCalls(t, nil, "", 1, setupRequired, nil, "")
@@ -1179,13 +1192,16 @@ func TestMissingToolsDisabledSkillsAndReadiness(t *testing.T) {
 		{"disabled", "enable Codex skill"}, {"old", "install version"},
 	} {
 		t.Setenv("WRANGLR_SKILL", state.value)
+		if state.value == "missing" {
+			fixtureOK(os.RemoveAll(filepath.Join(os.Getenv("CODEX_HOME"), "plugins")))
+		}
 		calls := pluginDiscoveryCalls
 		if state.value == "missing" {
 			calls = pluginInspectCalls
 		}
 		f.checkCalls(t, nil, "", 1, state.message, calls, "")
-		f.checkCalls(t, []string{"setup"}, "", 1, state.message, modelFreeCalls, "")
-		f.checkCalls(t, []string{"doctor"}, "", 1, state.message, modelFreeCalls, f.p.personal, "readiness")
+		f.checkCalls(t, []string{"setup"}, "", 1, state.message, calls, "")
+		f.checkCalls(t, []string{"doctor"}, "", 1, state.message, calls, f.p.personal, "readiness")
 	}
 	t.Setenv("WRANGLR_SKILL", "missing-wranglr-lead")
 	f.checkCalls(t, nil, "", 1, "$wranglr:wranglr-lead", pluginInspectCalls, "")
@@ -1350,6 +1366,10 @@ func TestRequiredPluginVersionMatchesPackagedManifest(t *testing.T) {
 	path := os.Getenv("WRANGLR_PACKAGED_MANIFEST")
 	if path == "" {
 		path = "plugins/wranglr/.codex-plugin/plugin.json"
+	}
+	contract := []byte(contents(t, filepath.Join(filepath.Dir(filepath.Dir(path)), compatibilityFile)))
+	if value, err := pluginContract(contract); err != nil || value != cliContract || !bytes.Equal(contract, fixtureValue(shippedPlugin.ReadFile("plugins/wranglr/"+compatibilityFile))) {
+		t.Fatal("packaged compatibility metadata differs from embedded contract")
 	}
 	data := []byte(contents(t, path))
 	if err := json.Unmarshal(data, &manifest); err != nil || manifest.Version != pluginVersion {

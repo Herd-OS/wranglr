@@ -24,7 +24,7 @@ func (c cli) pluginInstall() error {
 	if err := c.ensurePlugin(&p, false); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "%s version %s is enabled.\n", pluginID, pluginVersion)
+	fmt.Fprintf(c.out, "%s version %s is enabled.\n", pluginID, p.version)
 	return nil
 }
 
@@ -48,7 +48,7 @@ func (c cli) ensurePlugin(p *pluginClient, offer bool) (err error) {
 			err = p.recovery(err)
 		}
 	}()
-	if err := p.checkVersion(); err != nil {
+	if _, err := p.checkVersion(); err != nil {
 		return err
 	}
 	current, err := p.inspect("", true)
@@ -97,10 +97,10 @@ func (p pluginClient) recovery(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%s. Codex did not respond in time; retry the command.", detail)
 	}
-	return fmt.Errorf("%s. Intended Codex home: %s. Inspect 'codex plugin marketplace list --json' and 'codex plugin list --marketplace %s --json', then follow the README manual install, upgrade or recovery steps.", detail, selected, localMarket)
+	return fmt.Errorf("%s. Intended Codex home: %s. Inspect effective configuration, 'codex plugin marketplace list --json' and 'codex plugin list --marketplace %s --json', then follow the README manual install, upgrade or recovery steps.", detail, selected, localMarket)
 }
 
-func (p pluginClient) install() error {
+func (p *pluginClient) install() error {
 	if err := p.checkHome(); err != nil {
 		return pluginStep("lock Codex home", err)
 	}
@@ -120,10 +120,20 @@ func (p pluginClient) install() error {
 	if err != nil {
 		return pluginStep("fetch verified Wranglr release v"+pluginVersion, fmt.Errorf("%w; check release availability and retry wranglr plugin install", err))
 	}
+	if err := p.checkHome(); err != nil {
+		return pluginStep("stage Wranglr package", err)
+	}
+	current, err := p.inspect("", false)
+	if err != nil {
+		return pluginStep("before marketplace add", err)
+	}
+	if current {
+		return errors.New("another client installed Wranglr")
+	}
 	return p.stageAndAdd(bytes.NewReader(archive))
 }
 
-func (p pluginClient) stageAndAdd(archive io.Reader) error {
+func (p *pluginClient) stageAndAdd(archive io.Reader) error {
 	if err := p.checkHome(); err != nil {
 		return pluginStep("stage Wranglr package", err)
 	}
@@ -201,7 +211,7 @@ func (e pluginEvidence) requirePending(expected, home string, names map[string]b
 	return err
 }
 
-func (p pluginClient) addPlugin(stage pluginStage) error {
+func (p *pluginClient) addPlugin(stage pluginStage) error {
 	var market struct {
 		MarketplaceName, InstalledRoot string
 		AlreadyAdded                   *bool

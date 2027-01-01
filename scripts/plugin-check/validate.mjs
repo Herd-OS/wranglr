@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { readCompatibility } from './compatibility.mjs';
 import MarkdownIt from 'markdown-it';
 import { parse as parseYaml } from 'yaml';
 
@@ -163,6 +164,10 @@ export function validatePackage(marketplaceRoot, { readmeRoot } = {}) {
   // Codex resolves a local marketplace source from the marketplace root.
   const bundle = realpathSync.native(localTarget(root, root, entry.source.path, 'directory'));
   if (bundle === root) throw new Error(`${marketplacePath}: expected a self-contained plugin directory`);
+  readCompatibility(bundle);
+  if (readdirSync(join(bundle, '.codex-plugin')).join() !== 'plugin.json') {
+    throw new Error(`${bundle}: expected only plugin.json inside .codex-plugin`);
+  }
   const manifestPath = localTarget(bundle, bundle, '.codex-plugin/plugin.json', 'file');
   const manifest = parseFile(manifestPath, JSON.parse);
   if (manifest?.name !== plugin || !nonblank(manifest.version)) {
