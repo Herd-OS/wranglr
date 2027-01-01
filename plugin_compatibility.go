@@ -131,17 +131,21 @@ func (f *pluginFiles) manifest(root string) (string, error) {
 func (f *pluginFiles) compatibility(root, version string) error {
 	data, err := f.read(filepath.Join(root, compatibilityFile), manifestLimit)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("installed plugin %s lacks %s. Install the corresponding contract-capable binary and plugin together", version, compatibilityFile)
+		return skillGuidance(fmt.Sprintf("installed plugin %s lacks %s. Install the corresponding contract-capable binary and plugin together", version, compatibilityFile))
 	}
 	var value string
 	if err == nil {
 		value, err = pluginContract(data)
 	}
 	if err != nil {
-		return fmt.Errorf("invalid compatibility metadata at %s: %w. Inspect the intended installation and reinstall from a verified source as needed", root, err)
+		const recovery = ". Inspect the intended installation and reinstall from a verified source as needed"
+		return guidedPluginError{
+			fmt.Errorf("invalid compatibility metadata at %s: %w"+recovery, root, err),
+			"invalid compatibility metadata" + recovery,
+		}
 	}
 	if value != cliContract {
-		return fmt.Errorf("incompatible %s (%s) and installed plugin %s (%s). Refresh the official Git source with codex plugin marketplace upgrade wranglr-local if applicable, or choose a compatible release or verified archive", cliVersion, cliContract, version, value)
+		return skillGuidance(fmt.Sprintf("incompatible %s (%s) and installed plugin %s (%s). Refresh the official Git source with codex plugin marketplace upgrade wranglr-local if applicable, or choose a compatible release or verified archive", cliVersion, cliContract, version, value))
 	}
 	return nil
 }
@@ -164,7 +168,7 @@ func canonicalPluginRef(ref string) string {
 func (e *pluginEvidence) registration(home, expected string) error {
 	raw, configured := e.config.Marketplaces[localMarket]
 	if configured != (e.market != "") || expected != "" && (expected != e.market || e.source.SourceType != "local") {
-		return errors.New("unexpected marketplace registration change")
+		return skillGuidance("unexpected marketplace registration change")
 	}
 	if !configured {
 		return nil
@@ -177,32 +181,32 @@ func (e *pluginEvidence) registration(home, expected string) error {
 		Subpath, Path *string
 	}
 	if pluginJSON(raw, &cfg) != nil || cfg.Type != e.source.SourceType || cfg.Source != e.source.Source || len(cfg.SparsePaths) != 0 || cfg.Subpath != nil || cfg.Path != nil {
-		return errors.New("conflicting effective wranglr-local configuration")
+		return skillGuidance("conflicting effective wranglr-local configuration")
 	}
 	switch cfg.Type {
 	case "local":
 		if cfg.Source != e.market || cfg.Ref != nil || e.source.Ref != "" || e.listing.MarketplaceSource.Ref != "" {
-			return errors.New("conflicting local marketplace source")
+			return skillGuidance("conflicting local marketplace source")
 		}
 	case "git":
 		if !officialSource(cfg.Source) || e.market != filepath.Join(home, ".tmp/marketplaces", localMarket) || cfg.Ref == nil || canonicalPluginRef(*cfg.Ref) == "" {
-			return errors.New("expected official Wranglr Git marketplace, managed snapshot and explicit plugin-stable or plugin-vX.Y.Z ref")
+			return skillGuidance("expected official Wranglr Git marketplace, managed snapshot and explicit plugin-stable or plugin-vX.Y.Z ref")
 		}
 		e.ref = canonicalPluginRef(*cfg.Ref)
 		for _, ref := range []string{e.source.Ref, e.listing.MarketplaceSource.Ref} {
 			if ref != "" && canonicalPluginRef(ref) != e.ref {
-				return errors.New("conflicting native Git ref")
+				return skillGuidance("conflicting native Git ref")
 			}
 		}
 	default:
-		return errors.New("unexpected Wranglr marketplace source type")
+		return skillGuidance("unexpected Wranglr marketplace source type")
 	}
 	data, err := e.files.read(filepath.Join(e.market, marketManifest), manifestLimit)
 	if err != nil {
-		return fmt.Errorf("partial Wranglr marketplace: %w", err)
+		return skillStage("partial Wranglr marketplace", err)
 	}
 	if !validMarketplaceIndex(data) {
-		return errors.New("invalid wranglr-local marketplace index")
+		return skillGuidance("invalid wranglr-local marketplace index")
 	}
 	return nil
 }

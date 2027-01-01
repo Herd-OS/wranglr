@@ -179,6 +179,10 @@ func fakeCodex(args []string) int {
 				switch status {
 				case "unknown":
 					return 1
+				case "unsafe-reply":
+					// A duplicate key puts native text in the JSON decoder error.
+					fmt.Printf(`{"id":%d,"result":{"PRIVATE_NATIVE":1,"PRIVATE_NATIVE":2}}`+"\n", request.ID)
+					continue
 				case "wrong-project":
 					root = filepath.Dir(root)
 				case "malformed":
@@ -287,7 +291,10 @@ func fakeCodex(args []string) int {
 				if err != nil || len(matches) != 1 {
 					panic("failed to locate proof artifact for removal")
 				}
-				os.Remove(matches[0])
+				fixtureOK(os.RemoveAll(matches[0]))
+			}
+			if status == 0 && os.Getenv("WRANGLR_BLOCK_SAVE") == "yes" {
+				fixtureOK(os.Mkdir(filepath.Join(filepath.Dir(attempt), "verified.json"), 0700))
 			}
 			if status == 0 && os.Getenv("WRANGLR_BAD_HANDOFF") != "" {
 				var handoff setupHandoff
@@ -387,6 +394,10 @@ func fakeRecipe(args []string, input io.Reader) int {
 		file.Close()
 		if string(behavior) == "readiness-edit" && os.Remove(filepath.Join(filepath.Dir(in.ProjectRoot), "change-during-readiness")) == nil {
 			writeFile("environment", []byte("changed during readiness"))
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(in.ProjectRoot), "unsafe-readiness")); err == nil {
+			fmt.Fprintln(os.Stderr, "FAKE_SECRET\nforged checklist row")
+			return 1
 		}
 		_, unavailable := os.Stat(filepath.Join(filepath.Dir(in.ProjectRoot), "unavailable"))
 		if string(behavior) == "unready" || unavailable == nil {
@@ -930,21 +941,30 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 		}
 		f.checkCalls(t, nil, "", 1, test.reason, nil, "")
 		f.checkCalls(t, forkArgs, "", 1, test.reason, nil, "")
-		f.checkCalls(t, doctorArgs, "", 1, test.reason, modelFreeCalls, "")
+		_, output := f.checkCalls(t, doctorArgs, "", 1, doctorRepair, modelFreeCalls, "")
+		assertTranscriptOrder(t, output, doctorRepair, "PASS Git:", "FAIL Verified cookbook:", "Not checked Recipe prerequisites", "Not checked Recipe readiness")
 		write(t, path, original, mode)
 	}
 
 	t.Setenv("WRANGLR_SELECTION", "personal")
+	failedHandoff := func(problem, action string) {
+		t.Helper()
+		stdout, stderr, code := callManagedCLI("setup", "--interactive")
+		if code != 1 || strings.Contains(stdout+stderr, "Verification saved.") || strings.Contains(stdout, "Verified personal") {
+			t.Fatal(code, stdout, stderr)
+		}
+		assertTranscriptOrder(t, stderr, problem, action)
+	}
 	for _, artifact := range []string{"readiness.json", "stop-*/stopped.json"} {
 		t.Setenv("WRANGLR_REMOVE_EVIDENCE", artifact)
-		expect(t, 1, "setup handoff proof evidence", "setup")
+		failedHandoff("setup handoff proof evidence", "Run wranglr setup to review and complete a fresh proof")
 	}
 	t.Setenv("WRANGLR_REMOVE_EVIDENCE", "")
 	t.Setenv("WRANGLR_BAD_HANDOFF", "yes")
-	expect(t, 1, "does not match this project and attempt", "setup")
+	failedHandoff("does not match this project and attempt", "Inspect the selected checkout")
 	t.Setenv("WRANGLR_BAD_HANDOFF", "")
 	t.Setenv("WRANGLR_CHANGE_AFTER_PROOF", filepath.Join(f.p.personal, "environment"))
-	expect(t, 1, "against final files", "setup")
+	failedHandoff("against final files", "Inspect changed cookbook inputs")
 	if contents(t, recordPath) != before {
 		t.Fatal("invalid final handoff replaced record")
 	}
@@ -975,18 +995,48 @@ func TestSetupSelectionAndLaunch(t *testing.T) {
 
 }
 
+func TestInteractiveSetupSaveFailure(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	t.Setenv("WRANGLR_BLOCK_SAVE", "yes")
+	stdout, stderr, code := callManagedCLI("setup", "--interactive")
+	if code != 1 || strings.Contains(stdout+stderr, "Verification saved.") || strings.Contains(stdout, "Verified personal") {
+		t.Fatal(code, stdout, stderr)
+	}
+	assertTranscriptOrder(t, stdout, "Exit the setup session to save verification", "Checking the setup handoff")
+	assertTranscriptOrder(t, stderr, "Could not save verification.", "Check space and write permissions", f.p.state)
+}
+
+func TestSetupMissingEvidenceOmitsAttemptLocator(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	t.Setenv("WRANGLR_REMOVE_EVIDENCE", ".")
+	stdout, stderr, code := callManagedCLI("setup", "--interactive")
+	assertTranscriptOrder(t, stdout, "Exit the setup session to save verification", "Checking the setup handoff")
+	attempt := filepath.Join(f.p.state, contents(t, filepath.Join(f.p.state, "setup.lock")))
+	assertAbsent(t, attempt)
+	assertAbsent(t, filepath.Join(f.p.state, "verified.json"))
+	if code != 1 || strings.Contains(stdout, "Verified personal") || strings.Contains(stdout+stderr, "Verification saved.") ||
+		strings.Contains(stdout+stderr, attempt) || strings.Contains(stderr, "retained attempt") || strings.Contains(stderr, "Private evidence:") {
+		t.Fatal(code, stdout, stderr)
+	}
+	assertTranscriptOrder(t, stderr, "Cannot confirm setup handoff proof evidence", "Run wranglr setup to review and complete a fresh proof")
+}
+
 func TestDoctorMissingVerification(t *testing.T) {
 	f := newFixture(t)
 	f.writeCookbook(t, f.p.personal, "", "")
 	stdout, stderr, code := callManagedCLI("doctor")
-	const status = "Cookbook: not set up"
+	const status = "FAIL Verified cookbook: " + setupRequired
 	if code != 1 || !slices.Contains(strings.Split(stdout, "\n"), status) ||
 		!slices.Contains(strings.Split(stderr, "\n"), setupRequired) ||
-		strings.Contains(stderr, status) || strings.Contains(stdout, setupRequired) {
+		strings.Contains(stderr, status) || !strings.Contains(stdout, "Not checked Recipe prerequisites") || !strings.Contains(stdout, "Not checked Recipe readiness") {
 		t.Fatalf("doctor exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	output := stdout + stderr
-	for _, unexpected := range []string{"Verified cookbook:", errVerificationMissing.Error(), "Recipe prerequisites:", "Recipe readiness:"} {
+	for _, unexpected := range []string{errVerificationMissing.Error(), "PASS Recipe prerequisites:", "PASS Recipe readiness:", "Ready to start:"} {
 		if strings.Contains(output, unexpected) {
 			t.Errorf("unexpected %q in doctor output %q", unexpected, output)
 		}
@@ -1034,14 +1084,15 @@ func TestDoctorVerificationErrors(t *testing.T) {
 			f.writeCookbook(t, f.p.personal, "", "")
 			test.prepare(t, f)
 			stdout, stderr, code := callManagedCLI("doctor")
-			const repair = "Saved project verification could not be confirmed. Inspect the verified selection and use `wranglr setup --interactive` for explicit repair:"
-			if code != 1 || !strings.Contains(stderr, repair) || strings.Contains(stdout, repair) ||
+			const repair = doctorRepair
+			if code != 1 || strings.TrimSpace(stderr) != repair || !strings.Contains(stdout, "FAIL Verified cookbook: "+repair) ||
 				strings.Contains(stdout+stderr, "Cookbook: not set up") || strings.Contains(stdout+stderr, setupRequired) {
 				t.Fatalf("doctor exit %d, stdout %q, stderr %q", code, stdout, stderr)
 			}
+			_, _, cause := f.p.verified()
 			for _, diagnostic := range test.diagnostics {
-				if !strings.Contains(stderr, diagnostic) {
-					t.Errorf("stderr %q lacks %q", stderr, diagnostic)
+				if cause == nil || !strings.Contains("Verified cookbook: "+cause.Error(), diagnostic) {
+					t.Errorf("underlying verification error %v lacks %q", cause, diagnostic)
 				}
 			}
 		})
@@ -1055,9 +1106,9 @@ func TestDoctorVerifiedCookbook(t *testing.T) {
 	expect(t, 0, "Verified personal", "setup")
 	stdout, stderr, code := callManagedCLI("doctor")
 	lines := strings.Split(stdout, "\n")
-	verified := fmt.Sprintf("Verified cookbook: personal at %s (fixture remote)", f.p.personal)
+	verified := "PASS Verified cookbook: personal"
 	if code != 0 || stderr != "" || strings.Contains(stdout, "Cookbook: not set up") ||
-		!slices.Contains(lines, verified) || !slices.Contains(lines, "Recipe readiness: passed") {
+		!slices.Contains(lines, verified) || !slices.Contains(lines, "PASS Recipe readiness: passed") || !strings.HasSuffix(stdout, "Ready to start: wranglr\n") || strings.Contains(stdout, "Managed launcher") {
 		t.Fatalf("doctor exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
@@ -1068,7 +1119,7 @@ func TestDoctorRechecksInputsAfterReadiness(t *testing.T) {
 	t.Setenv("WRANGLR_SELECTION", "personal")
 	expect(t, 0, "Verified personal", "setup")
 	write(t, filepath.Join(f.base, "change-during-readiness"), "", 0600)
-	expect(t, 1, "verified inputs changed", "doctor")
+	expect(t, 1, "Verified inputs changed", "doctor")
 }
 
 func TestSetupKeepsUnconfirmedCleanupEvidence(t *testing.T) {
@@ -1126,9 +1177,14 @@ func TestSetupRefusesPreviousActiveProofBeforeCleanupMarker(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
-	f.checkCalls(t, []string{"setup"}, "", 1,
-		fmt.Sprintf("a previous setup proof is still active. Wait for it to finish cleanup before running setup again. Private evidence: %q", filepath.Join(attempt, "evidence")),
-		nil, "")
+	const blocker = "a previous setup proof is still active. Wait for it to finish cleanup before running setup again."
+	_, stderr, code := callManagedCLI("setup")
+	if code != 1 || strings.TrimSpace(stderr) != blocker {
+		t.Fatal(code, stderr)
+	}
+	evidence := filepath.Join(attempt, "evidence")
+	mkdir(t, evidence)
+	f.checkCalls(t, []string{"setup"}, "", 1, fmt.Sprintf("%s\nPrivate evidence: %q", blocker, evidence), nil, "")
 	entries, err := filepath.Glob(filepath.Join(f.p.state, "setup-*"))
 	if err != nil || !slices.Equal(entries, []string{attempt}) {
 		t.Fatalf("blocked setup created another attempt: %v %v", entries, err)
@@ -1240,12 +1296,22 @@ func TestMissingToolsDisabledSkillsAndReadiness(t *testing.T) {
 	f.checkCalls(t, []string{"doctor"}, "", 1, "$wranglr:wranglr-setup", pluginListingCalls, f.p.personal, "readiness")
 	t.Setenv("WRANGLR_SKILL", "")
 	t.Setenv("WRANGLR_OLD_CODEX", "yes")
-	expect(t, 1, "upgrade codex", "doctor")
+	stdout, stderr, code := callManagedCLI("doctor")
+	if code != 1 || !strings.HasPrefix(stderr, "Missing or unsupported Codex. upgrade codex") || strings.Contains(stdout+stderr, "Ready to start:") {
+		t.Fatal(code, stdout, stderr)
+	}
+	assertTranscriptOrder(t, stdout, "PASS Git:", "FAIL Codex:", "upgrade codex", "PASS Git checkout:", "Not checked Setup and Lead skills:", "PASS Verified cookbook:", "PASS Recipe readiness:")
 	t.Setenv("WRANGLR_OLD_CODEX", "")
 	unavailable := filepath.Join(f.base, "unavailable")
 	write(t, unavailable, "", 0600)
-	for _, args := range [][]string{nil, {"fork", fixtureID}, {"doctor"}} {
+	for _, args := range [][]string{nil, {"fork", fixtureID}} {
 		expect(t, 1, "required service unavailable", args...)
+	}
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--verbose"}} {
+		status, out := invoke("", args...)
+		if status != 1 || !strings.HasPrefix(out, "Recipe readiness failed.") || strings.Contains(out, "required service unavailable") || strings.Contains(out, "Ready to start:") {
+			t.Fatal(status, out)
+		}
 	}
 	if err := os.Remove(unavailable); err != nil {
 		t.Fatal(err)
@@ -1269,12 +1335,19 @@ func TestMissingToolsDisabledSkillsAndReadiness(t *testing.T) {
 	}
 	f.checkCalls(t, nil, "", 1, "wranglr-no-such-prereq", nil, "")
 	f.checkCalls(t, []string{"fork", fixtureID}, "", 1, "wranglr-no-such-prereq", nil, "")
-	f.checkCalls(t, []string{"doctor"}, "", 1, "wranglr-no-such-prereq", modelFreeCalls, "")
+	_, blocked := f.checkCalls(t, []string{"doctor"}, "", 1, "wranglr-no-such-prereq", modelFreeCalls, "")
+	assertTranscriptOrder(t, blocked, "Install", "PASS Git:", "FAIL Recipe prerequisites:", "Not checked Recipe readiness:")
+	if strings.Contains(blocked, "Ready to start:") {
+		t.Fatal(blocked)
+	}
 	empty := filepath.Join(f.base, "empty-path")
 	mkdir(t, empty)
 	t.Setenv("PATH", empty)
-	expect(t, 1, "install git", "doctor")
-	expect(t, 1, "install codex", "doctor")
+	stdout, stderr, code = callManagedCLI("doctor")
+	if code != 1 || !strings.HasPrefix(stderr, "Missing or unsupported Git. install git") || strings.Contains(stdout+stderr, "Ready to start:") {
+		t.Fatal(code, stdout, stderr)
+	}
+	assertTranscriptOrder(t, stdout, "FAIL Git:", "install git", "FAIL Codex:", "install codex", "Not checked Git checkout:", "Not checked Setup and Lead skills:", "Not checked Verified cookbook:", "Not checked Recipe prerequisites:", "Not checked Recipe readiness:")
 }
 
 func TestProofEvidenceAndFailures(t *testing.T) {
@@ -1454,4 +1527,83 @@ func TestProofEventsRejectInvalidStreams(t *testing.T) {
 			t.Errorf("accepted invalid event stream %q", raw)
 		}
 	}
+}
+
+func TestSetupAndDoctorOutputModes(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "prerequisites = ['sh', 'git']\n")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	for _, args := range [][]string{{"setup", "--interactive", "--verbose"}, {"setup", "--verbose", "--interactive"}} {
+		_, out := f.checkCalls(t, args, "", 0, "Verification saved", handoffCalls(modelFreeCalls, "--cd"), f.p.personal, "readiness", "prepare", "start", "resume", "collect", "stop")
+		assertTranscriptOrder(t, out, "Locating", f.root, f.p.personal, "Opening the setup conversation", "Exit the setup session to save verification", "Checking the setup handoff", "Verified personal", "Verification saved", "wranglr doctor")
+	}
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--verbose"}} {
+		_, out := f.checkCalls(t, args, "", 0, "Ready to start: wranglr", modelFreeCalls, f.p.personal, "readiness")
+		assertTranscriptOrder(t, out, "PASS Git:", "PASS Codex:", "PASS Git checkout:", "PASS Setup and Lead skills:", "PASS Verified cookbook: personal", "PASS Recipe prerequisites:", "\"sh\"", "\"git\"", "PASS Recipe readiness: passed", "Ready to start: wranglr")
+		if strings.Contains(out, "\x1b") || strings.Contains(out, "Managed launcher") || strings.Contains(out, f.root) != (len(args) > 1) || strings.Contains(out, f.p.personal) != (len(args) > 1) {
+			t.Fatal(out)
+		}
+	}
+	for _, args := range [][]string{{"setup", "--verbose", "--verbose"}, {"setup", "--interactive", "--interactive"}, {"setup", "wrong"}, {"doctor", "--interactive"}, {"doctor", "--verbose", "extra"}} {
+		expect(t, 2, "Usage:", args...)
+	}
+	// A child may emit arbitrary multiline output even on a successful version query.
+	codex := filepath.Join(f.base, "bin", "codex")
+	write(t, codex, "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'codex-cli 0.172.0\\nFAKE_SECRET\\n';exit 0;fi\n"+strings.TrimPrefix(contents(t, codex), "#!/bin/sh\n"), 0700)
+	write(t, filepath.Join(f.base, "unsafe-readiness"), "", 0600)
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--verbose"}} {
+		stdout, stderr, code := callManagedCLI(args...)
+		if code != 1 || !strings.HasPrefix(stderr, "Recipe readiness failed.") || !strings.Contains(stdout, "FAIL Recipe readiness:") || strings.Contains(stdout+stderr, "FAKE_SECRET") || strings.Contains(stdout, "Ready to start:") {
+			t.Fatal(code, stdout, stderr)
+		}
+	}
+	t.Setenv("WRANGLR_SELECTION", "")
+	code, out := invoke("", "setup", "--verbose")
+	if code != 1 || strings.Contains(out, "FAKE_SECRET") || strings.Contains(out, "Verification saved.") || !strings.Contains(out, "0.172.0") {
+		t.Fatal(code, out)
+	}
+}
+
+func TestDoctorInitializationFailures(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("XDG_STATE_HOME", f.root)
+	for _, override := range []bool{false, true} {
+		unsetTemp(t)
+		if override {
+			t.Setenv("TMPDIR", f.base)
+		}
+		stdout, stderr, code := callManagedCLI("doctor")
+		if code != 1 || strings.Contains(stdout+stderr, "Ready to start:") || strings.Contains(stdout+stderr, doctorRepair) ||
+			!strings.Contains(stderr, "set XDG_STATE_HOME outside the consumer Git checkout") || strings.Count(stderr, "\n") != 1 {
+			t.Fatal(code, stdout, stderr)
+		}
+		if override {
+			assertTranscriptOrder(t, stdout, "PASS Git checkout:", "FAIL Project state:", "Not checked Verified cookbook:", "Not checked Recipe prerequisites:", "Not checked Recipe readiness:")
+		} else {
+			assertTranscriptOrder(t, stdout, "FAIL Host scratch:", "Not checked Git:", "Not checked Codex:", "Not checked Git checkout:", "Not checked Setup and Lead skills:", "Not checked Verified cookbook:", "Not checked Recipe prerequisites:", "Not checked Recipe readiness:")
+			assertAbsent(t, f.codexLog)
+		}
+	}
+}
+
+func TestDoctorTerminalLabels(t *testing.T) {
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
+	fixtureOK(os.Unsetenv("NO_COLOR"))
+	if pass, fail := doctorLabels(true); pass != "\x1b[32m✓\x1b[0m" || fail != "\x1b[31m✗\x1b[0m" {
+		t.Fatal(pass, fail)
+	}
+	plain := func(terminal bool) {
+		t.Helper()
+		if pass, fail := doctorLabels(terminal); pass != "PASS" || fail != "FAIL" {
+			t.Fatal(pass, fail)
+		}
+	}
+	plain(false)
+	t.Setenv("LC_ALL", "C")
+	plain(true)
+	t.Setenv("LC_ALL", "C.UTF-8")
+	t.Setenv("NO_COLOR", "1")
+	plain(true)
 }

@@ -17,6 +17,14 @@ import (
 
 const localMarket = "wranglr-local"
 
+// Keep the full Lead and installer error while exposing safe guidance to Setup and Doctor.
+type guidedPluginError struct {
+	error
+	guidance skillGuidance
+}
+
+func (e guidedPluginError) Unwrap() []error { return []error{e.guidance, e.error} }
+
 type pluginBinding struct {
 	market, source, ref, root string
 }
@@ -152,15 +160,17 @@ func (p pluginClient) checkVersion() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), nativeTimeout)
 	defer cancel()
 	out, err := p.output(ctx, "--version")
+	var version string
 	if err == nil {
-		err = requireToolVersion("codex", "codex-cli ", strings.TrimSpace(string(out)), minimumCodex)
+		version = strings.TrimSpace(string(out))
+		err = requireToolVersion("codex", "codex-cli ", version, minimumCodex)
 	} else if !errors.Is(err, errPluginHomeChanged) {
 		err = fmt.Errorf("install codex 0.172.0 or newer and make it available on PATH: %w", err)
 	}
 	if err != nil {
-		return "", pluginStep("check Codex version", err)
+		return version, pluginStep("check Codex version", err)
 	}
-	return strings.TrimSpace(string(out)), p.checkHome()
+	return version, p.checkHome()
 }
 
 func (p pluginClient) plugin(result any, args ...string) error {
@@ -252,7 +262,7 @@ func (p pluginClient) discovery(e *pluginEvidence) (err error) {
 		return err
 	}
 	if startup.CodexHome != p.home {
-		return fmt.Errorf("Codex initialized in unexpected home %s", startup.CodexHome)
+		return guidedPluginError{fmt.Errorf("Codex initialized in unexpected home %s", startup.CodexHome), homeProblem}
 	}
 	if err := encoder.Encode(map[string]string{"method": "initialized"}); err != nil {
 		return err
@@ -323,23 +333,23 @@ func (p pluginClient) listings(e *pluginEvidence) error {
 		return err
 	}
 	if markets.Marketplaces == nil {
-		return errors.New("missing marketplace list")
+		return skillGuidance("missing marketplace list")
 	}
 	for _, m := range markets.Marketplaces {
 		if m.Name == "" {
-			return errors.New("ambiguous marketplace identity")
+			return skillGuidance("ambiguous marketplace identity")
 		}
 		if m.Name != localMarket {
 			continue
 		}
 		if e.market != "" || !filepath.IsAbs(m.Root) || filepath.Clean(m.Root) != m.Root || !m.MarketplaceSource.valid() {
-			return errors.New("ambiguous wranglr-local marketplace registration")
+			return skillGuidance("ambiguous wranglr-local marketplace registration")
 		}
 		e.market = m.Root
 		e.source = m.MarketplaceSource
 		if m.Ref != "" {
 			if e.source.Ref != "" && canonicalPluginRef(m.Ref) != canonicalPluginRef(e.source.Ref) {
-				return errors.New("conflicting marketplace refs")
+				return skillGuidance("conflicting marketplace refs")
 			}
 			e.source.Ref = m.Ref
 		}
@@ -349,30 +359,30 @@ func (p pluginClient) listings(e *pluginEvidence) error {
 		return err
 	}
 	if plugins.Installed == nil || plugins.Available == nil {
-		return errors.New("incomplete native plugin listing")
+		return skillGuidance("incomplete native plugin listing")
 	}
 	for i, v := range append(plugins.Installed, plugins.Available...) {
 		if v.Name == "" || v.MarketplaceName == "" || v.PluginID != v.Name+"@"+v.MarketplaceName {
-			return errors.New("ambiguous native plugin identity")
+			return skillGuidance("ambiguous native plugin identity")
 		}
 		if v.Name != "wranglr" && v.MarketplaceName != localMarket {
 			continue
 		}
 		if v.PluginID != pluginID || e.listing.PluginID != "" || v.Installed == nil || v.Enabled == nil || *v.Installed != (i < len(plugins.Installed)) || !stablePluginVersion.MatchString(v.Version) {
-			return errors.New("partial or ambiguous Wranglr plugin listing")
+			return skillGuidance("partial or ambiguous Wranglr plugin listing")
 		}
 		if e.market == "" || !v.MarketplaceSource.valid() || v.MarketplaceSource.SourceType != e.source.SourceType || v.MarketplaceSource.Source != e.source.Source || v.Source.Source != "local" || v.Source.Path != filepath.Join(e.market, "wranglr") {
-			return errors.New("installed plugin source disagrees with marketplace")
+			return skillGuidance("installed plugin source disagrees with marketplace")
 		}
 		e.listing = v
 		if !*v.Installed {
 			if *v.Enabled || v.InstalledPath != nil || v.InstalledVersion != nil {
-				return errors.New("conflicting available plugin record")
+				return skillGuidance("conflicting available plugin record")
 			}
 			continue
 		}
 		if !*v.Enabled {
-			return errors.New("Wranglr is disabled. Inspect effective plugin configuration")
+			return skillGuidance("Wranglr is disabled. Inspect effective plugin configuration")
 		}
 		e.installed = true
 	}
@@ -411,22 +421,22 @@ func (p *pluginClient) inspect(expected string, allowDisabledSetup bool, require
 		return false, err
 	}
 	if e.ref != prior.ref {
-		return false, errors.New("effective Wranglr Git ref changed during discovery")
+		return false, skillGuidance("effective Wranglr Git ref changed during discovery")
 	}
 	// Each required skill must be unique, enabled and at its exact path
 	// under the same installed root in both observations.
 	if current != installed || e.root != prior.root {
-		return false, errors.New("Wranglr installation changed during discovery")
+		return false, skillGuidance("Wranglr installation changed during discovery")
 	}
 	if !current {
 		return false, p.checkHome()
 	}
 	if err := e.files.verify(); err != nil {
-		return false, err
+		return false, guidedPluginError{err, "verify Wranglr plugin files after discovery"}
 	}
 	binding := pluginBinding{e.market, e.source.Source, e.ref, e.root}
 	if p.binding.root != "" && p.binding != binding {
-		return false, errors.New("Wranglr installation changed before handoff")
+		return false, skillGuidance("Wranglr installation changed before handoff")
 	}
 	p.files, p.version, p.binding, p.required = e.files, e.version, binding, required
 	return true, p.checkHome()
@@ -443,38 +453,41 @@ func (p pluginClient) discoveredNames(e *pluginEvidence, allowDisabledSetup bool
 	names := map[string]bool{}
 	for _, skill := range e.skills {
 		if skill.Name == "" || skill.Path == "" {
-			return nil, errors.New("incomplete Codex skill discovery")
+			return nil, skillGuidance("incomplete Codex skill discovery")
 		}
 		affiliated := strings.HasPrefix(skill.Plugin, "wranglr@") || strings.HasPrefix(skill.Name, "wranglr:") || within(cache, skill.Path)
 		if !affiliated {
 			for _, required := range e.required {
 				local := strings.TrimPrefix(required, "wranglr:")
 				if skill.Name == local || strings.HasSuffix(skill.Name, ":"+local) {
-					return nil, errors.New("ambiguous Wranglr discovery; competing skill shadows " + required)
+					return nil, skillGuidance("ambiguous Wranglr discovery; competing skill shadows " + required)
 				}
 			}
 			continue
 		}
 		if skill.Plugin != pluginID || names[skill.Name] || !strings.HasPrefix(skill.Name, "wranglr:") {
+			if slices.Contains(e.required, setupSkill) {
+				return nil, skillGuidance("Ambiguous Wranglr skills. Inspect the selected home and effective configuration, then install or enable only the intended plugin.")
+			}
 			return nil, errors.New("ambiguous Wranglr discovery; install or enable only the intended Lead")
 		}
 		name := strings.TrimPrefix(skill.Name, "wranglr:")
 		switch name {
 		case "wranglr-lead", "wranglr-setup", "wranglr-execution", "wranglr-review":
 		default:
-			return nil, errors.New("unexpected Wranglr skill")
+			return nil, skillGuidance("unexpected Wranglr skill")
 		}
 		mustEnable := slices.Contains(e.required, skill.Name) || p.installPolicy && !(allowDisabledSetup && skill.Name == setupSkill)
 		if skill.Enabled == nil || mustEnable && !*skill.Enabled {
-			return nil, fmt.Errorf("enable Codex skill $%s from %s. Inspect effective configuration", skill.Name, pluginID)
+			return nil, skillGuidance(fmt.Sprintf("enable Codex skill $%s from %s. Inspect effective configuration", skill.Name, pluginID))
 		}
 		root := filepath.Dir(filepath.Dir(filepath.Dir(skill.Path)))
 		version := filepath.Base(root)
 		if !stablePluginVersion.MatchString(version) {
-			return nil, fmt.Errorf("invalid Wranglr skill version. Follow manual upgrade instructions to install version %s or a compatible release", pluginVersion)
+			return nil, skillGuidance(fmt.Sprintf("invalid Wranglr skill version. Follow manual upgrade instructions to install version %s or a compatible release", pluginVersion))
 		}
 		if root != filepath.Join(cache, version) || skill.Path != filepath.Join(root, "skills", name, "SKILL.md") || e.root != "" && root != e.root {
-			return nil, errors.New("unexpected Wranglr skill path")
+			return nil, skillGuidance("unexpected Wranglr skill path")
 		}
 		e.root, e.version = root, version
 		// A disabled Setup still counts as present for duplicate and partial-state checks.
@@ -484,16 +497,16 @@ func (p pluginClient) discoveredNames(e *pluginEvidence, allowDisabledSetup bool
 		for _, skill := range e.skills {
 			if skill.Plugin == pluginID {
 				if _, err := e.files.read(skill.Path, smallFileLimit); err != nil {
-					return nil, fmt.Errorf("verify installed skill: %w", err)
+					return nil, skillStage("verify installed skill", err)
 				}
 			}
 		}
 		version, err := e.files.manifest(e.root)
 		if err != nil {
-			return nil, fmt.Errorf("verify installed plugin manifest: %w", err)
+			return nil, skillStage("verify installed plugin manifest", err)
 		}
 		if version != e.version {
-			return nil, errors.New("installed plugin manifest disagrees with cache version")
+			return nil, skillGuidance("installed plugin manifest disagrees with cache version")
 		}
 		e.contractErr = e.files.compatibility(e.root, version)
 	}
@@ -503,7 +516,7 @@ func (p pluginClient) discoveredNames(e *pluginEvidence, allowDisabledSetup bool
 func (e *pluginEvidence) classify(expected, home string, names map[string]bool) (bool, error) {
 	for id := range e.config.Plugins {
 		if name, market, _ := strings.Cut(id, "@"); (name == "wranglr" || market == localMarket) && id != pluginID {
-			return false, errors.New("conflicting Wranglr plugin in effective configuration")
+			return false, skillGuidance("conflicting Wranglr plugin in effective configuration")
 		}
 	}
 	if err := e.registration(home, expected); err != nil {
@@ -513,10 +526,10 @@ func (e *pluginEvidence) classify(expected, home string, names map[string]bool) 
 	if explicit {
 		var cfg struct{ Enabled *bool }
 		if json.Unmarshal(raw, &cfg) != nil || cfg.Enabled == nil {
-			return false, errors.New("explicit Wranglr configuration needs manual inspection")
+			return false, skillGuidance("explicit Wranglr configuration needs manual inspection")
 		}
 		if !*cfg.Enabled {
-			return false, errors.New("Wranglr explicitly disabled; set enabled = true only if intended")
+			return false, skillGuidance("Wranglr explicitly disabled; set enabled = true only if intended")
 		}
 	}
 	// Codex may substitute the catalog version. Require the snapshot to explain it.
@@ -524,23 +537,23 @@ func (e *pluginEvidence) classify(expected, home string, names map[string]bool) 
 	if e.market != "" {
 		snapshot, err := e.files.manifest(filepath.Join(e.market, "wranglr"))
 		if err != nil {
-			return false, fmt.Errorf("verify marketplace snapshot: %w", err)
+			return false, skillStage("verify marketplace snapshot", err)
 		}
 		wrongPin := pinned && (pin != snapshot || e.installed && pin != e.version)
 		unexplainedVersion := e.listing.PluginID != "" && e.listing.Version != snapshot && e.listing.Version != e.version
 		if wrongPin || unexplainedVersion {
-			return false, errors.New("marketplace snapshot, release pin or listed version disagrees with installed evidence")
+			return false, skillGuidance("marketplace snapshot, release pin or listed version disagrees with installed evidence")
 		}
 	}
 	if e.installed && explicit {
 		for _, name := range e.required {
 			if !names[name] {
-				return false, fmt.Errorf("install or enable $%s from %s", name, pluginID)
+				return false, skillGuidance(fmt.Sprintf("install or enable $%s from %s", name, pluginID))
 			}
 		}
 		v := e.listing
 		if e.root == "" || v.InstalledPath != nil && *v.InstalledPath != e.root || v.InstalledVersion != nil && *v.InstalledVersion != e.version {
-			return false, errors.New("native installed path or version disagrees with installed manifest")
+			return false, skillGuidance("native installed path or version disagrees with installed manifest")
 		}
 		if e.contractErr != nil {
 			return false, e.contractErr
@@ -558,14 +571,14 @@ func (e *pluginEvidence) classify(expected, home string, names map[string]bool) 
 			continue
 		}
 		if err != nil || !info.IsDir() || path == cache {
-			return false, errors.New("partial or redirected Wranglr cache; inspect it before manual recovery")
+			return false, skillGuidance("partial or redirected Wranglr cache; inspect it before manual recovery")
 		}
 	}
 	if !explicit && !e.installed && len(names) == 0 && e.ref != "" {
-		return false, errors.New("Wranglr plugin missing. Run codex plugin add wranglr@wranglr-local for the verified Git registration")
+		return false, skillGuidance("Wranglr plugin missing. Run codex plugin add wranglr@wranglr-local for the verified Git registration")
 	}
 	if explicit || e.installed || len(names) != 0 || e.market != expected {
-		return false, fmt.Errorf("partial Wranglr state: inspect %s and $%s before manual recovery", pluginID, leadSkill)
+		return false, skillGuidance(fmt.Sprintf("partial Wranglr state: inspect %s and $%s before manual recovery", pluginID, leadSkill))
 	}
 	return false, nil
 }

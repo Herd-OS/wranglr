@@ -292,3 +292,47 @@ func TestPluginMarketplaceIndexKeys(t *testing.T) {
 		expect(t, 1, "invalid wranglr-local marketplace index", "plugin", "install")
 	}
 }
+
+func TestPluginSetupAndDoctorDiagnostics(t *testing.T) {
+	f := newFixture(t)
+	f.writeCookbook(t, f.p.personal, "", "")
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--verbose"}, {"setup"}, {"setup", "--verbose"}} {
+		t.Setenv("WRANGLR_SKILL", "")
+		t.Setenv("WRANGLR_GIT_REF", "plugin-v2.0.0")
+		f.checkCalls(t, args, "", 1, "release pin", pluginListingCalls, "")
+
+		t.Setenv("WRANGLR_GIT_REF", "plugin-stable")
+		for _, fault := range []string{"path", "version"} {
+			t.Setenv("WRANGLR_LIST_FAULT", fault)
+			f.checkCalls(t, args, "", 1, "native installed path or version disagrees", pluginListingCalls, "")
+		}
+		t.Setenv("WRANGLR_LIST_FAULT", "")
+		t.Setenv("WRANGLR_SKILL", "unsafe-reply")
+		_, out := f.checkCalls(t, args, "", 1, "Codex skill discovery failed", pluginDiscoveryCalls, "")
+		if strings.Contains(out, "PRIVATE_NATIVE") || strings.Contains(out, "Ready to start:") {
+			t.Fatal(out)
+		}
+	}
+	t.Setenv("WRANGLR_SKILL", "")
+	// Fail only the first discovery after the successful setup preflight.
+	pluginInterleave(t, f.base+"/bin/codex", `
+if test "$1" = app-server; then
+  printf + >> "$CODEX_HOME/discoveries"
+  if test "$(cat "$CODEX_HOME/discoveries")" = +++; then
+    export WRANGLR_SKILL=unsafe-reply
+  fi
+fi`)
+	_, out := f.checkCalls(t, []string{"setup", "--verbose"}, "", 1, "Codex skill discovery failed",
+		slices.Concat(pluginInspectCalls, pluginDiscoveryCalls[1:]), "")
+	if strings.Contains(out, "PRIVATE_NATIVE") || strings.Contains(out, "Verification saved.") {
+		t.Fatal(out)
+	}
+
+	t.Setenv("CODEX_HOME", filepath.Join(f.base, "missing-home"))
+	for _, args := range [][]string{{"doctor"}, {"setup"}} {
+		_, out := f.checkCalls(t, args, "", 1, homeProblem, nil, "")
+		if strings.Contains(out, "install codex") || strings.Contains(out, "upgrade codex") {
+			t.Fatal(out)
+		}
+	}
+}

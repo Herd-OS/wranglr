@@ -221,12 +221,43 @@ type nativeSkill struct {
 	Enabled bool
 }
 
+// Only local guidance with validated identifiers may appear in setup and
+// Doctor. Native failures can contain arbitrary text, including instructions.
+type skillGuidance string
+
+func (g skillGuidance) Error() string { return string(g) }
+
+func skillStage(stage skillGuidance, err error) error {
+	return fmt.Errorf("%w: %w", stage, err)
+}
+
+func (p pluginClient) skillProblem(err error) error {
+	if errors.Is(err, errPluginHomeChanged) || p.checkHome() != nil {
+		return errors.New(homeProblem)
+	}
+	if guidance, ok := errors.AsType[skillGuidance](err); ok {
+		return guidance
+	}
+	if failure, ok := errors.AsType[*pluginFailure](err); ok {
+		switch failure.step {
+		case "Codex app-server discovery":
+			return errors.New("Codex skill discovery failed. Check the local Codex configuration and Wranglr plugin.")
+		case "codex plugin marketplace list", "codex plugin list":
+			return errors.New("Cannot read Codex marketplace or plugin listings. Inspect the selected home and effective configuration.")
+		}
+	}
+	return errors.New("Cannot verify the Wranglr installation. Inspect the selected Codex home, marketplace source and effective configuration.")
+}
+
 func (p *pluginClient) requireInstalled(required ...string) error {
 	current, err := p.inspect("", !slices.Contains(required, setupSkill), required...)
 	if err == nil && !current {
-		err = fmt.Errorf("install or enable %s to make $%s available", pluginID, required[0])
+		err = skillGuidance(fmt.Sprintf("install or enable %s to make $%s available", pluginID, required[0]))
 	}
 	if err != nil {
+		if slices.Contains(required, setupSkill) {
+			return p.skillProblem(err)
+		}
 		return p.recovery(pluginStep("inspect Wranglr plugin", err))
 	}
 	return nil
@@ -243,19 +274,22 @@ func (c cli) interactive(root string, args ...string) error {
 		}
 		args = slices.Insert(args, offset, "-c", `approvals_reviewer="auto_review"`)
 	}
-	handoff := "Lead handoff"
-	if slices.Contains(c.pluginHome.required, setupSkill) {
-		handoff = "Setup handoff"
+	setup := slices.Contains(c.pluginHome.required, setupSkill)
+	handoffFailure := func(step string, err error) error {
+		if setup {
+			return c.pluginHome.skillProblem(skillStage("Cannot verify Wranglr plugin handoff", err))
+		}
+		return c.pluginHome.recovery(pluginStep(step, err))
 	}
 	cmd := exec.Command("codex", args...)
 	cmd.Dir = root
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.in, c.out, c.err
 	if c.pluginHome.anchor != nil {
 		if err := c.pluginHome.bind(cmd); err != nil {
-			return c.pluginHome.recovery(pluginStep(handoff, err))
+			return handoffFailure("Lead handoff", err)
 		}
 		if err := c.pluginHome.files.verify(); err != nil {
-			return c.pluginHome.recovery(pluginStep("plugin handoff", err))
+			return handoffFailure("plugin handoff", err)
 		}
 		// A setup login or project readiness check can outlive discovery.
 		// Require fresh native evidence and recheck the original files as well.
@@ -264,15 +298,18 @@ func (c cli) interactive(root string, args ...string) error {
 			return err
 		}
 		if err := previous.verify(); err != nil {
-			return c.pluginHome.recovery(pluginStep("plugin handoff", err))
+			return handoffFailure("plugin handoff", err)
 		}
 		if err := c.pluginHome.checkHome(); err != nil {
-			return c.pluginHome.recovery(pluginStep("plugin handoff", err))
+			return handoffFailure("plugin handoff", err)
 		}
 	}
 	if err := cmd.Run(); err != nil {
+		if setup {
+			return errors.New("The Codex setup session did not finish successfully.")
+		}
 		if c.pluginHome.anchor != nil {
-			return c.pluginHome.recovery(pluginStep(handoff, fmt.Errorf("Codex session ended: %w", err)))
+			return c.pluginHome.recovery(pluginStep("Lead handoff", fmt.Errorf("Codex session ended: %w", err)))
 		}
 		return fmt.Errorf("Codex session ended: %w", err)
 	}
