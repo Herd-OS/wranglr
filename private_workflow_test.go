@@ -108,3 +108,68 @@ func TestCappedPrivateReview(t *testing.T) {
 	fixtureOK(d.preDraftBinding.verify(p.directory(), p, d.localContinuationDecision, out, book, nil))
 	checkLocalRemoteTripwire(t, "capped repair", origin.remoteLog)
 }
+
+func TestJobStatusRecoveredRepairGrantAdmission(t *testing.T) {
+	origin := runOriginWithChecks(t, t, "rounds-private-original", privateRepairSpec, grantRepair, repairCheckNames, false)
+	ctx, p := t.Context(), origin.plan
+	dir := p.directory()
+	prior := fixtureValue(verifiedContinuationTerminal(ctx, dir, p, origin.out.Candidate))
+	assertPrivateChecks(t, p, prior)
+	d := fourBlockerDecision(t, p, prior, false)
+	expected := privateOriginExpectations{handoffDigest(p), ownerFixtureDigests(prior)}
+	want := preDraftBinding{expected.handoff, expected.reviews}
+	fixtureOK(d.verifyPrivateGroups(prior, privateRepairSpec, true))
+	fixtureOK(want.verify(dir, p, d, prior, fixtureValue(p.currentCookbook()), nil))
+	fixtureOK(unusedPrivateSlot(dir))
+	record := func(name string) string { return contents(t, filepath.Join(dir, name)) }
+	original := map[string]string{}
+	for _, name := range []string{handoffFile, draftDecisionFile, draftReviewFile, jobRecordFile, jobCleanupFile} {
+		original[name] = record(name)
+	}
+	writers := 0
+	command := cli{preDraftWriter: func(ctx context.Context, op, id, mode string) (jobOutcome, error) {
+		writers++
+		child := filepath.Join(filepath.Dir(dir), id)
+		for name, value := range map[string]string{
+			"candidate": "final", "review-fault": "rounds-private-final", "expected-start": prior.Candidate,
+			"expected-assignment": d.writerAssignment(), "expected-baseline": prior.Candidate,
+		} {
+			write(t, filepath.Join(child, "fixture-"+name), value, 0600)
+		}
+		return executeJobMode(ctx, op, id, mode)
+	}}
+	result, err := admitAndRunPrivateRepair(ctx, d, expected, command.preDraftWriter)
+	if writers != 1 || err != nil {
+		t.Fatalf("expected one writer dispatch, got %d: %v", writers, err)
+	}
+	child := fixtureValue(readSealedJob(filepath.Join(filepath.Dir(dir), result.Child)))
+	claim := fixtureValue(child.readClaimedLocalRepair(dir))
+	assertPrivateClaim(t, child, claim, d)
+	assertPrivateChecks(t, p, result.Terminal)
+	if claim.Closed == nil || claim.Closed.Revision != result.Terminal.Candidate || result.Terminal.Outcome != "reviews_complete_no_findings" ||
+		!reflect.DeepEqual(claim.Local.PreDraft, &want) || !child.RepairProof.PreDraft ||
+		child.Approval.Decision != p.Approval.Decision || child.Approval.DraftOwnerResponse != "" ||
+		child.RepairProof.Appendix != p.CommitID || child.SpecPath != p.SpecPath || child.Approval.Binding.SHA256 != p.Approval.Binding.SHA256 ||
+		*claim.Carried.Corrections != *prior.Consumption.Corrections || *claim.Carried.ActiveSeconds != *prior.Consumption.ActiveSeconds+*d.PlanningSeconds ||
+		!reflect.DeepEqual(child.Approval.Consumption, claim.Carried) || child.Limits.ValidationRepairs != "" {
+		t.Fatal("private repair changed grant, appendix, counters or closure")
+	}
+	saved := record(continuationFile)
+	if _, err := admitAndRunPrivateRepair(ctx, d, expected, command.preDraftWriter); err == nil || !strings.Contains(err.Error(), "slot spent") || writers != 1 {
+		t.Fatalf("spent grant dispatched again or failed for another reason: writers=%d err=%v", writers, err)
+	}
+	retained := fixtureValue(child.readClaimedLocalRepair(dir))
+	assertPrivateClaim(t, child, retained, d)
+	if record(continuationFile) != saved || !reflect.DeepEqual(retained, claim) {
+		t.Fatal("spent reservation, claim or usage changed")
+	}
+	for name, before := range original {
+		if record(name) != before {
+			t.Fatalf("original %s changed", name)
+		}
+	}
+	for _, name := range []string{publicationFile, "delivery.git", preDraftCollectionPin} {
+		assertAbsent(t, filepath.Join(dir, name))
+	}
+	checkLocalRemoteTripwire(t, t.Name(), origin.remoteLog)
+}
