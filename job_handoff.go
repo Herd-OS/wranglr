@@ -67,11 +67,16 @@ func (c cli) repairedCI(id string, h draftHandoff) error {
 	}
 	p, err := readSealedJob(dir)
 	release()
-	if err != nil || p.DraftIntent == nil || p.BaseID != h.Initial.Base {
+	if err != nil || p.DraftIntent == nil || p.JobID != id || p.CommitID != h.Initial.Spec || p.Approval.Binding.SHA256 != h.Initial.Digest {
 		return errors.New("missing sealed repair binding")
 	}
+	// Confirmed replay binds the sealed base B to cleanup T. Poll at the
+	// independently verified live base L, which may have advanced again.
+	if c.liveDraft == nil || c.liveDraft.Refs.GitBase == "" {
+		return errors.New("missing verified live draft")
+	}
 	draft := true
-	d := ciDelivery{Job: id, Decision: p.Approval.Decision, Destination: *p.DraftIntent, Store: filepath.Join(dir, "delivery.git"), PR: h.Initial.Draft, Draft: &draft, Original: p.BaseID, Base: p.BaseID, Head: h.Initial.Final, Policy: h.Policy}
+	d := ciDelivery{Job: id, Decision: p.Approval.Decision, Destination: *p.DraftIntent, Store: filepath.Join(dir, "delivery.git"), PR: h.Initial.Draft, Draft: &draft, Original: p.BaseID, Base: c.liveDraft.Refs.GitBase, Head: h.Initial.Final, Policy: h.Policy}
 	r := c.pollCI(d, false)
 	if err := json.NewEncoder(c.err).Encode(r); err != nil {
 		return err
