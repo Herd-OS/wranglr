@@ -219,7 +219,7 @@ func (f fixture) expectSetupLoginBinding(t *testing.T, auth string) {
 }
 
 func nativeSetupCalls(loginCommands ...string) []string {
-	return append(append(slices.Clone(modelFreeCalls), loginCommands...), "--cd")
+	return handoffCalls(append(slices.Clone(modelFreeCalls), loginCommands...), "--cd")
 }
 
 func TestManagedLoginStatusOutput(t *testing.T) {

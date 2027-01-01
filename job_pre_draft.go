@@ -233,15 +233,23 @@ func (c cli) repairBeforeDraft(id string, run func(context.Context, string, stri
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	prepared, err := preparePrivateContinuation(ctx, d.localContinuationDecision, &d.preDraftBinding)
+	result, err := admitAndRunPrivateRepair(ctx, d.localContinuationDecision, privateOriginExpectations{d.Handoff, d.Reviews}, run)
 	if err != nil {
 		return c.report(err)
 	}
+	return c.planResult(result, nil)
+}
+
+func admitAndRunPrivateRepair(ctx context.Context, d localContinuationDecision, expected privateOriginExpectations, run func(context.Context, string, string, string) (jobOutcome, error)) (preDraftResult, error) {
+	prepared, err := preparePrivateContinuation(ctx, d, &expected)
+	if err != nil {
+		return preDraftResult{}, err
+	}
 	result, err := runPrivateRepair(ctx, prepared, run)
 	if err != nil {
-		return c.report(fmt.Errorf("private repair stopped, inspect job status and reconcile the retained claim before owner disposition: %w", err))
+		return result, fmt.Errorf("private repair stopped, inspect job status and reconcile the retained claim before owner disposition: %w", err)
 	}
-	return c.planResult(result, nil)
+	return result, nil
 }
 
 func runPrivateRepair(ctx context.Context, prepared preparedPlan, run func(context.Context, string, string, string) (jobOutcome, error)) (preDraftResult, error) {

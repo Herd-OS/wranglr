@@ -127,12 +127,21 @@ func toolRow(name, prefix, version, minimum string, err error, verbose bool) doc
 	return row
 }
 
-func skillProblem(err error) string {
-	var local requiredSkillError
-	if errors.As(err, &local) {
-		return local.Error()
+const homeProblem = "Cannot verify the selected Codex home. Check HOME and CODEX_HOME and verify the intended installation before retrying."
+
+// Keep the selected home open for discovery and any subsequent handoff.
+// The caller closes the anchor even when the version check fails.
+func (c *cli) codexRow(root string) doctorRow {
+	var err error
+	c.pluginHome, err = resolvePluginClient(root)
+	if err != nil {
+		return doctorRow{label: "Codex", failed: true, detail: homeProblem}
 	}
-	return "Codex skill discovery failed. Check the local Codex configuration and Wranglr plugin."
+	version, err := c.pluginHome.checkVersion()
+	if errors.Is(err, errPluginHomeChanged) || c.pluginHome.checkHome() != nil {
+		return doctorRow{label: "Codex", failed: true, detail: homeProblem}
+	}
+	return toolRow("Codex", "codex-cli ", version, "0.172.0", err, c.verbose)
 }
 
 const doctorRepair = "Saved project verification could not be confirmed. Inspect and reverify with `wranglr setup --interactive`."
@@ -148,11 +157,14 @@ func (c cli) doctorScratchFailure(err error) int {
 
 func (c cli) doctor() int {
 	git, gitErr := checkGit()
-	codex, codexErr := checkCodex()
 	root, rootErr := gitRoot("")
+	codex := c.codexRow(root)
+	if c.pluginHome.anchor != nil {
+		defer c.pluginHome.anchor.Close()
+	}
 	rows := []doctorRow{
 		toolRow("Git", "git version ", git, "2.0.0", gitErr, c.verbose),
-		toolRow("Codex", "codex-cli ", codex, "0.172.0", codexErr, c.verbose),
+		codex,
 	}
 	skip := func(label, reason string) {
 		rows = append(rows, doctorRow{label: label, detail: reason, skipped: true})
@@ -178,11 +190,11 @@ func (c cli) doctor() int {
 		add("Git checkout", detail, rootErr)
 	}
 	const skills = "Setup and Lead skills"
-	if codexErr == nil && rootErr == nil {
-		err := checkSkills(root, setupSkill, leadSkill)
+	if !codex.failed && rootErr == nil {
+		err := c.pluginHome.requireInstalled(setupSkill, leadSkill)
 		detail := "enabled"
 		if err != nil {
-			detail = skillProblem(err)
+			detail = err.Error()
 		}
 		add(skills, detail, err)
 	} else {
@@ -327,21 +339,17 @@ func (c *cli) leadProject(bare bool) (string, verification, error) {
 	if err := book.prerequisites(); err != nil {
 		return "", verification{}, err
 	}
+	c.pluginHome, err = resolvePluginClient(root)
+	if err != nil {
+		return "", verification{}, err
+	}
 	if bare {
-		c.pluginHome, err = resolvePluginClient(root)
-		if err == nil {
-			err = c.ensurePlugin(&c.pluginHome, true)
-		}
-		if err != nil {
-			return "", verification{}, err
-		}
-	} else {
-		if _, err := checkCodex(); err != nil {
-			return "", verification{}, err
-		}
-		if err := checkSkills(root, leadSkill); err != nil {
-			return "", verification{}, err
-		}
+		err = c.ensurePlugin(&c.pluginHome, true)
+	} else if _, err = c.pluginHome.checkVersion(); err == nil {
+		err = c.pluginHome.requireInstalled(leadSkill)
+	}
+	if err != nil {
+		return "", verification{}, err
 	}
 	if err := book.ready(root); err != nil {
 		return "", verification{}, err

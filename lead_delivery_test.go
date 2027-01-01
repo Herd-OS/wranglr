@@ -1197,8 +1197,8 @@ func checkLeadRepairChoices(t *testing.T, messages, prompts []string) {
 			if original.hasPreDraftGrant() {
 				assertLeadChoices(t, prompts[1])
 				t.Log(prompts[1])
-				binding := preDraftBinding{handoffDigest(original), ownerFixtureDigests(prior)}
-				child = fixtureValue(preparePrivateContinuation(t.Context(), d, &binding))
+				expected := privateOriginExpectations{handoff: handoffDigest(original), reviews: ownerFixtureDigests(prior)}
+				child = fixtureValue(preparePrivateContinuation(t.Context(), d, &expected))
 				fixtureOK(sealPrivateRepair(child.JobID))
 			} else {
 				requireLeadDraftRefusal(t, original.preparedPlan, draftPublicationInput{}, &fixtureContinuationRemote{}, "modern sealed draft decision")

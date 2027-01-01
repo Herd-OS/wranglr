@@ -87,10 +87,6 @@ func checkGit() (string, error) {
 
 var minimumCodex = [3]int{0, 172, 0}
 
-func checkCodex() (string, error) {
-	return checkTool("codex", "codex-cli ", minimumCodex)
-}
-
 func boundedCommand(ctx context.Context, dir, executable string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = dir
@@ -225,110 +221,46 @@ type nativeSkill struct {
 	Enabled bool
 }
 
-func checkSkills(root string, required ...string) error {
-	// skills/list uses Codex's effective project configuration and installed
-	// plugin cache. No thread, turn, install, or configuration write is requested.
-	ctx, cancel := context.WithTimeout(context.Background(), nativeTimeout)
-	defer cancel()
-	cmd := boundedCommand(ctx, root, "codex", "app-server", "--listen", "stdio://")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("open Codex skill discovery output: %w", err)
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		stdout.Close()
-		return fmt.Errorf("open Codex skill discovery input: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start Codex skill discovery: %w", err)
-	}
-	defer func() {
-		stdin.Close()
-		cancel()
-		_ = cmd.Wait()
-	}()
-	encoder := json.NewEncoder(stdin)
-	if err := encoder.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{
-		"clientInfo": map[string]string{"name": "wranglr", "version": pluginVersion},
-	}}); err != nil {
-		return fmt.Errorf("initialize Codex skill discovery: %w", err)
-	}
-	var skills []nativeSkill
-	reader := bufio.NewScanner(stdout)
-	reader.Buffer(make([]byte, 4096), 8<<20)
-	for reader.Scan() {
-		var response struct {
-			ID     int
-			Error  *struct{ Message string }
-			Result struct {
-				Data []struct {
-					Cwd    string
-					Skills []nativeSkill
-				}
-			}
-		}
-		if err := json.Unmarshal(reader.Bytes(), &response); err != nil {
-			return fmt.Errorf("read Codex skill discovery: %w", err)
-		}
-		if response.Error != nil && (response.ID == 1 || response.ID == 2) {
-			return fmt.Errorf("Codex skill discovery: %s", response.Error.Message)
-		}
-		if response.ID == 1 {
-			if err := encoder.Encode(map[string]string{"method": "initialized"}); err != nil {
-				return fmt.Errorf("acknowledge Codex skill discovery initialization: %w", err)
-			}
-			if err := encoder.Encode(map[string]any{"id": 2, "method": "skills/list", "params": map[string]any{
-				"cwds": []string{root}, "forceReload": true,
-			}}); err != nil {
-				return fmt.Errorf("request Codex skills list: %w", err)
-			}
-		}
-		if response.ID == 2 {
-			if response.Result.Data == nil {
-				return errors.New("Codex skill discovery returned no skills/list data")
-			}
-			foundProject := false
-			for _, entry := range response.Result.Data {
-				if entry.Cwd == root && entry.Skills != nil {
-					foundProject = true
-					skills = append(skills, entry.Skills...)
-				}
-			}
-			if !foundProject {
-				return errors.New("Codex skill discovery did not return a skills list for the requested project")
-			}
-			for _, name := range required {
-				if err := requireSkill(skills, name); err != nil {
-					return requiredSkillError{err}
-				}
-			}
-			return nil
-		}
-	}
-	return fmt.Errorf("Codex did not return its local skills list: %w", errors.Join(io.ErrUnexpectedEOF, reader.Err(), ctx.Err()))
+// Only local guidance with validated identifiers may appear in setup and
+// Doctor. Native failures can contain arbitrary text, including instructions.
+type skillGuidance string
+
+func (g skillGuidance) Error() string { return string(g) }
+
+func skillStage(stage skillGuidance, err error) error {
+	return fmt.Errorf("%w: %w", stage, err)
 }
 
-// Only locally constructed skill guidance is safe for the public checklist.
-type requiredSkillError struct{ error }
-
-func requireSkill(skills []nativeSkill, name string) error {
-	for _, skill := range skills {
-		if skill.Name != name || skill.Plugin != pluginID {
-			continue
-		}
-		if !skill.Enabled {
-			return fmt.Errorf("enable Codex skill $%s from %s version %s (see the Wranglr README for install and enable steps)", name, pluginID, pluginVersion)
-		}
-		// Codex 0.172 publishes the installed skill path under
-		// cache/<marketplace>/<plugin>/<version>/skills/<skill>/SKILL.md.
-		versionDir := filepath.Dir(filepath.Dir(filepath.Dir(skill.Path)))
-		if filepath.Base(versionDir) != pluginVersion {
-			return fmt.Errorf("install version %s of %s for $%s (see the Wranglr README)", pluginVersion, pluginID, name)
-		}
-		return nil
+func (p pluginClient) skillProblem(err error) error {
+	if errors.Is(err, errPluginHomeChanged) || p.checkHome() != nil {
+		return errors.New(homeProblem)
 	}
-	return fmt.Errorf("install or enable %s version %s to make $%s available (see the Wranglr README)", pluginID, pluginVersion, name)
+	if guidance, ok := errors.AsType[skillGuidance](err); ok {
+		return guidance
+	}
+	if failure, ok := errors.AsType[*pluginFailure](err); ok {
+		switch failure.step {
+		case "Codex app-server discovery":
+			return errors.New("Codex skill discovery failed. Check the local Codex configuration and Wranglr plugin.")
+		case "codex plugin marketplace list", "codex plugin list":
+			return errors.New("Cannot read Codex marketplace or plugin listings. Inspect the selected home and effective configuration.")
+		}
+	}
+	return errors.New("Cannot verify the Wranglr installation. Inspect the selected Codex home, marketplace source and effective configuration.")
+}
+
+func (p *pluginClient) requireInstalled(required ...string) error {
+	current, err := p.inspect("", !slices.Contains(required, setupSkill), required...)
+	if err == nil && !current {
+		err = skillGuidance(fmt.Sprintf("install or enable %s to make $%s available", pluginID, required[0]))
+	}
+	if err != nil {
+		if slices.Contains(required, setupSkill) {
+			return p.skillProblem(err)
+		}
+		return p.recovery(pluginStep("inspect Wranglr plugin", err))
+	}
+	return nil
 }
 
 func (c cli) interactive(root string, args ...string) error {
@@ -342,15 +274,40 @@ func (c cli) interactive(root string, args ...string) error {
 		}
 		args = slices.Insert(args, offset, "-c", `approvals_reviewer="auto_review"`)
 	}
+	setup := slices.Contains(c.pluginHome.required, setupSkill)
+	handoffFailure := func(step string, err error) error {
+		if setup {
+			return c.pluginHome.skillProblem(skillStage("Cannot verify Wranglr plugin handoff", err))
+		}
+		return c.pluginHome.recovery(pluginStep(step, err))
+	}
 	cmd := exec.Command("codex", args...)
 	cmd.Dir = root
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.in, c.out, c.err
 	if c.pluginHome.anchor != nil {
 		if err := c.pluginHome.bind(cmd); err != nil {
-			return c.pluginHome.recovery(pluginStep("Lead handoff", err))
+			return handoffFailure("Lead handoff", err)
+		}
+		if err := c.pluginHome.files.verify(); err != nil {
+			return handoffFailure("plugin handoff", err)
+		}
+		// A setup login or project readiness check can outlive discovery.
+		// Require fresh native evidence and recheck the original files as well.
+		previous := c.pluginHome.files
+		if err := c.pluginHome.requireInstalled(c.pluginHome.required...); err != nil {
+			return err
+		}
+		if err := previous.verify(); err != nil {
+			return handoffFailure("plugin handoff", err)
+		}
+		if err := c.pluginHome.checkHome(); err != nil {
+			return handoffFailure("plugin handoff", err)
 		}
 	}
 	if err := cmd.Run(); err != nil {
+		if setup {
+			return errors.New("The Codex setup session did not finish successfully.")
+		}
 		if c.pluginHome.anchor != nil {
 			return c.pluginHome.recovery(pluginStep("Lead handoff", fmt.Errorf("Codex session ended: %w", err)))
 		}
