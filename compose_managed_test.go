@@ -2330,6 +2330,7 @@ func runManagedNativeFixture() int {
 			fixtureOK(os.Remove(intent))
 		case "unreadable intent":
 			fixtureOK(os.WriteFile(intent, []byte("PRIVATE_INSTALL_DETAIL"), 0600))
+			fixtureOK(os.WriteFile(filepath.Join(home, "fixture-deny-remove"), nil, 0600))
 		}
 		fmt.Fprintln(os.Stderr, "PRIVATE_PROOF_DETAIL\nsynthetic-access")
 		return 1

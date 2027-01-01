@@ -194,7 +194,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				dockerHook = `if [ "$5" = version ]; then echo 28.0.0; exit 0; fi` + "\n"
 			case "proof readiness failure":
 				dockerHook = `case "$HOME:$5" in */wranglr-compose-client-*:version) exit 2;; esac` + "\n"
-			case "cleanup failure", "unreadable intent":
+			case "cleanup failure":
 				dockerHook = `case "$HOME" in */compose-owner) touch "$HOME/fixture-deny-remove";; esac` + "\n"
 			case "final revision recheck failure":
 				original := old.Proof.Revision
@@ -440,7 +440,10 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 			switch test.name {
 			case "unreadable intent", "missing intent":
 				if test.name == "unreadable intent" {
-					assertTranscriptOrder(t, stderr, "proof cleanup is unconfirmed", "Use the proof ID", "Managed install state is uncertain", "Reconcile the destination", attempt, "native start")
+					if !strings.HasPrefix(stderr, "proof cleanup is unconfirmed.") || strings.Contains(transcript, "saving verification") {
+						t.Fatal(transcript)
+					}
+					assertTranscriptOrder(t, stderr, "Use the proof ID", "Managed install state is uncertain", "Reconcile the destination", attempt, "setup proof failed during native start.")
 				} else if !strings.HasPrefix(stderr, "Managed install state is uncertain. Reconcile the destination") {
 					t.Fatal(stderr)
 				}
