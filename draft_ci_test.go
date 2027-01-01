@@ -417,6 +417,36 @@ func checkIndependentWorkflow(t *testing.T) {
 	if r := f.result(); r.Disposition != "green" || len(r.Gates) != 1 || r.Gates[0].Gate != name || r.Gates[0].Tested != f.Head {
 		t.Fatal(r)
 	}
+	t.Run("independent checks filename", func(t *testing.T) {
+		gate := f.Policy.Additional[name]
+		wf := f.responses["actions/workflows/32"].(ciJSON)
+		key := "contents/" + checksPath + "?ref=" + f.Head
+		saved, now, deadline := f.responses[key], f.nowAt, f.Policy.Deadline
+		jobs := f.responses["actions/runs/42/attempts/4/jobs?per_page=100&page=1"].(ciJSON)["jobs"].([]ciJSON)
+		checks := f.responses["check-suites/41/check-runs?filter=all&per_page=100&page=1"].(ciJSON)["check_runs"].([]ciJSON)
+		defer func() {
+			f.Policy.Additional[name], wf["path"], run["path"], f.responses[key] = gate, path, path, saved
+			f.nowAt, f.Policy.Deadline = now, deadline
+			f.rows[0]["conclusion"], f.logs[45] = "SUCCESS", full
+			for _, row := range []ciJSON{job, check, jobs[0], checks[0]} {
+				row["conclusion"] = "success"
+			}
+		}()
+		pinned := gate
+		pinned.Path = checksPath
+		f.Policy.Additional[name], wf["path"], run["path"] = pinned, checksPath, checksPath
+		f.responses[key] = ciJSON{"path": checksPath, "encoding": "base64", "content": base64.StdEncoding.EncodeToString(workflow)}
+		r := f.result()
+		if e := ciFind(t, r, name); r.Disposition != "green" || e.Tested != f.Head || e.RevisionKind != "source" {
+			t.Errorf("complete independent shell got %s, tested %q (%s), want green at %s", r.Disposition, e.Tested, e.Reason, f.Head)
+		}
+		f.rows[0]["conclusion"], f.logs[45] = "FAILURE", raw
+		for _, row := range []ciJSON{job, check, jobs[0], checks[0]} {
+			row["conclusion"] = "failure"
+		}
+		f.Policy.Deadline = f.nowAt.Add(time.Second)
+		checkCIUnverified(t, f.result(), name, "checkout evidence")
+	})
 	t.Run("checkout progress", func(t *testing.T) {
 		const start = "2027-01-01T00:00:00Z "
 		defer func() { f.logs[45] = full }()

@@ -34,15 +34,16 @@ type ciPolicy struct {
 	Deadline   time.Time         `json:"deadline"`
 }
 type ciGate struct {
-	steps     []string
-	aggregate bool
-	parent    string
-	Workflow  int64  `json:"workflow_id"`
-	Path      string `json:"path"`
-	Digest    string `json:"sha256"`
-	Pin       string `json:"checkout_pin"`
-	Direct    bool   `json:"direct_head"`
-	Project   string `json:"project_step"`
+	builtInChecks bool
+	steps         []string
+	aggregate     bool
+	parent        string
+	Workflow      int64  `json:"workflow_id"`
+	Path          string `json:"path"`
+	Digest        string `json:"sha256"`
+	Pin           string `json:"checkout_pin"`
+	Direct        bool   `json:"direct_head"`
+	Project       string `json:"project_step"`
 }
 type ciEvidence struct {
 	RevisionKind                                                    string
@@ -220,10 +221,14 @@ func (c cli) observeDraftCI(route string) int {
 		return c.report(err)
 	}
 	d := input.ciDelivery
-	if input.Route != route || d.Draft == nil || input.Confirmation.Outcome != "confirmed" || input.Confirmation.After.Refs.checkOpenPR(d.PR, d.Destination, d.Base, d.Head, *d.Draft) != nil {
+	if input.Route != route || d.Draft == nil || input.Confirmation.Outcome != "confirmed" || input.Confirmation.After.Refs.checkOpenPR(d.PR, d.Destination, input.Confirmation.After.Refs.GitBase, d.Head, *d.Draft) != nil {
 		return c.report(errors.New("missing confirmed final delivery for this route"))
 	}
-	if err := d.checkAuthority(route, input.Confirmation); err != nil {
+	var remote baseReader
+	if c.ciReads == nil {
+		remote = hostContinuationRemote{}
+	}
+	if err := d.checkAuthorityWithBase(route, input.Confirmation, remote); err != nil {
 		return c.report(err)
 	}
 	r := c.pollCI(d, route == "follow-up")
@@ -327,6 +332,10 @@ func (c cli) observeCI(d ciDelivery, follow bool) ciResult {
 // Match the original decision while holding its lock, then release before polling.
 // Neither a confirmation nor a successful read creates publication authority.
 func (d ciDelivery) checkAuthority(route string, confirmation publicationDisposition) error {
+	return d.checkAuthorityWithBase(route, confirmation, nil)
+}
+
+func (d ciDelivery) checkAuthorityWithBase(route string, confirmation publicationDisposition, remote baseReader) error {
 	dir, release, err := lockJob(d.Job)
 	if err != nil {
 		return err
@@ -349,7 +358,7 @@ func (d ciDelivery) checkAuthority(route string, confirmation publicationDisposi
 	if err := d.observationGrant(dir, p); err != nil {
 		return err
 	}
-	return d.verifyPublication(ctx, dir, p, j, route, confirmation)
+	return d.verifyPublication(ctx, dir, p, j, route, confirmation, remote)
 }
 
 type legacyDraftAuthorization struct {

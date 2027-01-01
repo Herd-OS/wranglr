@@ -101,7 +101,7 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, job string, setup, st
 func ciAdjacentOutput(line string, g ciGate) bool {
 	name := g.steps[0]
 	switch {
-	case g.Path != checksPath:
+	case !g.builtInChecks:
 		return line == "ok" || line == "Done"
 	case strings.HasPrefix(name, "Run actions/setup-go@"):
 		return line == "Setup go version spec go.mod"
@@ -137,7 +137,7 @@ func (r *ciRows) pop() string {
 }
 
 func (r *ciRows) environment(g ciGate, d ciDelivery) bool {
-	if g.Path != checksPath {
+	if !g.builtInChecks {
 		return true
 	}
 	if g.Direct {
@@ -155,7 +155,7 @@ func (r ciRows) boundary(g ciGate, d ciDelivery) bool {
 		return false
 	}
 	switch {
-	case g.Path != checksPath:
+	case !g.builtInChecks:
 		// The observer already matched name to the pinned workflow's first run step.
 		cmd, ok := strings.CutPrefix(name, "Run ")
 		if !ok || cmd == "" {

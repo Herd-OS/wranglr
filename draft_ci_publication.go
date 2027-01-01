@@ -10,7 +10,7 @@ import (
 
 // Replay the immutable opening pair at B. Later effects have their own
 // accepted base and may use a different, independently collected store.
-func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approvedPlan, j publicationJournal, route string, confirmation publicationDisposition) error {
+func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approvedPlan, j publicationJournal, route string, confirmation publicationDisposition, remote baseReader) error {
 	opening := publicationJournal{Effects: j.Effects[:2]}
 	first := opening.Effects[0].Intent
 	_, pr, _, err := opening.matchOpening(p, d.Destination, d.Decision, first.New, "")
@@ -51,16 +51,33 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 	last := j.Effects[1]
 	created := last.Disposition.After
 	body := created.BodySHA256
+	// Only the first ordinary cleanup and its optional description edit
+	// may carry the opening base forward without a linked assignment.
+	cleanup := j.Effects[2].Intent
+	ordinary := route == "draft" && p.DraftIntent != nil && cleanup.Kind == "push" && cleanup.Continuation == nil &&
+		(len(j.Effects) == 3 || len(j.Effects) == 4 && j.Effects[3].Intent.Kind == "edit")
+	if !ordinary && (len(j.Live) != 0 || j.LiveTip != "") {
+		return errors.New("unexpected ordinary base checkpoints")
+	}
 	var record repairRecord
 	var linked int
 	for n, e := range j.Effects[2:] {
 		i, result := e.Intent, e.Disposition
-		if result == nil || result.Outcome != "confirmed" || result.Reason != "" || result.IntentSHA256 != continuationDigest(i) ||
+		if result == nil || i.BindCleanupRead || result.AdmittedCleanupBase != "" || result.CleanupReadSHA256 != "" {
+			return errors.New("missing or contradictory publication disposition")
+		}
+		beforeBase, afterBase := i.Base, i.Base
+		if ordinary {
+			beforeBase, afterBase = i.Before.Refs.GitBase, result.After.Refs.GitBase
+		} else if i.Before.Proof != nil || result.After.Proof != nil {
+			return errors.New("unexpected publication base proof")
+		}
+		if result.Outcome != "confirmed" || result.Reason != "" || result.IntentSHA256 != continuationDigest(i) ||
 			i.JobID != first.JobID || i.HandoffSHA256 != first.HandoffSHA256 || i.Decision != first.Decision || i.DraftReviewSHA256 != first.DraftReviewSHA256 ||
 			i.Destination != first.Destination || i.SpecCommit != first.SpecCommit || i.SpecPath != first.SpecPath ||
 			i.Finalization != nil || !revisionPattern.MatchString(i.Old) || !revisionPattern.MatchString(i.Base) || !revisionPattern.MatchString(i.New) ||
-			i.Before.Refs.checkOpenPR(d.PR, d.Destination, i.Base, i.Old, i.Before.Refs.IsDraft) != nil ||
-			result.After.Refs.checkOpenPR(d.PR, d.Destination, i.Base, i.New, i.Before.Refs.IsDraft) != nil || result.After.Refs.DefaultRef != i.Before.Refs.DefaultRef {
+			i.Before.Refs.checkOpenPR(d.PR, d.Destination, beforeBase, i.Old, i.Before.Refs.IsDraft) != nil ||
+			result.After.Refs.checkOpenPR(d.PR, d.Destination, afterBase, i.New, i.Before.Refs.IsDraft) != nil || result.After.Refs.DefaultRef != i.Before.Refs.DefaultRef {
 			return errors.New("unverified publication update")
 		}
 		linkedPush := i.Kind == "push" && i.Continuation != nil && i.Continuation.NewCollection.StoreIdentity == ""
@@ -76,7 +93,7 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 			// Neither a branch-only grant nor a stop summary covers this edit.
 			if p.DraftIntent == nil || !exactDraftSelection(p.Approval.DraftOwnerResponse, p.DraftIntent.Repository) ||
 				i.Base != last.Intent.Base || !i.Before.Refs.IsDraft ||
-				last.Intent.Kind != "push" || !e.confirmedBodyEdit(last, body) {
+				last.Intent.Kind != "push" || !e.confirmedBodyEdit(last, body, ordinary) {
 				return errors.New("unverified publication body edit")
 			}
 			body = result.After.BodySHA256
@@ -159,14 +176,104 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 	if i.New == out.Candidate {
 		return errors.New("missing final appendix deletion")
 	}
-	if i.Kind != "push" || last.Disposition.After.AppendixSHA256 != i.SpecSHA256 || continuationDigest(last.Disposition) != continuationDigest(confirmation) || i.New != d.Head || i.Base != d.Base || i.Before.Refs.IsDraft != *d.Draft || store != d.Store || linked != len(record.Attempts) {
+	if i.Kind != "push" || last.Disposition.After.AppendixSHA256 != i.SpecSHA256 || continuationDigest(last.Disposition) != continuationDigest(confirmation) || i.New != d.Head || !ordinary && i.Base != d.Base || i.Before.Refs.IsDraft != *d.Draft || store != d.Store || linked != len(record.Attempts) {
 		return errors.New("confirmation differs from the final recorded push")
 	}
 	follow := linked > 0 && record.Attempts[linked-1].Category == "follow_up"
 	if follow && (route != "follow-up" || i.Continuation == nil) || !follow && (route != "draft" || !*d.Draft) {
 		return errors.New("unexpected final delivery route")
 	}
+	if ordinary {
+		if err := d.verifyOrdinaryBases(ctx, j, remote); err != nil {
+			return err
+		}
+	}
 	return d.checkLocalTopic(ctx)
+}
+
+// The confirmation always identifies the cleanup push. Replay subsequent
+// observations without replacing any part of that receipt or the tested base.
+func (d ciDelivery) verifyOrdinaryBases(ctx context.Context, j publicationJournal, remote baseReader) error {
+	push := j.Effects[2]
+	created := j.Effects[1].Disposition.After
+	previous := d.Original
+	var proofs []publicationBaseProof
+	check := func(i publicationIntent, o publicationObservation, stage string) error {
+		if i.Base != d.Original || o.Refs.DefaultRef != created.Refs.DefaultRef {
+			return errors.New("ordinary publication base or default branch changed")
+		}
+		if err := i.checkBaseProof(o, previous, stage); err != nil {
+			return err
+		}
+		if o.Proof != nil {
+			proofs = append(proofs, *o.Proof)
+		}
+		previous = o.Refs.GitBase
+		return nil
+	}
+	for n, stage := range []string{"push", "create", "cleanup"} {
+		e := j.Effects[n]
+		if err := check(e.Intent, e.Intent.Before, stage+"-before"); err != nil {
+			return err
+		}
+		if err := check(e.Intent, e.Disposition.After, stage+"-after"); err != nil {
+			return err
+		}
+	}
+	binding := continuationDigest(push.Disposition)
+	for _, entry := range j.Live {
+		o := entry.Observation
+		if entry.Binding != liveBinding(binding, o) || o.Refs.GitBase == previous ||
+			o.Refs.checkOpenPR(d.PR, d.Destination, o.Refs.GitBase, d.Head, true) != nil ||
+			!o.matchesPublishedMetadata(created, created.BodySHA256) || o.AppendixSHA256 != push.Intent.SpecSHA256 {
+			return errors.New("invalid ordinary live checkpoint")
+		}
+		if err := check(push.Intent, o, "live"); err != nil {
+			return err
+		}
+		binding = entry.Binding
+	}
+	if len(j.Live) == 0 && j.LiveTip != "" || len(j.Live) != 0 && j.LiveTip != binding {
+		return errors.New("ordinary checkpoint chain differs from its tip")
+	}
+	if len(j.Effects) == 4 {
+		edit := j.Effects[3]
+		if err := check(edit.Intent, edit.Intent.Before, "edit-before"); err != nil {
+			return err
+		}
+		if err := check(edit.Intent, edit.Disposition.After, "edit-after"); err != nil {
+			return err
+		}
+	}
+	if previous != d.Base {
+		return errors.New("CI base differs from the latest verified observation")
+	}
+	if len(proofs) == 0 {
+		return nil
+	}
+	parent, err := implementationGitOutput(ctx, d.Store, "rev-parse", "--verify", d.Head+"^")
+	if err != nil || parent != push.Intent.Old+"\n" {
+		return errors.New("forward cleanup requires a direct child of the reviewed candidate")
+	}
+	// Acquire only the pinned final base, whose history must contain every
+	// predecessor. Merge probes write exclusively to the private scratch store.
+	return withBaseObjects(ctx, planningGit{dir: d.Store, bare: true}, remote, d.Destination, previous, func(dir string) error {
+		for _, proof := range proofs {
+			from := proof.Previous
+			if proof.ResponseTree != "" {
+				tree, err := cleanForwardBase(ctx, dir, d.Original, from, proof.Response, proof.Tip)
+				if err != nil || tree != proof.ResponseTree {
+					return errors.New("invalid creation response merge")
+				}
+				from = proof.Response
+			}
+			tree, err := cleanForwardBase(ctx, dir, d.Original, from, proof.Observed, proof.Tip)
+			if err != nil || tree != proof.Tree {
+				return errors.New("invalid ordinary forward merge")
+			}
+		}
+		return nil
+	})
 }
 
 // Numbered-PR reads may report refs alone. Any additional observations
@@ -177,15 +284,23 @@ func (o publicationObservation) matchesPublishedMetadata(created publicationObse
 		(o.AppendixSHA256 == "" || o.AppendixSHA256 == created.AppendixSHA256) && (o.BodySHA256 == "" || o.BodySHA256 == body)
 }
 
-func (e publicationEffect) confirmedBodyEdit(push publicationEffect, body string) bool {
+func (e publicationEffect) confirmedBodyEdit(push publicationEffect, body string, ordinary bool) bool {
 	i, after := e.Intent, e.Disposition.After
-	if i.New != i.Old || i.StoreIdentity != push.Intent.StoreIdentity || i.Before.Refs != push.Disposition.After.Refs || i.Before.AppendixSHA256 != i.SpecSHA256 ||
+	refs := push.Disposition.After.Refs
+	if ordinary {
+		// Base transitions are checked separately against the proof chain.
+		refs.Base, refs.GitBase = i.Before.Refs.Base, i.Before.Refs.GitBase
+	}
+	if i.New != i.Old || i.StoreIdentity != push.Intent.StoreIdentity || i.Before.Refs != refs || i.Before.AppendixSHA256 != i.SpecSHA256 ||
 		i.Outgoing != nil || i.Continuation != nil || e.Final != "" || i.Create == nil || *i.Create != (draftCreation{BodySHA256: after.BodySHA256}) ||
 		!proposalDigest.MatchString(after.BodySHA256) || after.BodySHA256 == body || i.Before.BodySHA256 != body {
 		return false
 	}
 	want := i.Before
 	want.BodySHA256 = after.BodySHA256
+	if ordinary {
+		want.Refs.Base, want.Refs.GitBase, want.Proof = after.Refs.Base, after.Refs.GitBase, after.Proof
+	}
 	return continuationDigest(want) == continuationDigest(after)
 }
 

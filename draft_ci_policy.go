@@ -14,7 +14,7 @@ func checksGate(name string, workflow int64) ciGate {
 		npm       = "Run npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund"
 		check     = `Run PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli`
 	)
-	g := ciGate{Workflow: workflow, Path: checksPath, Digest: checksDigest, Pin: checkoutPin}
+	g := ciGate{builtInChecks: true, Workflow: workflow, Path: checksPath, Digest: checksDigest, Pin: checkoutPin}
 	switch name {
 	case linuxGate:
 		g.aggregate = true

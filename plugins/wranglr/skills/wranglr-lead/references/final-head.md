@@ -26,8 +26,10 @@ Build private `ci.json` from those records. Copy the original `job` and
 `source` H. Never fill a pin from a new live observation.
 
 For the ordinary and owner follow-up commands include `route` matching the
-command argument and `confirmation` copied from the confirmed final delivery
-disposition. Its `outcome` must be `confirmed` and its `after.refs` must record
+command argument and `confirmation` copied from the confirmed final push
+disposition. Preserve this receipt after a description edit and use the
+latest verified base for `accepted_base`. At push confirmation, the
+receipt's `outcome` must be `confirmed` and its `after.refs` must record
 the same PR, repositories, refs, Git and GitHub OIDs, open state and draft
 flag. The adapter checks the original sealed decision and destination. For
 `follow-up` it also checks the closed assignment in the original repair record.
