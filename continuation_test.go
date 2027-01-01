@@ -87,12 +87,29 @@ func (f *fixtureContinuationRemote) observeInitial(ctx context.Context, i public
 	return o, err
 }
 
-func (f *fixtureContinuationRemote) create(ctx context.Context, i publicationIntent, body string) (publicationObservation, error) {
+func (f *fixtureContinuationRemote) fetchBase(ctx context.Context, store planningGit, d draftIntent) error {
+	d.PushEndpoint, d.Transport = f.endpoint, "file"
+	return (hostContinuationRemote{}).fetchBase(ctx, store, d)
+}
+
+func (f *fixtureContinuationRemote) create(ctx context.Context, i publicationIntent, body string) (publicationPull, error) {
 	f.created = true
 	f.creationCount++
 	f.body = body
 	f.observation.Topic = i.New
 	f.metadata = *i.Create
+	r := f.observation
+	p := publicationPull{Number: r.Draft.Number, NodeID: r.Draft.NodeID, URL: r.Draft.URL, Title: f.metadata.Title, Body: &body, Created: f.metadata.Started, State: r.State, Draft: r.IsDraft}
+	p.User.Login = f.metadata.Creator
+	p.Base.Ref, p.Head.Ref = strings.TrimPrefix(r.BaseRef, "refs/heads/"), strings.TrimPrefix(r.TopicRef, "refs/heads/")
+	p.Base.SHA, p.Head.SHA = r.Base, r.Topic
+	p.Base.Repo.ID, p.Head.Repo.ID = r.BaseRepositoryID, r.TopicRepositoryID
+	_, repo, _ := strings.Cut(r.Repository, "/")
+	p.Base.Repo.FullName, p.Head.Repo.FullName = repo, repo
+	return p, nil
+}
+
+func (f *fixtureContinuationRemote) observeCreated(ctx context.Context, i publicationIntent, _ continuationDraft) (publicationObservation, error) {
 	o, err := f.observeBoundDraft(ctx, i)
 	o.MatchingPRs = new(1)
 	return o, err

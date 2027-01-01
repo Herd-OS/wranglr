@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -16,9 +17,11 @@ import (
 const publicationFile = "publication.json"
 
 type publicationJournal struct {
-	Effects         []publicationEffect  `json:"effects"`
-	Prepared        *preparedCleanup     `json:"prepared_cleanup,omitempty"`
-	Reconciliations []cleanupObservation `json:"cleanup_observations,omitempty"`
+	Live            []liveDraftCheckpoint `json:"live_bases,omitempty"`
+	LiveTip         string                `json:"live_tip_sha256,omitempty"`
+	Effects         []publicationEffect   `json:"effects"`
+	Prepared        *preparedCleanup      `json:"prepared_cleanup,omitempty"`
+	Reconciliations []cleanupObservation  `json:"cleanup_observations,omitempty"`
 }
 
 type publicationEffect struct {
@@ -28,6 +31,7 @@ type publicationEffect struct {
 }
 
 type publicationIntent struct {
+	BindCleanupRead   bool                    `json:"bind_cleanup_read,omitempty"`
 	Finalization      *draftFinalization      `json:"finalization,omitempty"`
 	Kind              string                  `json:"kind"`
 	JobID             string                  `json:"job_id"`
@@ -50,6 +54,7 @@ type publicationIntent struct {
 }
 
 type publicationObservation struct {
+	Proof          *publicationBaseProof   `json:"base_proof,omitempty"`
 	Refs           continuationObservation `json:"refs"`
 	MatchingPRs    *int                    `json:"matching_prs,omitempty"`
 	Title          string                  `json:"title,omitempty"`
@@ -67,10 +72,12 @@ type draftCreation struct {
 }
 
 type publicationDisposition struct {
-	IntentSHA256 string                 `json:"intent_sha256"`
-	After        publicationObservation `json:"after"`
-	Outcome      string                 `json:"outcome"`
-	Reason       string                 `json:"reason,omitempty"`
+	AdmittedCleanupBase string                 `json:"admitted_cleanup_base,omitempty"`
+	CleanupReadSHA256   string                 `json:"cleanup_read_sha256,omitempty"`
+	IntentSHA256        string                 `json:"intent_sha256"`
+	After               publicationObservation `json:"after"`
+	Outcome             string                 `json:"outcome"`
+	Reason              string                 `json:"reason,omitempty"`
 }
 
 func modernDraftGrant(dir string, p approvedPlan, effects ...draftEffect) error {
@@ -115,7 +122,7 @@ func readOriginalDraft(dir string, p approvedPlan, candidate string) (publicatio
 	}
 	// This path starts from the draft initially opened at the unchanged
 	// original candidate. A later write or outstanding intent is a blocker.
-	if len(journal.Effects) != 2 || journal.Prepared != nil || len(journal.Reconciliations) != 0 || journal.Effects[0].Intent.Finalization != nil || journal.Effects[1].Intent.Finalization != nil {
+	if len(journal.Effects) != 2 || journal.Prepared != nil || len(journal.Reconciliations) != 0 || len(journal.Live) != 0 || journal.LiveTip != "" || journal.Effects[0].Intent.Finalization != nil || journal.Effects[1].Intent.Finalization != nil {
 		return journal, continuationDraft{}, "", errors.New("continuation requires only the confirmed original push and draft creation")
 	}
 	return journal.confirmedPair(p, candidate, digestBytes(data))
@@ -152,7 +159,8 @@ func (journal publicationJournal) matchOpening(p approvedPlan, destination draft
 	if push.Intent.Kind != "push" || push.Intent.Old != "" || create.Intent.Kind != "create" ||
 		create.Intent.Old != candidate || push.Intent.StoreIdentity != create.Intent.StoreIdentity ||
 		push.Intent.SpecEntry != create.Intent.SpecEntry || *push.Intent.Outgoing != *create.Intent.Outgoing ||
-		push.Disposition.After.Refs != create.Intent.Before.Refs {
+		!sameUnopenedRefs(push.Disposition.After.Refs, create.Intent.Before.Refs) ||
+		create.Intent.checkBaseProof(create.Intent.Before, push.Disposition.After.Refs.GitBase, "create-before") != nil {
 		return journal, continuationDraft{}, "", errors.New("ref push and draft creation do not form one confirmed original delivery")
 	}
 	return journal, create.Disposition.After.Refs.Draft, digest, nil
@@ -175,7 +183,7 @@ func (o publicationObservation) checkUnopened(d draftIntent, repo int64, base, t
 	if repo <= 0 || r.Draft != (continuationDraft{RepositoryID: repo}) || r.Repository != d.Repository ||
 		r.BaseRef != d.BaseRef || r.TopicRef != d.TopicRef || !strings.HasPrefix(r.DefaultRef, "refs/heads/") ||
 		r.DefaultRef == "refs/heads/" || r.DefaultRef == d.TopicRef || d.BaseRef == d.TopicRef ||
-		r.GitBase != base || r.GitTopic != topic || r.BaseRepositoryID != 0 || r.TopicRepositoryID != 0 ||
+		!exactPublicationOID(base, r.GitBase) || r.GitTopic != topic || r.BaseRepositoryID != 0 || r.TopicRepositoryID != 0 ||
 		r.Base != "" || r.Topic != "" || r.State != "" || r.IsDraft ||
 		o.MatchingPRs == nil || *o.MatchingPRs != 0 {
 		return errors.New("expected the exact repository and Git refs with no matching pull request")
@@ -184,6 +192,18 @@ func (o publicationObservation) checkUnopened(d draftIntent, repo int64, base, t
 }
 
 func (i publicationIntent) checkBefore() error {
+	if i.BindCleanupRead && i.Kind != "cleanup" {
+		return errors.New("unexpected cleanup observation binding")
+	}
+	if i.Continuation == nil {
+		previous := i.Base
+		if i.Kind != "push" && i.Before.Proof != nil {
+			previous = i.Before.Proof.Previous
+		}
+		if err := i.checkBaseProof(i.Before, previous, i.Kind+"-before"); err != nil {
+			return err
+		}
+	}
 	if i.Kind == "cleanup" {
 		if i.Finalization == nil || i.Old != i.Finalization.Candidate || !revisionPattern.MatchString(i.New) || i.New == i.Old || i.Create == nil || i.Continuation != nil {
 			return errors.New("invalid cleanup push intent")
@@ -215,7 +235,16 @@ func (i publicationIntent) checkBefore() error {
 }
 
 func (i publicationIntent) checkAfter(o publicationObservation) error {
-	if i.Finalization != nil && o.Refs.DefaultRef != i.Before.Refs.DefaultRef {
+	if i.Continuation == nil {
+		if err := i.checkBaseProof(o, i.Before.Refs.GitBase, i.Kind+"-after"); err != nil {
+			return err
+		}
+	}
+	return i.checkEffectState(o)
+}
+
+func (i publicationIntent) checkEffectState(o publicationObservation) error {
+	if (i.Finalization != nil || i.Continuation == nil && (i.Before.Proof != nil || o.Proof != nil)) && o.Refs.DefaultRef != i.Before.Refs.DefaultRef {
 		return errors.New("default branch changed during publication")
 	}
 	if i.Kind == "cleanup" {
@@ -233,7 +262,7 @@ func (i publicationIntent) checkAfter(o publicationObservation) error {
 			o.Created.After(creation.Started.Add(operationTimeout)) {
 			return errors.New("observed draft differs from the intended title, body, appendix or creation metadata")
 		}
-		return o.Refs.check(o.Refs.Draft, i.Destination, i.Base, i.New)
+		return o.Refs.check(o.Refs.Draft, i.Destination, o.Refs.GitBase, i.New)
 	default:
 		if i.Continuation != nil && i.Continuation.RoundTip != "" && o.AppendixSHA256 != i.SpecSHA256 {
 			return errors.New("final draft head does not have the approved appendix")
@@ -242,9 +271,21 @@ func (i publicationIntent) checkAfter(o publicationObservation) error {
 	}
 }
 
+func checkPublicationDefault(ctx context.Context, store planningGit, ref string) error {
+	if !strings.HasPrefix(ref, "refs/heads/") || boundedImplementationGit(ctx, store.dir, io.Discard, "check-ref-format", ref) != nil {
+		return errors.New("invalid publication default branch ref")
+	}
+	return nil
+}
+
+func (d publicationDisposition) cleanupReadDigest() string {
+	d.CleanupReadSHA256 = ""
+	return continuationDigest(d)
+}
+
 func (e publicationEffect) verify() error {
 	d := e.Disposition
-	if d == nil || d.Outcome != "confirmed" || d.Reason != "" || d.IntentSHA256 != continuationDigest(e.Intent) {
+	if d == nil || d.AdmittedCleanupBase != "" || d.CleanupReadSHA256 != "" || d.Outcome != "confirmed" || d.Reason != "" || d.IntentSHA256 != continuationDigest(e.Intent) {
 		return errors.New("original effect intent and confirmed disposition are missing or contradictory")
 	}
 	if err := e.Intent.checkBefore(); err != nil {
@@ -292,6 +333,12 @@ func (j *publicationJournal) perform(dir string, intent publicationIntent, expec
 	result = publicationDisposition{IntentSHA256: continuationDigest(intent), After: after, Outcome: "confirmed"}
 	if err := errors.Join(effectErr, intent.checkAfter(after)); err != nil {
 		result.Outcome, result.Reason = "unresolved", err.Error()
+	}
+	if intent.BindCleanupRead && result.Outcome == "unresolved" {
+		if after.Proof != nil {
+			result.AdmittedCleanupBase = after.Proof.Observed
+		}
+		result.CleanupReadSHA256 = result.cleanupReadDigest()
 	}
 	j.Effects[len(j.Effects)-1].Disposition = &result
 	if err := replaceJSON(dir, publicationFile, ".publication-", j, true); err != nil {
@@ -397,9 +444,11 @@ func approvedDraftLink(destination draftIntent, commit, path string) string {
 }
 
 type initialDraftRemote interface {
+	baseReader
 	continuationRemote
 	observeInitial(context.Context, publicationIntent) (publicationObservation, error)
-	create(context.Context, publicationIntent, string) (publicationObservation, error)
+	create(context.Context, publicationIntent, string) (publicationPull, error)
+	observeCreated(context.Context, publicationIntent, continuationDraft) (publicationObservation, error)
 }
 
 func openManagedDraft(ctx context.Context, id string, input draftPublicationInput, remote initialDraftRemote) (publicationDisposition, error) {
@@ -520,13 +569,33 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 			return result, err
 		}
 	}
-	intent.Before, err = remote.observeInitial(ctx, intent)
+	// Reject an unexpected repository, topic or PR before acquiring objects.
+	readInitial := func(topic string) publicationReadStage {
+		return func() (publicationObservation, error) {
+			o, err := remote.observeInitial(ctx, intent)
+			if err != nil {
+				return o, err
+			}
+			if err := checkPublicationDefault(ctx, store, o.Refs.DefaultRef); err != nil {
+				return o, err
+			}
+			repo := o.Refs.Draft.RepositoryID
+			if intent.Before.Refs.Draft.RepositoryID != 0 {
+				repo = intent.Before.Refs.Draft.RepositoryID
+				if o.Refs.DefaultRef != intent.Before.Refs.DefaultRef {
+					return o, errors.New("default branch changed during publication")
+				}
+			}
+			return o, o.checkUnopened(intent.Destination, repo, intent.Base, topic)
+		}
+	}
+	intent.Before, err = intent.observeBase(ctx, store, remote, p.BaseID, "push-before", "", readInitial(""))
 	if err != nil {
 		return result, err
 	}
 	pushed, err := journal.perform(dir, intent, pass, func() (publicationObservation, error) {
 		pushErr := remote.push(ctx, intent.Destination, store, "", intent.New)
-		after, observeErr := remote.observeInitial(ctx, intent)
+		after, observeErr := intent.observeBase(ctx, store, remote, intent.Before.Refs.GitBase, "push-after", "", readInitial(intent.New))
 		return after, errors.Join(pushErr, observeErr)
 	})
 	if err != nil {
@@ -534,15 +603,30 @@ func openManagedDraft(ctx context.Context, id string, input draftPublicationInpu
 	}
 	intent.Kind, intent.Old = "create", intent.New
 	intent.Create = &draftCreation{input.Title, digestBytes([]byte(body)), input.Creator, time.Now().UTC().Truncate(time.Second)}
-	intent.Before, err = remote.observeInitial(ctx, intent)
+	intent.Before, err = intent.observeBase(ctx, store, remote, pushed.After.Refs.GitBase, "create-before", "", readInitial(intent.New))
 	if err != nil {
 		return result, err
 	}
-	if intent.Before.Refs != pushed.After.Refs {
+	if !sameUnopenedRefs(intent.Before.Refs, pushed.After.Refs) {
 		return result, errors.New("repository and topic changed after the initial push")
 	}
 	return journal.perform(dir, intent, pass, func() (publicationObservation, error) {
-		return remote.create(ctx, intent, body)
+		created, createErr := remote.create(ctx, intent, body)
+		id := created.identity(intent.Before.Refs.Draft.RepositoryID)
+		if err := created.checkCreation(intent, id); err != nil {
+			return publicationObservation{}, errors.Join(createErr, err)
+		}
+		after, err := intent.observeBase(ctx, store, remote, intent.Before.Refs.GitBase, "create-after", created.Base.SHA, func() (publicationObservation, error) {
+			o, err := remote.observeCreated(ctx, intent, id)
+			if o.Refs.Draft != id || !o.Created.Equal(created.Created) {
+				return o, errors.Join(err, errors.New("draft creation identity changed"))
+			}
+			if o.Refs.DefaultRef != intent.Before.Refs.DefaultRef {
+				return o, errors.Join(err, errors.New("default branch changed during publication"))
+			}
+			return o, errors.Join(err, intent.checkEffectState(o))
+		})
+		return after, errors.Join(createErr, err)
 	})
 }
 
@@ -676,8 +760,21 @@ func (hostContinuationRemote) observeInitial(ctx context.Context, i publicationI
 	return out, err
 }
 
-func (hostContinuationRemote) create(ctx context.Context, i publicationIntent, body string) (publicationObservation, error) {
-	var out publicationObservation
+func (p publicationPull) checkCreation(i publicationIntent, id continuationDraft) error {
+	d := i.Destination
+	_, repo, _ := strings.Cut(d.Repository, "/")
+	if id.Number <= 0 || !nonblank(id.NodeID) || id.URL != fmt.Sprintf("https://%s/pull/%d", d.Repository, id.Number) ||
+		p.identity(id.RepositoryID) != id || p.Base.Repo.ID != id.RepositoryID || p.Head.Repo.ID != id.RepositoryID ||
+		p.Base.Repo.FullName != repo || p.Head.Repo.FullName != repo || "refs/heads/"+p.Base.Ref != d.BaseRef ||
+		"refs/heads/"+p.Head.Ref != d.TopicRef || p.Head.SHA != i.New || !exactPublicationOID(i.Base, p.Base.SHA) ||
+		p.State != "open" || !p.Draft || p.Title != i.Create.Title || p.Body == nil || digestBytes([]byte(*p.Body)) != i.Create.BodySHA256 ||
+		p.User.Login != i.Create.Creator || p.Created.Before(i.Create.Started) || p.Created.After(i.Create.Started.Add(operationTimeout)) {
+		return errors.New("creation response differs from the approved draft")
+	}
+	return nil
+}
+
+func (hostContinuationRemote) create(ctx context.Context, i publicationIntent, body string) (publicationPull, error) {
 	d := i.Destination
 	host, repo, _ := strings.Cut(d.Repository, "/")
 	request := struct {
@@ -689,30 +786,35 @@ func (hostContinuationRemote) create(ctx context.Context, i publicationIntent, b
 	}{i.Create.Title, body, strings.TrimPrefix(d.BaseRef, "refs/heads/"), strings.TrimPrefix(d.TopicRef, "refs/heads/"), true}
 	var created publicationPull
 	createErr := postContinuationAPI(ctx, host, "repos/"+repo+"/pulls", request, &created)
+	return created, createErr
+}
+
+func (hostContinuationRemote) observeCreated(ctx context.Context, i publicationIntent, identity continuationDraft) (publicationObservation, error) {
+	var out publicationObservation
+	d := i.Destination
 	matches, err := matchingPublicationPulls(ctx, d)
 	if err != nil || len(matches) != 1 {
-		return out, errors.Join(createErr, err, errors.New("did not observe one created draft"))
+		return out, errors.Join(err, errors.New("did not observe one created draft"))
 	}
 	repoID := i.Before.Refs.Draft.RepositoryID
-	identity := created.identity(repoID)
-	if identity.Number <= 0 || identity != matches[0].identity(repoID) {
-		return out, errors.Join(createErr, errors.New("draft creation did not return the exact observed draft identity"))
+	if err := matches[0].checkCreation(i, identity); err != nil {
+		return out, err
 	}
 	var detail publicationPull
 	out.Refs, detail, err = observePublicationDraft(ctx, d, identity)
-	if detail.identity(repoID) != identity || out.Refs.Draft != identity {
-		return out, errors.Join(createErr, err, errors.New("final draft details differ from the created and listed draft identity"))
+	if detail.identity(repoID) != identity || out.Refs.Draft != identity || matches[0].Base.SHA != detail.Base.SHA || !matches[0].Created.Equal(detail.Created) {
+		return out, errors.Join(err, errors.New("final draft details differ from the created and listed draft identity"))
 	}
 	var bodyBytes []byte
 	if detail.Body != nil {
 		bodyBytes = []byte(*detail.Body)
 	}
 	if i.Finalization != nil && !strings.HasSuffix(string(bodyBytes), "\n\n"+approvedDraftLink(d, i.locator(), i.SpecPath)) {
-		return out, errors.Join(createErr, err, errors.New("draft lacks the repaired appendix permalink"))
+		return out, errors.Join(err, errors.New("draft lacks the repaired appendix permalink"))
 	}
 	out.MatchingPRs, out.Title, out.BodySHA256 = new(len(matches)), detail.Title, digestBytes(bodyBytes)
 	out.Creator, out.Created = detail.User.Login, detail.Created
 	appendix, appendixErr := verifyPublishedAppendix(ctx, i)
 	out.AppendixSHA256 = appendix
-	return out, errors.Join(createErr, err, appendixErr)
+	return out, errors.Join(err, appendixErr)
 }

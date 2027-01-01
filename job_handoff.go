@@ -18,11 +18,23 @@ type draftHandoff struct {
 	Disposition string                 `json:"disposition"`
 }
 
-func (h draftHandoff) verifyCI() error {
+func (h draftHandoff) verifyCI(live publicationObservation) error {
 	f := h.Initial
-	if h.Source != f.Final || f.Stage != "ci_pending" || !f.Absent || f.Effect == nil || f.Effect.Outcome != "confirmed" ||
-		continuationDigest(h.Observation) != continuationDigest(f.Effect.After) || h.Appendix != f.Appendix ||
-		h.Observation.Refs.Draft != f.Draft || h.Observation.Refs.Base != f.Base || h.Observation.Refs.Topic != f.Final ||
+	// The immutable receipt carries its own proof. Only the host observation
+	// supplies the current base. Every other field remains pinned.
+	if f.Effect == nil || f.Effect.After.Refs.Base != f.Base || live.Refs.Base == "" || live.Refs.Base != live.Refs.GitBase {
+		return errors.New("missing verified cleanup or live base")
+	}
+	if proof := h.Observation.Proof; proof != nil && (live.Proof == nil || *proof != *live.Proof) &&
+		(f.Effect.After.Proof == nil || *proof != *f.Effect.After.Proof || proof.Observed != live.Refs.Base) {
+		return errors.New("CI observation contains a contradictory base proof")
+	}
+	want := f.Effect.After
+	want.Refs.Base, want.Refs.GitBase = live.Refs.Base, live.Refs.GitBase
+	want.Proof, live.Proof, h.Observation.Proof = nil, nil, nil
+	if h.Source != f.Final || f.Stage != "ci_pending" || !f.Absent || f.Effect.Outcome != "confirmed" ||
+		continuationDigest(h.Observation) != continuationDigest(live) || continuationDigest(live) != continuationDigest(want) || h.Appendix != f.Appendix ||
+		h.Observation.Refs.Draft != f.Draft || h.Observation.Refs.Topic != f.Final ||
 		h.Observation.AppendixSHA256 != f.Digest {
 		return errors.New("CI observation differs from the confirmed draft or appendix")
 	}
@@ -34,7 +46,10 @@ func (h draftHandoff) verifyCI() error {
 
 func (c cli) confirmDraft(id string, initial finalizationResult) error {
 	var out, diagnostic bytes.Buffer
-	c.confirmedOnly, c.out, c.err = true, &out, &diagnostic
+	if c.liveDraft == nil {
+		c.liveDraft = new(publicationObservation)
+	}
+	c.out, c.err = &out, &diagnostic
 	if c.run([]string{"job", "finalize-managed-draft", id}) != 0 {
 		return fmt.Errorf("confirmed finalization failed: %s", diagnostic.String())
 	}
@@ -52,11 +67,16 @@ func (c cli) repairedCI(id string, h draftHandoff) error {
 	}
 	p, err := readSealedJob(dir)
 	release()
-	if err != nil || p.DraftIntent == nil || p.BaseID != h.Initial.Base {
+	if err != nil || p.DraftIntent == nil || p.JobID != id || p.CommitID != h.Initial.Spec || p.Approval.Binding.SHA256 != h.Initial.Digest {
 		return errors.New("missing sealed repair binding")
 	}
+	// Confirmed replay binds the sealed base B to cleanup T. Poll at the
+	// independently verified live base L, which may have advanced again.
+	if c.liveDraft == nil || c.liveDraft.Refs.GitBase == "" {
+		return errors.New("missing verified live draft")
+	}
 	draft := true
-	d := ciDelivery{Job: id, Decision: p.Approval.Decision, Destination: *p.DraftIntent, Store: filepath.Join(dir, "delivery.git"), PR: h.Initial.Draft, Draft: &draft, Original: p.BaseID, Base: p.BaseID, Head: h.Initial.Final, Policy: h.Policy}
+	d := ciDelivery{Job: id, Decision: p.Approval.Decision, Destination: *p.DraftIntent, Store: filepath.Join(dir, "delivery.git"), PR: h.Initial.Draft, Draft: &draft, Original: p.BaseID, Base: c.liveDraft.Refs.GitBase, Head: h.Initial.Final, Policy: h.Policy}
 	r := c.pollCI(d, false)
 	if err := json.NewEncoder(c.err).Encode(r); err != nil {
 		return err
@@ -66,6 +86,7 @@ func (c cli) repairedCI(id string, h draftHandoff) error {
 
 func (c cli) verifyManagedDraftHandoff(id string) int {
 	var h draftHandoff
+	c.liveDraft = new(publicationObservation)
 	err := decodePlanningInput(c.in, &h)
 	if err == nil {
 		if err = c.confirmDraft(id, h.Initial); err != nil {
@@ -73,13 +94,15 @@ func (c cli) verifyManagedDraftHandoff(id string) int {
 		}
 	}
 	if err == nil {
-		err = h.verifyCI()
+		err = h.verifyCI(*c.liveDraft)
 	}
 	if err == nil {
 		err = c.repairedCI(id, h)
 	}
 	if err == nil {
 		if err = c.confirmDraft(id, h.Initial); err != nil {
+			err = fmt.Errorf("immediate handoff observation: %w", err)
+		} else if err = h.verifyCI(*c.liveDraft); err != nil {
 			err = fmt.Errorf("immediate handoff observation: %w", err)
 		}
 	}

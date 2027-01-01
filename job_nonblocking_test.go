@@ -260,17 +260,65 @@ func TestJobCollectNonblocking(t *testing.T) {
 	write(t, handoff, string(fixtureValue(json.Marshal(changed))), 0600)
 	localFailure(t, proposal, "")
 	write(t, handoff, original, 0600)
-	git(t, remote.endpoint, "update-ref", p.DraftIntent.BaseRef, p.CommitID)
-	if _, err := runInitialDraftFixtureCLI(t, p.JobID, remote, proposal); err == nil || remote.probes == 0 || remote.pushes != 0 || remote.created {
-		t.Fatalf("remote drift: %v %+v", err, remote)
+	refs := func(dir string) string {
+		return git(t, dir, "for-each-ref", "--format=%(objectname) %(refname)")
 	}
-	git(t, remote.endpoint, "update-ref", p.DraftIntent.BaseRef, p.BaseID)
+	sourceRefs, deliveryRefs := refs(f.root), refs(store)
+	target := remote.advance(t, "base-only.txt")
+	if _, err := (planningGit{dir: store, bare: true}).output("cat-file", "-e", target); err == nil {
+		t.Fatal("advanced base is already in the delivery store")
+	}
 	// Legitimate JSON may omit public findings and escape a canonical field name.
 	valid := strings.Replace(proposal, `,"open_findings":null`, "", 1)
 	valid = strings.Replace(valid, `"title":`, `"tit\u006ce":`, 1)
 	opened, err := runInitialDraftFixtureCLI(t, p.JobID, remote, "\n"+valid+"\n")
-	if err != nil || opened.After.Refs.Topic != out.Candidate || remote.pushes != 1 || remote.creationCount != 1 || remote.body != body || opened.After.Title != input.Title {
-		t.Fatalf("draft: %v %+v %q", err, opened, remote.body)
+	if err != nil || remote.pushes != 1 || !reflect.DeepEqual(remote.oldValues, []string{""}) || remote.creationCount != 1 || remote.body != body {
+		t.Fatalf("draft publication: %v, pushes %d, old tips %q, creates %d, body %q", err, remote.pushes, remote.oldValues, remote.creationCount, remote.body)
+	}
+	dest := *p.DraftIntent
+	if git(t, remote.endpoint, "rev-parse", dest.BaseRef, dest.TopicRef) != target+"\n"+out.Candidate+"\n" {
+		t.Fatal("remote refs differ from the advanced base and exact candidate")
+	}
+	if refs(f.root) != sourceRefs || refs(store) != deliveryRefs {
+		t.Fatal("publication changed source or delivery refs")
+	}
+	journal, draft, _, err := readOriginalDraft(dir, p, out.Candidate)
+	if err != nil {
+		t.Fatalf("read confirmed publication: %v", err)
+	}
+	push, create := journal.Effects[0], journal.Effects[1]
+	if push.Intent.Kind != "push" || push.Intent.Old != "" || push.Intent.Before.Refs.GitTopic != "" ||
+		push.Disposition.After.Refs.GitTopic != out.Candidate || create.Intent.Kind != "create" ||
+		create.Intent.Old != out.Candidate || create.Intent.Before.Refs.GitTopic != out.Candidate {
+		t.Fatal("journal does not record the creation-only push and subsequent draft creation")
+	}
+	for _, effect := range journal.Effects {
+		if effect.Intent.Base != p.BaseID || effect.Intent.Destination != dest || effect.Intent.New != out.Candidate ||
+			*effect.Intent.Outgoing != input.Outgoing || effect.Disposition.Outcome != "confirmed" {
+			t.Fatalf("changed or unconfirmed publication effect: %+v", effect)
+		}
+	}
+	for _, stage := range []struct {
+		name, previous string
+		observation    publicationObservation
+	}{
+		{"push-before", p.BaseID, push.Intent.Before},
+		{"push-after", target, push.Disposition.After},
+		{"create-before", target, create.Intent.Before},
+		{"create-after", target, create.Disposition.After},
+	} {
+		proof := stage.observation.Proof
+		if stage.observation.Refs.GitBase != target || proof == nil || proof.Stage != stage.name ||
+			proof.Previous != stage.previous || proof.Observed != target || proof.Tip != out.Candidate ||
+			proof.Tree != push.Intent.Before.Proof.Tree {
+			t.Fatalf("incorrect proof for %s: %+v", stage.name, proof)
+		}
+	}
+	if !reflect.DeepEqual(opened, *create.Disposition) || draft != remote.observation.Draft ||
+		opened.After.Refs.Base != target || opened.After.Refs.Topic != out.Candidate || opened.After.Refs.GitTopic != out.Candidate ||
+		opened.After.Proof.Response != target || opened.After.Title != input.Title ||
+		opened.After.BodySHA256 != input.Payload.BodySHA256 || opened.After.AppendixSHA256 != p.Approval.Binding.SHA256 {
+		t.Fatalf("incorrect confirmed draft: %+v", opened)
 	}
 }
 
