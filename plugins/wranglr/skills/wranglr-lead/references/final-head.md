@@ -35,6 +35,18 @@ flag. The adapter checks the original sealed decision and destination. For
 `follow-up` it also checks the closed assignment in the original repair record.
 Keep the existing delivery verification and independent appendix checks.
 
+For ordinary first delivery, replay live checkpoints in journal order.
+Start with the cleanup disposition digest. Each checkpoint uses the cleanup
+intent's `live` proof against `F` and binds its observation with `liveBinding`.
+Require the original body digest before the edit and the confirmed new digest
+afterward. For the first checkpoint after the edit, the predecessor for
+`liveBinding` is `continuationDigest([]any{previousBinding, edit.Disposition})`.
+Here `previousBinding` is the last pre-edit checkpoint binding or the cleanup
+disposition digest if none exists. The proof starts at the confirmed edit
+base. Subsequent links use the preceding checkpoint binding and base.
+The live tip always identifies the last checkpoint and stays empty if there
+are none.
+
 In `policy` set `profile` from the approved project configuration. Use
 `wranglr` for Wranglr with the approved numeric `checks_workflow_id`.
 Use `generic` for other projects, omit that ID and specify all approved

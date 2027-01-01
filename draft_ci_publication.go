@@ -220,21 +220,34 @@ func (d ciDelivery) verifyOrdinaryBases(ctx context.Context, j publicationJourna
 			return err
 		}
 	}
-	binding := continuationDigest(push.Disposition)
-	for _, entry := range j.Live {
-		o := entry.Observation
-		if entry.Binding != liveBinding(binding, o) || o.Refs.GitBase == previous ||
-			o.Refs.checkOpenPR(d.PR, d.Destination, o.Refs.GitBase, d.Head, true) != nil ||
-			!o.matchesPublishedMetadata(created, created.BodySHA256) || o.AppendixSHA256 != push.Intent.SpecSHA256 {
-			return errors.New("invalid ordinary live checkpoint")
+	if push.Intent.Before.Refs.GitBase != d.Original || push.Disposition.After.Refs.GitBase != d.Original {
+		parent, err := implementationGitOutput(ctx, d.Store, "rev-parse", "--verify", d.Head+"^")
+		if err != nil || parent != push.Intent.Old+"\n" {
+			return errors.New("forward cleanup requires a direct child of the reviewed candidate")
 		}
-		if err := check(push.Intent, o, "live"); err != nil {
-			return err
-		}
-		binding = entry.Binding
 	}
-	if len(j.Live) == 0 && j.LiveTip != "" || len(j.Live) != 0 && j.LiveTip != binding {
-		return errors.New("ordinary checkpoint chain differs from its tip")
+
+	binding := continuationDigest(push.Disposition)
+	live := j.Live
+	replayLive := func(body string) error {
+		for len(live) > 0 && live[0].Observation.BodySHA256 == body {
+			entry := live[0]
+			o := entry.Observation
+			if entry.Binding != liveBinding(binding, o) || o.Refs.GitBase == previous ||
+				o.Refs.checkOpenPR(d.PR, d.Destination, o.Refs.GitBase, d.Head, true) != nil ||
+				!o.matchesPublishedMetadata(created, body) || o.AppendixSHA256 != push.Intent.SpecSHA256 {
+				return errors.New("invalid ordinary live checkpoint")
+			}
+			if err := check(push.Intent, o, "live"); err != nil {
+				return err
+			}
+			binding = entry.Binding
+			live = live[1:]
+		}
+		return nil
+	}
+	if err := replayLive(created.BodySHA256); err != nil {
+		return err
 	}
 	if len(j.Effects) == 4 {
 		edit := j.Effects[3]
@@ -244,16 +257,23 @@ func (d ciDelivery) verifyOrdinaryBases(ctx context.Context, j publicationJourna
 		if err := check(edit.Intent, edit.Disposition.After, "edit-after"); err != nil {
 			return err
 		}
+		if len(live) > 0 {
+			// Bind the preceding chain and the confirmed edit, including its
+			// intent digest and exact after-base. The edit alone is not a live tip.
+			binding = continuationDigest([]any{binding, edit.Disposition})
+			if err := replayLive(edit.Disposition.After.BodySHA256); err != nil {
+				return err
+			}
+		}
+	}
+	if len(live) != 0 || len(j.Live) == 0 && j.LiveTip != "" || len(j.Live) != 0 && j.LiveTip != binding {
+		return errors.New("ordinary checkpoint chain differs from its tip")
 	}
 	if previous != d.Base {
 		return errors.New("CI base differs from the latest verified observation")
 	}
 	if len(proofs) == 0 {
 		return nil
-	}
-	parent, err := implementationGitOutput(ctx, d.Store, "rev-parse", "--verify", d.Head+"^")
-	if err != nil || parent != push.Intent.Old+"\n" {
-		return errors.New("forward cleanup requires a direct child of the reviewed candidate")
 	}
 	// Acquire only the pinned final base, whose history must contain every
 	// predecessor. Merge probes write exclusively to the private scratch store.

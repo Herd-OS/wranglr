@@ -123,7 +123,7 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 			}
 			fixtureOK(saveJSON(job.directory(), name, owner))
 		}
-	case "rounds", "advanced edit":
+	case "rounds", "advanced edit", "edit with docs":
 		sandbox, brief = managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 		brief.DraftIntent = fixtureDraftIntent(brief)
 		brief.Limits = planningLimits{new(int64), new(int64(142)), ""}
@@ -161,7 +161,7 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 		d.Decision = "grant"
 	}
 	d.PR = continuationDraft{9, 4, "PR_node", "https://" + d.Destination.Repository + "/pull/4"}
-	if grant == "rounds" || grant == "advanced edit" {
+	if grant == "rounds" || grant == "advanced edit" || grant == "edit with docs" {
 		write(t, filepath.Join(p.directory(), "fixture-candidate"), "final", 0600)
 	}
 	status := requireJobState(t, sandbox, p.JobID, "run", 0, "reviews_complete_no_findings", "removed", "--implement")
@@ -183,7 +183,7 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 		}
 		parent = ciLeadCommit(t, g, p, parent, "DESIGN.md")
 	}
-	if grant == "docs" || grant == "implementation" {
+	if grant == "docs" || grant == "implementation" || grant == "edit with docs" {
 		path := "plans/affected.md"
 		if grant == "implementation" {
 			path = "main.go"
@@ -615,7 +615,12 @@ func ciDeadlines(t *testing.T) {
 }
 
 func ciOrdinaryForward(t *testing.T) {
-	f, _ := ciRecordedCaller(t, "draft", "advanced edit")
+	t.Run("edit with docs", func(t *testing.T) { ciForwardJournal(t, "edit with docs") })
+	ciForwardJournal(t, "advanced edit")
+}
+
+func ciForwardJournal(t *testing.T, grant string) {
+	f, _ := ciRecordedCaller(t, "draft", grant)
 	dir := filepath.Join(fixtureValue(jobsDirectory()), f.Job)
 	p := fixtureValue(readSealedJob(dir))
 	store := planningGit{dir: f.Store, bare: true}
@@ -628,6 +633,55 @@ func ciOrdinaryForward(t *testing.T) {
 		got := fixtureValue(i.observeBase(t.Context(), store, nil, previous, stage, "", func() (publicationObservation, error) { return o, nil }))
 		previous = next
 		return got
+	}
+	run := func(t *testing.T, base string, wantGreen bool) {
+		t.Helper()
+		receipt := *j.Effects[2].Disposition
+		fixtureOK(saveJSON(dir, publicationFile, j))
+		path := filepath.Join(dir, publicationFile)
+		before := contents(t, path)
+		d := f.ciDelivery
+		d.Base = base
+		merge := strings.TrimSpace(fixtureValue(store.input("tested", p.GitIdentity.environment(), "commit-tree", d.Head+"^{tree}", "-p", base, "-p", d.Head)))
+		live := rawCIFixture(t, d, merge)
+		in := ciJSON{}
+		fixtureOK(json.Unmarshal(fixtureValue(json.Marshal(live.ciDelivery)), &in))
+		in["route"], in["confirmation"] = "draft", receipt
+		var out, diag bytes.Buffer
+		c := cli{ciReads: &live.ciReads, in: bytes.NewReader(fixtureValue(json.Marshal(in))), out: &out, err: &diag}
+		var r ciResult
+		code := c.run([]string{"job", "observe-draft-ci", "draft"})
+		if !wantGreen {
+			if code == 0 || live.refsRead != 0 {
+				t.Error("invalid handoff reached CI")
+			}
+		} else {
+			if code != 0 || live.refsRead == 0 || json.Unmarshal(out.Bytes(), &r) != nil || r.Disposition != "green" || r.AcceptedBase != base || r.Source != f.Head || r.OriginalBase != f.Original {
+				t.Errorf("want green at verified base %s and head %s, got %s %s", base, f.Head, diag.String(), out.String())
+			}
+			live.change = live.refsRead + 1
+			c.in = bytes.NewReader(fixtureValue(json.Marshal(in)))
+			if c.run([]string{"job", "observe-draft-ci", "draft"}) == 0 {
+				t.Error("accepted changed live head")
+			}
+		}
+		if before != contents(t, path) {
+			t.Fatal("changed publication receipt")
+		}
+	}
+	if grant == "edit with docs" {
+		push := &j.Effects[2]
+		ciAppendBodyEdit(&j, *push)
+		edit := &j.Effects[3]
+		edit.Disposition.After = advance(edit.Intent, edit.Disposition.After, "edit-after")
+		run(t, previous, true)
+		t.Run("forward cleanup", func(t *testing.T) {
+			j.Effects = j.Effects[:3]
+			previous = f.Original
+			push.Disposition.After = advance(push.Intent, push.Disposition.After, "cleanup-after")
+			run(t, previous, false)
+		})
+		return
 	}
 	create := &j.Effects[1]
 	open := create.Disposition.After
@@ -642,33 +696,7 @@ func ciOrdinaryForward(t *testing.T) {
 	after.Refs.Topic, after.Refs.GitTopic = f.Head, f.Head
 	push.Disposition.After = advance(push.Intent, after, "cleanup-after")
 	receipt := *push.Disposition
-	run := func(t *testing.T, base string) {
-		fixtureOK(saveJSON(dir, publicationFile, j))
-		path := filepath.Join(dir, publicationFile)
-		before := contents(t, path)
-		d := f.ciDelivery
-		d.Base = base
-		merge := strings.TrimSpace(fixtureValue(store.input("tested", p.GitIdentity.environment(), "commit-tree", d.Head+"^{tree}", "-p", base, "-p", d.Head)))
-		live := rawCIFixture(t, d, merge)
-		in := ciJSON{}
-		fixtureOK(json.Unmarshal(fixtureValue(json.Marshal(live.ciDelivery)), &in))
-		in["route"], in["confirmation"] = "draft", receipt
-		var out, diag bytes.Buffer
-		c := cli{ciReads: &live.ciReads, in: bytes.NewReader(fixtureValue(json.Marshal(in))), out: &out, err: &diag}
-		var r ciResult
-		if c.run([]string{"job", "observe-draft-ci", "draft"}) != 0 || live.refsRead == 0 || json.Unmarshal(out.Bytes(), &r) != nil || r.Disposition != "green" || r.AcceptedBase != base || r.Source != f.Head || r.OriginalBase != f.Original {
-			t.Errorf("want green at verified base %s and head %s, got %s %s", base, f.Head, diag.String(), out.String())
-		}
-		live.change = live.refsRead + 1
-		c.in = bytes.NewReader(fixtureValue(json.Marshal(in)))
-		if c.run([]string{"job", "observe-draft-ci", "draft"}) == 0 {
-			t.Error("accepted changed live head")
-		}
-		if before != contents(t, path) {
-			t.Fatal("changed publication receipt")
-		}
-	}
-	t.Run("cleanup", func(t *testing.T) { run(t, previous) })
+	t.Run("cleanup", func(t *testing.T) { run(t, previous, true) })
 	live := advance(push.Intent, receipt.After, "live")
 	j.LiveTip = liveBinding(continuationDigest(receipt), live)
 	j.Live = []liveDraftCheckpoint{{live, j.LiveTip}}
@@ -677,7 +705,37 @@ func ciOrdinaryForward(t *testing.T) {
 	edit.Intent.Before = advance(edit.Intent, live, "edit-before")
 	edit.Disposition.IntentSHA256 = continuationDigest(edit.Intent)
 	edit.Disposition.After = advance(edit.Intent, edit.Disposition.After, "edit-after")
-	t.Run("description", func(t *testing.T) { run(t, previous) })
+	t.Run("description", func(t *testing.T) { run(t, previous, true) })
+	t.Run("post edit checkpoint", func(t *testing.T) {
+		saved, base := j, previous
+		defer func() { j, previous = saved, base }()
+		post := advance(push.Intent, edit.Disposition.After, "live")
+		anchor := continuationDigest([]any{j.LiveTip, edit.Disposition})
+		j.LiveTip = liveBinding(anchor, post)
+		j.Live = append(j.Live, liveDraftCheckpoint{post, j.LiveTip})
+		run(t, previous, true)
+		for _, name := range []string{"skipped edit", "old body", "post edit rewind"} {
+			t.Run(name, func(t *testing.T) {
+				bad, predecessor := post, anchor
+				proof := *post.Proof
+				bad.Proof = &proof
+				switch name {
+				case "skipped edit":
+					predecessor = saved.LiveTip
+				case "old body":
+					bad.BodySHA256 = edit.Intent.Before.BodySHA256
+				case "post edit rewind":
+					before := edit.Intent.Before
+					bad.Refs.Base, bad.Refs.GitBase = before.Refs.Base, before.Refs.GitBase
+					proof.Observed, proof.Tree = before.Refs.Base, before.Proof.Tree
+				}
+				proof.Digest = push.Intent.baseDigest(bad)
+				j.LiveTip = liveBinding(predecessor, bad)
+				j.Live[1] = liveDraftCheckpoint{bad, j.LiveTip}
+				run(t, bad.Refs.Base, false)
+			})
+		}
+	})
 	for _, name := range []string{
 		"missing proof", "wrong predecessor", "wrong tree", "changed head", "stale result",
 		"receipt substitution", "missing checkpoint", "changed appendix", "rewind", "conflict",
