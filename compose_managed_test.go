@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -2102,6 +2103,20 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
  printf '%s %s %s\n' "$0" "${1-}" "$(git rev-parse HEAD)"`}, cmd.Args...)
 		}
 		if action == "proof-validate" || action == "check" {
+			budget, ok := ctx.Value(composeDiagnosticKey{}).(composeDiagnosticBudget)
+			if !ok || action == "proof-validate" && budget != (composeDiagnosticBudget{left: implementationByteLimit, proof: true}) {
+				return composeNativeStatus{}, fmt.Errorf("unexpected %s diagnostic budget: %+v", action, budget)
+			}
+			job := filepath.Dir(f.home)
+			if scenario, _ := os.ReadFile(filepath.Join(job, "fixture-validation")); action == "check" && string(scenario) == "vet-capacity" {
+				// Observe the real dispatch after each preceding pair of streams was published.
+				artifact := filepath.Join(job, jobAttemptDir, "implementation-1", "collect")
+				left, err := composeEvidenceBudget(artifact, composeTransferLimit, smallFileLimit)
+				want := composeDiagnosticBudget{left: left - implementationByteLimit, moreChecks: out != implementationLog(len(repairCheckPlan)-1, "stdout")}
+				if err != nil || budget != want {
+					return composeNativeStatus{}, fmt.Errorf("%s diagnostic budget %+v, want %+v: %v", out, budget, want, err)
+				}
+			}
 			if !slices.Contains(cmd.Env, "TMPDIR=/tmp") || slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, defaultScratchEnv+"=") }) {
 				return composeNativeStatus{}, errors.New("offline check inherited host scratch")
 			}
@@ -3255,6 +3270,7 @@ const vetCapacityFixture = `#!/bin/sh
 gofmt() { :; }
 go() {
   [ "$*" = "vet ./..." ] || exit 77
+  echo 'vet: checking packages' >&2
   echo 'go: error obtaining buildID for go tool vet: fork/exec /go/vet: resource temporarily unavailable' >&2
   return 1
 }
@@ -3353,6 +3369,8 @@ func TestManagedComposeVetCapacityDeadline(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
+	guest := composeGuestRun{action: "check", req: composeGuestRequest{CheckBytesLeft: composeTransferLimit, MoreChecks: true}}
+	ctx = context.WithValue(ctx, composeDiagnosticKey{}, guest.diagnosticBudget())
 	// Replace only the fake driver's return. The adapter and supervisor still
 	// have to forward stderr and kill the whole group at the deadline.
 	driver := strings.Replace(vetCapacityFixture, "return 1", "exec /bin/sleep 30", 1)
@@ -3364,7 +3382,7 @@ func TestManagedComposeVetCapacityDeadline(t *testing.T) {
 	if err != nil || status.Status != "timeout" || status.Exit != nil {
 		t.Fatalf("vet deadline: %+v %v", status, err)
 	}
-	const report = "go: error obtaining buildID for go tool vet: fork/exec /go/vet: resource temporarily unavailable\n"
+	const report = "vet: checking packages\ngo: error obtaining buildID for go tool vet: fork/exec /go/vet: resource temporarily unavailable\n"
 	log := contents(t, filepath.Join(dir, "stderr"))
 	if !strings.HasPrefix(log, report+"\nchecker process capacity: pids.max=unknown pids.peak=unknown") ||
 		!strings.Contains(log, "source=unknown") || strings.Count(log, report) != 1 {
@@ -3373,36 +3391,48 @@ func TestManagedComposeVetCapacityDeadline(t *testing.T) {
 }
 
 func TestManagedComposeTaskEvidenceBudget(t *testing.T) {
-	const stdout, stderr = "passed\n", "recovered from EAGAIN\n"
-	const used = int64(len(stdout) + len(stderr))
+	const stdout = "passed\n"
 	sample := func() composeTaskSample { return sampleComposeTasks("", false) }
 	line := sample().diagnostic(sample())
-	almost := used + int64(len(line)) - 1
-	proof := composeGuestRun{action: "proof-validate"}.diagnosticBudget()
-	if proof.left != implementationByteLimit {
-		t.Fatal("proof must share one validation log")
+	// The exact fit also ends at the last three-digit stderr byte count.
+	stderr := "EAGAIN" + strings.Repeat("x", 999-len(line)-len("EAGAIN"))
+	fit := int64(len(stdout) + len(stderr) + len(line))
+	ordinary := func(left int64, more bool) composeDiagnosticBudget {
+		return composeGuestRun{action: "check", req: composeGuestRequest{CheckBytesLeft: left, MoreChecks: more}}.diagnosticBudget()
 	}
-	// Model all but a few bytes of the combined log as already occupied.
-	proof.left = almost
+	final := composeGuestRun{action: "check", req: composeGuestRequest{Job: jobRequest{Mode: finalMode}, CheckBytesLeft: fit}}
+	proof := composeGuestRun{action: "proof-validate"}.diagnosticBudget()
+	proof.left = fit - 1
 	for _, tc := range []struct {
-		name   string
-		budget composeDiagnosticBudget
-		want   string
+		name       string
+		budget     composeDiagnosticBudget
+		original   string
+		exit       int
+		appendLine bool
 	}{
-		{"proof", proof, stderr},
-		{"remaining", composeGuestRun{req: composeGuestRequest{CheckBytesLeft: almost}}.diagnosticBudget(), stderr},
-		{"later checks", composeGuestRun{req: composeGuestRequest{CheckBytesLeft: almost + 1, MoreChecks: true}}.diagnosticBudget(), stderr},
-		{"exact fit", composeDiagnosticBudget{left: almost + 1}, stderr + line},
+		{"proof", proof, stderr, 0, false},
+		{"diff short", ordinary(implementationByteLimit+fit-1, false), stderr, 0, false},
+		{"diff exact", ordinary(implementationByteLimit+fit, false), stderr, 0, true},
+		{"final exact", final.diagnosticBudget(), stderr, 0, true},
+		{"later checks", ordinary(composeTransferLimit, true), stderr, 0, false},
+		{"failure stops checks", ordinary(composeTransferLimit, true), stderr, 1, true},
+		{"receipt digit pass", ordinary(composeTransferLimit, false), stderr + "x", 0, false},
+		{"receipt digit failure", ordinary(composeTransferLimit, false), stderr + "x", 2, false},
+		{"no diff room", ordinary(1, false), stderr, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			ctx := context.WithValue(t.Context(), composeDiagnosticKey{}, tc.budget)
-			cmd := boundedCommand(ctx, dir, "/bin/sh", "-c", `printf 'passed\n'; printf 'recovered from EAGAIN\n' >&2`)
+			cmd := boundedCommand(ctx, dir, "/bin/sh", "-c", `printf 'passed\n'; printf '%s' "$1" >&2; exit "$2"`, "check", tc.original, strconv.Itoa(tc.exit))
 			cmd.SysProcAttr = composeFixtureProcessGroup()
 			status, err := superviseComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil }, sample)
-			if err != nil || status.code() != nil || contents(t, filepath.Join(dir, "stdout")) != stdout ||
-				contents(t, filepath.Join(dir, "stderr")) != tc.want {
-				t.Fatalf("changed successful streams or exit: %+v %v", status, err)
+			want := tc.original
+			if tc.appendLine {
+				want += line
+			}
+			if err != nil || status.Status != "exit" || status.Exit == nil || *status.Exit != tc.exit ||
+				contents(t, filepath.Join(dir, "stdout")) != stdout || contents(t, filepath.Join(dir, "stderr")) != want {
+				t.Fatalf("changed streams or exit: %+v %v", status, err)
 			}
 		})
 	}

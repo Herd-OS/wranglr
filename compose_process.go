@@ -468,8 +468,9 @@ func superviseComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, st
 	recordExhaustion := func() {
 		line := sample().diagnostic(before)
 		budget, ok := ctx.Value(composeDiagnosticKey{}).(composeDiagnosticBudget)
-		used := (implementationByteLimit - stdoutCapture.left) + (implementationByteLimit - stderrCapture.left)
-		if ok && !budget.fits(status, used, int64(len(line))) {
+		stdoutBytes := implementationByteLimit - stdoutCapture.left
+		stderrBytes := implementationByteLimit - stderrCapture.left
+		if ok && !budget.fits(status, stdoutBytes, stderrBytes, int64(len(line))) {
 			return
 		}
 		if int64(len(line)) <= stderrCapture.left {

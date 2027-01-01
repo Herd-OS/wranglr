@@ -38,17 +38,28 @@ type composeDiagnosticKey struct{}
 type composeDiagnosticBudget struct {
 	left       int64
 	moreChecks bool
+	proof      bool
 }
 
 func (g composeGuestRun) diagnosticBudget() composeDiagnosticBudget {
 	if g.action == "proof-validate" {
 		// Setup concatenates both streams into one validation log.
-		return composeDiagnosticBudget{left: implementationByteLimit}
+		return composeDiagnosticBudget{left: implementationByteLimit, proof: true}
 	}
-	return composeDiagnosticBudget{left: g.req.CheckBytesLeft, moreChecks: g.req.MoreChecks}
+	left := g.req.CheckBytesLeft
+	if g.req.Job.Mode != finalMode {
+		// Only optional diagnostics reserve the later candidate.diff.
+		left -= implementationByteLimit
+	}
+	return composeDiagnosticBudget{left: left, moreChecks: g.req.MoreChecks}
 }
 
-func (b composeDiagnosticBudget) fits(status composeNativeStatus, used, size int64) bool {
+func (b composeDiagnosticBudget) fits(status composeNativeStatus, stdout, stderr, size int64) bool {
+	// Keep collected.json the same size, including after the owner digest rewrite.
+	if !b.proof && len(strconv.FormatInt(stderr, 10)) != len(strconv.FormatInt(stderr+size, 10)) {
+		return false
+	}
+	used := stdout + stderr
 	// A passing check must leave all remaining space for later originals.
 	return (!b.moreChecks || status.code() != nil) && used <= b.left && size <= b.left-used
 }
