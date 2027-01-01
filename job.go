@@ -68,7 +68,10 @@ func (c cli) job(args []string) int {
 		if c.finalRemote == nil {
 			c.finalRemote = hostContinuationRemote{}
 		}
-		result, err := finalizeDraft(ctx, args[1], c.finalRemote, c.confirmedOnly)
+		result, err := finalizeDraft(ctx, args[1], c.finalRemote, c.liveDraft != nil)
+		if err == nil && c.liveDraft != nil {
+			*c.liveDraft = result.live
+		}
 		return c.report(errors.Join(err, json.NewEncoder(c.out).Encode(result)))
 	case len(args) == 2 && args[0] == "open-managed-draft":
 		return c.openManagedDraft(args[1], hostContinuationRemote{})
