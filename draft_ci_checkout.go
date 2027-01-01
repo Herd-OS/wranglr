@@ -32,10 +32,10 @@ func ciLogLine(row string, step ciStep) (string, bool) {
 
 // Frame both steps before interpreting any output. API times have second
 // precision. In an overlapping second only framed rows are admissible.
-func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (string, bool) {
+func checkoutRevision(data []byte, g ciGate, d ciDelivery, job string, setup, step, next ciStep) (string, bool) {
 	var action, following ciRows
 	var previous time.Time
-	closed := false
+	closed, setupDone := false, false
 	for row := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(string(data), "\ufeff"), "\n"), "\n") {
 		stamp, line, ok := strings.Cut(strings.TrimSuffix(row, "\r"), " ")
 		at, err := time.Parse(time.RFC3339Nano, stamp)
@@ -51,8 +51,13 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 		}
 		second := at.Truncate(time.Second)
 		switch {
+		case len(action) == 0 && !setupDone && second.Equal(setup.Completed) && line == "Complete job name: "+job:
+			setupDone = true
 		case closed:
-			if !second.After(step.Completed) || line == "##[group]"+next.Name || line == "##[group]"+step.Name {
+			if line == "##[group]"+next.Name || strings.HasPrefix(line, "##[group]Run actions/checkout@") {
+				return "", false
+			}
+			if !second.After(step.Completed) && !ciAdjacentOutput(line, g) {
 				return "", false
 			}
 		case len(following) != 0 || line == "##[group]"+next.Name:
@@ -68,7 +73,7 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 			action = append(action, line)
 		}
 	}
-	if !closed || g.Pin != checkoutPin || !following.boundary(next.Name, g, d) ||
+	if !closed || g.Pin != checkoutPin || !following.boundary(g, d) ||
 		!action.take("##[group]"+step.Name, "  with:") {
 		return "", false
 	}
@@ -90,6 +95,21 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 		return "", false
 	}
 	return action.checkout(g.Direct, d)
+}
+
+// Only known output from the framed next step can share checkout's last second.
+func ciAdjacentOutput(line string, g ciGate) bool {
+	name := g.steps[0]
+	switch {
+	case g.Path != checksPath:
+		return line == "ok" || line == "Done"
+	case strings.HasPrefix(name, "Run actions/setup-go@"):
+		return line == "Setup go version spec go.mod"
+	case strings.HasPrefix(name, "Run actions/setup-node@"):
+		return line == "Attempting to download 26.13.1..."
+	default:
+		return false
+	}
 }
 
 type ciRows []string
@@ -129,11 +149,26 @@ func (r *ciRows) environment(g ciGate, d ciDelivery) bool {
 	return true
 }
 
-func (r ciRows) boundary(name string, g ciGate, d ciDelivery) bool {
+func (r ciRows) boundary(g ciGate, d ciDelivery) bool {
+	name := g.steps[0]
 	if !r.take("##[group]" + name) {
 		return false
 	}
 	switch {
+	case g.Path != checksPath:
+		// The observer already matched name to the pinned workflow's first run step.
+		cmd, ok := strings.CutPrefix(name, "Run ")
+		if !ok || cmd == "" {
+			return false
+		}
+		if len(r) > 1 {
+			if !r.take(cmd) && !r.take("  "+cmd) && !r.take("\x1b[36;1m"+cmd+"\x1b[0m") {
+				return false
+			}
+			if !r.take("  shell: /usr/bin/bash -e {0}") && !r.take("  shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}") {
+				return false
+			}
+		}
 	case strings.HasPrefix(name, "Run actions/setup-go@"):
 		if !r.take("  with:", "    go-version-file: go.mod", "    cache: false") {
 			return false
@@ -225,6 +260,20 @@ func (r ciRows) checkout(direct bool, d ciDelivery) (string, bool) {
 	return oid, true
 }
 
+const ciProgressCount = ` *(?:100|[0-9]{1,2})% \([0-9]+/[0-9]+\)`
+const ciProgressSize = `(?:, [0-9]+(?:\.[0-9]+)? (?:bytes|[KMG]iB) \| [0-9]+(?:\.[0-9]+)? (?:bytes|[KMG]iB)/s)?`
+
+var ciFetchProgress = regexp.MustCompile(`^(?:remote: (?:Enumerating objects: [0-9]+, done\.|(?:Counting|Compressing) objects:` + ciProgressCount +
+	`(?:, done\.)?|Total [0-9]+ \(delta [0-9]+\), reused [0-9]+ \(delta [0-9]+\), pack-reused [0-9]+(?: \(from [0-9]+\))?)|Receiving objects:` +
+	ciProgressCount + ciProgressSize + `(?:, done\.)?|Resolving deltas:` + ciProgressCount + `(?:, done\.)?) *$`)
+var ciCheckoutProgress = regexp.MustCompile(`^Updating files:` + ciProgressCount + `(?:, done\.)? *$`)
+
+func (r *ciRows) progress(pattern *regexp.Regexp) {
+	for len(*r) > 0 && pattern.MatchString((*r)[0]) {
+		r.pop()
+	}
+}
+
 func (r *ciRows) revision(git string, direct bool, d ciDelivery) (string, bool) {
 	fetch, ok := strings.CutPrefix(r.pop(), git+"-c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules ")
 	spec, depth := strings.CutPrefix(strings.TrimPrefix(fetch, "--progress "), "--depth=1 origin ")
@@ -245,12 +294,14 @@ func (r *ciRows) revision(git string, direct bool, d ciDelivery) (string, bool) 
 	} else if spec != oid {
 		return "", false
 	}
+	r.progress(ciFetchProgress)
 	if !r.take("From https://"+d.Destination.Repository, result, "##[endgroup]",
 		"##[group]Determining the checkout info", "##[endgroup]", git+"sparse-checkout disable",
 		git+"config --local --unset-all extensions.worktreeConfig", "##[group]Checking out the ref",
 		git+"checkout --progress --force "+target) {
 		return "", false
 	}
+	r.progress(ciCheckoutProgress)
 	if r.take("Note: switching to '" + target + "'.") {
 		r.take(ciDetachedAdvice...)
 	}
@@ -320,7 +371,7 @@ func (o *ciObserver) checkout(j ciJob, g ciGate, e *ciEvidence) (string, bool) {
 	if o.read(func(ctx context.Context) error { var err error; data, err = o.log(ctx, o.ciDelivery, j.ID); return err }) != nil {
 		return "", false
 	}
-	oid, ok := checkoutRevision(data, g, o.ciDelivery, step, next)
+	oid, ok := checkoutRevision(data, g, o.ciDelivery, j.Name, setup, step, next)
 	if !ok {
 		return "", false
 	}

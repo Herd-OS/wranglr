@@ -412,6 +412,48 @@ func checkIndependentWorkflow(t *testing.T) {
 	if r := f.result(); r.Disposition != "green" || len(r.Gates) != 1 || r.Gates[0].Gate != name || r.Gates[0].Tested != f.Head {
 		t.Fatal(r)
 	}
+	t.Run("checkout progress", func(t *testing.T) {
+		const start = "2027-01-01T00:00:00Z "
+		const next = "2027-01-01T00:00:01.123Z "
+		raw := f.logs[45]
+		defer func() { f.logs[45] = raw }()
+		f.logs[45] = start + "Complete job name: additional\n" + strings.NewReplacer(
+			"From https://", "Receiving objects: 100% (5/5), done.\n"+start+"From https://",
+			"Note: switching", "Updating files: 100% (3/3), done.\n"+start+"Note: switching",
+			next+"##[endgroup]", next+"\x1b[36;1mtrue\x1b[0m\n"+next+"  shell: /usr/bin/bash -e {0}\n"+next+"##[endgroup]",
+		).Replace(raw)
+		r := f.result()
+		e := ciFind(t, r, name)
+		if r.Disposition != "green" || e.Tested != f.Head || e.RevisionKind != "source" {
+			t.Fatalf("got %s, tested %q kind %q (%s), want green, tested %q kind source", r.Disposition, e.Tested, e.RevisionKind, e.Reason, f.Head)
+		}
+	})
+	t.Run("shell boundary", func(t *testing.T) {
+		const next = "2027-01-01T00:00:01.123Z "
+		const shell = "  shell: /usr/bin/bash -e {0}"
+		const end = "##[endgroup]"
+		raw := f.logs[45]
+		defer func() { f.logs[45] = raw }()
+		full := strings.Replace(raw, next+end, next+"true\n"+next+shell+"\n"+next+end+"\n"+next+"ok", 1)
+		f.logs[45] = full
+		if r := f.result(); r.Disposition != "green" {
+			t.Fatal(r)
+		}
+		for _, tc := range []struct{ from, to string }{
+			{next + "true", next + "false"},
+			{next + "true", next + "true\n" + next + "true"},
+			{next + shell + "\n", ""},
+			{next + end + "\n", ""},
+			{next + "ok", next + f.Base},
+			{next + "ok", next + "##[group]Run other"},
+			{next + "ok", next + "[command]/usr/bin/git checkout " + f.Base},
+			{"From https://", "Updating files: 100% (3/3), done.\n2027-01-01T00:00:00Z From https://"},
+		} {
+			f.logs[45] = strings.Replace(full, tc.from, tc.to, 1)
+			f.Policy.Deadline = f.nowAt.Add(time.Second)
+			checkCIUnverified(t, f.result(), name, "checkout evidence")
+		}
+	})
 	for _, bad := range []string{
 		strings.Replace(string(workflow), checkoutPin, f.Base, 1) + "  decoy:\n    runs-on: ubuntu-latest\n    steps:\n    - uses: actions/checkout@" + checkoutPin + "\n",
 		strings.Replace(string(workflow), "persist-credentials: false", "persist-credentials: true", 1),
