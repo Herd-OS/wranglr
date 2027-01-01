@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 )
 
 type managedUpgrade struct {
@@ -63,9 +65,26 @@ func (p project) detectManagedUpgrade(launcher fileIdentity, record verification
 }
 
 func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, input *bufio.Reader, executable string, running fileIdentity, upgrade managedUpgrade) (err error) {
+	fmt.Fprintln(c.out, "Preparing the managed upgrade preview and checking the isolated login pin.")
+	stage := "preview"
 	defer func() {
-		if err != nil && !errors.Is(err, errScratch) {
-			err = fmt.Errorf("managed upgrade did not save verification: %w\nInspect the blocker before retrying. Use `wranglr setup --interactive` for explicit repair, pin changes or login recovery, or review a custom cookbook.", err)
+		if err == nil {
+			return
+		}
+		if errors.Is(err, errComposeLoginMissing) {
+			err = fmt.Errorf("The isolated native login file is missing. Run wranglr setup --interactive for the default pin or restore the owner-managed external login at %q.", attempt.ManagedAuth)
+			return
+		}
+		switch stage {
+		case "preview", "approval":
+			err = fmt.Errorf("Upgrade stopped during %s. Inspect the setup inputs before retrying. %w", stage, err)
+		case "installation":
+			err = fmt.Errorf("Managed replacement failed. Inspect the destination and reviewed backup before retrying. %w", err)
+		case "verification save":
+			err = fmt.Errorf("Final verification or save failed: %w", err)
+		}
+		if c.verbose {
+			err = fmt.Errorf("%w\nFailed upgrade stage: %s", err, stage)
 		}
 	}()
 	if actual, err := canonicalPath(dir); err != nil || actual != dir || strings.ContainsAny(dir, "\r\n") {
@@ -96,16 +115,25 @@ func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, 
 	if err != nil {
 		return err
 	}
-	prompt := composePreviewText(dir, review, files, binary, false) + managedUpgradeScope(attempt, upgrade)
+	prompt, err := upgradePrompt(dir, attempt, upgrade, review, files, binary)
+	if err != nil {
+		return err
+	}
+	if c.verbose {
+		prompt += fmt.Sprintf("Preview ID: %s. Spec directory: %q. Prerequisites: %q.\n", review.ID, upgrade.specDir, composeConfig(upgrade.settings).Prerequisites)
+	}
+	stage = "approval"
 	approved, err := c.confirmManagedUpgrade(ctx, input, prompt)
 	if err != nil {
 		return err
 	}
 	if !approved {
-		fmt.Fprintln(c.out, "Managed upgrade stopped. The installed kit and verification were left in place.")
+		fmt.Fprintln(c.out, "\nManaged upgrade stopped. The installed kit and verification were left in place.")
 		return nil
 	}
 
+	stage = "installation"
+	fmt.Fprintln(c.out, "\nChecking Docker pins and installing the approved kit for verification.")
 	if _, err := readReviewedCompose(dir, review.ID, review.Revision, review.Token); err != nil {
 		return err
 	}
@@ -120,20 +148,82 @@ func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, 
 	if err != nil {
 		return err
 	}
+	stage = "proof"
+	fmt.Fprintln(c.out, "Running the approved setup proof through cleanup.")
 	if _, err := p.runSetupProof(ctx, dir, attempt, "personal", []string{review.ID, review.Revision}, c.setupAuthOwner); err != nil {
 		return err
 	}
+	stage = "cleanup"
 	if err := checkPendingCleanup(filepath.Join(dir, "evidence")); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	stage = "verification save"
+	fmt.Fprintln(c.out, "Proof and cleanup confirmed. Rechecking inputs and saving verification.")
 	if _, err := p.saveSetupVerification(dir, attempt, &review); err != nil {
 		return err
 	}
 	fmt.Fprintln(c.out, "Verification saved. Run `wranglr doctor` to check setup or `wranglr` to start.")
 	return nil
+}
+
+// This is an owner-facing projection, never an input to installation.
+func upgradeReviewView(dir, body string) bool {
+	path := filepath.Join(dir, "review.txt")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return false
+	}
+	_, writeErr := file.WriteString(body)
+	info, statErr := file.Stat()
+	closeErr := file.Close()
+	if writeErr != nil || statErr != nil || closeErr != nil || info.Mode() != 0600 || !ownedByUser(info) {
+		return false
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(info, current) {
+		return false
+	}
+	content, err := os.ReadFile(path)
+	return err == nil && string(content) == body
+}
+
+func upgradePrompt(dir string, attempt setupAttempt, upgrade managedUpgrade, review composeSetupReview, files []fileIdentity, binary fileIdentity) (string, error) {
+	if !filepath.IsAbs(dir) || !utf8.ValidString(dir) || strings.IndexFunc(dir, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return "", errors.New("cannot safely display staged paths. Use a printable absolute setup state path")
+	}
+	if len(files) != 5 || len(files) != len(review.OldFiles) || composePreviewID(files) != review.ID {
+		return "", errors.New("cannot present the exact managed preview. Restart setup to review the staged files")
+	}
+	var summary, full strings.Builder
+	full.WriteString(composePreviewText(dir, review, files, binary, false))
+	full.WriteString(managedUpgradeScope(attempt, upgrade))
+	var changes []string
+	for i, file := range files {
+		old := review.OldFiles[i]
+		if old.Path != file.Path {
+			return "", errors.New("cannot compare the staged files with the reviewed kit. Restart setup")
+		}
+		if old.SHA256 != file.SHA256 || old.Mode != file.Mode {
+			changes = append(changes, file.Path)
+		}
+	}
+	fmt.Fprintf(&summary, "Replace the personal Managed Compose cookbook at %q. Preserve the old kit at %q.\nChanged files: %s. Keep compose.toml byte for byte.\n", review.Destination, review.Backup, strings.Join(changes, ", "))
+	s := upgrade.settings
+	fmt.Fprintf(&summary, "Git revision: %s\nPinned Docker: %s, Engine %q, Compose %q, image %s\nIsolated Codex login: %q. Proof check: %q.\n", review.Revision, composeSocket, s.EngineVersion, s.ComposeVersion, s.Image, attempt.ManagedAuth, s.SetupCheck)
+	summary.WriteString("Approval checks the saved pins with local Docker, preserves the old kit, installs this exact preview and runs proof through cleanup. Native permission gates still apply.\n" +
+		"Proof starts temporary Docker resources and uses a disposable checkout of the reviewed revision. Native Codex start and resume turns can read project data through read-only checkout and Git mounts.\n" +
+		"During model turns Codex and its tools share the job network and can read a private copy of the pinned isolated credential. They can access network-reachable data and transfer data out of the sandbox. The guest gets neither regular host login nor the Docker socket.\n" +
+		"Proof runs the named check and collects evidence. Temporary resources and credential copies must be removed before verification.\n")
+	if upgradeReviewView(dir, full.String()) {
+		path := filepath.Join(dir, "review.txt")
+		fmt.Fprintf(&summary, "Full review: %q\nInspect it in another terminal on this host while setup waits:\ncat '%s'\n", path, strings.ReplaceAll(path, "'", "'\\''"))
+	} else {
+		summary.WriteString(full.String())
+	}
+	return summary.String(), nil
 }
 
 func managedUpgradeScope(attempt setupAttempt, upgrade managedUpgrade) string {
@@ -149,7 +239,6 @@ func managedUpgradeScope(attempt setupAttempt, upgrade managedUpgrade) string {
 		fmt.Fprintf(&out, "  %q: argv %q, failure exits %v\n", check.Name, check.Argv, check.FailureExits)
 	}
 	fmt.Fprintf(&out, "Isolated Codex login source: %q (file metadata checked)\n", attempt.ManagedAuth)
-	fmt.Fprintln(&out, "Approval checks the saved pins with local Docker, preserves the old kit, and installs the exact preview. Proof creates a scoped checkout from the reviewed commit and temporary Docker resources, runs a native Codex start and resume with read-only project access, runs the named check, collects evidence, and confirms cleanup. During model turns, the sandbox shares its job network and uses a private copy of the isolated login. The guest has no host login or Docker socket.")
 	return out.String()
 }
 
@@ -193,4 +282,70 @@ func (c cli) confirmManagedUpgrade(ctx context.Context, input *bufio.Reader, pre
 			return false, errors.New("upgrade requires an explicit Install and verify or Stop choice")
 		}
 	}
+}
+
+const upgradeNotVerified = "Upgrade not verified. The kit was installed and no new verification was saved."
+const loginRecovery = "Run wranglr setup --interactive to repair and verify the sandbox setup. Sign in if prompted."
+
+// Retain the helper's error chain and output. The launcher only displays
+// milestones established by this proof, never a child's diagnostics.
+type setupProofFailure struct {
+	proof proofSummary
+	cause error
+}
+
+func (e setupProofFailure) Error() string { return e.cause.Error() }
+func (e setupProofFailure) Unwrap() error { return e.cause }
+func (e setupProofFailure) stage() string {
+	switch {
+	case !e.proof.ReadinessPassed:
+		return "prerequisites or readiness"
+	case !e.proof.Prepared:
+		return "prepare"
+	case e.proof.SessionID == "":
+		return "native start"
+	case e.proof.ResumedID == "" || e.proof.ResumedID != e.proof.SessionID:
+		return "native resume"
+	case !e.proof.Collected:
+		return "collection"
+	default:
+		return "cleanup"
+	}
+}
+
+func reconcileSetup(dir, reason string) error {
+	return fmt.Errorf("%s. Reconcile the destination, backup and retained attempt at %q using the cookbook agreement. Confirm execution has stopped and temporary resources and credential copies are gone before retrying.", reason, dir)
+}
+
+func upgradeFailure(dir string, install composeSetupInstall, reason string, failure, cleanup error) error {
+	var proof setupProofFailure
+	status := upgradeNotVerified
+	action := "Inspect the kit and reverify with wranglr setup --interactive."
+	if errors.As(failure, &proof) {
+		failure = fmt.Errorf("setup proof failed during %s.", proof.stage())
+		if proof.proof.Quiescent && cleanup == nil {
+			failure = fmt.Errorf("%w Proof cleanup confirmed.", failure)
+		}
+		if cleanup == nil && reason == "" && proof.proof.Quiescent && errors.Is(proof, errComposeAuthRefresh) {
+			action = loginRecovery + " The sandbox uses an isolated Codex login separate from regular Codex login. If the saved binding cannot be confirmed, setup opens inspection without offering sign-in."
+		}
+	}
+	switch {
+	case !install.Installed:
+		status = "Managed replacement is uncertain. No new verification was saved."
+		action = ""
+	case reason != "" || cleanup != nil:
+		action = ""
+	}
+	if action != "" {
+		status += " " + action
+	}
+	result := install.Review.failure(fmt.Errorf("%s\n%w", status, failure))
+	if reason != "" {
+		result = errors.Join(reconcileSetup(dir, reason), result)
+	}
+	if cleanup != nil {
+		result = errors.Join(cleanup, result)
+	}
+	return result
 }

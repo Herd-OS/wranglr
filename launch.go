@@ -4,8 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 type verification struct {
@@ -52,26 +56,132 @@ func (p project) matchCookbook(record verification, pinnedSpecDir string) (cookb
 	return book, nil
 }
 
+type doctorRow struct {
+	label, detail   string
+	failed, skipped bool
+}
+
+func doctorLabels(terminal bool) (string, string) {
+	_, disabled := os.LookupEnv("NO_COLOR")
+	term := os.Getenv("TERM")
+	locale := os.Getenv("LC_ALL")
+	if locale == "" {
+		locale = os.Getenv("LC_CTYPE")
+	}
+	if locale == "" {
+		locale = os.Getenv("LANG")
+	}
+	locale = strings.ToLower(strings.ReplaceAll(locale, "-", ""))
+	if !terminal || disabled || term == "" || term == "dumb" || !strings.Contains(locale, "utf8") {
+		return "PASS", "FAIL"
+	}
+	return "\x1b[32m✓\x1b[0m", "\x1b[31m✗\x1b[0m"
+}
+
+func (c cli) printDoctor(rows []doctorRow) int {
+	terminal := false
+	if f, ok := c.out.(*os.File); ok {
+		_, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
+		terminal = err == nil
+	}
+	pass, fail := doctorLabels(terminal)
+	status := 0
+	for _, row := range rows {
+		if row.failed {
+			fmt.Fprintln(c.err, row.detail)
+			status = 1
+			break
+		}
+	}
+	for _, row := range rows {
+		mark := pass
+		if row.skipped {
+			mark = "Not checked"
+		} else if row.failed {
+			mark = fail
+		}
+		fmt.Fprintf(c.out, "%s %s: %s\n", mark, row.label, row.detail)
+	}
+	if status == 0 {
+		fmt.Fprintln(c.out, "Ready to start: wranglr")
+	}
+	return status
+}
+
+func toolRow(name, prefix, version, minimum string, err error, verbose bool) doctorRow {
+	row := doctorRow{label: name, detail: "available", failed: err != nil}
+	observed := ""
+	if tail, ok := strings.CutPrefix(version, prefix); ok {
+		observed = versionPattern.FindString(tail)
+	}
+	if err != nil {
+		action := "install"
+		if observed != "" {
+			action = "upgrade"
+		}
+		row.detail = fmt.Sprintf("Missing or unsupported %s. %s %s %s or newer on PATH.", name, action, strings.ToLower(name), minimum)
+	}
+	if verbose && observed != "" {
+		row.detail += " (" + observed + ")"
+	}
+	return row
+}
+
+func skillProblem(err error) string {
+	var local requiredSkillError
+	if errors.As(err, &local) {
+		return local.Error()
+	}
+	return "Codex skill discovery failed. Check the local Codex configuration and Wranglr plugin."
+}
+
+const doctorRepair = "Saved project verification could not be confirmed. Inspect and reverify with `wranglr setup --interactive`."
+
 func (c cli) doctor() int {
 	git, gitErr := checkGit()
-	c.checkLine("Git (2.0.0+)", git, gitErr)
 	codex, codexErr := checkCodex()
-	c.checkLine("Codex (0.172.0+)", codex, codexErr)
 	root, rootErr := gitRoot("")
+	rows := []doctorRow{
+		toolRow("Git", "git version ", git, "2.0.0", gitErr, c.verbose),
+		toolRow("Codex", "codex-cli ", codex, "0.172.0", codexErr, c.verbose),
+	}
+	skip := func(label, reason string) {
+		rows = append(rows, doctorRow{label: label, detail: reason, skipped: true})
+	}
+	add := func(label, detail string, err error) {
+		rows = append(rows, doctorRow{label: label, detail: detail, failed: err != nil})
+	}
+	finishBlocked := func(why string) int {
+		skip("Recipe prerequisites", why)
+		skip("Recipe readiness", why)
+		return c.printDoctor(rows)
+	}
 	if gitErr != nil {
 		rootErr = gitErr
+		skip("Git checkout", "requires Git")
+	} else {
+		detail := "found"
+		if rootErr != nil {
+			detail = "Checkout unavailable. Run wranglr doctor from the project's Git checkout."
+		} else if c.verbose {
+			detail = fmt.Sprintf("%q", root)
+		}
+		add("Git checkout", detail, rootErr)
 	}
-	c.checkLine("Git project", root, rootErr)
-	if rootErr != nil {
-		fmt.Fprintln(c.err, "Run wranglr doctor from the project's Git checkout.")
-	}
-	var skillsErr error
+	const skills = "Setup and Lead skills"
 	if codexErr == nil && rootErr == nil {
-		skillsErr = checkSkills(root, setupSkill, leadSkill)
-		c.checkLine("Installed Codex skills", "$"+setupSkill+", $"+leadSkill, skillsErr)
+		err := checkSkills(root, setupSkill, leadSkill)
+		detail := "enabled"
+		if err != nil {
+			detail = skillProblem(err)
+		}
+		add(skills, detail, err)
+	} else {
+		skip(skills, "requires Codex and a Git checkout")
 	}
 	if rootErr != nil {
-		return 1
+		skip("Verified cookbook", "requires a Git checkout")
+		return finishBlocked("requires a verified cookbook")
 	}
 	p, err := projectAt(root)
 	var book cookbook
@@ -79,48 +189,76 @@ func (c cli) doctor() int {
 	if err == nil {
 		record, book, err = p.verified()
 	}
-	if errors.Is(err, errVerificationMissing) {
-		fmt.Fprintln(c.out, "Cookbook: not set up")
-		fmt.Fprintln(c.err, setupRequired)
-		return 1
-	}
-	c.checkLine("Verified cookbook", fmt.Sprintf("%s at %s (%s)", record.Selection, book.Dir, record.Boundary), err)
 	if err != nil {
-		fmt.Fprintln(c.err, p.managedVerificationError(record, err))
-		return 1
+		detail := doctorRepair
+		if errors.Is(err, errVerificationMissing) {
+			detail = setupRequired
+		} else if errors.Is(p.managedVerificationError(record, err), errStaleManagedLauncher) {
+			detail = errStaleManagedLauncher.Error()
+		}
+		add("Verified cookbook", detail, err)
+		if record.hasBoundManagedRunner() {
+			skip("Managed launcher", "requires a verified cookbook")
+		}
+		return finishBlocked("requires a verified cookbook")
 	}
+	detail := record.Selection
+	if record.Runner != "" {
+		detail += fmt.Sprintf(" (%q)", record.Runner)
+	}
+	if c.verbose {
+		detail += fmt.Sprintf(" at %q, spec directory %q", book.Dir, book.SpecDir)
+	}
+	add("Verified cookbook", detail, nil)
 	if record.Selection == "personal" && book.Config.Runner == composeRunner {
 		if err := book.verifyManagedExecutable(); err != nil {
-			fmt.Fprintln(c.err, "Doctor could not confirm that the frozen wranglr-compose matches the running executable.")
-			fmt.Fprintln(c.err, err)
-			return 1
+			detail := doctorRepair
+			if errors.Is(err, errStaleManagedLauncher) {
+				detail = errStaleManagedLauncher.Error()
+			}
+			add("Managed launcher", "Doctor could not confirm that the frozen wranglr-compose matches the running executable. "+detail, err)
+			return finishBlocked("requires a matching managed launcher")
 		}
+		detail := "matches"
+		if c.verbose {
+			for _, file := range book.Files {
+				if file.Path == composeEntry || file.Path == composeSettingsFile {
+					detail += fmt.Sprintf(", %s SHA-256 %s", file.Path, file.SHA256)
+				}
+			}
+		}
+		add("Managed launcher", detail, nil)
 	}
 	prereqErr := book.prerequisites()
-	c.checkLine("Recipe prerequisites", fmt.Sprint(record.Prerequisites), prereqErr)
-	var readyErr error
-	if prereqErr == nil {
-		readyErr = book.ready(root)
-		if readyErr == nil {
-			_, readyErr = p.match(record)
+	detail = fmt.Sprintf("%q", record.Prerequisites)
+	if len(record.Prerequisites) == 0 {
+		detail = "none required"
+	}
+	if prereqErr != nil {
+		detail = "Prerequisite check stopped. Check executable names and PATH for " + detail
+		var missing *exec.Error
+		if errors.As(prereqErr, &missing) {
+			detail = fmt.Sprintf("Executable unavailable. Install %q on PATH.", missing.Name)
 		}
-		c.checkLine("Recipe readiness", "passed", readyErr)
 	}
-	if errors.Join(prereqErr, readyErr) != nil && !errors.Is(readyErr, errScratch) {
-		fmt.Fprintln(c.err, setupRequired)
+	add("Recipe prerequisites", detail, prereqErr)
+	if prereqErr != nil {
+		skip("Recipe readiness", "requires recipe prerequisites")
+		return c.printDoctor(rows)
 	}
-	if errors.Join(codexErr, skillsErr, prereqErr, readyErr) != nil {
-		return 1
+	err = book.ready(root)
+	detail = "passed"
+	if err == nil {
+		if _, err = p.match(record); err != nil {
+			detail = "Verified inputs changed or became unavailable. " + doctorRepair
+		}
+	} else if errors.Is(err, errScratch) {
+		detail = fmt.Sprintf("Check host scratch permissions and location. %q", err.Error())
+	} else {
+		detail = "Recipe readiness failed. Inspect the selected recipe and its required services."
 	}
-	return 0
-}
-
-func (c cli) checkLine(label, value string, err error) {
-	if err != nil {
-		fmt.Fprintf(c.err, "%s: %v\n", label, err)
-		return
-	}
-	fmt.Fprintf(c.out, "%s: %s\n", label, value)
+	add("Recipe readiness", detail, err)
+	return c.printDoctor(rows)
 }
 
 func (c cli) lead(sessionID string) error {

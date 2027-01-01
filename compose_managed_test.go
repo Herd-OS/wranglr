@@ -72,7 +72,7 @@ func TestDoctorManagedComposeHelperIdentity(t *testing.T) {
 
 			stdout, stderr, code := callManagedCLI("doctor")
 			if scenario == "exact match" {
-				if code != 0 || !strings.Contains(stdout, "Recipe readiness: passed") {
+				if code != 0 || !strings.Contains(stdout, "PASS Managed launcher: matches") || !strings.Contains(stdout, "PASS Recipe readiness: passed") || !strings.HasSuffix(stdout, "Ready to start: wranglr\n") {
 					t.Fatalf("doctor exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 				}
 				if contents(t, helperCall) != "called" || contents(t, dockerCall) != "called" {
@@ -80,7 +80,7 @@ func TestDoctorManagedComposeHelperIdentity(t *testing.T) {
 				}
 				return
 			}
-			if code != 1 || !strings.Contains(stdout, "Verified cookbook: personal at ") ||
+			if code != 1 || !strings.Contains(stdout, "PASS Verified cookbook: personal") || !strings.Contains(stdout, "FAIL Managed launcher:") || !strings.Contains(stdout, "Not checked Recipe readiness:") ||
 				strings.Contains(stdout+stderr, "Recipe readiness: passed") ||
 				!strings.Contains(stderr, "frozen wranglr-compose matches the running executable") ||
 				!strings.Contains(stderr, errStaleManagedLauncher.Error()) {
