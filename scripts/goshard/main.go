@@ -37,7 +37,7 @@ type validation struct {
 	pending                                   map[string]string
 	children, failedChild, paused, slashLabel map[string]bool
 	started, done, failed, footer, summary    bool
-	terminal, active                          string
+	terminal, active, pendingRunFrame         string
 	parallel, pausedTop                       int
 	phase                                     int
 	parent                                    map[string]string
@@ -63,6 +63,8 @@ func newValidation(p string, names []string, enabled, local, raw bool) *validati
 
 func (v *validation) accept(e event) error {
 	p, pending := v.pkg, v.pending
+	runFrame := v.pendingRunFrame
+	v.pendingRunFrame = ""
 	if e.Output != "" {
 		if !v.raw {
 			fmt.Fprint(os.Stderr, e.Output)
@@ -149,6 +151,14 @@ func (v *validation) accept(e event) error {
 			v.children[e.Test] = true
 		}
 		if v.local {
+			if runFrame == e.Test && e.Action == "output" && e.Output == "=== RUN   "+e.Test+"\n" {
+				// A framed run with multiple possible parents can be a
+				// literal label under the top-level test. The stream carries
+				// no evidence that the longer prefix owns this child.
+				v.openChildren[v.parent[e.Test]]--
+				v.parent[e.Test] = top
+				v.openChildren[top]++
+			}
 			if parent := v.parent[e.Test]; pending[parent] != "finish" {
 				return fmt.Errorf("inactive parent of %s", e.Test)
 			}
@@ -275,8 +285,8 @@ func testPhase(name string) int {
 	}
 }
 
-// A literal t.Run label can span several slash-separated components. Bind
-// its parent at the run event so a later sibling cannot change that link.
+// Find the active prefix at the run event. Only its following Go run
+// frame can establish the alternative literal-label interpretation.
 func (v *validation) startChild(name, top string) {
 	lastSlash := strings.LastIndexByte(name, '/')
 	parent := name[:lastSlash]
@@ -285,6 +295,9 @@ func (v *validation) startChild(name, top string) {
 	}
 	if len(parent) != lastSlash {
 		v.slashLabel[name] = true
+	}
+	if parent != top {
+		v.pendingRunFrame = name
 	}
 	v.parent[name] = parent
 	v.openChildren[parent]++

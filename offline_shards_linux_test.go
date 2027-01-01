@@ -52,7 +52,7 @@ func TestOfflineShards(t *testing.T) {
 		{"smoke-invalid", 2, "unexpected test event"},
 		{"smoke-wrong-exit", 2, "inconsistent smoke"},
 		{"smoke-truncated", 2, "unexpected EOF"},
-		{"real-failure", 1, "deliberate fixture failure"},
+		{"real-failure", 1, "overlapping literal sibling failure"},
 		{"failed-build", 2, "FailedBuild"},
 		{"split-timeout", 2, "unexpected package event"},
 		{"ordinary-output", 1, "verified test failure"},
@@ -112,6 +112,21 @@ func TestA(t *testing.T) {
         t.Parallel()
         t.Fatal("deliberate fixture failure")
     })
+
+    started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+    go func() {
+        defer close(done)
+        t.Run("sub", func(t *testing.T) {
+            close(started)
+            <-release
+        })
+    }()
+    <-started
+    t.Run("sub/child", func(t *testing.T) {
+        t.Error("overlapping literal sibling failure")
+    })
+    close(release)
+    <-done
 }
 func TestB(t *testing.T) {}
 func TestPluginInstallSmoke(t *testing.T) { t.Skip() }
