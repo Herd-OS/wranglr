@@ -1058,6 +1058,55 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 		}
 		const closeNext = "2027-01-01T00:00:01.2Z ##[endgroup]"
 		const echo = "2027-01-01T00:00:01.15Z "
+		t.Run("action label alone", func(t *testing.T) {
+			f.logs[21] = strings.Replace(raw, "[command]/usr/bin/git log -1 --format=%H\n"+start+f.merge, "HEAD is now at "+f.merge+" merge", 1)
+			f.Policy.Deadline = f.nowAt.Add(time.Second)
+			if r := f.result(); r.Disposition == "green" {
+				t.Fatal(r.Disposition)
+			}
+		})
+		const lateEcho = "2027-01-01T00:00:02.1Z "
+		const lateClose = "2027-01-01T00:00:02.2Z ##[endgroup]"
+		const sparse = "git sparse-checkout set only-this"
+		headAt := "HEAD is now at " + f.Head + " other commit"
+		for _, tc := range []struct {
+			name, beforeLog, afterOID, nextInput, laterOutput string
+			pass                                              bool
+		}{
+			{name: "closed inputs sparse", beforeLog: "    sparse-checkout: only-this"},
+			{name: "post OID sparse", afterOID: sparse},
+			{name: "post OID worktree", afterOID: "/usr/bin/git worktree add other"},
+			{name: "next sparse", nextInput: echo + sparse},
+			{name: "late next repository", nextInput: lateEcho + "    repository: other/project"},
+			{name: "post OID labeled revision", afterOID: headAt},
+			{name: "next labeled revision", nextInput: echo + headAt},
+			{name: "conflicting action revision", beforeLog: headAt},
+			{name: "matching full action revision", beforeLog: "HEAD is now at " + f.merge + " merge", pass: true},
+			{name: "valid action and extended next inputs", pass: true,
+				beforeLog: "[command]/usr/bin/git sparse-checkout disable\n" + start +
+					"[command]/usr/bin/git checkout --progress --force " + f.merge + "\n" + start +
+					"HEAD is now at " + f.merge[:7] + " merge",
+				nextInput:   lateEcho + "    go-version-file: go.mod\n" + lateEcho + "  env:\n" + lateEcho + "    CI: true",
+				laterOutput: "2027-01-01T00:00:03Z " + sparse + "\n" + later},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				log := raw
+				if tc.beforeLog != "" {
+					log = strings.Replace(log, "[command]", tc.beforeLog+"\n"+start+"[command]", 1)
+				}
+				if tc.afterOID != "" {
+					log = strings.Replace(log, start+f.merge+"\n", start+f.merge+"\n"+stamp+tc.afterOID+"\n", 1)
+				}
+				if tc.nextInput != "" {
+					log = strings.Replace(log, closeNext, echo+"  with:\n"+tc.nextInput+"\n"+lateClose, 1)
+				}
+				f.logs[21] = log + tc.laterOutput
+				f.Policy.Deadline = f.nowAt.Add(time.Second)
+				if r := f.result(); (r.Disposition == "green") != tc.pass || tc.pass && ciFind(t, r, "linux-0").Tested != f.merge {
+					t.Fatal(r.Disposition)
+				}
+			})
+		}
 		for name, input := range map[string]string{
 			"repository": "    repository: other/project",
 			"ref":        "    ref: other",

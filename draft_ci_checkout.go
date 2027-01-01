@@ -10,19 +10,29 @@ import (
 
 var ciGitLog = regexp.MustCompile(`^\[command\](?:[^ ]*/)?git log -1 --format=(?:%H|'%H'|"%H")$`)
 
-var ciGitRevisionCommand = regexp.MustCompile(`(?:^|\[command\]|\s)(?:\S*/)?git\s+(?:.*\s)?(?:checkout|switch|reset|restore|fetch|log|rev-parse|show)(?:\s|$)`)
+// Outside checkout action output, any Git invocation is ambiguous, including
+// aliases and commands with global options.
+var ciGitCommand = regexp.MustCompile(`(?i)(?:^|\[command\]|\s)(?:\S*[/\\])?git(?:\.exe)?(?:\s|$)`)
+var ciHeadAt = regexp.MustCompile(`^HEAD is now at ([0-9a-f]{4,40})(?:\s|$)`)
+var ciHeadLabel = regexp.MustCompile(`(?i)^HEAD\s+is\s+now\s+at\b`)
+var ciRevisionOutput = regexp.MustCompile(`(?i)\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b`)
 
 // At second precision setup and the next step can overlap checkout. Their
 // output cannot supply a second checkout, input selection or revision.
 func ciCheckoutMarker(line string) bool {
 	line = strings.TrimSpace(line)
-	if strings.HasPrefix(line, "##[group]Run actions/checkout@") || revisionPattern.MatchString(line) || ciGitRevisionCommand.MatchString(line) {
+	if strings.HasPrefix(line, "##[group]Run actions/checkout@") || ciHeadLabel.MatchString(line) || ciRevisionOutput.MatchString(line) || ciGitCommand.MatchString(line) {
 		return true
 	}
+	return ciCheckoutInput(line)
+}
+
+func ciCheckoutInput(line string) bool {
 	key, _, ok := strings.Cut(line, ":")
 	if ok {
 		switch key {
-		case "with", "ref", "repository", "persist-credentials", "path", "sparse-checkout", "filter", "github-server-url", "ssh-key", "submodules", "lfs", "fetch-tags", "fetch-depth", "clean", "revision":
+		case "with", "ref", "repository", "persist-credentials", "path", "sparse-checkout", "filter", "github-server-url", "ssh-key", "submodules", "lfs", "fetch-tags", "fetch-depth", "clean", "revision",
+			"sparse-checkout-cone-mode", "ssh-known-hosts", "ssh-strict", "ssh-user", "show-progress", "set-safe-directory":
 			return true
 		}
 	}
@@ -40,7 +50,7 @@ func ciLogLine(row string, step ciStep) (string, bool) {
 func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (string, bool) {
 	active, inputs, with, env, want := false, false, false, false, false
 	fields := map[string]string{}
-	oid := ""
+	oid, actionHead := "", ""
 	_, repository, _ := strings.Cut(d.Destination.Repository, "/")
 	var previous time.Time
 	nextGroup, ended := false, false
@@ -82,12 +92,12 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 				continue
 			}
 			// The pinned next action can echo its own with/env headers.
-			// Checkout inputs and commands still conflict in the shared second.
-			if !at.Truncate(time.Second).After(step.Completed) && line != "  with:" && ciCheckoutMarker(line) {
+			// The entire group must be free of conflicting checkout evidence.
+			if line != "  with:" && ciCheckoutMarker(line) {
 				return "", false
 			}
 			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "##[group]") || strings.HasPrefix(trimmed, "[command]") || revisionPattern.MatchString(trimmed) {
+			if strings.HasPrefix(trimmed, "##[group]") || strings.HasPrefix(trimmed, "[command]") {
 				return "", false
 			}
 			continue
@@ -173,7 +183,7 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 			continue
 		}
 		if want {
-			if !revisionPattern.MatchString(line) || len(line) != 40 || oid != "" {
+			if !revisionPattern.MatchString(line) || len(line) != 40 || oid != "" || !strings.HasPrefix(line, actionHead) {
 				return "", false
 			}
 			oid = line
@@ -186,8 +196,16 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 			return "", false
 		case ciGitLog.MatchString(line):
 			want = true
-		case revisionPattern.MatchString(trimmed), strings.HasPrefix(trimmed, "ref:"), strings.HasPrefix(trimmed, "persist-credentials:"), strings.HasPrefix(trimmed, "repository:"), strings.Contains(line, "git log -1 --format="):
+		case revisionPattern.MatchString(trimmed), ciCheckoutInput(trimmed), strings.Contains(line, "git log -1 --format="):
 			return "", false
+		case ciHeadLabel.MatchString(trimmed):
+			// Git may abbreviate HEAD during checkout. Only the subsequent
+			// canonical log command and full OID can establish the revision.
+			match := ciHeadAt.FindStringSubmatch(trimmed)
+			if match == nil || actionHead != "" {
+				return "", false
+			}
+			actionHead = match[1]
 		}
 	}
 	ref, hasRef := fields["ref"]
