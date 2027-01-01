@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { assertCodexVersion, assertInstalled, codex, isolatedCodexEnv, selector } from './check.mjs';
+import { assertCodexVersion, assertInstalled, assertInstalledFiles, codex, isolatedCodexEnv, selector } from './check.mjs';
 import { managedKitSmoke } from './compose-smoke.mjs';
 import { marketplace, validatePackage } from './validate.mjs';
 
@@ -31,7 +31,7 @@ try {
     'commit', '--allow-empty', '-qm', 'Setup proof source');
   assertCodexVersion(run(codex, '--version'));
   run(codex, 'plugin', 'marketplace', 'add', '--json', source);
-  run(codex, 'plugin', 'add', '--json', selector);
+  assertInstalledFiles(env, source, JSON.parse(run(codex, 'plugin', 'add', '--json', selector)));
   assertInstalled(JSON.parse(run(codex, 'plugin', 'list', '--json', '--marketplace', marketplace)));
   const evidence = managedKitSmoke({ binary, codex, project, scratch, env, version });
   writeFileSync(report, JSON.stringify(evidence), { flag: 'wx' });

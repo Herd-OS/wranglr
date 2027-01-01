@@ -34,6 +34,7 @@ func verifiedOldManagedKit(t *testing.T, explicitFalse bool) (fixture, string, s
 	fixtureOK(projectErr)
 	t.Setenv("WRANGLR_CODEX_AUTO_REVIEW", "1")
 	t.Setenv("CODEX_HOME", filepath.Join(f.base, "host-codex"))
+	mkdir(t, os.Getenv("CODEX_HOME"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(f.base, "data"))
 	old := filepath.Join(f.base, "old-wranglr")
 	write(t, old, contents(t, f.tool)+"older launcher fixture\n", 0700)
@@ -489,7 +490,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 						t.Fatal(doctor)
 					}
 				}
-				_, inspection := f.checkCalls(t, []string{"setup", "--interactive"}, "1\n", 1, "Startup sign-in skipped", append(slices.Clone(modelFreeCalls), "--cd"), "")
+				_, inspection := f.checkCalls(t, []string{"setup", "--interactive"}, "1\n", 1, "Startup sign-in skipped", handoffCalls(modelFreeCalls, "--cd"), "")
 				if strings.Contains(inspection, "Managed login is missing") || contents(t, recordPath) != before {
 					t.Fatal(inspection)
 				}
@@ -636,7 +637,7 @@ func TestManagedLaunchPreflightOrder(t *testing.T) {
 	write(t, docker, "#!/bin/sh\nif [ \"$5\" = image ]; then printf changed >>"+shellArg(filepath.Join(f.p.personal, "cookbook.md"))+"; fi\n"+
 		strings.TrimPrefix(dockerShim, "#!/bin/sh\n"), 0700)
 	expect(t, 1, "setup --interactive")
-	if got := contents(t, trace); got != "codex --version\ncodex app-server --listen stdio://\ncodex plugin marketplace list --json\ncodex plugin list --marketplace wranglr-local --json\n" {
+	if got := contents(t, trace); got != "codex --version\ncodex app-server --listen stdio://\ncodex plugin marketplace list --json\ncodex plugin list --marketplace wranglr-local --json\ncodex app-server --listen stdio://\n" {
 		t.Fatalf("Lead opened after readiness changed the verified files: %s", got)
 	}
 }
@@ -659,7 +660,7 @@ func TestManagedUpgradeRoutingKeepsInteractiveEscape(t *testing.T) {
 					t.Fatal(output)
 				}
 			}
-			calls, out := f.checkCalls(t, args, "", 1, "no verification saved", append(modelFreeCalls[:len(modelFreeCalls):len(modelFreeCalls)], "--cd"), "")
+			calls, out := f.checkCalls(t, args, "", 1, "no verification saved", handoffCalls(modelFreeCalls, "--cd"), "")
 			if strings.Contains(out, "Install and verify") {
 				t.Fatalf("ordinary setup opened the deterministic prompt: %s", out)
 			}
@@ -692,7 +693,7 @@ func TestManagedUpgradeAcrossCookbookTemplateChange(t *testing.T) {
 			fixtureOK(saveJSON(f.p.state, "verified.json", record))
 			if edited {
 				write(t, path, previous+"Unverified edit.\n", 0600)
-				f.checkCalls(t, []string{"setup"}, "1\n", 1, "no verification saved", append(modelFreeCalls[:len(modelFreeCalls):len(modelFreeCalls)], "--cd"), "")
+				f.checkCalls(t, []string{"setup"}, "1\n", 1, "no verification saved", handoffCalls(modelFreeCalls, "--cd"), "")
 				if contents(t, path) == current {
 					t.Fatal("upgrade replaced an edited kit")
 				}

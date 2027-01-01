@@ -27,6 +27,7 @@ function fixture(t) {
       name: 'wranglr-local',
       plugins: [{ name: 'wranglr', source: { source: 'local', path: './wranglr' } }],
     }),
+    [`${bundle}/wranglr-compatibility.json`]: '{"contract":"wranglr-cli-skills-v7"}',
     [manifest]: JSON.stringify(pluginManifest),
     [`${lead}/templates/planner.md`]: '# Planner fixture\n',
   };
@@ -217,4 +218,17 @@ test('requires the exact selector and installed state in native JSON', () => {
   ]) {
     assert.throws(() => assertInstalled(list), /did not report .* as installed/);
   }
+});
+
+test('compatibility metadata must be a single bounded plugin-root contract', (t) => {
+  const root = fixture(t);
+  const path = join(root, bundle, 'wranglr-compatibility.json');
+  for (const value of ['{}', 'null', '{"contract":true}', '{"contract":"wranglr-cli-skills-v01"}',
+    '{"contract":"wranglr-cli-skills-v1","contract":"wranglr-cli-skills-v2"}',
+    '{"contract":"wranglr-cli-skills-v1","extra":0}', ' '.repeat(65537), Buffer.from([255])]) {
+    writeFileSync(path, value);
+    assert.throws(() => validatePackage(join(root, 'plugins')));
+  }
+  rmSync(path);
+  assert.throws(() => validatePackage(join(root, 'plugins')), /wranglr-compatibility/);
 });

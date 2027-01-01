@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 
 INDEX = ".agents/plugins/marketplace.json"
 MANIFEST = "wranglr/.codex-plugin/plugin.json"
+CONTRACT = "wranglr/wranglr-compatibility.json"
 STABLE = "refs/heads/plugin-stable"
 TAGS = "refs/tags/plugin-"
 VERSION = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -87,6 +88,15 @@ def archive_files(archive, modes, tag):
 def delivery_tree(archive, source, tag):
     modes = layout(source)
     files = archive_files(archive, modes, tag)
+    require(CONTRACT in files, "missing plugin contract")
+    data = files[CONTRACT]
+    require(len(data) <= 65536, "oversized plugin contract")
+    pairs = json.loads(data.decode("utf-8"), object_pairs_hook=tuple)
+    require(isinstance(pairs, tuple) and len(pairs) == 1 and pairs[0][0] == "contract" and
+            isinstance(pairs[0][1], str) and re.fullmatch(r"wranglr-cli-skills-v[1-9][0-9]{0,8}", pairs[0][1]),
+            "invalid plugin contract")
+    require(git("hash-object", "--stdin", data=data) == git("rev-parse", f"{source}:plugins/{CONTRACT}"),
+            "plugin contract differs from source")
     with tempfile.TemporaryDirectory() as scratch:
         index = str(Path(scratch) / "index")
         rows = []

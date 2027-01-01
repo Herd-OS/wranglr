@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSyn
 import { machine, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCompatibility } from '../plugin-check/compatibility.mjs';
 import { assetName, checksumRow, pluginAssetName, releaseEvent, targets, validateSource, verifyCheckout } from './inputs.mjs';
 
 function verifyManifestPayload(binary, packaged, checkout) {
@@ -69,6 +70,8 @@ try {
   const marketplace = join(scratch, 'marketplace');
   mkdirSync(marketplace);
   run('tar', ['-xzf', pluginArchive, '-C', marketplace]);
+  const contract = readCompatibility(join(marketplace, 'wranglr'));
+  assert.deepEqual(contract, readCompatibility(join(checkout, 'plugins/wranglr')));
   const packagedManifest = join(marketplace, manifestPath);
   const checkoutManifest = join(checkout, 'plugins', manifestPath);
   const overlay = join(scratch, 'manifest-overlay.json');
@@ -92,6 +95,7 @@ try {
 
   const installed = join(scratch, 'wranglr');
   copyFileSync(asset, installed);
+  assert.ok(readFileSync(installed).includes(contract), 'binary lacks the exact packaged plugin contract');
   verifyManifestPayload(readFileSync(installed), readFileSync(packagedManifest), readFileSync(checkoutManifest));
   const emptyPath = join(scratch, 'empty-path');
   mkdirSync(emptyPath);

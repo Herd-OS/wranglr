@@ -56,8 +56,10 @@ if (args[0] === 'login') {
   }
   process.exit(0);
 }
-if (args[0] === '--version' || args[0] === 'app-server') {
-  assert.deepEqual(args, args[0] === '--version' ? ['--version'] : ['app-server', '--listen', 'stdio://']);
+if (['--version', 'app-server', 'plugin'].includes(args[0])) {
+  assert.ok([['--version'], ['app-server', '--listen', 'stdio://'], ['plugin', 'marketplace', 'list', '--json'],
+    ['plugin', 'list', '--marketplace', 'wranglr-local', '--json']].some((allowed) =>
+    JSON.stringify(allowed) === JSON.stringify(args)));
   const child = spawnSync(${JSON.stringify(codex)}, args, { stdio: 'inherit' });
   if (child.error) throw child.error;
   process.exit(child.status ?? 1);
@@ -143,6 +145,8 @@ console.log(row[1]);
     encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'],
   };
   assert.equal(execFileSync(binary, ['--version'], options).trim(), `wranglr ${version}`);
+  assert.equal(execFileSync(binary, ['plugin', 'install'], options).trim(),
+    `wranglr@wranglr-local version ${version} is enabled.`);
   const choice = join(root, 'setup-choice');
   writeFileSync(choice, '1\n', { mode: 0o600 });
   const before = performance.now();

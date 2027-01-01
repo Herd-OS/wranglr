@@ -102,16 +102,18 @@ func (c cli) setup(interactive bool) (setupErr error) {
 	if upgrade != nil {
 		auth = upgrade.settings.AuthFile
 	} else {
-		codex, codexErr := checkCodex()
-		row := toolRow("Codex", "codex-cli ", codex, "0.172.0", codexErr, c.verbose)
-		if codexErr != nil {
+		row := c.codexRow(root)
+		if c.pluginHome.anchor != nil {
+			defer c.pluginHome.anchor.Close()
+		}
+		if row.failed {
 			return errors.New(row.detail)
 		}
 		if c.verbose {
 			fmt.Fprintln(c.out, "Codex:", row.detail)
 		}
-		if err := checkSkills(root, setupSkill); err != nil {
-			return errors.New(skillProblem(err))
+		if err := c.pluginHome.requireInstalled(setupSkill); err != nil {
+			return err
 		}
 		auth, err = c.setupManagedAuth(p, input, previous, previousErr)
 		if err != nil {

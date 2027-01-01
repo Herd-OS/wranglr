@@ -123,6 +123,19 @@ func TestCheckpointSeparateInvocationsAndExactContext(t *testing.T) {
 	write(t, filepath.Join(f.p.personal, "recipe"), "replacement", 0600)
 	write(t, filepath.Join(f.p.state, "verified.json"), "unrelated setup", 0600)
 	write(t, strings.TrimSpace(contents(t, filepath.Join(f.base, "live-skill"))), "unrelated plugin", 0600)
+	// Supply the pre-contract wire record directly, independent of today's
+	// jobSkill encoder. Digests are from the development package without
+	// the opt-in review resolution supplement.
+	const frozenSkill = `{"plugin":"wranglr@wranglr-local","plugin_version":"0.1.0","name":"wranglr-execution",
+ "manifest_sha256":"d303ca9ae2096c81feb2deafc4a1fdfb92ae112f40216ed83aa5534837a5fc85",
+ "files":[{"path":"SKILL.md","sha256":"073b4f042b55df56661d5bb04a400d72b87c53feee55d2247c5b46d9cb590d59"},
+ {"path":"agents/openai.yaml","sha256":"a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94"}]}`
+	var wire map[string]json.RawMessage
+	fixtureOK(json.Unmarshal([]byte(savedExecution), &wire))
+	wire["skill"] = json.RawMessage(frozenSkill)
+	write(t, executionPath, string(fixtureValue(json.Marshal(wire))), 0600)
+	liveRoot := filepath.Join(os.Getenv("CODEX_HOME"), "plugins/cache/wranglr-local/wranglr", pluginVersion)
+	write(t, filepath.Join(liveRoot, compatibilityFile), "invalid refreshed host contract", 0600)
 	finish := requireJobState(t, f, job.JobID, "resume", 0, "completed", "removed")
 	checkLedger(t, finish, 24, 6, 0)
 	wantReadiness := append(beforeStatus, []string{"readiness", filepath.Join(start.EvidenceDir, "cookbook")})
@@ -398,6 +411,7 @@ func TestCheckpointStopAndLegacyCompatibility(t *testing.T) {
 	if code != 0 || call.Outcome != "ready" {
 		t.Fatalf("default changed on capable cookbook: %+v %s", call, diag)
 	}
+	write(t, filepath.Join(os.Getenv("CODEX_HOME"), "plugins/cache/wranglr-local/wranglr", pluginVersion, compatibilityFile), "{}", 0600)
 	// Remove the new journal to exercise a readiness record from before recovery.
 	if err := os.Remove(filepath.Join(legacy.directory(), jobCleanupFile)); err != nil {
 		t.Fatal(err)
