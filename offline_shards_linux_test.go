@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,7 +25,7 @@ func TestOfflineShards(t *testing.T) {
 		}
 	}
 	write(t, filepath.Join(bin, "go"), offlineFakeGo, 0700)
-	write(t, filepath.Join(bin, "gofmt"), "#!/bin/sh\nexit 0\n", 0700)
+	write(t, filepath.Join(bin, "gofmt"), "#!/bin/sh\necho gofmt \"$@\" >>commands\n", 0700)
 	adapter := contents(t, "scripts/check-cli-offline")
 	start := strings.Index(adapter, `if [ "$#" -eq 0 ]; then`)
 	if start < 0 {
@@ -37,7 +38,32 @@ func TestOfflineShards(t *testing.T) {
 		diagnostic string
 	}{
 		{"success", 0, "CLI smoke passed"},
-		{"serial", 0, "serial ordinary"},
+		{"default", 0, "CLI smoke passed"},
+		{"serial", 0, "CLI smoke passed"},
+		{"serial-empty", 2, "incomplete"},
+		{"serial-missing", 2, "incomplete"},
+		{"serial-no-skip", 2, "unexpected smoke"},
+		{"serial-invalid", 2, "unexpected package"},
+		{"serial-truncated", 2, "unexpected EOF"},
+		{"serial-wrong-exit", 2, "inconsistent serial"},
+		{"smoke-empty", 2, "incomplete"},
+		{"smoke-skip", 2, "unexpected smoke"},
+		{"smoke-missing", 2, "incomplete"},
+		{"smoke-invalid", 2, "unexpected test event"},
+		{"smoke-wrong-exit", 2, "inconsistent smoke"},
+		{"smoke-truncated", 2, "unexpected EOF"},
+		{"real-failure", 1, "deliberate fixture failure"},
+		{"failed-build", 2, "FailedBuild"},
+		{"split-timeout", 2, "timed out test output"},
+		{"ordinary-output", 1, "verified test failure"},
+		{"held-invalid", 2, "invalid character"},
+		{"fifo-plan", 2, "shard 0: missing or invalid plan"},
+		{"oversized-plan", 2, "shard 0: missing or invalid plan"},
+		{"fifo-result", 2, "shard 0: runner or completion error"},
+		{"oversized-result", 2, "shard 0: runner or completion error"},
+		{"runner-peer", 2, "shard 1: runner or completion error"},
+		{"clean-missing0", 2, "shard 0: runner or completion error"},
+		{"clean-missing1", 2, "shard 1: runner or completion error"},
 		{"unsupported", 2, "invalid arguments"},
 		{"invalid-peer", 2, "shard 1: runner or completion error"},
 		{"fail0", 1, "shard 1: canceled after verified peer failure"},
@@ -73,6 +99,21 @@ func TestOfflineShards(t *testing.T) {
 			write(t, filepath.Join(dir, "scripts/goshard/costs.json"), "{}", 0600)
 			write(t, filepath.Join(dir, "scripts/check-cli-full"), full, 0700)
 			write(t, filepath.Join(dir, "fixture_test.go"), "package fixture\nfunc TestA(){}; func TestB(){}; func TestPluginInstallSmoke(){}\n", 0600)
+			if tc.mode == "real-failure" {
+				write(t, filepath.Join(dir, "go.mod"), "module github.com/herd-os/wranglr\n\ngo 1.27.4\n", 0600)
+				write(t, filepath.Join(dir, "fixture_test.go"), `package fixture
+import "testing"
+func TestA(t *testing.T) {
+    t.Parallel()
+    t.Run("nested/label",func(t *testing.T) {
+        t.Parallel()
+        t.Fatal("deliberate fixture failure")
+    })
+}
+func TestB(t *testing.T) {}
+func TestPluginInstallSmoke(t *testing.T) { t.Skip() }
+`, 0600)
+			}
 			write(t, filepath.Join(dir, "adapter"), `#!/bin/sh
 fail(){ echo "invalid arguments"; exit 2; }
 scratch=$PWD
@@ -81,25 +122,59 @@ echo $$ >adapter-pid
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "./adapter")
-			switch tc.mode {
-			case "serial":
+			switch {
+			case strings.HasPrefix(tc.mode, "serial"):
 				cmd.Args = append(cmd.Args, "--serial")
-			case "unsupported":
+			case tc.mode == "unsupported":
 				cmd.Args = append(cmd.Args, "--serial", "--parallel")
-			case "success":
+			case tc.mode != "default":
 				cmd.Args = append(cmd.Args, "--parallel")
 			}
 			cmd.Dir = dir
 			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "BIN=" + bin, "MODE=" + tc.mode, "GOMODCACHE=" + dir + "/modules", "WRANGLR_PLUGIN_SMOKE=1"}
+			if tc.mode == "real-failure" {
+				cache, err := exec.Command("go", "env", "GOCACHE").Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd.Env = append(cmd.Env, "REALGO="+runtime.GOROOT()+"/bin/go", "REALCACHE="+strings.TrimSpace(string(cache)), "CGO_ENABLED=0", "GOPROXY=off", "GOTOOLCHAIN=local")
+			}
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			cmd.WaitDelay = time.Second
 			err := cmd.Run()
 			out := stdout.String() + stderr.String()
-			if ctx.Err() != nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.code || !strings.Contains(out, tc.diagnostic) || strings.Contains(out, "enabled plugin smoke") != (tc.code == 0) {
+			if ctx.Err() != nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.code || !strings.Contains(out, tc.diagnostic) || strings.Contains(out, "enabled plugin smoke") != (tc.code == 0 || strings.HasPrefix(tc.mode, "smoke-")) {
 				t.Fatalf("expected %d with %q, got %v: %s", tc.code, tc.diagnostic, err, out)
 			}
-			if tc.mode == "bad-peer" || tc.mode == "invalid-peer" {
+			if tc.mode != "unsupported" {
+				serial := strings.HasPrefix(tc.mode, "serial")
+				if tc.mode == "default" {
+					serial = strings.Contains(out, "offline Go suite --serial")
+					if !serial && !strings.Contains(out, "offline Go suite --parallel") {
+						t.Fatal(out)
+					}
+				}
+				want := "gofmt -l .\nvet ./...\n"
+				if serial {
+					want += "test -count=1 -json -timeout 20m ./...\n"
+				} else {
+					want += "parallel\n"
+				}
+				if tc.code == 0 || strings.HasPrefix(tc.mode, "smoke-") {
+					want += "test -count=1 -json -run ^TestPluginInstallSmoke$ .\n"
+				}
+				if tc.code == 0 {
+					want += "CLI build\n"
+				}
+				if got := contents(t, filepath.Join(dir, "commands")); got != want {
+					t.Fatalf("commands %q, want %q", got, want)
+				}
+				if tc.code == 0 && !strings.Contains(out, `"Test":"TestPluginInstallSmoke","Action":"pass"`) {
+					t.Fatal(out)
+				}
+			}
+			if tc.mode == "bad-peer" || tc.mode == "invalid-peer" || tc.mode == "runner-peer" {
 				if !strings.Contains(out, "shard 0: verified test failure") {
 					t.Fatal(out)
 				}
@@ -111,7 +186,7 @@ echo $$ >adapter-pid
 					}
 				}
 			}
-			if tc.code == 1 {
+			if tc.mode == "fail0" || tc.mode == "fail1" || tc.mode == "held-invalid" || tc.mode == "runner-peer" || tc.mode == "real-failure" {
 				pid, err := strconv.Atoi(strings.TrimSpace(contents(t, filepath.Join(dir, "peer"))))
 				if err != nil || syscall.Kill(pid, 0) != syscall.ESRCH {
 					t.Fatalf("peer %d still present: %v", pid, err)
@@ -144,13 +219,25 @@ echo $$ >adapter-pid
 const offlineFakeGo = `#!/bin/sh
 set -eu
 case "$1" in
-  vet) exit 0 ;;
+  vet) echo "$*" >>commands; exit 0 ;;
   build)
     case "$4" in
       ./scripts/goshard)
-        if [ "$MODE" != launcher ]; then ln -s "$BIN/goshard" "$3"; fi ;;
-      ./scripts/offline) printf '#!/bin/sh\necho $$ >coordinator\nexec "$BIN/offline" "$@"\n' >"$3"; chmod +x "$3"  ;;
+        case "$MODE" in
+          launcher) ;;
+          clean-missing*)
+            cat >"$3" <<'SHARD'
+#!/bin/sh
+printf 'plan=%064d\n' 0 >"$4"
+if [ "$MODE" != "clean-missing$2" ]; then echo pass >"$6"; fi
+exit 0
+SHARD
+            chmod +x "$3" ;;
+          *) ln -s "$BIN/goshard" "$3" ;;
+        esac ;;
+      ./scripts/offline) echo parallel >>commands; printf '#!/bin/sh\necho $$ >coordinator\nexec "$BIN/offline" "$@"\n' >"$3"; chmod +x "$3"  ;;
       .)
+        echo "CLI build" >>commands
         cat >"$3" <<'CLI'
 #!/bin/sh
 case "$1" in
@@ -167,10 +254,40 @@ CLI
     exit 0 ;;
 esac
 p=github.com/herd-os/wranglr
-if [ "${WRANGLR_PLUGIN_SMOKE-unset}" = 1 ]; then echo enabled; exit 0; fi
+event() {
+  printf '{"Package":"%s","Test":"%s","Action":"%s","Output":"%s"}\n' "$p" "$1" "$2" "${3-}"
+}
+if [ "${WRANGLR_PLUGIN_SMOKE-unset}" = 1 ]; then
+  echo "$*" >>commands
+  [ "$#" = 6 ] && [ "$5" = '^TestPluginInstallSmoke$' ] && [ "$6" = . ] || exit 93
+  case "$MODE" in
+    smoke-empty) exit 0 ;;
+    smoke-truncated) echo '{'; exit 0 ;;
+  esac
+  event '' start
+  if [ "$MODE" = smoke-invalid ]; then event TestOther run; fi
+  event TestPluginInstallSmoke run
+  if [ "$MODE" = smoke-skip ]; then event TestPluginInstallSmoke skip; else event TestPluginInstallSmoke pass; fi
+  if [ "$MODE" != smoke-missing ]; then event '' pass; fi
+  if [ "$MODE" = smoke-wrong-exit ]; then exit 1; fi
+  exit 0
+fi
 [ "${WRANGLR_PLUGIN_SMOKE-unset}" = unset ]
 case "$*" in
-  'test -count=1 -json -timeout 20m ./...') echo 'serial ordinary'; exit 0 ;;
+  'test -count=1 -json -timeout 20m ./...') echo "$*" >>commands
+    case "$MODE" in
+      serial-empty) exit 0 ;;
+      serial-truncated) echo '{'; exit 0 ;;
+      serial-invalid) p=other ;;
+    esac
+    event '' start
+    event TestA run; event TestA pass
+    event TestB run; event TestB pass
+    event TestPluginInstallSmoke run
+    if [ "$MODE" = serial-no-skip ]; then event TestPluginInstallSmoke pass; else event TestPluginInstallSmoke skip; fi
+    if [ "$MODE" != serial-missing ]; then event '' pass; fi
+    if [ "$MODE" = serial-wrong-exit ]; then exit 1; fi
+    exit 0 ;;
   *-list*) printf 'TestA\nTestB\nTestPluginInstallSmoke\nok %s 0.1s\n' "$p"; exit 0 ;;
 esac
 case "$HOME" in
@@ -192,7 +309,17 @@ wait_for "$((1-n))/ready"
 case "$MODE:$n" in
   success:1) wait_for 0/result ;;
   invalid-peer:1) echo '{}'; exec /bin/sleep 4 ;;
-  invalid-peer:0) wait_for 1/result ;;
+  invalid-peer:0|runner-peer:0) wait_for 1/result ;;
+  runner-peer:1)
+    /bin/sleep 20 & echo $! >peer
+    event '' start; event TestB run; event TestB pass; event '' pass
+    exit 2 ;;
+  held-invalid:0)
+    wait_for 1/result
+    /bin/sleep 20 & echo $! >peer
+    echo '!invalid'; exec /bin/sleep 20 ;;
+  real-failure:1) echo $$ >peer; exec /bin/sleep 10 ;;
+  real-failure:0) wait_for peer; export GOCACHE="$REALCACHE"; exec "$REALGO" "$@" ;;
   fail0:1|fail1:0|bad-peer:1)
     if [ "$MODE" = bad-peer ]; then echo extra >> "$n/plan"; fi
     echo $$ >peer
@@ -202,14 +329,15 @@ case "$MODE:$n" in
   runner:0) exit 1 ;;
   adapter-interrupt:0) kill -TERM "$(cat adapter-pid)"; exec /bin/sleep 4 ;;
   interrupt:0) kill -INT "$(cat coordinator)"; exec /bin/sleep 4 ;;
+  fifo-plan:0) rm 0/plan; mkfifo 0/plan ;;
+  oversized-plan:0) printf '%08000d' 0 >0/plan ;;
+  fifo-result:0) mkfifo 0/result ;;
+  oversized-result:0) printf '%08000d' 0 >0/result ;;
   missing-plan:0) rm 0/plan ;;
   invalid:0) echo plan=bad >0/plan ;;
   duplicate:0) cat 1/plan >>0/plan ;;
   mismatch:0) printf 'plan=%064d\n' 0 >0/plan ;;
 esac
-event() {
-  printf '{"Package":"%s","Test":"%s","Action":"%s","Output":"%s"}\n' "$p" "$1" "$2" "${3-}"
-}
 event '' start
 if [ "$n" = 0 ]; then
   event TestPluginInstallSmoke run
@@ -217,7 +345,7 @@ if [ "$n" = 0 ]; then
 fi
 case "$MODE:$n" in
   fail1:1) ;;
-  *:1|success:*|missing-plan:*|invalid:*|duplicate:*|mismatch:*|missing1:0)
+  *:1|success:*|default:*|smoke-*:*|fifo-*:*|oversized-*:*|missing-plan:*|invalid:*|duplicate:*|mismatch:*|missing1:0)
     event "$test" run; event "$test" pass; event '' pass; exit 0 ;;
 esac
 case "$MODE" in
@@ -226,6 +354,10 @@ case "$MODE" in
   wrong-order) event "$test" fail ;;
 esac
 event "$test" run
+case "$MODE" in
+  split-timeout) event "$test" output 'pan'; event "$test" output 'ic: test timed'; event "$test" output ' out after 20m0s\n' ;;
+  ordinary-output) event "$test" output '    fixture.go:1: panic: test timed out after 20m0s\n' ;;
+esac
 if [ "$MODE" = timeout ]; then event "$test" output 'panic: test timed out after 20m0s\n'; fi
 event "$test" fail
 if [ "$MODE" != no-footer ]; then
@@ -233,6 +365,7 @@ if [ "$MODE" != no-footer ]; then
   event '' output "FAIL\t$p\t0.1s\n"
 fi
 case "$MODE" in
+  failed-build) printf '{"Package":"%s","Action":"fail","FailedBuild":"%s"}\n' "$p" "$p" ;;
   incomplete) exit 1 ;;
   contradiction) event '' pass ;;
   *) event '' fail ;;

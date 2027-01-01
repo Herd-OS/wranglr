@@ -302,3 +302,67 @@ func TestOutcomes(t *testing.T) {
 		t.Fatal("enabled smoke skipped")
 	}
 }
+
+func TestLocalFailureOrder(t *testing.T) {
+	checkFailure := func(actions string) error {
+		v := newValidation(root, []string{"TestA", "TestB"}, false, true, true)
+		if err := v.accept(event{Package: root, Action: "start"}); err != nil {
+			return err
+		}
+		for _, step := range strings.Fields(actions) {
+			action, test, _ := strings.Cut(step, ":")
+			if err := v.accept(event{Package: root, Action: action, Test: "Test" + test}); err != nil {
+				return err
+			}
+		}
+		for _, out := range []string{"FAIL\n", "FAIL\t" + root + "\t0.01s\n"} {
+			if err := v.accept(event{Package: root, Action: "output", Output: out}); err != nil {
+				return err
+			}
+		}
+		if err := v.accept(event{Package: root, Action: "fail"}); err != nil {
+			return err
+		}
+		return v.finish()
+	}
+	for _, good := range []string{
+		"run:A fail:A run:B pass:B",
+		"run:A pause:A run:B pause:B cont:B cont:A run:A/sub run:A/sub/child fail:A/sub/child fail:A/sub pass:B fail:A",
+		"run:A run:A/sub pause:A/sub run:A/other pass:A/other cont:A/sub fail:A/sub fail:A run:B pass:B",
+	} {
+		if err := checkFailure(good); err != errFailure {
+			t.Fatalf("%s: %v", good, err)
+		}
+	}
+	for _, bad := range []string{
+		"run:A run:B fail:A pass:B",
+		"run:A pause:A run:B cont:A fail:A pass:B",
+		"run:A pause:A cont:A fail:A run:B pass:B",
+		"run:A pause:A run:B pass:B cont:A pause:A cont:A fail:A",
+		"run:A run:A/sub pause:A/sub cont:A/sub pause:A/sub cont:A/sub fail:A/sub fail:A run:B pass:B",
+		"run:A run:A/missing/child fail:A/missing/child fail:A run:B pass:B",
+		"run:A run:A/sub pass:A/sub run:A/sub/child fail:A/sub/child fail:A run:B pass:B",
+		"run:A run:A/sub pause:A/sub run:A/sub/child fail:A/sub/child cont:A/sub fail:A/sub fail:A run:B pass:B",
+	} {
+		if err := checkFailure(bad); err == nil || err == errFailure {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+func TestLocalTimeoutFragments(t *testing.T) {
+	for _, line := range []string{"panic: test timed out after 20m0s\n", "*** Test killed with quit: ran too long (21m0s).\n", "*** Test killed: ran too long (21m0s).\n"} {
+		for split := range len(line) {
+			v := validation{local: true}
+			if !v.timedOut(line[:split]) && !v.timedOut(line[split:]) {
+				t.Fatalf("missed %q at %d", line, split)
+			}
+		}
+	}
+	v := validation{local: true}
+	for _, s := range []string{strings.Repeat("x", 1<<20), "panic: test timed out after 20m0s\n", "    log: panic: test timed out after 20m0s\n", "panic: test timed\n", " out after 20m0s\n"} {
+		if v.timedOut(s) || len(v.line) > 64 {
+			t.Fatal("ordinary output treated as timeout or retained")
+		}
+	}
+}

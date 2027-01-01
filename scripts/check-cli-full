@@ -13,12 +13,12 @@ echo 'formatting passed'
 go vet ./...
 echo 'vet passed'
 unset WRANGLR_PLUGIN_SMOKE
+go build -o "$scratch/goshard" ./scripts/goshard || exit 2
 case "$lane" in
   --serial)
-    go test -count=1 -json -timeout 20m ./...
+    "$scratch/goshard" -local-suite serial
     ;;
   --parallel)
-    go build -o "$scratch/goshard" ./scripts/goshard || exit 2
     go build -o "$scratch/offline" ./scripts/offline || exit 2
     for index in 0 1; do
       dir="$scratch/$index"
@@ -57,7 +57,7 @@ case "$lane" in
   *) exit 2 ;;
 esac
 echo 'enabled plugin smoke'
-WRANGLR_PLUGIN_SMOKE=1 go test -count=1 -json -run '^TestPluginInstallSmoke$' .
+WRANGLR_PLUGIN_SMOKE=1 "$scratch/goshard" -local-suite smoke
 out=$(mktemp -d "$scratch"/wranglr-cli.XXXXXXXX)
 trap 'rm -rf "$out"' EXIT
 go build -o "$out/wranglr" .

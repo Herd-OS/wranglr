@@ -116,3 +116,48 @@ fi
 if [ "$OFFLINE_CLEANUP_CASE" = timeout ]; then exec /bin/sleep 5; fi
 echo pass > "$1/result"
 `
+
+func TestBoundedEvidence(t *testing.T) {
+	for _, name := range []string{"plan", "result"} {
+		for _, kind := range []string{"fifo", "oversized", "symlink", "directory", "empty"} {
+			t.Run(name+"-"+kind, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, name)
+				var err error
+				limit := int64(70)
+				if name == "result" {
+					limit = 8
+				}
+				switch kind {
+				case "fifo":
+					err = syscall.Mkfifo(path, 0600)
+				case "oversized":
+					err = os.WriteFile(path, make([]byte, limit+1), 0600)
+				case "symlink":
+					target := filepath.Join(dir, "regular")
+					if err := os.WriteFile(target, []byte("pass\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					err = os.Symlink(target, path)
+				case "directory":
+					err = os.Mkdir(path, 0700)
+				case "empty":
+					err = os.WriteFile(path, nil, 0600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() { _, err := evidence(path, limit); done <- err }()
+				select {
+				case err := <-done:
+					if err == nil {
+						t.Fatal("accepted invalid evidence")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("evidence read blocked")
+				}
+			})
+		}
+	}
+}

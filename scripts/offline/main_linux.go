@@ -124,10 +124,32 @@ func forward(index int, src *os.File, dst io.Writer) error {
 
 var digest = regexp.MustCompile("^plan=[0-9a-f]{64}\\n$")
 
+// Never block opening a FIFO or follow a symlink. Recheck the opened
+// descriptor and cap the read even if the file grows after Stat.
+func evidence(path string, limit int64) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+		return nil, fmt.Errorf("invalid evidence mode or size: %s", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err == nil && int64(len(data)) != info.Size() {
+		return nil, fmt.Errorf("evidence size changed: %s", path)
+	}
+	return data, err
+}
+
 func agree(scratch string) error {
 	var plans [2]string
 	for i := range plans {
-		data, err := os.ReadFile(filepath.Join(scratch, strconv.Itoa(i), "plan"))
+		data, err := evidence(filepath.Join(scratch, strconv.Itoa(i), "plan"), 70)
 		if err != nil || !digest.Match(data) {
 			return fmt.Errorf("shard %d: missing or invalid plan (%v)", i, err)
 		}
@@ -140,7 +162,7 @@ func agree(scratch string) error {
 }
 
 func (c *child) outcome(scratch string, err error) int {
-	data, readErr := os.ReadFile(filepath.Join(scratch, strconv.Itoa(c.index), "result"))
+	data, readErr := evidence(filepath.Join(scratch, strconv.Itoa(c.index), "result"), 8)
 	if c.canceled && os.IsNotExist(readErr) && c.cmd.ProcessState != nil && c.cmd.ProcessState.Sys().(syscall.WaitStatus).Signal() == syscall.SIGTERM {
 		fmt.Fprintf(os.Stderr, "shard %d: canceled after verified peer failure\n", c.index)
 		return 0
