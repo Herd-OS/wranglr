@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,12 +21,15 @@ var ciScopeLabel = regexp.MustCompile(`(?i)\b(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|
 var ciHeadLabel = regexp.MustCompile(`(?i)\bHEAD\b|\b(?:revision|commit|sha|oid)\b\s*(?:[:=]|is\b|at\b|detached\b|[0-9a-f]{4,}\b)|\bswitching to\b`)
 var ciRevisionOutput = regexp.MustCompile(`(?i)[0-9a-f]{40}`)
 var ciFetchResult = regexp.MustCompile(`^\* (?:\[new ref\]|branch)\s+([0-9a-f]{40})\s+-> (\S+)$`)
+var ciUnsupportedGroup = regexp.MustCompile(`(?i)^##\[group\].*\b(?:sparse[- ]checkout|lfs|submodules?|rest|removing auth)\b`)
 var ciVersion = regexp.MustCompile(`^git version [0-9]+(?:\.[0-9]+){2,3}(?: \(Apple Git-[0-9.]+\))?$`)
 
 // Keep the longest corroborating prefix. Only git log supplies the tested OID.
 type ciCheckoutOutput struct {
-	prefix                       string
-	headAt, checkedOut, detached bool
+	prefix                        string
+	workspace, authFile           string
+	hostInclude, containerInclude bool
+	headAt, checkedOut, detached  bool
 }
 
 func (out *ciCheckoutOutput) agree(value string) bool {
@@ -42,9 +47,33 @@ func (out *ciCheckoutOutput) target(target, pull string) bool {
 // alone would also admit global options, pathspecs or a second command.
 func (out *ciCheckoutOutput) command(args string, d ciDelivery, direct bool, pull string) bool {
 	switch args {
-	case "version", "--version", "init", "remote add origin https://" + d.Destination.Repository,
+	case "version", "--version", "remote add origin https://" + d.Destination.Repository,
 		"config --local gc.auto 0", "sparse-checkout disable", "config --local --unset-all extensions.worktreeConfig":
 		return true
+	}
+	if dir, ok := strings.CutPrefix(args, "init "); ok {
+		if out.workspace != "" || !ciRunnerPath.MatchString(dir) || path.Clean(dir) != dir || ciRevisionOutput.MatchString(dir) {
+			return false
+		}
+		out.workspace = dir
+		return true
+	}
+	if m := ciAuthHeader.FindStringSubmatch(args); m != nil {
+		if out.authFile != "" || path.Clean(m[1]) != m[1] || ciRevisionOutput.MatchString(m[1]) {
+			return false
+		}
+		out.authFile = m[1]
+		return true
+	}
+	if out.authFile != "" {
+		switch args {
+		case "config --local includeIf.gitdir:" + out.workspace + "/.git.path " + out.authFile:
+			out.hostInclude = true
+			return out.workspace != ""
+		case "config --local includeIf.gitdir:/github/workspace/.git.path " + out.containerFile():
+			out.containerInclude = true
+			return true
+		}
 	}
 	if ciCheckoutAuth(args) {
 		return true
@@ -52,7 +81,11 @@ func (out *ciCheckoutOutput) command(args string, d ciDelivery, direct bool, pul
 	if path, ok := strings.CutPrefix(args, "config --global --add safe.directory "); ok {
 		return ciRunnerPath.MatchString(path)
 	}
-	if target, ok := strings.CutPrefix(args, "-c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin "); ok {
+	if flags, ok := strings.CutPrefix(args, "-c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules "); ok {
+		target, ok := strings.CutPrefix(strings.TrimPrefix(flags, "--progress "), "--depth=1 origin ")
+		if !ok {
+			return false
+		}
 		if direct {
 			return target == d.Head && out.agree(target)
 		}
@@ -72,28 +105,42 @@ func (out *ciCheckoutOutput) command(args string, d ciDelivery, direct bool, pul
 }
 
 // checkout v6 stores its masked HTTP header in a temporary config file.
-const ciAuthFile = `/(?:[\w.-]+/)*(?:_temp|runner_temp)/git-credentials-[0-9a-f-]+\.config`
+const ciAuthFile = `/(?:[\w.-]+/)*_temp/git-credentials-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.config`
 
-var ciAuthHeader = regexp.MustCompile(`^config --file ` + ciAuthFile + ` http\.https://github\.com/\.extraheader AUTHORIZATION: basic \*\*\*$`)
-var ciAuthInclude = regexp.MustCompile(`^config --local includeIf\.gitdir:/(?:[\w.-]+/)+\.git(?:/modules/\*)?\.path ` + ciAuthFile + `$`)
+var ciAuthHeader = regexp.MustCompile(`^config --file (` + ciAuthFile + `) http\.https://github\.com/\.extraheader AUTHORIZATION: basic \*\*\*$`)
 var ciRunnerPath = regexp.MustCompile(`^/(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+$`)
 
+const ciAuthOrigins = `submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url`
+
+var ciAuthQueries = []string{
+	"Removing SSH command configuration",
+	`git config --local --name-only --get-regexp core\.sshCommand`,
+	`git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"`,
+	"Removing HTTP extra header",
+	`git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader`,
+	`git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"`,
+	"Removing includeIf entries pointing to credentials config files",
+	`git config --local --name-only --get-regexp ^includeIf\.gitdir:`,
+}
+
 func ciCheckoutAuth(args string) bool {
-	if ciAuthHeader.MatchString(args) || ciAuthInclude.MatchString(args) {
-		return true
-	}
-	switch args {
-	case `config --local --name-only --get-regexp ^includeIf\.gitdir:`,
-		`submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url`:
-		return true
-	}
-	for _, key := range []string{`core\.sshCommand`, `http\.https\:\/\/github\.com\/\.extraheader`} {
-		if args == "config --local --name-only --get-regexp "+key ||
-			args == `submodule foreach --recursive sh -c "git config --local --name-only --get-regexp '`+key+`' && git config --local --unset-all '`+key+`' || :"` {
-			return true
-		}
-	}
-	return false
+	return args == ciAuthOrigins || slices.Contains(ciAuthQueries, "git "+args)
+}
+
+func (out *ciCheckoutOutput) containerFile() string {
+	return "/github/runner_temp/" + path.Base(out.authFile)
+}
+
+// Match the complete cleanup against setup. These rows never supply a revision.
+func (out *ciCheckoutOutput) removal() []string {
+	host := "includeif.gitdir:" + out.workspace + "/.git.path"
+	const container = "includeif.gitdir:/github/workspace/.git.path"
+	return append(slices.Clone(ciAuthQueries), host, container,
+		"git config --local --get-all "+host, out.authFile,
+		"git config --local --unset "+host+" "+out.authFile,
+		"git config --local --get-all "+container, out.containerFile(),
+		"git config --local --unset "+container+" "+out.containerFile(),
+		"git "+ciAuthOrigins, "Removing credentials config '"+out.authFile+"'", "##[endgroup]")
 }
 
 func (out *ciCheckoutOutput) accept(line string, d ciDelivery, direct bool, pull string) bool {
@@ -140,7 +187,9 @@ func (out *ciCheckoutOutput) accept(line string, d ciDelivery, direct bool, pull
 	case "You are in 'detached HEAD' state. You can look around, make experimental":
 		out.detached = true
 		return true
-	case "##[group]Getting Git version info", "Adding repository directory to the temporary git global config as a safe directory",
+	case `hint: will change to "main" in Git 3.0. To configure the initial branch name`,
+		`hint: Disable this message with "git config set advice.defaultBranchName false"`,
+		"##[group]Getting Git version info", "Adding repository directory to the temporary git global config as a safe directory",
 		"hint: \tgit config --global init.defaultBranch <name>", "hint: \tgit branch -m <name>",
 		"hint:   git config --global init.defaultBranch <name>", "hint:   git branch -m <name>":
 		return true
@@ -159,7 +208,7 @@ func (out *ciCheckoutOutput) accept(line string, d ciDelivery, direct bool, pull
 // output cannot supply a second checkout, input selection or revision.
 func ciCheckoutMarker(line string) bool {
 	line = strings.TrimSpace(line)
-	if strings.HasPrefix(line, "##[group]Run actions/checkout@") || ciScopeLabel.MatchString(line) || ciHeadLabel.MatchString(line) || ciRevisionOutput.MatchString(line) || ciGitCommand.MatchString(line) {
+	if ciUnsupportedGroup.MatchString(line) || strings.HasPrefix(line, "##[group]Run actions/checkout@") || ciScopeLabel.MatchString(line) || ciHeadLabel.MatchString(line) || ciRevisionOutput.MatchString(line) || ciGitCommand.MatchString(line) {
 		return true
 	}
 	return ciCheckoutInput(line)
@@ -190,6 +239,8 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 	fields := map[string]string{}
 	oid := ""
 	var output ciCheckoutOutput
+	var removal []string
+	allowRemoval := false
 	pull := ""
 	if !g.Direct {
 		pull = fmt.Sprintf("refs/remotes/pull/%d/merge", d.PR.Number)
@@ -259,6 +310,20 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 					return "", false
 				}
 			}
+			continue
+		}
+		if len(removal) > 0 {
+			if strings.HasPrefix(removal[0], "git ") {
+				m := ciGitEcho.FindStringSubmatch(line)
+				if m == nil {
+					return "", false
+				}
+				line = "git " + m[1]
+			}
+			if at.Truncate(time.Second).After(step.Completed) || line != removal[0] {
+				return "", false
+			}
+			removal = removal[1:]
 			continue
 		}
 		if strings.HasPrefix(line, "##[group]Run ") {
@@ -366,8 +431,16 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 				return "", false
 			}
 			oid = line
+			allowRemoval = true
 			want = false
 			continue
+		}
+		if allowRemoval {
+			allowRemoval = false
+			if line == "##[group]Removing auth" && output.hostInclude && output.containerInclude {
+				removal = output.removal()
+				continue
+			}
 		}
 		trimmed := strings.TrimSpace(line)
 		switch {

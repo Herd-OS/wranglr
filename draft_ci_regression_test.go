@@ -1082,25 +1082,31 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 				}
 			})
 		}
-		t.Run("direct runner", func(t *testing.T) {
-			direct := f.logs[25]
-			defer func() { f.logs[25] = direct }()
-			f.logs[21] = raw
-			body := strings.Join([]string{
-				"  env:", "    CANDIDATE_COMMIT: " + f.Head, "##[endgroup]",
-				"[command]/opt/homebrew/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin " + f.Head,
-				" * branch            " + f.Head + " -> FETCH_HEAD",
-				"[command]/opt/homebrew/bin/git checkout --progress --force " + f.Head,
-				"Note: switching to '" + f.Head + "'.",
-				"HEAD is now at " + f.Head[:7] + " subject",
-			}, "\n"+start)
-			log := strings.Replace(direct, "##[endgroup]", body, 1)
-			f.logs[25] = strings.Replace(log, closeNext, echo+"  env:\n"+echo+"    CANDIDATE_COMMIT: "+f.Head+"\n"+closeNext, 1)
-			f.Policy.Deadline = f.nowAt.Add(time.Second)
-			if r := f.result(); r.Disposition != "green" {
-				t.Fatal(r.Disposition)
-			}
-		})
+		const file = "git-credentials-12345678-1234-1234-1234-123456789abc.config"
+		const hostFile = "/home/runner/work/_temp/" + file
+		const containerFile = "/github/runner_temp/" + file
+		const hostKey = "includeif.gitdir:/home/runner/work/project/project/.git.path"
+		const containerKey = "includeif.gitdir:/github/workspace/.git.path"
+		const git = "[command]/usr/bin/git "
+		const origins = git + "submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url"
+		queries := strings.Join([]string{
+			"Removing SSH command configuration",
+			git + `config --local --name-only --get-regexp core\.sshCommand`,
+			git + `submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"`,
+			"Removing HTTP extra header",
+			git + `config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader`,
+			git + `submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"`,
+			"Removing includeIf entries pointing to credentials config files",
+			git + `config --local --name-only --get-regexp ^includeIf\.gitdir:`,
+		}, "\n"+start)
+		removal := strings.Join([]string{
+			"##[group]Removing auth", queries, hostKey, containerKey,
+			git + "config --local --get-all " + hostKey, hostFile,
+			git + "config --local --unset " + hostKey + " " + hostFile,
+			git + "config --local --get-all " + containerKey, containerFile,
+			git + "config --local --unset " + containerKey + " " + containerFile,
+			origins, "Removing credentials config '" + hostFile + "'", "##[endgroup]",
+		}, "\n"+start)
 		full := strings.Join([]string{
 			"    token: ***", "    ssh-strict: true", "    ssh-user: git", "    clean: true",
 			"    sparse-checkout-cone-mode: true", "    fetch-depth: 1", "    fetch-tags: false",
@@ -1111,41 +1117,93 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			"Temporarily overriding HOME='/home/runner/work/_temp/home' before making global git config changes",
 			"Adding repository directory to the temporary git global config as a safe directory",
 			"[command]/usr/bin/git config --global --add safe.directory /home/runner/work/project/project",
-			"##[group]Initializing the repository", "[command]/usr/bin/git init",
+			"##[group]Initializing the repository", git + "init /home/runner/work/project/project",
+			`hint: will change to "main" in Git 3.0. To configure the initial branch name`,
+			`hint: Disable this message with "git config set advice.defaultBranchName false"`,
 			"Initialized empty Git repository in /home/runner/work/project/project/.git/",
 			"[command]/usr/bin/git remote add origin https://github.com/example/project", "##[endgroup]",
 			"##[group]Disabling automatic garbage collection", "[command]/usr/bin/git config --local gc.auto 0", "##[endgroup]",
-			"##[group]Setting up auth",
-			`[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand`,
-			`[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core\.sshCommand' || :"`,
-			`[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:`,
-			`[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader`,
-			"[command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-12345678-1234-1234-1234-123456789abc.config http.https://github.com/.extraheader AUTHORIZATION: basic ***",
-			"[command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/project/project/.git.path /home/runner/work/_temp/git-credentials-12345678-1234-1234-1234-123456789abc.config",
+			"##[group]Setting up auth", queries, origins,
+			git + "config --file " + hostFile + " http.https://github.com/.extraheader AUTHORIZATION: basic ***",
+			git + "config --local includeIf.gitdir:/home/runner/work/project/project/.git.path " + hostFile,
+			git + "config --local includeIf.gitdir:/github/workspace/.git.path " + containerFile,
 			"##[endgroup]", "##[group]Fetching the repository",
-			"[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +" + f.merge + ":refs/remotes/pull/4/merge",
+			"[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --progress --depth=1 origin +" + f.merge + ":refs/remotes/pull/4/merge",
 			"From https://github.com/example/project", " * [new ref]         " + f.merge + " -> pull/4/merge", "##[endgroup]",
 			"##[group]Determining the checkout info", "##[endgroup]",
 			"[command]/usr/bin/git sparse-checkout disable", "[command]/usr/bin/git config --local --unset-all extensions.worktreeConfig",
 			"##[group]Checking out the ref", "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/4/merge",
 			"Note: switching to 'refs/remotes/pull/4/merge'.", "You are in 'detached HEAD' state. You can look around, make experimental",
-			"  git switch -c <new-branch-name>", "  git switch -",
+			"  git switch -c <new-branch-name>", "Or undo this operation with:", "  git switch -",
+			"Turn off this advice by setting config variable advice.detachedHead to false",
 			"HEAD is now at " + f.merge[:7] + " Merge " + f.Head + " into " + f.Base, "##[endgroup]",
-			"[command]/usr/bin/git log -1 --format='%H'",
+			git + "log -1 --format=%H", f.merge, removal,
 		}, "\n"+start)
+		runner := func(log, oid, body string) string {
+			return strings.Replace(log, "##[endgroup]\n"+start+git+"log -1 --format=%H\n"+start+oid, body, 1)
+		}
+		t.Run("direct runner", func(t *testing.T) {
+			direct := f.logs[25]
+			defer func() { f.logs[25] = direct }()
+			f.logs[21] = raw
+			body := strings.NewReplacer(
+				"GOTOOLCHAIN: local", "CANDIDATE_COMMIT: "+f.Head,
+				"--progress --depth=1 origin +"+f.merge+":refs/remotes/pull/4/merge", "--depth=1 origin "+f.Head,
+				" * [new ref]         "+f.merge+" -> pull/4/merge", " * branch            "+f.Head+" -> FETCH_HEAD",
+				"refs/remotes/pull/4/merge", f.Head,
+				f.merge+"\n", f.Head+"\n",
+				f.merge[:7]+" Merge "+f.Head+" into "+f.Base, f.Head[:7]+" subject",
+			).Replace(full)
+			body = strings.ReplaceAll(body, "/usr/bin/git ", "/opt/homebrew/bin/git ")
+			log := runner(direct, f.Head, body)
+			log = strings.Replace(log, closeNext, echo+"  env:\n"+echo+"    CANDIDATE_COMMIT: "+f.Head+"\n"+closeNext, 1)
+			for _, wrong := range []bool{false, true} {
+				f.logs[25] = log
+				if wrong {
+					f.logs[25] = strings.Replace(log, f.Head+" -> FETCH_HEAD", f.Base+" -> FETCH_HEAD", 1)
+				}
+				f.Policy.Deadline = f.nowAt.Add(time.Second)
+				if r := f.result(); (r.Disposition == "green") == wrong || !wrong && ciFind(t, r, "release-candidate (ubuntu-latest, linux_amd64)").Tested != f.Head {
+					t.Fatal(r.Disposition)
+				}
+			}
+		})
+		const removing = "##[group]Removing auth"
 		for name, replacement := range map[string][2]string{
-			"supported runner":      {},
-			"wrong pull":            {"pull/4/merge", "pull/5/merge"},
-			"wrong fetch":           {"+" + f.merge, "+" + f.Head},
-			"wrong fetch output":    {f.merge + " ->", f.Base + " ->"},
-			"wrong merge subject":   {"into " + f.Base, "into " + f.Head},
-			"extra config argument": {"gc.auto 0", "gc.auto 0 --file other"},
+			"unsafe init":              {"init /home", "init /../home"},
+			"extra init argument":      {"init /home", "init --bare /home"},
+			"extra progress":           {"--progress --depth", "--progress --progress --depth"},
+			"unmasked header":          {"basic ***", "basic visible"},
+			"unconfirmed cleanup file": {removal, strings.ReplaceAll(removal, "123456789abc.config", "123456789def.config")},
+			"missing setup include":    {git + "config --local includeIf.gitdir:/github/workspace/.git.path " + containerFile + "\n" + start, ""},
+			"wrong cleanup file":       {"--unset " + hostKey + " " + hostFile, "--unset " + hostKey + " " + containerFile},
+			"wrong cleanup query":      {"--get-all " + containerKey, "--get-all " + hostKey},
+			"wrong cleanup output":     {"Removing credentials config '" + hostFile + "'", "Removing credentials config '" + containerFile + "'"},
+			"missing cleanup close":    {removal, strings.TrimSuffix(removal, "\n"+start+"##[endgroup]")},
+			"empty cleanup":            {removal, removing + "\n" + start + "##[endgroup]"},
+			"repeated cleanup":         {removal, removal + "\n" + start + removal},
+			"late cleanup":             {removing, "other output\n" + start + removing},
+			"cleanup config":           {removing, removing + "\n" + start + git + "config --local gc.auto 0"},
+			"cleanup checkout":         {removing, removing + "\n" + start + git + "checkout --force " + f.merge},
+			"cleanup unrelated git":    {removing, removing + "\n" + start + git + "version"},
+			"cleanup revision":         {removing, removing + "\n" + start + f.merge},
+			"cleanup path":             {removing, removing + "\n" + start + "path: other"},
+			"after cleanup":            {removal, removal + "\n" + start + git + "log -1 --format=%H"},
+			"supported runner":         {},
+			"wrong pull":               {"pull/4/merge", "pull/5/merge"},
+			"wrong fetch":              {"+" + f.merge, "+" + f.Head},
+			"wrong fetch output":       {f.merge + " ->", f.Base + " ->"},
+			"wrong merge subject":      {"into " + f.Base, "into " + f.Head},
+			"extra config argument":    {"gc.auto 0", "gc.auto 0 --file other"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				body := strings.Replace(full, replacement[0], replacement[1], 1)
-				f.logs[21] = strings.Replace(raw, "##[endgroup]\n"+start+"[command]/usr/bin/git log -1 --format=%H", body, 1)
+				if name != "supported runner" && body == full {
+					t.Fatal("fixture unchanged")
+				}
+				f.logs[21] = runner(raw, f.merge, body)
 				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				if r := f.result(); (r.Disposition == "green") != (name == "supported runner") {
+				if r := f.result(); (r.Disposition == "green") != (name == "supported runner") || name == "supported runner" && ciFind(t, r, "linux-0").Tested != f.merge {
 					t.Fatal(r.Disposition)
 				}
 			})
@@ -1162,6 +1220,11 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			{name: "before worktree variable", beforeLog: "GIT_WORK_TREE=other"},
 			{name: "before bare switch", beforeLog: "git switch -"},
 			{name: "before worktree", beforeLog: "[command]/usr/bin/git worktree add other"},
+			{name: "premature cleanup", beforeLog: "##[group]Removing auth"},
+			{name: "sparse heading", beforeLog: "##[group]Setting up sparse checkout"},
+			{name: "LFS heading", beforeLog: "##[group]Fetching LFS objects"},
+			{name: "submodule heading", beforeLog: "##[group]Fetching submodules"},
+			{name: "REST heading", beforeLog: "##[group]Downloading the repository using the GitHub REST API"},
 			{name: "before sparse", beforeLog: sparse},
 			{name: "before global option", beforeLog: "git -C other checkout --force " + f.merge},
 			{name: "before alias", beforeLog: "[command]git co other"},
