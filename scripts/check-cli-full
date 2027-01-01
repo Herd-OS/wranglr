@@ -13,9 +13,16 @@ echo 'formatting passed'
 # Vet can exit 1 when the Go driver cannot start a tool. Only a source
 # diagnostic without a runner failure is evidence for a project repair.
 vet_log="$scratch/vet.stderr"
-vet_status=0
-go vet ./... 2>"$vet_log" || vet_status=$?
-cat "$vet_log" >&2 || exit 2
+# Stream stderr even if the supervisor kills the group before vet exits.
+# Keep stdout separate and save vet's own status since the pipeline reports tee's.
+{
+  {
+    vet_status=0
+    go vet ./... || vet_status=$?
+    printf '%s\n' "$vet_status" >"$scratch/vet.status"
+  } 2>&1 >&3 | tee "$vet_log" >&2 || exit 2
+} 3>&1
+read -r vet_status <"$scratch/vet.status" || exit 2
 if [ "$vet_status" -ne 0 ]; then
   [ "$vet_status" -eq 1 ] || exit 2
   grep -Eq '\.go:[0-9]+(:[0-9]+)?: ' "$vet_log" || exit 2

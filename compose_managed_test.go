@@ -3315,3 +3315,95 @@ func TestManagedComposeTaskEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedComposeVetExit(t *testing.T) {
+	const source = "main.go:12:3: unreachable code\n"
+	for _, tc := range []struct {
+		name, diagnostic string
+		exit             int
+	}{
+		{"project", source, 1},
+		{"mixed", source + "fork/exec vet: resource temporarily unavailable\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			driver := `gofmt() { :; }
+go() {
+  echo 'vet stdout'
+  printf '%s' "$REPORT" >&2
+  return 1
+}
+set -- --parallel "$HOME"
+`
+			cmd := boundedCommand(t.Context(), dir, "/bin/sh", "-c", driver+contents(t, "scripts/check-cli-full"))
+			cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "REPORT=" + tc.diagnostic}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != tc.exit || stderr.String() != tc.diagnostic ||
+				!bytes.HasSuffix(out, []byte("vet stdout\n")) {
+				t.Fatalf("vet exit %v, stdout %q, stderr %q", err, out, stderr.String())
+			}
+		})
+	}
+}
+
+func TestManagedComposeVetCapacityDeadline(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	// Replace only the fake driver's return. The adapter and supervisor still
+	// have to forward stderr and kill the whole group at the deadline.
+	driver := strings.Replace(vetCapacityFixture, "return 1", "exec /bin/sleep 30", 1)
+	cmd := boundedCommand(ctx, dir, "/bin/sh", "-c", driver+contents(t, "scripts/check-cli-full"))
+	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
+	cmd.SysProcAttr = composeFixtureProcessGroup()
+	sample := func() composeTaskSample { return sampleComposeTasks("", false) }
+	status, err := superviseComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil }, sample)
+	if err != nil || status.Status != "timeout" || status.Exit != nil {
+		t.Fatalf("vet deadline: %+v %v", status, err)
+	}
+	const report = "go: error obtaining buildID for go tool vet: fork/exec /go/vet: resource temporarily unavailable\n"
+	log := contents(t, filepath.Join(dir, "stderr"))
+	if !strings.HasPrefix(log, report+"\nchecker process capacity: pids.max=unknown pids.peak=unknown") ||
+		!strings.Contains(log, "source=unknown") || strings.Count(log, report) != 1 {
+		t.Fatalf("lost vet deadline evidence: %q", log)
+	}
+}
+
+func TestManagedComposeTaskEvidenceBudget(t *testing.T) {
+	const stdout, stderr = "passed\n", "recovered from EAGAIN\n"
+	const used = int64(len(stdout) + len(stderr))
+	sample := func() composeTaskSample { return sampleComposeTasks("", false) }
+	line := sample().diagnostic(sample())
+	almost := used + int64(len(line)) - 1
+	proof := composeGuestRun{action: "proof-validate"}.diagnosticBudget()
+	if proof.left != implementationByteLimit {
+		t.Fatal("proof must share one validation log")
+	}
+	// Model all but a few bytes of the combined log as already occupied.
+	proof.left = almost
+	for _, tc := range []struct {
+		name   string
+		budget composeDiagnosticBudget
+		want   string
+	}{
+		{"proof", proof, stderr},
+		{"remaining", composeGuestRun{req: composeGuestRequest{CheckBytesLeft: almost}}.diagnosticBudget(), stderr},
+		{"later checks", composeGuestRun{req: composeGuestRequest{CheckBytesLeft: almost + 1, MoreChecks: true}}.diagnosticBudget(), stderr},
+		{"exact fit", composeDiagnosticBudget{left: almost + 1}, stderr + line},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := context.WithValue(t.Context(), composeDiagnosticKey{}, tc.budget)
+			cmd := boundedCommand(ctx, dir, "/bin/sh", "-c", `printf 'passed\n'; printf 'recovered from EAGAIN\n' >&2`)
+			cmd.SysProcAttr = composeFixtureProcessGroup()
+			status, err := superviseComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil }, sample)
+			if err != nil || status.code() != nil || contents(t, filepath.Join(dir, "stdout")) != stdout ||
+				contents(t, filepath.Join(dir, "stderr")) != tc.want {
+				t.Fatalf("changed successful streams or exit: %+v %v", status, err)
+			}
+		})
+	}
+}

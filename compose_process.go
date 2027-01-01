@@ -467,6 +467,11 @@ func superviseComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, st
 	}
 	recordExhaustion := func() {
 		line := sample().diagnostic(before)
+		budget, ok := ctx.Value(composeDiagnosticKey{}).(composeDiagnosticBudget)
+		used := (implementationByteLimit - stdoutCapture.left) + (implementationByteLimit - stderrCapture.left)
+		if ok && !budget.fits(status, used, int64(len(line))) {
+			return
+		}
 		if int64(len(line)) <= stderrCapture.left {
 			// Best effort, before the supervisor hashes the original evidence.
 			_, _ = files[1].WriteString(line)
@@ -497,7 +502,8 @@ func superviseComposeProcess(ctx context.Context, cmd *exec.Cmd, out, stdout, st
 		return status, reapErr
 	}
 	if taskOut.exhausted || taskErr.exhausted {
-		recordExhaustion()
+		// Decide headroom after observing the outcome, before closing the files.
+		defer recordExhaustion()
 	}
 	if stdoutCapture.failed || stderrCapture.failed {
 		return status, errors.New("process stream exceeded transfer limits or could not be captured")
@@ -624,6 +630,7 @@ func (g composeGuestRun) check(control context.Context) (err error) {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: composeCheckUID, Gid: composeCheckUID}}
 	out, diagnostic := implementationLog(g.req.Position, "stdout"), implementationLog(g.req.Position, "stderr")
+	ctx = context.WithValue(ctx, composeDiagnosticKey{}, g.diagnosticBudget())
 	status, err := g.process(ctx, cmd, g.out, out, diagnostic)
 	if err != nil {
 		return err

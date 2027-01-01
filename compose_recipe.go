@@ -584,6 +584,7 @@ func (e *composeEngine) collectImplementation(ctx context.Context, wire composeG
 			return fmt.Errorf("check budget exhausted before %q at %s", check.Name, result.Candidate)
 		}
 		wire.Check, wire.Position, wire.BudgetMS = check, i, remaining
+		wire.MoreChecks = i+1 < len(*d.Checks)
 		dir, err := os.MkdirTemp(e.dir, "check-")
 		if err != nil {
 			return err
@@ -613,6 +614,7 @@ func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, 
 	var result composeCheckTransfer
 	out := implementationLog(wire.Position, "stdout")
 	diagnostic := implementationLog(wire.Position, "stderr")
+	wire.CheckBytesLeft = *bytesLeft
 	exchangeErr := e.exchange(ctx, "check", wire, nil, dir, map[string]int64{
 		out: implementationByteLimit, diagnostic: implementationByteLimit, "check.json": smallFileLimit,
 	})

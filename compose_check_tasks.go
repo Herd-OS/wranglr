@@ -33,6 +33,26 @@ func (s *composeTaskStream) Write(p []byte) (int, error) {
 	return s.Writer.Write(p)
 }
 
+type composeDiagnosticKey struct{}
+
+type composeDiagnosticBudget struct {
+	left       int64
+	moreChecks bool
+}
+
+func (g composeGuestRun) diagnosticBudget() composeDiagnosticBudget {
+	if g.action == "proof-validate" {
+		// Setup concatenates both streams into one validation log.
+		return composeDiagnosticBudget{left: implementationByteLimit}
+	}
+	return composeDiagnosticBudget{left: g.req.CheckBytesLeft, moreChecks: g.req.MoreChecks}
+}
+
+func (b composeDiagnosticBudget) fits(status composeNativeStatus, used, size int64) bool {
+	// A passing check must leave all remaining space for later originals.
+	return (!b.moreChecks || status.code() != nil) && used <= b.left && size <= b.left-used
+}
+
 type composeTaskSample struct {
 	limit, peak, events, local string
 }

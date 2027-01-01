@@ -84,14 +84,16 @@ func composeOfflineOperation(action string) bool {
 }
 
 type composeGuestRequest struct {
-	Version  int
-	Proof    recipeRequest
-	Job      jobRequest
-	Owner    string
-	Check    implementationCheck
-	Position int
-	BudgetMS int64
-	Review   *composePreparedReview `json:",omitempty"`
+	Version        int
+	Proof          recipeRequest
+	Job            jobRequest
+	Owner          string
+	Check          implementationCheck
+	Position       int
+	BudgetMS       int64
+	CheckBytesLeft int64                  `json:",omitempty"`
+	MoreChecks     bool                   `json:",omitempty"`
+	Review         *composePreparedReview `json:",omitempty"`
 }
 
 type composeTransferFile struct {
