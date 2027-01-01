@@ -620,6 +620,21 @@ func exerciseLeadDelivery(t *testing.T, f fixture, a approvedPlan, draft bool, d
 	input.Findings = nil
 	body := input.Body + "\n\n" + approvedDraftLink(*a.DraftIntent, a.CommitID, a.SpecPath)
 	input.Payload = &draftPayloadInspection{digestBytes([]byte(input.Title)), digestBytes([]byte(body))}
+	t.Run("lost repository access", func(t *testing.T) {
+		inaccessible := *remote
+		inaccessible.endpoint = filepath.Join(t.TempDir(), "unavailable.git")
+		_, err := openManagedDraft(t.Context(), a.JobID, input, &inaccessible)
+		if err == nil || inaccessible.probes != 1 || inaccessible.pushes != 0 || inaccessible.creationCount != 0 {
+			t.Fatalf("expected a failed discovery before any write: %v", err)
+		}
+		assertAbsent(t, filepath.Join(dir, publicationFile))
+		_, section, _ := strings.Cut(deliveryGuide, "### Describe a repair decision before a draft")
+		section, _, _ = strings.Cut(section, "### One private repair before the first draft")
+		hold := strings.ReplaceAll(leadQuotedMessages(section)[2], "github.example.invalid/team/project", a.DraftIntent.Repository)
+		assertLeadChoices(t, hold)
+		assertLeadPlanningContract(t, hold, []string{"on hold", "repository administrator can restore access", a.DraftIntent.Repository})
+		t.Log(hold, err)
+	})
 	opened, err := openManagedDraft(t.Context(), a.JobID, input, remote)
 	if err != nil || remote.probes != 4 || remote.pushes != 1 || remote.creationCount != 1 ||
 		opened.After.Refs.Draft != remote.observation.Draft || opened.After.Refs.GitTopic != out.Candidate ||

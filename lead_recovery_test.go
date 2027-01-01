@@ -96,6 +96,18 @@ func replayPublicationRecovery(t *testing.T, f leadDeliveryFixture, grant bool, 
 	return "observed", calls
 }
 
+func leadRecoveryNotices(t *testing.T) []string {
+	t.Helper()
+	recovery := contents(t, filepath.Join(leadDraftReferences(), "recovery.md"))
+	_, section, _ := strings.Cut(recovery, "### Describe the next verified effect")
+	section, _, _ = strings.Cut(section, "### First draft after private repair")
+	notices := leadQuotedMessages(strings.ReplaceAll(section, "github.example.invalid/team/project", fixtureGitHubRepo))
+	if len(notices) != 4 {
+		t.Fatal("missing recovery scenarios")
+	}
+	return notices
+}
+
 func TestLeadPublicationRecoveryTranscript(t *testing.T) {
 	recovery := contents(t, filepath.Join(leadDraftReferences(), "recovery.md"))
 	_, create, _ := strings.Cut(recovery, "- **Create.**")
@@ -112,6 +124,24 @@ func TestLeadPublicationRecoveryTranscript(t *testing.T) {
 		"a claim spends its ordinal even if launch fails",
 		"a missing reply, unlocked job, wrapper exit, stale remote head or missing event cannot settle an effect",
 		"an outstanding body edit also fences later effects",
+	})
+	notices := leadRecoveryNotices(t)
+	t.Run("recovered before initial effects", func(t *testing.T) {
+		f := newLeadDeliveryFixture(t, false)
+		var transcript map[string][]leadTranscriptEvent
+		fixtureOK(decodeJobJSON([]byte(contents(t, "testdata/lead-delivery-transcript.json")), &transcript))
+		events := transcript["preauthorized findings"]
+		firstView := slices.IndexFunc(events, func(row leadTranscriptEvent) bool { return row.PR != nil })
+		if firstView < 0 || events[0].Event != "verify pre-seal grant" || bareTopic(t, f.store) != f.oid["C"] || bareTopic(t, f.remote) != "" {
+			t.Fatal("expected original grant, recovered C and an unused destination")
+		}
+		assertLeadChoices(t, notices[0])
+		assertLeadPlanningContract(t, notices[0], []string{"push `topic`", fixtureGitHubRepo, "open one draft against `main`", "stay in draft", "won’t request review"})
+		effects, blocker := replayLeadDeliveryTranscript(t, f, events[:firstView+1], true)
+		if blocker != "" || !slices.Equal(effects, []string{"discover", "push C", "gh create", "gh view"}) || bareTopic(t, f.remote) != f.oid["C"] {
+			t.Fatalf("recovered draft: %s %v", blocker, effects)
+		}
+		t.Log(notices[0], effects)
 	})
 	f := newLeadDeliveryFixture(t, false)
 	const ref = "refs/heads/topic"
@@ -207,6 +237,40 @@ func TestLeadPublicationRecoveryTranscript(t *testing.T) {
 		})
 	}
 
+	t.Run("description only", func(t *testing.T) {
+		assertLeadPlanningContract(t, notices[3], []string{"should i update the description of draft pr 17?", "[reviewed description](description-review.md)", "only the description will change", "stay in draft", "won’t request review"})
+		old := pr
+		old.Body = "Previous description"
+		intent := recoveryFixtureIntent{"edit", f.remote, fixtureGitHubRepo, f.oid["B"], pr.Head, pr.Head, pr}
+		for _, reply := range []string{"", "No", "Yes"} {
+			current := old
+			view := recoveryFixtureView{Rows: []recoveryFixturePR{current}, GitRefs: readRecoveryGit(t, f)}
+			pin := intent
+			pin.Operation, pin.PR = "push", old
+			pin.Before = f.oid["C"]
+			if state, _ := replayPublicationRecovery(t, f, true, pin, recoveryFixturePR{}, view, view); state != "observed" {
+				t.Fatal("missing verified draft and branch update")
+			}
+			var edits []string
+			if reply == "Yes" {
+				current.Body = intent.PR.Body
+				edits = append(edits, current.Body)
+			}
+			t.Log(notices[3], reply, edits)
+			if reply == "" || reply == "No" {
+				if current != old || len(edits) != 0 {
+					t.Fatal("unapproved edit")
+				}
+				continue
+			}
+			view = recoveryFixtureView{Rows: []recoveryFixturePR{current}, GitRefs: readRecoveryGit(t, f)}
+			state, calls := replayPublicationRecovery(t, f, true, intent, recoveryFixturePR{}, view, view)
+			if state != "observed" || !slices.Equal(edits, []string{pr.Body}) || !slices.Contains(calls, "read exact appendix") {
+				t.Fatalf("description update lost its binding: %s %v", state, calls)
+			}
+		}
+	})
+
 	t.Run("durable effects and lost receipts", func(t *testing.T) {
 		leadFixtureGit(t, f.remote, "update-ref", "-d", ref)
 		leadFixtureGit(t, f.store, "update-ref", ref, f.oid["C"])
@@ -248,6 +312,10 @@ func TestLeadPublicationRecoveryTranscript(t *testing.T) {
 		if !attempt(push, func() {}) {
 			t.Fatal("first push intent was refused")
 		}
+		assertAbsent(t, filepath.Join(job, "push-disposition.json"))
+		assertLeadChoices(t, notices[1])
+		assertLeadPlanningContract(t, notices[1], []string{"on hold", "original push record is missing", "check the retained operation evidence"})
+		t.Log(notices[1])
 		recover("unknown", recoveryFixturePR{}, nil, false) // crash before the effect
 		if attempt(push, func() { t.Fatal("open push was replayed") }) {
 			t.Fatal("old head cleared the intent")
