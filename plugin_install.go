@@ -166,36 +166,20 @@ func (p pluginClient) beforeAdd(stage pluginStage, expected string) error {
 	if current {
 		return errors.New("another client installed Wranglr")
 	}
-	// Listing plugins can race a registration or configuration change.
-	// Re-read the target from native listings, then fresh effective discovery.
-	var fresh pluginEvidence
-	if err := p.listings(&fresh); err != nil {
-		return err
-	}
-	names, err := p.discoveredNames(&fresh, false)
-	if err != nil {
-		return err
-	}
-	if err := p.checkHome(); err != nil {
-		return err
-	}
-	if err := fresh.requirePending(expected, p.home, names); err != nil {
-		return err
-	}
-	// A skills/list request can outlive both earlier snapshots. Query
-	// registration and effective configuration again in fresh processes.
-	var latest pluginEvidence
-	if err := p.listings(&latest); err != nil {
-		return err
-	}
-	if err := p.discovery(&latest, false); err != nil {
-		return err
-	}
-	if err := p.checkHome(); err != nil {
-		return err
-	}
-	if err := latest.requirePending(expected, p.home, names); err != nil {
-		return err
+	// A skills/list request can outlive a registration or config change.
+	// Repeat the scoped listings and full discovery against the same target.
+	for range 2 {
+		fresh := pluginEvidence{required: []string{leadSkill}}
+		if err := p.listings(&fresh); err != nil {
+			return err
+		}
+		names, err := p.discoveredNames(&fresh, false)
+		if err != nil {
+			return err
+		}
+		if err := fresh.requirePending(expected, p.home, names); err != nil {
+			return err
+		}
 	}
 	if err := stage.verify(); err != nil {
 		return pluginStep("verify marketplace source", err)

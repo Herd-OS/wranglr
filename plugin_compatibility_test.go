@@ -27,8 +27,6 @@ func TestPluginContractSyntax(t *testing.T) {
 	}
 }
 
-var gitInspectCalls = slices.Concat(pluginInspectCalls, pluginDiscoveryCalls[1:5])
-
 // Codex 0.172.0 and 0.174.0 report the Git source and .tmp snapshot
 // through marketplace list, and the ref separately in config/read. The
 // installed row's inner source remains local to that snapshot.
@@ -37,11 +35,6 @@ func TestPluginCompatibilityMatrix(t *testing.T) {
 		t.Run("ref="+ref, func(t *testing.T) {
 			f := newFixture(t)
 			t.Setenv("WRANGLR_GIT_REF", ref)
-			inspect, launch := pluginInspectCalls, leadCalls
-			if ref != "" {
-				inspect = gitInspectCalls
-				launch = append(slices.Concat(inspect, inspect[1:]), "--cd")
-			}
 			t.Setenv("WRANGLR_SELECTION", "personal")
 			f.writeCookbook(t, f.p.personal, "", "")
 			expect(t, 0, "Verified personal", "setup")
@@ -58,8 +51,8 @@ func TestPluginCompatibilityMatrix(t *testing.T) {
 					expect(t, 1, "release pin", "plugin", "install")
 					continue
 				}
-				f.checkCalls(t, []string{"plugin", "install"}, "", 0, "version "+v+" is enabled", inspect, "")
-				f.checkCalls(t, nil, "", 0, "", launch, f.p.personal, "readiness")
+				f.checkCalls(t, []string{"plugin", "install"}, "", 0, "version "+v+" is enabled", pluginInspectCalls, "")
+				f.checkCalls(t, nil, "", 0, "", leadCalls, f.p.personal, "readiness")
 				expect(t, 0, "Recipe readiness: passed", "doctor")
 				expect(t, 0, "", "fork", fixtureID)
 				if v != pluginVersion {
@@ -167,7 +160,7 @@ func TestPluginGitRegistrationAndDrift(t *testing.T) {
 	fixtureOK(os.Rename(root+".copy", root))
 	pluginInterleave(t, f.p.personal+"/recipe", `if test "$1" = readiness; then cp `+shellArg(path)+` `+shellArg(path+".new")+` && mv `+shellArg(path+".new")+` `+shellArg(path)+`; fi`)
 	expect(t, 0, "Verified personal", "setup")
-	f.checkCalls(t, nil, "", 1, "plugin path replaced", gitInspectCalls, f.p.personal, "readiness")
+	f.checkCalls(t, nil, "", 1, "plugin path replaced", pluginInspectCalls, f.p.personal, "readiness")
 	fixtureOK(os.RemoveAll(filepath.Join(home, "plugins")))
 	t.Setenv("WRANGLR_AVAILABLE", "1")
 	expect(t, 1, "codex plugin add wranglr@wranglr-local", "plugin", "install")
@@ -180,20 +173,59 @@ func TestPluginGitRegistrationAndDrift(t *testing.T) {
 }
 
 func TestPluginGitRefChangesDuringListing(t *testing.T) {
-	f := newFixture(t)
-	t.Setenv("WRANGLR_GIT_REF", "plugin-stable")
-	t.Setenv("WRANGLR_SELECTION", "personal")
-	f.writeCookbook(t, f.p.personal, "", "")
-	expect(t, 0, "Verified personal", "setup")
-	// Change only config/read during the last scoped listing. Both refs
-	// independently match the installed release and the same snapshot.
-	pluginInterleave(t, f.base+"/bin/codex", `
+	// Both refs independently match the installed release and snapshot.
+	checkPluginListingChange(t, "plugin-stable", "WRANGLR_GIT_REF=plugin-v"+pluginVersion, "effective Wranglr Git ref changed during discovery")
+}
+
+func TestPluginEffectiveStateChangesDuringListing(t *testing.T) {
+	t.Run("local config", func(t *testing.T) {
+		checkPluginListingChange(t, "", "WRANGLR_LIST_FAULT=config", "conflicting effective wranglr-local configuration")
+	})
+	t.Run("Git Lead", func(t *testing.T) {
+		checkPluginListingChange(t, "plugin-stable", "WRANGLR_SKILL=disabled-lead", "enable Codex skill $"+leadSkill+" from "+pluginID+". Inspect effective configuration")
+	})
+}
+
+func checkPluginListingChange(t *testing.T, ref, change, want string) {
+	t.Helper()
+	for _, entry := range []string{"install", "handoff"} {
+		t.Run(entry, func(t *testing.T) {
+			f := newFixture(t)
+			t.Setenv("WRANGLR_GIT_REF", ref)
+			t.Setenv("WRANGLR_SELECTION", "personal")
+			f.writeCookbook(t, f.p.personal, "", "")
+			expect(t, 0, "Verified personal", "setup")
+			downloads := fixtureRelease(t, nil, nil)
+			// The handoff has its own inspection after readiness. Arm only
+			// that listing, leaving both earlier discoveries unchanged.
+			target := "+"
+			if entry == "handoff" {
+				target = "++"
+			}
+			pluginInterleave(t, f.base+"/bin/codex", `
 if test "$*" = 'plugin list --marketplace wranglr-local --json'; then
-  if test -f "$CODEX_HOME/first"; then touch "$CODEX_HOME/changed"; fi
-  touch "$CODEX_HOME/first"
+  printf + >> "$CODEX_HOME/listings"
 fi
-if test -f "$CODEX_HOME/changed"; then export WRANGLR_GIT_REF=plugin-v`+pluginVersion+`; fi`)
-	f.checkCalls(t, nil, "", 1, "effective Wranglr Git ref changed during discovery", slices.Concat(gitInspectCalls, gitInspectCalls[1:]), f.p.personal, "readiness")
+if test -f "$CODEX_HOME/listings" && test "$(cat "$CODEX_HOME/listings")" = '`+target+`'; then
+  export `+change+`
+fi`)
+			message := "inspect Wranglr plugin: " + want + ". Intended Codex home:"
+			var calls [][]string
+			if entry == "handoff" {
+				calls, _ = f.checkCalls(t, nil, "", 1, message, slices.Concat(pluginInspectCalls, pluginInspectCalls[1:]), f.p.personal, "readiness")
+			} else {
+				calls, _ = f.checkCalls(t, []string{"plugin", "install"}, "", 1, message, pluginInspectCalls, "")
+			}
+			for _, call := range calls {
+				if slices.Contains(call, "add") || slices.Contains(call, "remove") {
+					t.Fatal(call)
+				}
+			}
+			if *downloads != 0 || contents(t, filepath.Join(os.Getenv("CODEX_HOME"), "listings")) != target {
+				t.Fatal("unexpected download or scoped listing count")
+			}
+		})
+	}
 }
 
 func TestPluginHostSkillScope(t *testing.T) {

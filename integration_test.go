@@ -248,7 +248,7 @@ func fakeCodex(args []string) int {
 					skills[0]["path"] = base + "/../" + filepath.Base(base) + "/" + version + "/skills/wranglr-lead/SKILL.md"
 				}
 				if request.ID == 3 {
-					fixtureLatePluginChange()
+					fixtureLatePluginChange(&skills)
 				}
 				fmt.Printf(`{"id":%d,"result":{"data":[{"cwd":%q,"skills":`, request.ID, root)
 				data, _ := json.Marshal(skills)
@@ -1233,11 +1233,11 @@ func TestMissingToolsDisabledSkillsAndReadiness(t *testing.T) {
 		f.checkCalls(t, []string{"doctor"}, "", 1, state.message, calls, f.p.personal, "readiness")
 	}
 	t.Setenv("WRANGLR_SKILL", "missing-wranglr-lead")
-	f.checkCalls(t, nil, "", 1, "$wranglr:wranglr-lead", pluginInspectCalls, "")
-	f.checkCalls(t, []string{"doctor"}, "", 1, "$wranglr:wranglr-lead", modelFreeCalls, f.p.personal, "readiness")
+	f.checkCalls(t, nil, "", 1, "$wranglr:wranglr-lead", pluginListingCalls, "")
+	f.checkCalls(t, []string{"doctor"}, "", 1, "$wranglr:wranglr-lead", pluginListingCalls, f.p.personal, "readiness")
 	t.Setenv("WRANGLR_SKILL", "missing-wranglr-setup")
-	f.checkCalls(t, []string{"setup"}, "", 1, "$wranglr:wranglr-setup", modelFreeCalls, "")
-	f.checkCalls(t, []string{"doctor"}, "", 1, "$wranglr:wranglr-setup", modelFreeCalls, f.p.personal, "readiness")
+	f.checkCalls(t, []string{"setup"}, "", 1, "$wranglr:wranglr-setup", pluginListingCalls, "")
+	f.checkCalls(t, []string{"doctor"}, "", 1, "$wranglr:wranglr-setup", pluginListingCalls, f.p.personal, "readiness")
 	t.Setenv("WRANGLR_SKILL", "")
 	t.Setenv("WRANGLR_OLD_CODEX", "yes")
 	expect(t, 1, "upgrade codex", "doctor")

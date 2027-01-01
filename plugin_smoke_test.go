@@ -184,7 +184,7 @@ exit 1
 	client := fixtureValue(resolvePluginClient(f.root))
 	defer client.anchor.Close()
 	var evidence pluginEvidence
-	fixtureOK(client.discovery(&evidence, true))
+	fixtureOK(client.discovery(&evidence))
 	for _, want := range []nativeSkill{
 		{Name: setupSkill, Path: setupPath, Plugin: pluginID, Enabled: false},
 		{Name: leadSkill, Path: filepath.Join(cache, "wranglr-lead", "SKILL.md"), Plugin: pluginID, Enabled: true},

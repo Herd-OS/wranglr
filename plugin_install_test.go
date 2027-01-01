@@ -20,7 +20,8 @@ import (
 )
 
 var pluginDiscoveryCalls = []string{"--version", "app-server", "rpc:initialize", "rpc:initialized", "rpc:config/read", "rpc:skills/list"}
-var pluginInspectCalls = append(slices.Clone(pluginDiscoveryCalls), "plugin", "plugin")
+var pluginListingCalls = append(slices.Clone(pluginDiscoveryCalls), "plugin", "plugin")
+var pluginInspectCalls = slices.Concat(pluginListingCalls, pluginDiscoveryCalls[1:])
 
 func handoffCalls(before []string, command string) []string {
 	return append(slices.Concat(before, pluginInspectCalls[1:]), command)
@@ -138,6 +139,16 @@ func fixturePluginCommand(args []string) int {
 		}
 		fixtureOK(json.NewEncoder(os.Stdout).Encode(map[string]any{"marketplaces": rows}))
 	case slices.Equal(args, []string{"list", "--marketplace", localMarket, "--json"}):
+		if boundary := os.Getenv("WRANGLR_LATE_BOUNDARY"); boundary != "" && (market == "") == (boundary == "marketplace") {
+			// Count only scoped listings after extraction at the selected write.
+			for _, entry := range fixtureValue(os.ReadDir(home)) {
+				if entry.IsDir() && strings.HasPrefix(entry.Name(), "wranglr-v"+pluginVersion+"-") {
+					path := home + "/staged-listings"
+					seen, _ := os.ReadFile(path)
+					fixtureOK(os.WriteFile(path, append(seen, '+'), 0600))
+				}
+			}
+		}
 		if os.Getenv("WRANGLR_SCOPED_LIST_FAIL") != "" {
 			fmt.Println("{}")
 			return 0
@@ -259,6 +270,7 @@ func TestPluginInstallStates(t *testing.T) {
 		{"post-path", "native installed path or version disagrees", 2, 2},
 		{"post-contract", "invalid compatibility metadata", 2, 2},
 		{"post-setup", "enable Codex skill $" + setupSkill, 2, 2},
+		{"post-listing", "verify installed Lead: enable Codex skill $" + leadSkill + " from " + pluginID + ". Inspect effective configuration (retained source ", 2, 2},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newFixture(t)
@@ -272,6 +284,12 @@ func TestPluginInstallStates(t *testing.T) {
 			switch tc.mode {
 			case "post-source", "post-disabled", "post-path":
 				t.Setenv("WRANGLR_LIST_FAULT", strings.TrimPrefix(tc.mode, "post-"))
+			case "post-listing":
+				pluginInterleave(t, f.base+"/bin/codex", `
+if test -f "$CODEX_HOME/installed" && test "$*" = 'plugin list --marketplace wranglr-local --json'; then
+  touch "$CODEX_HOME/disable-lead"
+fi
+if test -f "$CODEX_HOME/disable-lead"; then export WRANGLR_SKILL=disabled-lead; fi`)
 			case "post-setup":
 				t.Setenv("WRANGLR_SKILL", "disabled-setup")
 			case "wrong-release":
@@ -458,11 +476,11 @@ fi`)
 	f.checkCalls(t, []string{"plugin", "install"}, "", 0, "is enabled", pluginInspectCalls, "")
 
 	t.Setenv("WRANGLR_CONFLICTING_PLUGIN", "1")
-	f.checkCalls(t, nil, "", 1, "conflicting Wranglr plugin", pluginInspectCalls, "")
+	f.checkCalls(t, nil, "", 1, "conflicting Wranglr plugin", pluginListingCalls, "")
 	t.Setenv("WRANGLR_CONFLICTING_PLUGIN", "")
 	t.Setenv("WRANGLR_SCOPED_LIST_FAIL", "1")
-	f.checkCalls(t, nil, "", 1, "incomplete native plugin listing", pluginInspectCalls, "")
-	f.checkCalls(t, []string{"plugin", "install"}, "", 1, "incomplete native plugin listing", pluginInspectCalls, "")
+	f.checkCalls(t, nil, "", 1, "incomplete native plugin listing", pluginListingCalls, "")
+	f.checkCalls(t, []string{"plugin", "install"}, "", 1, "incomplete native plugin listing", pluginListingCalls, "")
 
 	p, err := resolvePluginClient(f.root)
 	fixtureOK(err)
@@ -482,7 +500,6 @@ func TestPluginAddInterleaving(t *testing.T) {
 				home := os.Getenv("CODEX_HOME")
 				t.Setenv("WRANGLR_FIRST_INSTALL", "success")
 				registration := home + "/registration"
-				trigger := home + "/intervene"
 				action := `printf disabled >"$CODEX_HOME/disabled"`
 				if change == "registration" {
 					action = `printf '%s' "$CODEX_HOME/external" >"$CODEX_HOME/registration"`
@@ -494,12 +511,11 @@ func TestPluginAddInterleaving(t *testing.T) {
 				// The listing follows config/read and marketplace list. Inject
 				// once, after staging, while the earlier snapshots still agree.
 				pluginInterleave(t, f.base+"/bin/codex", `
-if test "$*" = 'plugin list --marketplace wranglr-local --json' && test -f "$CODEX_HOME/intervene" && `+condition+`; then
-  rm "$CODEX_HOME/intervene"
+if test "$*" = 'plugin list --marketplace wranglr-local --json' && test -d "$CODEX_HOME"/wranglr-v*-* && `+condition+`; then
   `+action+`
 fi
 if test -f "$CODEX_HOME/disabled"; then export WRANGLR_FIRST_INSTALL=disabled; fi`)
-				fixtureRelease(t, pluginFixture(t, nil), func() { write(t, trigger, "", 0600) })
+				fixtureRelease(t, pluginFixture(t, nil), nil)
 				expect(t, 1, "before "+boundary+" add", "plugin", "install")
 				var adds []string
 				for _, call := range fixtureCalls(t, f.codexLog) {
@@ -596,7 +612,7 @@ rmdir "$HOME/host-codex" && mkdir "$HOME/host-codex"`
 							t.Fatal("unexpected install in default home")
 						}
 					} else {
-						_, out := f.checkCalls(t, []string{"plugin", "install"}, "", 1, "Codex home changed", pluginInspectCalls, "")
+						_, out := f.checkCalls(t, []string{"plugin", "install"}, "", 1, "Codex home changed", pluginListingCalls, "")
 						checkDriftGuidance(t, out, f.base+"/.codex", "inspect Wranglr plugin")
 						if *downloads != 0 {
 							t.Fatal("download after home changed")
@@ -677,9 +693,9 @@ func TestPluginHomeReplacedAfterDiscovery(t *testing.T) {
 	}
 }
 
-// A second skills/list at the selected boundary follows the last complete
-// config snapshot. Change just one source of evidence during that request.
-func fixtureLatePluginChange() {
+// Change config or registration during the penultimate skills/list, or
+// expose a competing Lead only in the final response before the write.
+func fixtureLatePluginChange(skills *[]map[string]any) {
 	change := os.Getenv("WRANGLR_LATE_CHANGE")
 	if change == "" {
 		return
@@ -690,15 +706,13 @@ func fixtureLatePluginChange() {
 		fixtureOK(os.Mkdir(home, 0700))
 		return
 	}
-	market, _ := fixturePluginState()
-	if (market == "") != (os.Getenv("WRANGLR_LATE_BOUNDARY") == "marketplace") {
-		return
-	}
-	if _, err := os.Stat(home + "/armed"); err != nil {
-		return
-	}
-	if _, err := os.Stat(home + "/first-list"); os.IsNotExist(err) {
-		fixtureOK(os.WriteFile(home+"/first-list", nil, 0600))
+	seen, _ := os.ReadFile(home + "/staged-listings")
+	if change == "shadow" {
+		if string(seen) != "+++" {
+			return
+		}
+		*skills = append(*skills, map[string]any{"name": "other:wranglr-lead", "pluginId": "other@tools", "enabled": true, "path": home + "/other/SKILL.md"})
+	} else if string(seen) != "++" {
 		return
 	}
 	fixtureOK(os.WriteFile(home+"/late", []byte(change), 0600))
@@ -706,7 +720,7 @@ func fixtureLatePluginChange() {
 
 func TestPluginLateAddInterleaving(t *testing.T) {
 	for _, boundary := range []string{"marketplace", "plugin"} {
-		for _, change := range []string{"disabled", "explicit", "registration"} {
+		for _, change := range []string{"disabled", "explicit", "registration", "shadow"} {
 			t.Run(boundary+"/"+change, func(t *testing.T) {
 				f := newFixture(t)
 				fixturePluginHome(t, f)
@@ -714,20 +728,47 @@ func TestPluginLateAddInterleaving(t *testing.T) {
 				t.Setenv("WRANGLR_FIRST_INSTALL", "success")
 				t.Setenv("WRANGLR_LATE_BOUNDARY", boundary)
 				t.Setenv("WRANGLR_LATE_CHANGE", change)
-				fixtureRelease(t, pluginFixture(t, nil), func() { write(t, home+"/armed", "", 0600) })
-				expect(t, 1, "before "+boundary+" add", "plugin", "install")
+				fixtureRelease(t, pluginFixture(t, nil), nil)
+				want := "before " + boundary + " add: "
+				switch change {
+				case "shadow":
+					want += "ambiguous Wranglr discovery; competing skill shadows " + leadSkill
+				case "disabled":
+					want += "Wranglr explicitly disabled; set enabled = true only if intended"
+				case "explicit":
+					want += "partial Wranglr state: inspect " + pluginID + " and $" + leadSkill + " before manual recovery"
+				case "registration":
+					want += "Wranglr registration or installation changed"
+				}
+				expect(t, 1, want+" (retained source ", "plugin", "install")
+				if contents(t, home+"/staged-listings") != "+++" {
+					t.Fatal("did not reach the last staged listing")
+				}
+				if _, err := os.Lstat(home + "/installed"); !os.IsNotExist(err) {
+					t.Fatal("unexpected installation", err)
+				}
 				if contents(t, home+"/late") != change {
 					t.Fatal("lost external change")
 				}
 				var adds []string
-				for _, call := range fixtureCalls(t, f.codexLog) {
+				calls := fixtureCalls(t, f.codexLog)
+				if change == "shadow" {
+					var tail []string
+					for _, call := range calls[len(calls)-len(pluginDiscoveryCalls):] {
+						tail = append(tail, call[0])
+					}
+					if !slices.Equal(tail, append([]string{"plugin"}, pluginDiscoveryCalls[1:]...)) {
+						t.Fatal("expected final listing and full discovery", tail)
+					}
+				}
+				for _, call := range calls {
 					if slices.Contains(call, "add") {
 						adds = append(adds, call[1])
 					}
 				}
 				if boundary == "marketplace" {
-					if len(adds) != 0 {
-						t.Fatal(adds)
+					if _, err := os.Lstat(home + "/registration"); !os.IsNotExist(err) || len(adds) != 0 {
+						t.Fatal(adds, err)
 					}
 				} else {
 					if !slices.Equal(adds, []string{"marketplace"}) {

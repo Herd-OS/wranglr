@@ -202,20 +202,24 @@ type pluginSkill struct {
 	Enabled    *bool
 }
 
+type pluginListings struct {
+	market    string
+	installed bool
+	source    pluginSource
+	listing   pluginListing
+}
+
 type pluginEvidence struct {
+	pluginListings
 	contractErr        error
 	config             pluginConfig
 	skills             []pluginSkill
-	market             string
-	installed          bool
-	source             pluginSource
-	listing            pluginListing
 	root, version, ref string
 	files              pluginFiles
 	required           []string
 }
 
-func (p pluginClient) discovery(e *pluginEvidence, includeSkills bool) (err error) {
+func (p pluginClient) discovery(e *pluginEvidence) (err error) {
 	defer func() {
 		if err != nil {
 			err = pluginStep("Codex app-server discovery", err)
@@ -264,9 +268,6 @@ func (p pluginClient) discovery(e *pluginEvidence, includeSkills bool) (err erro
 		return errors.New("missing effective Codex configuration")
 	}
 	e.config = *cfg.Config
-	if !includeSkills {
-		return nil
-	}
 	var list struct {
 		Data []struct {
 			Cwd    string
@@ -383,38 +384,42 @@ func (p *pluginClient) inspect(expected string, allowDisabledSetup bool, require
 		p.installPolicy = true
 		required = []string{leadSkill}
 	}
-	e := pluginEvidence{required: required}
-	names, err := p.discoveredNames(&e, allowDisabledSetup)
+	prior := pluginEvidence{required: required}
+	names, err := p.discoveredNames(&prior, allowDisabledSetup)
 	if err != nil {
 		return false, err
 	}
-	if err := p.listings(&e); err != nil {
+	if err := p.listings(&prior); err != nil {
 		return false, err
 	}
 	if err := p.checkHome(); err != nil {
 		return false, err
 	}
-	installed, err := e.classify(expected, p.home, names)
-	if err != nil || !installed {
+	installed, err := prior.classify(expected, p.home, names)
+	if err != nil {
 		return false, err
 	}
-	// Native Git listings can omit the ref. Bracket them with effective
-	// project configuration from separate app-server processes, including
-	// on the final inspection before interactive handoff.
-	if e.ref != "" {
-		ref := e.ref
-		if err := p.discovery(&e, false); err != nil {
-			return false, err
-		}
-		if err := p.checkHome(); err != nil {
-			return false, err
-		}
-		if _, err := e.classify(expected, p.home, names); err != nil {
-			return false, err
-		}
-		if e.ref != ref {
-			return false, errors.New("effective Wranglr Git ref changed during discovery")
-		}
+	// These processes are not atomic. Check both discoveries against the
+	// same scoped listings and retain file identities across the window.
+	e := pluginEvidence{pluginListings: prior.pluginListings, required: required, files: prior.files}
+	names, err = p.discoveredNames(&e, allowDisabledSetup)
+	if err != nil {
+		return false, err
+	}
+	current, err := e.classify(expected, p.home, names)
+	if err != nil {
+		return false, err
+	}
+	if e.ref != prior.ref {
+		return false, errors.New("effective Wranglr Git ref changed during discovery")
+	}
+	// Each required skill must be unique, enabled and at its exact path
+	// under the same installed root in both observations.
+	if current != installed || e.root != prior.root {
+		return false, errors.New("Wranglr installation changed during discovery")
+	}
+	if !current {
+		return false, p.checkHome()
 	}
 	if err := e.files.verify(); err != nil {
 		return false, err
@@ -428,7 +433,7 @@ func (p *pluginClient) inspect(expected string, allowDisabledSetup bool, require
 }
 
 func (p pluginClient) discoveredNames(e *pluginEvidence, allowDisabledSetup bool) (map[string]bool, error) {
-	if err := p.discovery(e, true); err != nil {
+	if err := p.discovery(e); err != nil {
 		return nil, err
 	}
 	if err := p.checkHome(); err != nil {
