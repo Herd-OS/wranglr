@@ -71,6 +71,12 @@ func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, 
 		if err == nil {
 			return
 		}
+		// Sanitize proof failures before looking up any install state. The
+		// private helper error chain is never a launcher diagnostic.
+		if stage == "proof" || stage == "cleanup" || stage == "verification save" {
+			err = postInstallError(stage, err, c.verbose)
+			return
+		}
 		if errors.Is(err, errComposeLoginMissing) {
 			err = fmt.Errorf("The isolated native login file is missing. Run wranglr setup --interactive for the default pin or restore the owner-managed external login at %q.", attempt.ManagedAuth)
 			return
@@ -80,8 +86,6 @@ func (c cli) upgradeManagedCompose(p project, dir string, attempt setupAttempt, 
 			err = fmt.Errorf("Upgrade stopped during %s. Inspect the setup inputs before retrying. %w", stage, err)
 		case "installation":
 			err = fmt.Errorf("Managed replacement failed. Inspect the destination and reviewed backup before retrying. %w", err)
-		case "verification save":
-			err = fmt.Errorf("Final verification or save failed: %w", err)
 		}
 		if c.verbose {
 			err = fmt.Errorf("%w\nFailed upgrade stage: %s", err, stage)
@@ -197,6 +201,11 @@ func upgradePrompt(dir string, attempt setupAttempt, upgrade managedUpgrade, rev
 	if len(files) != 5 || len(files) != len(review.OldFiles) || composePreviewID(files) != review.ID {
 		return "", errors.New("cannot present the exact managed preview. Restart setup to review the staged files")
 	}
+	// The staged metadata may be internally consistent but generated from
+	// different settings. Both identities must bind the preserved bytes.
+	if checkBoundComposeSettings(upgrade.raw, review.OldFiles) != nil || checkBoundComposeSettings(upgrade.raw, files) != nil {
+		return "", errors.New("staged settings differ from the reviewed compose.toml. Inspect the staged kit before approval")
+	}
 	var summary, full strings.Builder
 	full.WriteString(composePreviewText(dir, review, files, binary, false))
 	full.WriteString(managedUpgradeScope(attempt, upgrade))
@@ -249,7 +258,7 @@ func (c cli) confirmManagedUpgrade(ctx context.Context, input *bufio.Reader, pre
 	prompt := preview + "1. Install and verify\n2. Stop\nChoose 1 or 2: "
 	n, err := fmt.Fprint(c.out, prompt)
 	if err != nil {
-		return false, fmt.Errorf("display managed upgrade for approval: %w", err)
+		return false, errors.New("could not display managed upgrade for approval. Check the output stream")
 	}
 	if n != len(prompt) {
 		return false, fmt.Errorf("display managed upgrade for approval: %w", io.ErrShortWrite)
@@ -271,7 +280,7 @@ func (c cli) confirmManagedUpgrade(ctx context.Context, input *bufio.Reader, pre
 			return false, nil
 		}
 		if selected.err != nil {
-			return false, fmt.Errorf("read managed upgrade decision: %w", selected.err)
+			return false, errors.New("could not read managed upgrade decision. Check the input stream")
 		}
 		switch strings.ToLower(strings.TrimSpace(selected.line)) {
 		case "1", "install and verify", "yes":
@@ -317,35 +326,62 @@ func reconcileSetup(dir, reason string) error {
 	return fmt.Errorf("%s. Reconcile the destination, backup and retained attempt at %q using the cookbook agreement. Confirm execution has stopped and temporary resources and credential copies are gone before retrying.", reason, dir)
 }
 
-func upgradeFailure(dir string, install composeSetupInstall, reason string, failure, cleanup error) error {
+// A completed installation means an absent intent is unexpected. Keep
+// this fact separate from the ability to read the retained install record.
+type postInstallFailure struct {
+	error
+	refresh, quiescent bool
+}
+
+func postInstallError(stage string, failure error, verbose bool) postInstallFailure {
 	var proof setupProofFailure
+	var refresh bool
+	cause := "approved inputs or proof handoff could not be confirmed"
+	switch {
+	case errors.As(failure, &proof):
+		stage = proof.stage()
+		refresh = proof.proof.Quiescent && errors.Is(proof, errComposeAuthRefresh)
+		cause = "proof did not complete"
+		if refresh {
+			cause = "isolated login refresh failed"
+		}
+		failure = fmt.Errorf("setup proof failed during %s.", stage)
+	case stage == "proof":
+		if errors.Is(failure, errReviewedSpecDrift) {
+			failure = errReviewedSpecDrift
+		} else {
+			failure = errors.New("setup proof failed while checking installed inputs or recording the handoff.")
+		}
+	case stage == "cleanup":
+		cause = "cleanup check failed or setup was interrupted"
+		failure = errors.New("Setup stopped during cleanup checks.")
+	case stage == "verification save":
+		failure = fmt.Errorf("Final verification or save failed: %w", failure)
+	}
+	if verbose {
+		failure = fmt.Errorf("%w\nFailed upgrade stage: %s. Cause: %s.", failure, stage, cause)
+	}
+	return postInstallFailure{error: failure, refresh: refresh, quiescent: proof.proof.Quiescent}
+}
+
+func upgradeFailure(dir string, install composeSetupInstall, reason string, failure, cleanup error) error {
+	var post postInstallFailure
 	status := upgradeNotVerified
 	action := "Inspect the kit and reverify with wranglr setup --interactive."
-	if errors.As(failure, &proof) {
-		failure = fmt.Errorf("setup proof failed during %s.", proof.stage())
-		if proof.proof.Quiescent && cleanup == nil {
-			failure = fmt.Errorf("%w Proof cleanup confirmed.", failure)
-		}
-		if cleanup == nil && reason == "" && proof.proof.Quiescent && errors.Is(proof, errComposeAuthRefresh) {
-			action = loginRecovery + " The sandbox uses an isolated Codex login separate from regular Codex login. If the saved binding cannot be confirmed, setup opens inspection without offering sign-in."
-		}
+	if errors.As(failure, &post) && post.quiescent && cleanup == nil {
+		failure = fmt.Errorf("%w Proof cleanup confirmed.", failure)
 	}
-	switch {
-	case !install.Installed:
+	if post.refresh {
+		action = loginRecovery + " The sandbox uses an isolated Codex login separate from regular Codex login. If the saved binding cannot be confirmed, setup opens inspection without offering sign-in."
+	}
+	if !install.Installed {
 		status = "Managed replacement is uncertain. No new verification was saved."
-		action = ""
-	case reason != "" || cleanup != nil:
-		action = ""
-	}
-	if action != "" {
+	} else if reason == "" && cleanup == nil {
 		status += " " + action
 	}
 	result := install.Review.failure(fmt.Errorf("%s\n%w", status, failure))
 	if reason != "" {
 		result = errors.Join(reconcileSetup(dir, reason), result)
 	}
-	if cleanup != nil {
-		result = errors.Join(cleanup, result)
-	}
-	return result
+	return errors.Join(cleanup, result)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,6 +82,7 @@ type upgradeTranscript struct {
 	beforeChoice func(string)
 	onPreview    func()
 	onInstalled  func()
+	shortInline  bool
 }
 
 func (w *upgradeTranscript) Write(data []byte) (int, error) {
@@ -98,6 +100,9 @@ func (w *upgradeTranscript) Write(data []byte) (int, error) {
 			return 0, err
 		}
 	}
+	if w.shortInline && strings.Contains(part, "Literal checks:") {
+		return w.buffer.Write(data[:strings.Index(part, "Literal checks:")])
+	}
 	if w.onInstalled != nil && strings.Contains(string(data), "Installed managed Compose") {
 		w.onInstalled()
 	}
@@ -108,6 +113,25 @@ func (w *upgradeTranscript) String() string {
 	return w.buffer.String()
 }
 
+// Capture only bytes already accepted by the output stream on the first
+// input read, independently of the writer's prompt callback.
+type observedUpgradeInput struct {
+	input  *strings.Reader
+	output *upgradeTranscript
+	first  string
+	reads  int
+}
+
+func (r *observedUpgradeInput) Read(p []byte) (int, error) {
+	if r.reads == 0 {
+		r.first = r.output.String()
+	}
+	r.reads++
+	return r.input.Read(p)
+}
+
+const expectedLoginRecovery = "Run wranglr setup --interactive to repair and verify the sandbox setup. Sign in if prompted."
+
 func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 	for _, test := range []struct {
 		name, answer, result string
@@ -117,7 +141,14 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 		{"preserve omitted reviews", "1\n", "Verification saved", 0, true},
 		{"preserve false reviews", "Install and verify\n", "Verification saved", 0, true},
 		{"inline review", "Stop\n", "Managed upgrade stopped", 0, false},
-		{"refresh", "yes\n", loginRecovery, 1, true},
+		{"refresh", "yes\n", expectedLoginRecovery, 1, true},
+		{"verbose success", "1\n", "Verification saved", 0, true},
+		{"unknown proof", "1\n", "setup proof failed during native start", 1, true},
+		{"verbose unknown proof", "1\n", "setup proof failed during native start", 1, true},
+		{"unreadable intent", "1\n", "Managed install state is uncertain", 1, true},
+		{"missing intent", "1\n", "Managed install state is uncertain", 1, true},
+		{"short inline", "1\n", "display managed upgrade for approval", 1, false},
+		{"unsafe path", "1\n", "cannot safely display staged paths", 1, false},
 		{"preview drift", "yes\n", "managed kit metadata differs", 1, false},
 		{"stop", "Stop\n", "Managed upgrade stopped", 0, false},
 		{"EOF", "1", "Managed upgrade stopped", 0, false},
@@ -137,6 +168,13 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f, auth, raw, old := verifiedOldManagedKit(t, test.name == "preserve false reviews")
+			if test.name == "unsafe path" {
+				original := os.Getenv("XDG_STATE_HOME")
+				t.Setenv("XDG_STATE_HOME", original+"\tunsafe")
+				fixtureOK(os.Rename(original, os.Getenv("XDG_STATE_HOME")))
+				f.p = fixtureValue(projectAt(f.root))
+			}
+			inline := test.name == "inline review" || test.name == "short inline"
 			recordPath := filepath.Join(f.p.state, "verified.json")
 			before := contents(t, recordPath)
 			oldDir, err := os.Stat(f.p.personal)
@@ -156,7 +194,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				dockerHook = `if [ "$5" = version ]; then echo 28.0.0; exit 0; fi` + "\n"
 			case "proof readiness failure":
 				dockerHook = `case "$HOME:$5" in */wranglr-compose-client-*:version) exit 2;; esac` + "\n"
-			case "cleanup failure":
+			case "cleanup failure", "unreadable intent":
 				dockerHook = `case "$HOME" in */compose-owner) touch "$HOME/fixture-deny-remove";; esac` + "\n"
 			case "final revision recheck failure":
 				original := old.Proof.Revision
@@ -186,7 +224,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				}
 				attempt = attempts[0]
 				fixtureOK(readJSON(attempt, composeReviewRecord, &review))
-				if test.name != "inline review" {
+				if !inline {
 					info, err := os.Lstat(filepath.Join(attempt, "review.txt"))
 					fixtureOK(err)
 					if info.Mode() != 0600 || !ownedByUser(info) {
@@ -206,8 +244,10 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				if composePreviewID(files) != review.ID {
 					t.Fatal("review ID differs from staged files")
 				}
-				for _, file := range files {
-					if !strings.Contains(detail, fmt.Sprintf("-> %04o %s", file.Mode, file.SHA256)) {
+				for i, file := range files {
+					prior := review.OldFiles[i]
+					tuple := fmt.Sprintf("%s: %04o %s -> %04o %s", file.Path, prior.Mode, prior.SHA256, file.Mode, file.SHA256)
+					if file.Path != prior.Path || !slices.Contains(old.Files, prior) || !strings.Contains(detail, tuple) {
 						t.Fatalf("missing staged identity for %s", file.Path)
 					}
 				}
@@ -218,6 +258,8 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				}
 				assertAbsent(t, review.Backup)
 				switch test.name {
+				case "unknown proof", "verbose unknown proof", "missing intent", "unreadable intent":
+					write(t, filepath.Join(attempt, "fixture-proof-failure"), test.name, 0600)
 				case "refresh":
 					write(t, filepath.Join(attempt, "fixture-refresh-auth"), "synthetic login change", 0600)
 				case "preview drift":
@@ -246,8 +288,9 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				}
 				return nil
 			}}
+			out.shortInline = test.name == "short inline"
 			out.onPreview = func() {
-				if test.name == "inline review" {
+				if inline {
 					dirs, err := filepath.Glob(filepath.Join(f.p.state, "setup-*"))
 					fixtureOK(err)
 					if len(dirs) != 1 {
@@ -257,7 +300,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				}
 			}
 			out.beforeChoice = func(prompt string) {
-				if test.name == "inline review" {
+				if inline {
 					detail = prompt
 					return
 				}
@@ -280,15 +323,35 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 					fixtureOK(os.Symlink("alternate specs", link))
 				}
 			}
-			code := (cli{in: strings.NewReader(test.answer), out: out, err: out, setupAuthOwner: fixtureSetupAuthOwner()}).run([]string{"setup"})
+			args := []string{"setup"}
+			verbose := strings.HasPrefix(test.name, "verbose")
+			if verbose {
+				args = append(args, "--verbose")
+			}
+			in := &observedUpgradeInput{input: strings.NewReader(test.answer), output: out}
+			var diagnostics bytes.Buffer
+			code := (cli{in: in, out: out, err: io.MultiWriter(&diagnostics, out), setupAuthOwner: fixtureSetupAuthOwner()}).run(args)
+			stderr := diagnostics.String()
 			transcript := out.String()
+			for _, secret := range []string{"synthetic-access", "synthetic-id", "synthetic-refresh", "PRIVATE_PROOF_DETAIL", "PRIVATE_INSTALL_DETAIL"} {
+				if strings.Contains(transcript+detail, secret) {
+					t.Fatal("disclosed private data")
+				}
+			}
+			if code != 0 && strings.Contains(transcript, "Verification saved.") {
+				t.Fatal(transcript)
+			}
 			if code != test.code || !strings.Contains(transcript, test.result) || strings.Contains(transcript, "/exit") || strings.Contains(transcript, composeFixtureAuth) {
 				t.Fatalf("setup exit %d, want %d and %q\n%s", code, test.code, test.result, transcript)
 			}
 			assertAbsent(t, f.codexLog)
-			if test.name == "missing login" {
+			if test.name == "missing login" || test.name == "unsafe path" {
+				if in.reads != 0 || strings.Contains(transcript, "Choose 1 or 2") {
+					t.Fatal("offered approval for unavailable review")
+				}
+				assertManagedBackup(t, f.p.personal, old.Files)
 				if prompts != 0 || contents(t, recordPath) != before {
-					t.Fatal("missing login should block before consent without replacing verification")
+					t.Fatal("unsafe or missing inputs should block before consent without replacing verification")
 				}
 				assertAbsent(t, trace)
 				return
@@ -296,10 +359,30 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 			if prompts != 1 || strings.Contains(transcript, review.Token) {
 				t.Fatalf("expected one prompt and a private token, got %d\n%s", prompts, transcript)
 			}
-			if test.name != "preview output failure" {
+			if test.name == "preview output failure" || test.name == "short inline" {
+				if in.reads != 0 || strings.Contains(transcript, "Installed managed Compose") || strings.Contains(transcript, "Running the approved") {
+					t.Fatal(transcript)
+				}
+				assertAbsent(t, trace)
+			} else {
+				if in.reads == 0 || !strings.HasSuffix(in.first, "Choose 1 or 2: ") {
+					t.Fatal(in.reads, in.first)
+				}
+				assertTranscriptOrder(t, in.first, "Replace the personal Managed Compose", review.Destination,
+					"Preserve the old kit", review.Backup, "Changed files: "+composeEntry, "Keep compose.toml byte for byte",
+					review.Revision, composeSocket, "29.0.0", "2.40.1", managedTestSettings(auth).Image, auth, "Proof check: \"verify\"",
+					"local Docker", "installs this exact preview", "temporary Docker resources", "disposable checkout",
+					"read-only checkout and Git", "job network", "private copy", "transfer data", "Docker socket",
+					"collects evidence", "credential copies", "1. Install and verify", "2. Stop", "Choose 1 or 2:")
+				if verbose {
+					assertTranscriptOrder(t, in.first, f.root, review.Destination, "Preview ID: "+review.ID, old.SpecDir, "Prerequisites: [\"docker\"]")
+				}
+				if inline && !strings.Contains(in.first, "Literal checks:") || !inline && !strings.Contains(in.first, "cat '") {
+					t.Fatal(in.first)
+				}
 				assertTranscriptOrder(t, transcript, review.Destination, review.Backup, review.Revision, auth, "read-only checkout and Git", "job network", "private copy", "transfer data", "Docker socket", "credential copies", "1. Install and verify", "2. Stop", "Choose 1 or 2:")
 			}
-			assertTranscriptOrder(t, detail, review.Destination, review.Backup, review.Revision, review.ID, old.SpecDir, "Docker boundary (pinned)", composeSocket, "29.0.0", "2.40.1", managedTestSettings(auth).Image, "Implementation reviews enabled: false", "\"verify\"", "\"literal\"", auth)
+			assertTranscriptOrder(t, detail, review.Destination, review.Backup, review.Revision, review.ID, old.SpecDir, "Docker boundary (pinned)", composeSocket, "29.0.0", "2.40.1", managedTestSettings(auth).Image, "Implementation reviews enabled: false", "\"verify\"", "\"literal\"", auth, "file metadata checked")
 			if strings.Contains(detail, review.Token) || strings.Contains(detail, composeFixtureAuth) {
 				t.Fatal("private review data disclosed")
 			}
@@ -311,7 +394,7 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 					t.Fatalf("missing staged path or identity for %q", file.Path)
 				}
 			}
-			if test.installed && code != 0 {
+			if test.installed && code != 0 && test.name != "missing intent" && test.name != "unreadable intent" {
 				assertTranscriptOrder(t, transcript, "Installed managed Compose", "Upgrade not verified.", "no new verification was saved")
 				if strings.Contains(transcript, "Verification saved.") {
 					t.Fatal(transcript)
@@ -355,14 +438,34 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				}
 			}
 			switch test.name {
+			case "unreadable intent", "missing intent":
+				if test.name == "unreadable intent" {
+					assertTranscriptOrder(t, stderr, "proof cleanup is unconfirmed", "Use the proof ID", "Managed install state is uncertain", "Reconcile the destination", attempt, "native start")
+				} else if !strings.HasPrefix(stderr, "Managed install state is uncertain. Reconcile the destination") {
+					t.Fatal(stderr)
+				}
+				if !strings.Contains(stderr, attempt) || !strings.Contains(stderr, "native start") || strings.Contains(stderr, expectedLoginRecovery) {
+					t.Fatal(stderr)
+				}
+				_, err := os.Stat(attempt)
+				fixtureOK(err)
+			case "unknown proof", "verbose unknown proof":
+				assertTranscriptOrder(t, stderr, "Upgrade not verified.", "Inspect the kit", "wranglr setup --interactive", "native start", "Proof cleanup confirmed.")
+				if strings.Contains(stderr, expectedLoginRecovery) || strings.Contains(stderr, "Failed upgrade stage: native start. Cause: proof did not complete.") != verbose {
+					t.Fatal(stderr)
+				}
 			case "refresh":
-				assertTranscriptOrder(t, transcript, "Upgrade not verified.", loginRecovery, "isolated Codex login", "without offering sign-in")
+				assertTranscriptOrder(t, transcript, "Upgrade not verified.", expectedLoginRecovery, "isolated Codex login", "without offering sign-in")
 				if strings.Contains(transcript, "Reconcile the destination") {
 					t.Fatal(transcript)
 				}
+				write(t, filepath.Join(attempt, "evidence", "stale-login.log"), "previous installation failed: isolated login refresh failed", 0600)
 				_, doctor := f.checkCalls(t, []string{"doctor"}, "", 1, doctorRepair, modelFreeCalls, "")
-				if strings.Contains(doctor, loginRecovery) {
-					t.Fatal(doctor)
+				assertTranscriptOrder(t, doctor, "Saved project verification could not be confirmed", "wranglr setup --interactive", "FAIL Verified cookbook:", "Not checked Managed launcher:", "Not checked Recipe readiness:")
+				for _, inference := range []string{"login", "refresh", "install", "upgrade", "ready to start"} {
+					if strings.Contains(strings.ToLower(doctor), inference) {
+						t.Fatal(doctor)
+					}
 				}
 				_, inspection := f.checkCalls(t, []string{"setup", "--interactive"}, "1\n", 1, "Startup sign-in skipped", append(slices.Clone(modelFreeCalls), "--cd"), "")
 				if strings.Contains(inspection, "Managed login is missing") || contents(t, recordPath) != before {
@@ -371,6 +474,9 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 			case "inline review", "preview drift", "stop", "EOF", "no default", "preview output failure", "revision drift":
 				assertAbsent(t, trace)
 			case "interrupted intent", "interrupted intent during readiness":
+				if !strings.HasPrefix(stderr, "previous managed install was interrupted. Reconcile the destination") {
+					t.Fatal(stderr)
+				}
 				if test.name == "interrupted intent" {
 					assertAbsent(t, trace)
 				} else if got := strings.Fields(contents(t, trace)); !slices.Equal(got, []string{"version", "--format", "compose", "version", "image", "inspect"}) {
@@ -389,7 +495,10 @@ func TestManagedUpgradeDecisionsAndFailures(t *testing.T) {
 				assertTranscriptOrder(t, transcript, "before prepare", "Reconcile the destination", "Upgrade not verified.")
 				expect(t, 1, "before prepare", "setup")
 			case "cleanup failure":
-				assertTranscriptOrder(t, transcript, "proof cleanup is unconfirmed", "Use the proof ID", "Upgrade not verified.")
+				if !strings.HasPrefix(stderr, "proof cleanup is unconfirmed.") {
+					t.Fatal(stderr)
+				}
+				assertTranscriptOrder(t, stderr, "proof cleanup is unconfirmed", attempt, "Use the proof ID", "Confirm that proof execution has stopped", "retry setup", "Upgrade not verified.")
 				expect(t, 1, "proof cleanup is unconfirmed", "setup")
 			}
 		})
@@ -586,12 +695,15 @@ func TestUpgradeReviewAndRecoveryPresentation(t *testing.T) {
 	mkdir(t, dir)
 	auth := filepath.Join(dir, "isolated login")
 	settings := managedTestSettings(auth)
-	upgrade := managedUpgrade{settings: settings, specDir: filepath.Join(dir, "specs")}
+	raw, err := toml.Marshal(settings)
+	fixtureOK(err)
+	upgrade := managedUpgrade{settings: settings, raw: raw, specDir: filepath.Join(dir, "specs")}
 	attempt := setupAttempt{ManagedAuth: auth}
 	var files []fileIdentity
 	for _, path := range []string{"cookbook.md", composeTemplateFile, composeSettingsFile, composeEntry, "wranglr.toml"} {
 		files = append(files, fileIdentity{Path: path, Mode: 0600, SHA256: digestBytes([]byte(path))})
 	}
+	files[2].SHA256 = digestBytes(raw)
 	review := composeSetupReview{Token: "PRIVATE_TOKEN", ID: composePreviewID(files), Revision: strings.Repeat("a", 40), OldFiles: slices.Clone(files), Destination: filepath.Join(dir, "kit"), Backup: filepath.Join(dir, "backup")}
 	review.OldFiles[3].SHA256 = digestBytes([]byte("old"))
 	prompt, err := upgradePrompt(dir, attempt, upgrade, review, files, files[3])
@@ -611,16 +723,44 @@ func TestUpgradeReviewAndRecoveryPresentation(t *testing.T) {
 	if !strings.HasSuffix(inline, string(detail)) {
 		t.Fatal("incomplete inline review")
 	}
+	// Bind a coherent alternate preview, including its regenerated metadata
+	// and ID. It still cannot support the preserved-settings claim.
+	changed := settings
+	changed.EngineVersion = "28.0.0"
+	drift, err := toml.Marshal(changed)
+	fixtureOK(err)
+	metadata, err := composeKitMetadata(drift, auth)
+	fixtureOK(err)
+	alternate := slices.Clone(files)
+	for i, file := range alternate {
+		if data, ok := metadata[file.Path]; ok {
+			alternate[i].SHA256 = digestBytes(data)
+		}
+	}
+	other := review
+	other.ID = composePreviewID(alternate)
+	if prompt, err := upgradePrompt(dir, attempt, upgrade, other, alternate, files[3]); err == nil || prompt != "" || !strings.Contains(err.Error(), "staged settings differ") {
+		t.Fatal("offered a choice for changed settings", prompt, err)
+	}
 	mkdir(t, filepath.Join(dir, "evidence", "prepare"))
 	install := composeSetupInstall{Review: review, Installed: true}
 	proof := setupProofFailure{proofSummary{Prepared: true, ReadinessPassed: true, Quiescent: true}, errors.Join(errComposeAuthRefresh, errors.New("FAKE_SECRET\nchild output"))}
-	out := upgradeFailure(dir, install, "", proof, nil).Error()
+	out := upgradeFailure(dir, install, "", postInstallError("proof", proof, false), nil).Error()
 	assertTranscriptOrder(t, out, "Upgrade not verified.", loginRecovery, "native start", review.Destination, review.Backup)
 	if strings.Contains(out, "FAKE_SECRET") {
 		t.Fatal(out)
 	}
-	out = upgradeFailure(dir, install, "", proof, errors.New("unconfirmed cleanup")).Error()
-	if !strings.HasPrefix(out, "unconfirmed cleanup") || strings.Contains(out, loginRecovery) {
+	out = upgradeFailure(dir, install, "", postInstallError("proof", proof, false), errors.New("unconfirmed cleanup")).Error()
+	if !strings.HasPrefix(out, "unconfirmed cleanup") || strings.Contains(out, loginRecovery) || strings.Contains(out, "Proof cleanup confirmed.") {
 		t.Fatal(out)
+	}
+	proof.cause = errors.New("FAKE_SECRET\nprivate record")
+	for _, verbose := range []bool{false, true} {
+		public := postInstallError("proof", proof, verbose)
+		if strings.Contains(public.Error(), "FAKE_SECRET") || strings.Contains(public.Error(), "private record") || public.refresh {
+			t.Fatal(public)
+		}
+		out = upgradeFailure(dir, install, "", public, nil).Error()
+		assertTranscriptOrder(t, out, "Upgrade not verified.", "Inspect the kit", "native start", "Proof cleanup confirmed.")
 	}
 }

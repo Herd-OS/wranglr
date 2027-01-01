@@ -78,6 +78,32 @@ func TestDoctorManagedComposeHelperIdentity(t *testing.T) {
 				if contents(t, helperCall) != "called" || contents(t, dockerCall) != "called" {
 					t.Fatal("readiness did not reach the helper and fake Docker")
 				}
+				// A managed failure keeps the same decision and calls in both modes.
+				write(t, docker, "#!/bin/sh\nprintf 'synthetic-access\\nPRIVATE_DETAIL\\n' >&2\nprintf 'called\\n' >>"+shellArg(dockerCall)+"\nexit 1\n", 0700)
+				for _, args := range [][]string{{"doctor"}, {"doctor", "--verbose"}} {
+					write(t, dockerCall, "", 0600)
+					write(t, helperCall, "", 0600)
+					stdout, stderr, code := callManagedCLI(args...)
+					if code != 1 || !strings.HasPrefix(stderr, "Recipe readiness failed.") || strings.Contains(stdout, "Ready to start:") ||
+						strings.Contains(stdout+stderr, "PRIVATE_DETAIL") || strings.Contains(stdout+stderr, "synthetic-access") ||
+						contents(t, helperCall) != "called" || contents(t, dockerCall) != "called\n" {
+						t.Fatal(code, stdout, stderr)
+					}
+					verbose := len(args) == 2
+					for _, file := range book.Files {
+						if file.Path == composeEntry || file.Path == composeSettingsFile {
+							if strings.Contains(stdout, file.Path+" SHA-256 "+file.SHA256) != verbose {
+								t.Fatal(stdout)
+							}
+						}
+					}
+					assertTranscriptOrder(t, stdout, "PASS Managed launcher:", "PASS Recipe prerequisites:", "docker", "FAIL Recipe readiness:")
+					for _, detail := range []string{f.root, book.Dir, "0.172.0", "Failed stage: readiness. Cause: recipe exited with status 1."} {
+						if strings.Contains(stdout, detail) != verbose {
+							t.Fatal(detail, stdout)
+						}
+					}
+				}
 				return
 			}
 			if code != 1 || !strings.Contains(stdout, "PASS Verified cookbook: personal") || !strings.Contains(stdout, "FAIL Managed launcher:") || !strings.Contains(stdout, "Not checked Recipe readiness:") ||
@@ -2297,6 +2323,17 @@ func runManagedNativeFixture() int {
 	schema := string(fixtureValue(os.ReadFile(args[4])))
 	resultFile := args[6]
 	// Refreshed login and its sidecar must be removed on all terminal paths.
+	if fault, err := os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-proof-failure")); err == nil {
+		intent := filepath.Join(filepath.Dir(home), composeInstallIntent)
+		switch string(fault) {
+		case "missing intent":
+			fixtureOK(os.Remove(intent))
+		case "unreadable intent":
+			fixtureOK(os.WriteFile(intent, []byte("PRIVATE_INSTALL_DETAIL"), 0600))
+		}
+		fmt.Fprintln(os.Stderr, "PRIVATE_PROOF_DETAIL\nsynthetic-access")
+		return 1
+	}
 	_, refreshProof := os.Stat(filepath.Join(filepath.Dir(home), "fixture-refresh-auth"))
 	if schema != `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}` || refreshProof == nil {
 		replacement := filepath.Join(codexHome, "refresh-sidecar")

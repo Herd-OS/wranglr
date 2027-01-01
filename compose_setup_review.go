@@ -447,13 +447,15 @@ func stagedComposeProof(dir, selection string, pins []string) (*composeSetupRevi
 	return review, nil
 }
 
+var errReviewedSpecDrift = errors.New("resolved spec directory changed after the managed preview review")
+
 func (review composeSetupReview) checkInstalled(book cookbook, attempt setupAttempt) error {
 	if book.Config.Runner != composeRunner || book.Dir != review.Destination || book.Dir != attempt.Personal ||
 		attempt.ManagedAuth == "" {
 		return errors.New("installed managed proof scope differs from the approved review")
 	}
 	if review.SpecDir != "" && book.SpecDir != review.SpecDir {
-		return errors.New("resolved spec directory changed after the managed preview review")
+		return errReviewedSpecDrift
 	}
 	root, err := openComposePreview(book.Dir)
 	if err != nil {

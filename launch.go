@@ -137,6 +137,15 @@ func skillProblem(err error) string {
 
 const doctorRepair = "Saved project verification could not be confirmed. Inspect and reverify with `wranglr setup --interactive`."
 
+func (c cli) doctorScratchFailure(err error) int {
+	detail := fmt.Sprintf("Host scratch unavailable. Check TMPDIR and private directory permissions, and set XDG_STATE_HOME outside the consumer Git checkout. %q", err.Error())
+	rows := []doctorRow{{label: "Host scratch", detail: detail, failed: true}}
+	for _, label := range []string{"Git", "Codex", "Git checkout", "Setup and Lead skills", "Verified cookbook", "Recipe prerequisites", "Recipe readiness"} {
+		rows = append(rows, doctorRow{label: label, detail: "requires host scratch", skipped: true})
+	}
+	return c.printDoctor(rows)
+}
+
 func (c cli) doctor() int {
 	git, gitErr := checkGit()
 	codex, codexErr := checkCodex()
@@ -184,11 +193,12 @@ func (c cli) doctor() int {
 		return finishBlocked("requires a verified cookbook")
 	}
 	p, err := projectAt(root)
-	var book cookbook
-	var record verification
-	if err == nil {
-		record, book, err = p.verified()
+	if err != nil {
+		add("Project state", "Cannot initialize project state. Check XDG_CONFIG_HOME and set XDG_STATE_HOME outside the consumer Git checkout.", err)
+		skip("Verified cookbook", "requires project state")
+		return finishBlocked("requires a verified cookbook")
 	}
+	record, book, err := p.verified()
 	if err != nil {
 		detail := doctorRepair
 		if errors.Is(err, errVerificationMissing) {
@@ -248,7 +258,8 @@ func (c cli) doctor() int {
 	}
 	err = book.ready(root)
 	detail = "passed"
-	if err == nil {
+	rechecking := err == nil
+	if rechecking {
 		if _, err = p.match(record); err != nil {
 			detail = "Verified inputs changed or became unavailable. " + doctorRepair
 		}
@@ -256,6 +267,19 @@ func (c cli) doctor() int {
 		detail = fmt.Sprintf("Check host scratch permissions and location. %q", err.Error())
 	} else {
 		detail = "Recipe readiness failed. Inspect the selected recipe and its required services."
+	}
+	if c.verbose && err != nil {
+		cause := "recipe did not confirm readiness"
+		var exit *exec.ExitError
+		switch {
+		case errors.Is(err, errScratch):
+			cause = "host scratch unavailable"
+		case errors.As(err, &exit):
+			cause = fmt.Sprintf("recipe exited with status %d", exit.ExitCode())
+		case rechecking:
+			cause = "verified inputs could not be rechecked"
+		}
+		detail += " Failed stage: readiness. Cause: " + cause + "."
 	}
 	add("Recipe readiness", detail, err)
 	return c.printDoctor(rows)

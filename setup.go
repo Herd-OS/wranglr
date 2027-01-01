@@ -132,9 +132,17 @@ func (c cli) setup(interactive bool) (setupErr error) {
 	}
 	defer proofLock.Close()
 	evidence := filepath.Join(dir, "evidence")
+	attempt := setupAttempt{ID: filepath.Base(dir), Root: root, LauncherSHA256: launcher.SHA256, LauncherMode: launcher.Mode, ManagedAuth: auth}
 	keepEvidence := false
 	defer func() {
 		if setupErr != nil {
+			var post postInstallFailure
+			installed := errors.As(setupErr, &post)
+			var cleanup error
+			if upgrade != nil {
+				cleanup = checkPendingCleanup(evidence)
+				keepEvidence = cleanup != nil
+			}
 			install, readErr := readComposeSetupInstall(dir)
 			switch {
 			case readErr == nil:
@@ -143,10 +151,6 @@ func (c cli) setup(interactive bool) (setupErr error) {
 					keepEvidence = true
 				}
 				if upgrade != nil {
-					cleanup := checkPendingCleanup(evidence)
-					if cleanup != nil {
-						keepEvidence = true
-					}
 					setupErr = upgradeFailure(dir, install, reason, setupErr, cleanup)
 				} else {
 					if install.Installed && install.Review.Backup != "" {
@@ -161,8 +165,15 @@ func (c cli) setup(interactive bool) (setupErr error) {
 						setupErr = errors.Join(reconcileSetup(dir, reason), setupErr)
 					}
 				}
-			case upgrade != nil && !errors.Is(readErr, os.ErrNotExist):
-				setupErr = fmt.Errorf("Managed replacement is uncertain. Reconcile %q and its sibling backup for %s using the cookbook agreement. Confirm cleanup before retrying.\n%w", upgrade.destination, filepath.Base(dir), setupErr)
+			case installed || uncertainInstall(dir, readErr):
+				keepEvidence = true
+				reconcile := reconcileSetup(dir, "Managed install state is uncertain")
+				if attempt.Personal != "" {
+					reconcile = fmt.Errorf("%w\nInspect %q and any sibling backup for %s.", reconcile, attempt.Personal, attempt.ID)
+				}
+				setupErr = errors.Join(cleanup, reconcile, setupErr)
+			default:
+				setupErr = errors.Join(cleanup, setupErr)
 			}
 		}
 		if keepEvidence || syscall.Flock(int(proofLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
@@ -174,7 +185,6 @@ func (c cli) setup(interactive bool) (setupErr error) {
 		}
 		os.RemoveAll(dir)
 	}()
-	attempt := setupAttempt{ID: filepath.Base(dir), Root: root, LauncherSHA256: launcher.SHA256, LauncherMode: launcher.Mode, ManagedAuth: auth}
 	personal, personalErr := p.personalDir()
 	if personalErr == nil {
 		attempt.Personal = personal
@@ -245,28 +255,28 @@ func (p project) saveSetupVerification(dir string, attempt setupAttempt, review 
 	}
 	record := handoff.Verified
 	if handoff.Attempt != attempt || attempt.ID != record.Proof.ID {
-		return verification{}, errors.New("setup handoff does not match this project and attempt")
+		return verification{}, errors.New("The setup handoff does not match this project and attempt. Inspect the selected checkout and repeat setup with a fresh proof.")
 	}
 	if err := verifyEvidence(dir, p.root, record.Proof); err != nil {
-		return verification{}, fmt.Errorf("setup handoff proof evidence: %w", err)
+		return verification{}, errors.New("Cannot confirm setup handoff proof evidence. Inspect the retained attempt and repeat setup with a fresh proof.")
 	}
 	book, err := p.match(record)
 	if err != nil {
-		return verification{}, fmt.Errorf("setup handoff could not be verified against final files: %w", err)
+		return verification{}, errors.New("The setup handoff could not be verified against final files. Inspect changed cookbook inputs and reverify with wranglr setup --interactive.")
 	}
 	if review != nil {
 		if record.Selection != "personal" || record.Proof.Revision != review.Revision {
 			return verification{}, errors.New("setup handoff differs from the approved managed upgrade")
 		}
 		if err := review.checkInstalled(book, attempt); err != nil {
-			return verification{}, err
+			return verification{}, errors.New("The installed kit or backup no longer matches the review. Inspect both paths.")
 		}
 		if err := review.checkRevision(p.root); err != nil {
-			return verification{}, err
+			return verification{}, errors.New("Git revision changed or could not be confirmed. Review the current checkout.")
 		}
 	}
 	if err := saveJSON(p.state, "verified.json", record); err != nil {
-		return verification{}, err
+		return verification{}, fmt.Errorf("Could not save verification. Check space and write permissions in %q before repeating setup.", p.state)
 	}
 	return record, nil
 }
@@ -305,7 +315,7 @@ func checkRetainedAttempt(dir string) error {
 	}
 	install, err := readComposeSetupInstall(dir)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+		if uncertainInstall(dir, err) {
 			return reconcileSetup(dir, "Could not check retained managed setup state")
 		}
 		return nil
@@ -314,6 +324,35 @@ func checkRetainedAttempt(dir string) error {
 		return install.Review.failure(reconcileSetup(dir, reason))
 	}
 	return nil
+}
+
+// A preview alone (including Stop) does not imply an install. A pending
+// publication, a backup or proof following staging needs reconciliation
+// when the install record cannot be read.
+func uncertainInstall(dir string, readErr error) bool {
+	if !errors.Is(readErr, os.ErrNotExist) || requireAbsent(dir, composeInstallIntent) != nil ||
+		requireAbsent(dir, publicationMarker(composeInstallPrefix)) != nil {
+		return true
+	}
+	if requireAbsent(dir, composeReviewRecord) == nil {
+		return false
+	}
+	if requireAbsent(dir, "evidence") != nil || requireAbsent(dir, "handoff.json") != nil {
+		return true
+	}
+	var review composeSetupReview
+	if readJSON(dir, composeReviewRecord, &review) != nil {
+		return true
+	}
+	if review.Backup == "" {
+		return review.Destination != "" && requireAbsent(filepath.Dir(review.Destination), filepath.Base(review.Destination)) != nil
+	}
+	// An unrelated occupant can also block an upgrade before installation.
+	info, err := os.Lstat(review.Backup)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return info.IsDir() && composeDirID(info) == review.OldDirectory
 }
 
 func (install composeSetupInstall) reconciliationReason(evidence string) string {
@@ -333,9 +372,9 @@ func checkPendingCleanup(evidence string) error {
 	if _, err := os.Lstat(marker); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
-		return fmt.Errorf("could not check proof cleanup: %w. Private evidence: %q", err, evidence)
+		return reconcileSetup(filepath.Dir(evidence), "Could not check proof cleanup")
 	}
-	return fmt.Errorf("proof cleanup is unconfirmed. Private evidence: %q\nUse the proof ID in %q to check its resources in the selected execution environment. Confirm that proof execution has stopped and its temporary resources, including any proof credentials, are gone. Only then remove that marker and retry setup. Keep the other evidence files.", evidence, marker)
+	return fmt.Errorf("proof cleanup is unconfirmed. Private evidence: %q\nUse the proof ID in %q to check its resources in the selected execution environment. Confirm that proof execution has stopped and its temporary resources, including any proof credentials, are gone. Only then remove that marker. Keep the other evidence files. Resolve any remaining install uncertainty before you retry setup.", evidence, marker)
 }
 
 func (c cli) prove(dir, selection string, pins []string) (err error) {

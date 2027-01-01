@@ -87,6 +87,14 @@ func fakeManagedSetupConversation(prompt, scenario string) int {
 	if code := c.run([]string{"setup-compose", dir, action, "--owner-confirmed", review.ID, review.Revision, review.Token}); code != 0 {
 		return code
 	}
+	switch scenario {
+	case "missing install state":
+		fixtureOK(os.Remove(filepath.Join(dir, composeInstallIntent)))
+		return 1
+	case "unreadable install state":
+		fixtureOK(os.WriteFile(filepath.Join(dir, composeInstallIntent), []byte("PRIVATE_INSTALL_DETAIL"), 0600))
+		return 1
+	}
 	code = c.run([]string{"setup-proof", dir, "personal", "--owner-confirmed", review.ID, review.Revision})
 	if code == 0 {
 		current, err := os.ReadFile(verifiedPath)
@@ -123,6 +131,8 @@ func TestManagedSetupApprovalTranscripts(t *testing.T) {
 		{"boundary drift", "yes", "preload the approved Linux amd64 image", true},
 		{"cleanup failure", "yes", "proof cleanup is unconfirmed", true},
 		{"interrupted install", "yes", "Stop and inspect these paths", true},
+		{"missing install state", "yes", "Managed install state is uncertain", true},
+		{"unreadable install state", "yes", "Managed install state is uncertain", true},
 		{"readiness drift", "yes", "setup proof failed", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,7 +190,17 @@ func TestManagedSetupApprovalTranscripts(t *testing.T) {
 				installManagedDockerStub(t, bin)
 			}
 
-			status, out := invoke(choices+tc.answer+"\n", "setup")
+			input := choices + tc.answer + "\n"
+			var stderr bytes.Buffer
+			var status int
+			var out string
+			if tc.outcome == "Managed install state is uncertain" {
+				var stdout bytes.Buffer
+				status = (cli{in: strings.NewReader(input), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner()}).run([]string{"setup"})
+				out = stdout.String() + stderr.String()
+			} else {
+				status, out = invoke(input, "setup")
+			}
 			if !strings.Contains(out, tc.outcome) || (status == 0) != (tc.outcome == "Verification saved") {
 				t.Fatalf("setup status %d, expected %q\n%s", status, tc.outcome, out)
 			}
@@ -196,6 +216,20 @@ func TestManagedSetupApprovalTranscripts(t *testing.T) {
 			}
 			backups, err := filepath.Glob(f.p.personal + ".backup-setup-*")
 			fixtureOK(err)
+			if tc.outcome == "Managed install state is uncertain" {
+				attempts, err := filepath.Glob(filepath.Join(f.p.state, "setup-*"))
+				fixtureOK(err)
+				if len(attempts) != 1 || len(backups) != 1 || strings.Contains(out, "PRIVATE_INSTALL_DETAIL") ||
+					strings.Contains(out, "Verification saved") || contents(t, filepath.Join(f.p.state, "verified.json")) != before {
+					t.Fatal(attempts, backups, out)
+				}
+				if !strings.HasPrefix(stderr.String(), "Managed install state is uncertain. Reconcile the destination") {
+					t.Fatal(stderr.String())
+				}
+				assertTranscriptOrder(t, stderr.String(), attempts[0], "Confirm execution has stopped", "before retrying", f.p.personal)
+				expect(t, 1, "Could not check retained managed setup state", "setup")
+				return
+			}
 			if tc.outcome == "Verification saved" || tc.name == "cleanup failure" ||
 				tc.name == "interrupted install" || tc.name == "readiness drift" {
 				if tc.upgrade {

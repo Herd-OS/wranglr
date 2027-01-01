@@ -58,6 +58,9 @@ func (c cli) run(args []string) int {
 		// Recipe readiness allocates it only after the Lead is enabled.
 		restore, err := exportScratchForProject("", len(args) != 0)
 		if err != nil {
+			if len(args) > 0 && args[0] == "doctor" {
+				return c.doctorScratchFailure(err)
+			}
 			return c.report(err)
 		}
 		defer restore()
