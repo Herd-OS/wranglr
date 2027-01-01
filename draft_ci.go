@@ -235,7 +235,28 @@ func (r ciResult) problem() error {
 	}
 	return nil
 }
+
+const ciUnverified = "Could not verify what CI tested"
+
 func (c cli) pollCI(d ciDelivery, follow bool) ciResult {
+	r := c.observeCI(d, follow)
+	// Add the public explanation once, after polling. Keep the individual
+	// causes intact across transient reads and deadline retries.
+	gap := r.Disposition == "unverified"
+	for i := range r.Gates {
+		e := &r.Gates[i]
+		if e.Kind == "unverified" {
+			e.Reason = ciUnverified + ": " + e.Reason
+			gap = true
+		}
+	}
+	if gap {
+		r.Next = ciUnverified + ". " + r.Next
+	}
+	return r
+}
+
+func (c cli) observeCI(d ciDelivery, follow bool) ciResult {
 	reads := ciReads{time.Now, time.Sleep, continuationAPI, observeContinuationGit, readCIRollup, readCILog}
 	if c.ciReads != nil {
 		reads = *c.ciReads

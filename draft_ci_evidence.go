@@ -443,7 +443,7 @@ func (o *ciObserver) batch(previous []ciEvidence) []ciEvidence {
 			oid, ok := o.checkout(x.Job, g, e)
 			if !ok {
 				e.Reason = "checkout evidence unavailable or contradictory"
-				if e.Conclusion != "success" {
+				if e.Conclusion != "success" && e.Conclusion != "failure" {
 					e.Kind = ciConclusion(e.Conclusion)
 					e.Reason = "checkout unverified: " + ciConclusion(e.Conclusion)
 				}
@@ -460,7 +460,7 @@ func (o *ciObserver) batch(previous []ciEvidence) []ciEvidence {
 			}
 			if e.Conclusion == "success" {
 				if _, ok := ciProjectSteps(x.Job, g); !ok {
-					e.Reason = "required project steps missing, out of order or unsuccessful"
+					e.invalidate("required project steps missing, out of order or unsuccessful")
 					continue
 				}
 			}
@@ -511,6 +511,7 @@ func (o *ciObserver) batch(previous []ciEvidence) []ciEvidence {
 }
 func (e *ciEvidence) invalidate(reason string) {
 	e.Kind, e.Reason, e.Diagnostic = "unverified", reason, ""
+	e.Tested, e.RevisionKind = "", ""
 }
 func ciConclusion(c string) string {
 	switch c {

@@ -529,9 +529,15 @@ func ciClasses(t *testing.T) {
 			j["conclusion"] = tc.conclusion
 		}
 		f.step(1, 5, tc.conclusion)
+		if tc.conclusion == "cancelled" || tc.conclusion == "timed_out" {
+			delete(f.logs, 21)
+		}
 		f.logs[21] += tc.log
 		r := f.result()
 		e := ciFind(t, r, "linux-0")
+		if (tc.conclusion == "cancelled" || tc.conclusion == "timed_out") && e.Tested != "" {
+			t.Fatal(e)
+		}
 		if e.Kind != tc.kind || (e.Diagnostic != "") != (tc.kind == "project step failed") || (r.Disposition == "failed") != (tc.conclusion != "") {
 			t.Fatal(r)
 		}
@@ -571,7 +577,7 @@ func ciDeadlines(t *testing.T) {
 	if r.Disposition != "deadline" || !clipped || len(sleeps) != 2 || sleeps[0] != 30*time.Second || sleeps[1] != 7*time.Second {
 		t.Fatal(sleeps, r)
 	}
-	gaps := map[string]string{"plugin-check": "pending IN_PROGRESS", "linux-1": "unverified job unavailable", "external": "unverified required gate lacks approved policy"}
+	gaps := map[string]string{"plugin-check": "pending IN_PROGRESS", "linux-1": "unverified Could not verify what CI tested: job unavailable", "external": "unverified Could not verify what CI tested: required gate lacks approved policy"}
 	for _, e := range r.Gates {
 		if e.Kind == "success" {
 			continue
@@ -986,348 +992,106 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			}
 		})
 	}
-	t.Run("checkout boundary", func(t *testing.T) {
-		f := newCIFixture(t)
-		raw := f.logs[21]
-		const stamp = "2027-01-01T00:00:00.5Z "
-		conflict := stamp + "[command]/usr/bin/git log -1 --format=%H\n" + stamp + f.Head + "\n"
-		next := "##[group]" + ciFixtureSteps("linux-0")[2]["name"].(string) + "\n"
-		boundary := "2027-01-01T00:00:01Z " + next + "2027-01-01T00:00:01.01Z ##[endgroup]\n"
-		const later = "2027-01-01T00:00:04Z project output\n"
-		for _, job := range []ciJSON{f.responses["actions/jobs/21"].(ciJSON), f.list("jobs")[1]} {
-			job["steps"].([]ciJSON)[0]["started_at"] = "2026-12-31T23:59:58Z"
+}
+
+// Fresh hosted workspace, pinned v6 defaults and masked temporary credentials.
+// All checkout rows share a runner second. The next group overlaps the
+// checkout completion second and later project text is outside that window.
+func (f *ciFixture) checkoutLog(name, next, oid string) string {
+	const start = "2027-01-01T00:00:00Z "
+	const following = "2027-01-01T00:00:01.123Z "
+	_, repo, _ := strings.Cut(f.Destination.Repository, "/")
+	base := filepath.Base(repo)
+	dir := "/home/runner/work/" + base + "/" + base
+	const file = "git-credentials-12345678-1234-1234-1234-123456789abc.config"
+	const hostFile = "/home/runner/work/_temp/" + file
+	const containerFile = "/github/runner_temp/" + file
+	hostKey := "includeif.gitdir:" + dir + "/.git.path"
+	const containerKey = "includeif.gitdir:/github/workspace/.git.path"
+	const git = "[command]/usr/bin/git "
+	const origins = git + "submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url"
+	queries := strings.Join([]string{
+		"Removing SSH command configuration",
+		git + `config --local --name-only --get-regexp core\.sshCommand`,
+		git + `submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"`,
+		"Removing HTTP extra header",
+		git + `config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader`,
+		git + `submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"`,
+		"Removing includeIf entries pointing to credentials config files",
+		git + `config --local --name-only --get-regexp ^includeIf\.gitdir:`,
+	}, "\n"+start)
+	removal := strings.Join([]string{
+		"##[group]Removing auth", queries, hostKey, containerKey,
+		git + "config --local --get-all " + hostKey, hostFile,
+		git + "config --local --unset " + hostKey + " " + hostFile,
+		git + "config --local --get-all " + containerKey, containerFile,
+		git + "config --local --unset " + containerKey + " " + containerFile,
+		origins, "Removing credentials config '" + hostFile + "'", "##[endgroup]",
+	}, "\n"+start)
+
+	target := fmt.Sprintf("refs/remotes/pull/%d/merge", f.PR.Number)
+	spec := "--progress --depth=1 origin +" + oid + ":" + target
+	result := " * [new ref]         " + oid + " -> " + strings.TrimPrefix(target, "refs/remotes/")
+	subject := "Merge " + f.Head + " into " + f.Base
+	lines := []string{"##[group]Run actions/checkout@" + checkoutPin, "  with:"}
+	env := []string{"  env:", "    GOTOOLCHAIN: local"}
+	inputs := []string{"  with:", "    go-version-file: go.mod", "    cache: false", "    check-latest: false", "    token: ***"}
+	if name == "plugin-check" {
+		env = nil
+		inputs = []string{"  with:", "    node-version: 26.13.1", "    package-manager-cache: false", "    check-latest: false", "    token: ***"}
+	}
+	if oid == f.Head {
+		lines = append(lines, "    ref: "+oid)
+		target = oid
+		spec = "--depth=1 origin " + oid
+		result = " * branch            " + oid + " -> FETCH_HEAD"
+		subject = "Explain git checkout and HEAD: git switch -"
+		env = []string{"  env:", "    CANDIDATE_COMMIT: " + oid}
+		if name == "additional" {
+			env = nil
+			inputs = nil
 		}
-		const setup = "2026-12-31T23:59:59Z runner setup\n"
-		const start = "2027-01-01T00:00:00Z "
-		for name, prefix := range map[string]string{
-			"prefix command":            start + "[command]/usr/bin/git checkout other\n",
-			"prefix oid":                start + f.Head + "\n",
-			"valid setup":               setup,
-			"setup overlap":             start + "runner setup complete\n",
-			"premature checkout":        setup + "2026-12-31T23:59:59Z ##[group]Run actions/checkout@" + checkoutPin + "\n",
-			"backdated before checkout": "2027-01-01T00:00:00Z setup complete\n" + setup,
-			"backdated during setup":    setup + "2026-12-31T23:59:58Z earlier\n",
-			"malformed checkout prefix": setup + "bad ##[group]Run actions/checkout@" + checkoutPin + "\n",
-		} {
-			t.Run(name, func(t *testing.T) {
-				f.logs[21] = prefix + raw + later
-				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				if r := f.result(); (r.Disposition == "green") != (name == "valid setup" || name == "setup overlap") {
-					t.Fatal(r.Disposition)
-				}
-			})
-		}
-		for name, tail := range map[string]string{"clean later output": "", "backdated command": conflict, "backdated oid": stamp + f.Head + "\n", "malformed late boundary": "bad ##[endgroup]\n", "late repeated group": "2027-01-01T00:00:05Z " + next} {
-			t.Run(name, func(t *testing.T) {
-				f.logs[21] = raw + later + tail
-				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				r := f.result()
-				if (r.Disposition == "green") != (tail == "") {
-					t.Fatal(r.Disposition)
-				}
-			})
-		}
-		beforeOutput, _, found := strings.Cut(raw, "2027-01-01T00:00:02.234Z ")
-		if !found {
-			t.Fatal("missing later project output")
-		}
-		for name, marker := range map[string]string{
-			"other pin":  "##[group]Run actions/checkout@" + f.Base,
-			"ref":        "    ref: other",
-			"input":      "  with:",
-			"repository": "    repository: other/project",
-			"revision":   f.Head,
-			"checkout":   "[command]/usr/bin/git checkout other",
-			"log":        "[command]/usr/bin/git log -1 --format=%H",
-		} {
-			t.Run("overlap "+name, func(t *testing.T) {
-				for _, tc := range []struct {
-					stamp string
-					pass  bool
-				}{
-					{"2027-01-01T00:00:01.3Z ", false},
-					{"2027-01-01T00:00:03Z ", true},
-				} {
-					f.logs[21] = beforeOutput + tc.stamp + marker + "\n"
-					f.Policy.Deadline = f.nowAt.Add(time.Second)
-					if r := f.result(); (r.Disposition == "green") != tc.pass {
-						t.Fatal(tc.stamp, r.Disposition)
-					}
-				}
-			})
-		}
-		const closeNext = "2027-01-01T00:00:01.2Z ##[endgroup]"
-		const echo = "2027-01-01T00:00:01.15Z "
-		t.Run("action label alone", func(t *testing.T) {
-			f.logs[21] = strings.Replace(raw, "[command]/usr/bin/git log -1 --format=%H\n"+start+f.merge, "HEAD is now at "+f.merge+" merge", 1)
-			f.Policy.Deadline = f.nowAt.Add(time.Second)
-			if r := f.result(); r.Disposition == "green" {
-				t.Fatal(r.Disposition)
-			}
-		})
-		for name, input := range map[string]string{
-			"unknown revision":     "    revision: " + f.Head,
-			"unknown input":        "    other: git worktree add elsewhere",
-			"incomplete input":     "    ref:",
-			"empty environment":    "  env:",
-			"environment path":     "  env:\n" + start + "    path: other",
-			"environment command":  "  env:\n" + start + "    CI: git reset --hard",
-			"environment revision": "  env:\n" + start + "    CANDIDATE_COMMIT: " + f.Head,
-		} {
-			t.Run(name, func(t *testing.T) {
-				f.logs[21] = strings.Replace(raw, "##[endgroup]", input+"\n"+start+"##[endgroup]", 1)
-				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				if r := f.result(); r.Disposition == "green" {
-					t.Fatal(r.Disposition)
-				}
-			})
-		}
-		const file = "git-credentials-12345678-1234-1234-1234-123456789abc.config"
-		const hostFile = "/home/runner/work/_temp/" + file
-		const containerFile = "/github/runner_temp/" + file
-		const hostKey = "includeif.gitdir:/home/runner/work/project/project/.git.path"
-		const containerKey = "includeif.gitdir:/github/workspace/.git.path"
-		const git = "[command]/usr/bin/git "
-		const origins = git + "submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url"
-		queries := strings.Join([]string{
-			"Removing SSH command configuration",
-			git + `config --local --name-only --get-regexp core\.sshCommand`,
-			git + `submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"`,
-			"Removing HTTP extra header",
-			git + `config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader`,
-			git + `submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"`,
-			"Removing includeIf entries pointing to credentials config files",
-			git + `config --local --name-only --get-regexp ^includeIf\.gitdir:`,
-		}, "\n"+start)
-		removal := strings.Join([]string{
-			"##[group]Removing auth", queries, hostKey, containerKey,
-			git + "config --local --get-all " + hostKey, hostFile,
-			git + "config --local --unset " + hostKey + " " + hostFile,
-			git + "config --local --get-all " + containerKey, containerFile,
-			git + "config --local --unset " + containerKey + " " + containerFile,
-			origins, "Removing credentials config '" + hostFile + "'", "##[endgroup]",
-		}, "\n"+start)
-		full := strings.Join([]string{
-			"    token: ***", "    ssh-strict: true", "    ssh-user: git", "    clean: true",
-			"    sparse-checkout-cone-mode: true", "    fetch-depth: 1", "    fetch-tags: false",
-			"    show-progress: true", "    lfs: false", "    submodules: false", "    set-safe-directory: true",
-			"  env:", "    GOTOOLCHAIN: local", "##[endgroup]",
-			"Syncing repository: example/project", "##[group]Getting Git version info",
-			"[command]/usr/bin/git version", "git version 2.52.0", "##[endgroup]",
-			"Temporarily overriding HOME='/home/runner/work/_temp/home' before making global git config changes",
-			"Adding repository directory to the temporary git global config as a safe directory",
-			"[command]/usr/bin/git config --global --add safe.directory /home/runner/work/project/project",
-			"##[group]Initializing the repository", git + "init /home/runner/work/project/project",
-			`hint: will change to "main" in Git 3.0. To configure the initial branch name`,
-			`hint: Disable this message with "git config set advice.defaultBranchName false"`,
-			"Initialized empty Git repository in /home/runner/work/project/project/.git/",
-			"[command]/usr/bin/git remote add origin https://github.com/example/project", "##[endgroup]",
-			"##[group]Disabling automatic garbage collection", "[command]/usr/bin/git config --local gc.auto 0", "##[endgroup]",
-			"##[group]Setting up auth", queries, origins,
-			git + "config --file " + hostFile + " http.https://github.com/.extraheader AUTHORIZATION: basic ***",
-			git + "config --local includeIf.gitdir:/home/runner/work/project/project/.git.path " + hostFile,
-			git + "config --local includeIf.gitdir:/github/workspace/.git.path " + containerFile,
-			"##[endgroup]", "##[group]Fetching the repository",
-			"[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --progress --depth=1 origin +" + f.merge + ":refs/remotes/pull/4/merge",
-			"From https://github.com/example/project", " * [new ref]         " + f.merge + " -> pull/4/merge", "##[endgroup]",
-			"##[group]Determining the checkout info", "##[endgroup]",
-			"[command]/usr/bin/git sparse-checkout disable", "[command]/usr/bin/git config --local --unset-all extensions.worktreeConfig",
-			"##[group]Checking out the ref", "[command]/usr/bin/git checkout --progress --force refs/remotes/pull/4/merge",
-			"Note: switching to 'refs/remotes/pull/4/merge'.", "You are in 'detached HEAD' state. You can look around, make experimental",
-			"  git switch -c <new-branch-name>", "Or undo this operation with:", "  git switch -",
-			"Turn off this advice by setting config variable advice.detachedHead to false",
-			"HEAD is now at " + f.merge[:7] + " Merge " + f.Head + " into " + f.Base, "##[endgroup]",
-			git + "log -1 --format=%H", f.merge, removal,
-		}, "\n"+start)
-		runner := func(log, oid, body string) string {
-			return strings.Replace(log, "##[endgroup]\n"+start+git+"log -1 --format=%H\n"+start+oid, body, 1)
-		}
-		t.Run("direct runner", func(t *testing.T) {
-			direct := f.logs[25]
-			defer func() { f.logs[25] = direct }()
-			f.logs[21] = raw
-			body := strings.NewReplacer(
-				"GOTOOLCHAIN: local", "CANDIDATE_COMMIT: "+f.Head,
-				"--progress --depth=1 origin +"+f.merge+":refs/remotes/pull/4/merge", "--depth=1 origin "+f.Head,
-				" * [new ref]         "+f.merge+" -> pull/4/merge", " * branch            "+f.Head+" -> FETCH_HEAD",
-				"refs/remotes/pull/4/merge", f.Head,
-				f.merge+"\n", f.Head+"\n",
-				f.merge[:7]+" Merge "+f.Head+" into "+f.Base, f.Head[:7]+" subject",
-			).Replace(full)
-			body = strings.ReplaceAll(body, "/usr/bin/git ", "/opt/homebrew/bin/git ")
-			log := runner(direct, f.Head, body)
-			log = strings.Replace(log, closeNext, echo+"  env:\n"+echo+"    CANDIDATE_COMMIT: "+f.Head+"\n"+closeNext, 1)
-			for _, tc := range []struct {
-				from, to string
-				pass     bool
-			}{
-				{"subject", "subject", true},
-				{"subject", "Improve Git compatibility", true},
-				{"subject", "Handle repositories where HEAD is missing", true},
-				{"subject", "Validate checkout markers through the next runner input group and corroborate HEAD", true},
-				{"subject", "notice: HEAD is now at " + f.Base[:7], false},
-				{"subject", "notice: git switch other", false},
-				{"subject", "[command]git co other", false},
-				{"subject", "notice: path: other", false},
-				{f.Head + " -> FETCH_HEAD", f.Base + " -> FETCH_HEAD", false},
-			} {
-				f.logs[25] = strings.Replace(log, tc.from, tc.to, 1)
-				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				if r := f.result(); (r.Disposition == "green") != tc.pass || tc.pass && ciFind(t, r, "release-candidate (ubuntu-latest, linux_amd64)").Tested != f.Head {
-					t.Errorf("%q: %s", tc.to, r.Disposition)
-				}
-			}
-		})
-		const removing = "##[group]Removing auth"
-		for name, replacement := range map[string][2]string{
-			"wrong init banner":        {"repository in /home/runner/work/project/project/.git/", "repository in /other/project/.git/"},
-			"unsafe init":              {"init /home", "init /../home"},
-			"extra init argument":      {"init /home", "init --bare /home"},
-			"extra progress":           {"--progress --depth", "--progress --progress --depth"},
-			"unmasked header":          {"basic ***", "basic visible"},
-			"unconfirmed cleanup file": {removal, strings.ReplaceAll(removal, "123456789abc.config", "123456789def.config")},
-			"missing setup include":    {git + "config --local includeIf.gitdir:/github/workspace/.git.path " + containerFile + "\n" + start, ""},
-			"wrong cleanup file":       {"--unset " + hostKey + " " + hostFile, "--unset " + hostKey + " " + containerFile},
-			"wrong cleanup query":      {"--get-all " + containerKey, "--get-all " + hostKey},
-			"wrong cleanup output":     {"Removing credentials config '" + hostFile + "'", "Removing credentials config '" + containerFile + "'"},
-			"missing cleanup close":    {removal, strings.TrimSuffix(removal, "\n"+start+"##[endgroup]")},
-			"empty cleanup":            {removal, removing + "\n" + start + "##[endgroup]"},
-			"repeated cleanup":         {removal, removal + "\n" + start + removal},
-			"late cleanup":             {removing, "other output\n" + start + removing},
-			"cleanup config":           {removing, removing + "\n" + start + git + "config --local gc.auto 0"},
-			"cleanup checkout":         {removing, removing + "\n" + start + git + "checkout --force " + f.merge},
-			"cleanup unrelated git":    {removing, removing + "\n" + start + git + "version"},
-			"cleanup revision":         {removing, removing + "\n" + start + f.merge},
-			"cleanup path":             {removing, removing + "\n" + start + "path: other"},
-			"after cleanup":            {removal, removal + "\n" + start + git + "log -1 --format=%H"},
-			"supported runner":         {},
-			"wrong pull":               {"pull/4/merge", "pull/5/merge"},
-			"wrong fetch":              {"+" + f.merge, "+" + f.Head},
-			"conflicting fetch scope":  {f.merge + " -> pull/4/merge", "refs/pull/5/merge -> pull/5/merge"},
-			"unsupported fetch row":    {"[new ref]         " + f.merge, "[new branch]      main"},
-			"invalid fetch source":     {f.merge + " ->", "invalid ->"},
-			"wrong fetch destination":  {"-> pull/4/merge", "-> pull/5/merge"},
-			"wrong fetch output":       {f.merge + " ->", f.Base + " ->"},
-			"wrong merge subject":      {"into " + f.Base, "into " + f.Head},
-			"extra config argument":    {"gc.auto 0", "gc.auto 0 --file other"},
-		} {
-			t.Run(name, func(t *testing.T) {
-				body := strings.Replace(full, replacement[0], replacement[1], 1)
-				if name != "supported runner" && body == full {
-					t.Fatal("fixture unchanged")
-				}
-				f.logs[21] = runner(raw, f.merge, body)
-				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				if r := f.result(); (r.Disposition == "green") != (name == "supported runner") || name == "supported runner" && ciFind(t, r, "linux-0").Tested != f.merge {
-					t.Fatal(r.Disposition)
-				}
-			})
-		}
-		const lateEcho = "2027-01-01T00:00:02.1Z "
-		const lateClose = "2027-01-01T00:00:02.2Z ##[endgroup]"
-		const sparse = "git sparse-checkout set only-this"
-		headAt := "HEAD is now at " + f.Head + " other commit"
-		for _, tc := range []struct {
-			name, beforeLog, afterOID, nextInput, laterOutput string
-			pass                                              bool
-		}{
-			{name: "before repository", beforeLog: "Syncing repository: other/project"},
-			{name: "before worktree variable", beforeLog: "GIT_WORK_TREE=other"},
-			{name: "before bare switch", beforeLog: "git switch -"},
-			{name: "before worktree", beforeLog: "[command]/usr/bin/git worktree add other"},
-			{name: "premature cleanup", beforeLog: "##[group]Removing auth"},
-			{name: "sparse heading", beforeLog: "##[group]Setting up sparse checkout"},
-			{name: "LFS heading", beforeLog: "##[group]Fetching LFS objects"},
-			{name: "submodule heading", beforeLog: "##[group]Fetching submodules"},
-			{name: "REST heading", beforeLog: "##[group]Downloading the repository using the GitHub REST API"},
-			{name: "before sparse", beforeLog: sparse},
-			{name: "before global option", beforeLog: "git -C other checkout --force " + f.merge},
-			{name: "before alias", beforeLog: "[command]git co other"},
-			{name: "fake executable", beforeLog: "[command]git -C other /usr/bin/git log -1 --format=%H"},
-			{name: "extra checkout args", beforeLog: "[command]/usr/bin/git checkout --progress --force " + f.merge + " -- path"},
-			{name: "wrong checkout", beforeLog: "[command]/usr/bin/git checkout --force " + f.Head},
-			{name: "malformed disable", beforeLog: "[command]/usr/bin/git sparse-checkout disable other"},
-			{name: "embedded oid", beforeLog: "notice: tested " + f.Head},
-			{name: "embedded label", beforeLog: "notice: HEAD is now at " + f.Head[:8]},
-			{name: "second label", beforeLog: "HEAD is now at " + f.merge[:7] + " HEAD=" + f.Head[:7]},
-			{name: "second oid", beforeLog: "HEAD is now at " + f.merge[:7] + " other " + f.Head},
-			{name: "head assignment", beforeLog: "HEAD=" + f.Head},
-			{name: "matching labels", beforeLog: "HEAD: " + f.merge + "\n" + start + "HEAD is now at " + f.merge[:8] + " merge", pass: true},
-			{name: "next incomplete with", nextInput: lateEcho + "  env:"},
-			{name: "next incomplete value", nextInput: lateEcho + "    go-version-file:"},
-			{name: "next embedded label", nextInput: lateEcho + "    other: HEAD=" + f.Head[:7]},
-			{name: "post embedded label", afterOID: "notice: HEAD is now at " + f.Head[:7]},
-			{name: "closed inputs sparse", beforeLog: "    sparse-checkout: only-this"},
-			{name: "post OID sparse", afterOID: sparse},
-			{name: "post OID worktree", afterOID: "/usr/bin/git worktree add other"},
-			{name: "next sparse", nextInput: echo + sparse},
-			{name: "late next repository", nextInput: lateEcho + "    repository: other/project"},
-			{name: "post OID labeled revision", afterOID: headAt},
-			{name: "next labeled revision", nextInput: echo + headAt},
-			{name: "conflicting action revision", beforeLog: headAt},
-			{name: "matching full action revision", beforeLog: "HEAD is now at " + f.merge + " merge", pass: true},
-			{name: "valid action and extended next inputs", pass: true,
-				beforeLog: "[command]/usr/bin/git sparse-checkout disable\n" + start +
-					"[command]/usr/bin/git checkout --progress --force " + f.merge + "\n" + start +
-					"HEAD is now at " + f.merge[:7] + " merge",
-				nextInput:   lateEcho + "    go-version-file: go.mod\n" + lateEcho + "  env:\n" + lateEcho + "    CI: true",
-				laterOutput: "2027-01-01T00:00:03Z " + sparse + "\n" + later},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				log := raw
-				if tc.beforeLog != "" {
-					log = strings.Replace(log, "[command]", tc.beforeLog+"\n"+start+"[command]", 1)
-				}
-				if tc.afterOID != "" {
-					log = strings.Replace(log, start+f.merge+"\n", start+f.merge+"\n"+stamp+tc.afterOID+"\n", 1)
-				}
-				if tc.nextInput != "" {
-					log = strings.Replace(log, closeNext, echo+"  with:\n"+tc.nextInput+"\n"+lateClose, 1)
-				}
-				f.logs[21] = log + tc.laterOutput
-				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				if r := f.result(); (r.Disposition == "green") != tc.pass || tc.pass && ciFind(t, r, "linux-0").Tested != f.merge {
-					t.Fatal(r.Disposition)
-				}
-			})
-		}
-		for name, input := range map[string]string{
-			"repository": "    repository: other/project",
-			"ref":        "    ref: other",
-			"checkout":   "git checkout other",
-			"revision":   f.Head,
-			"valid":      "    go-version: 1.27",
-		} {
-			t.Run("next group "+name, func(t *testing.T) {
-				log := strings.Replace(raw, "[command]", "[command]/usr/bin/git checkout --force "+f.merge+"\n"+start+"[command]", 1)
-				f.logs[21] = setup + strings.Replace(log, closeNext, echo+"  with:\n"+echo+input+"\n"+echo+"  env:\n"+echo+"    CI: true\n"+closeNext, 1)
-				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				if r := f.result(); (r.Disposition == "green") != (name == "valid") {
-					t.Fatal(r.Disposition)
-				}
-			})
-		}
-		for name, gap := range map[string]string{
-			"post OID checkout": stamp + "git checkout other\n",
-			"post OID path":     stamp + "    path: other\n",
-			"post OID heading":  stamp + "  ##[group]Run misleading\n",
-			"valid":             "", "malformed": "bad row\n", "later git": conflict,
-			"hidden": "bad row\n" + conflict, "false group": stamp + "##[group]Run misleading\n" + conflict,
-			"early next":            stamp + next + conflict,
-			"complete false group":  boundary + strings.ReplaceAll(conflict, stamp, "2027-01-01T00:00:01.02Z "),
-			"malformed after close": boundary + "bad row\n", "repeated boundary": boundary,
-			"false next": "2027-01-01T00:00:01Z " + next + strings.ReplaceAll(conflict, stamp, "2027-01-01T00:00:01Z "),
-		} {
-			t.Run(name, func(t *testing.T) {
-				f.logs[21] = strings.Replace(raw, "2027-01-01T00:00:01.123Z", gap+"2027-01-01T00:00:01.123Z", 1)
-				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				r := f.result()
-				if (r.Disposition == "green") != (gap == "") || gap == "" && ciFind(t, r, "linux-0").Tested != f.merge {
-					t.Fatal(r.Disposition)
-				}
-			})
-		}
-	})
+	}
+	lines = append(lines, "    persist-credentials: false", "    repository: "+repo,
+		"    token: ***", "    ssh-strict: true", "    ssh-user: git", "    clean: true",
+		"    sparse-checkout-cone-mode: true", "    fetch-depth: 1", "    fetch-tags: false",
+		"    show-progress: true", "    lfs: false", "    submodules: false", "    set-safe-directory: true")
+	lines = append(lines, env...)
+	lines = append(lines, "##[endgroup]",
+		"Syncing repository: "+repo, "##[group]Getting Git version info", "Working directory is '"+dir+"'",
+		git+"version", "git version 2.52.0", "##[endgroup]",
+		"Temporarily overriding HOME='/home/runner/work/_temp/home' before making global git config changes",
+		"Adding repository directory to the temporary git global config as a safe directory",
+		git+"config --global --add safe.directory "+dir, "Deleting the contents of '"+dir+"'",
+		"##[group]Initializing the repository", git+"init "+dir,
+		"Initialized empty Git repository in "+dir+"/.git/",
+		git+"remote add origin https://"+f.Destination.Repository, "##[endgroup]",
+		"##[group]Disabling automatic garbage collection", git+"config --local gc.auto 0", "##[endgroup]",
+		"##[group]Setting up auth", queries, origins,
+		git+"config --file "+hostFile+" http.https://github.com/.extraheader AUTHORIZATION: basic ***",
+		git+"config --local includeIf.gitdir:"+dir+"/.git.path "+hostFile,
+		git+"config --local includeIf.gitdir:/github/workspace/.git.path "+containerFile,
+		"##[endgroup]", "##[group]Fetching the repository",
+		git+"-c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules "+spec,
+		"From https://"+f.Destination.Repository, result, "##[endgroup]",
+		"##[group]Determining the checkout info", "##[endgroup]", git+"sparse-checkout disable",
+		git+"config --local --unset-all extensions.worktreeConfig", "##[group]Checking out the ref",
+		git+"checkout --progress --force "+target)
+	if oid == f.Head {
+		lines = append(lines, "Note: switching to '"+target+"'.", "",
+			"You are in 'detached HEAD' state. You can look around, make experimental",
+			"changes and commit them, and you can discard any commits you make in this",
+			"state without impacting any branches by switching back to a branch.", "",
+			"If you want to create a new branch to retain commits you create, you may",
+			"do so (now or later) by using -c with the switch command. Example:", "",
+			"  git switch -c <new-branch-name>", "", "Or undo this operation with:", "",
+			"  git switch -", "", "Turn off this advice by setting config variable advice.detachedHead to false", "")
+	}
+	lines = append(lines, "HEAD is now at "+oid[:7]+" "+subject, "##[endgroup]", git+"log -1 --format=%H", oid, removal)
+	boundary := append([]string{"##[group]" + next}, inputs...)
+	boundary = append(boundary, env...)
+	boundary = append(boundary, "##[endgroup]")
+	return start + strings.Join(lines, "\n"+start) + "\n" + following + strings.Join(boundary, "\n"+following) + "\n2027-01-01T00:00:02.234Z " + f.Base + "\n"
 }
 
 func ciStagedPush(t *testing.T) {
@@ -1390,4 +1154,117 @@ func ciAppendBodyEdit(j *publicationJournal, push publicationEffect) {
 	after.BodySHA256 = edit.Create.BodySHA256
 	result := publicationDisposition{IntentSHA256: continuationDigest(edit), Outcome: "confirmed", After: after}
 	j.Effects = append(j.Effects, publicationEffect{Intent: edit, Disposition: &result})
+}
+
+func ciCheckoutProof(t *testing.T) {
+	f := newCIFixture(t)
+	const start = "2027-01-01T00:00:00Z "
+	const next = "2027-01-01T00:00:01.123Z "
+	const cmd = "[command]/usr/bin/git "
+	const log = cmd + "log -1 --format=%H"
+	const close = "##[endgroup]"
+	const cleanup = "##[group]Removing auth"
+	t.Run("direct head", func(t *testing.T) {
+		f := newCIFixture(t)
+		name := f.rows[5]["name"].(string)
+		raw := f.logs[25]
+		for _, tc := range []struct{ from, to string }{
+			{"origin " + f.Head, "origin " + f.Base},
+			{f.Head + " -> FETCH_HEAD", f.Base + " -> FETCH_HEAD"},
+			{"checkout --progress --force " + f.Head, "checkout --progress --force refs/remotes/pull/4/merge"},
+			{"switching to '" + f.Head, "switching to '" + f.Base},
+			{"  git switch -c <new-branch-name>", "  git switch main"},
+			{"CANDIDATE_COMMIT: " + f.Head, "CANDIDATE_COMMIT: " + f.Base},
+		} {
+			f.logs[25] = strings.Replace(raw, tc.from, tc.to, 1)
+			f.Policy.Deadline = f.nowAt.Add(time.Second)
+			checkCIUnverified(t, f.result(), name, "checkout evidence")
+		}
+		f.logs[25] = strings.NewReplacer("/usr/bin/git ", "/opt/homebrew/bin/git ", "/home/runner/work/", "/Users/runner/work/", "Explain git checkout and HEAD: git switch -", "Document HEAD is now at "+f.Base+" and git reset").Replace(raw)
+		f.Policy.Deadline = f.nowAt.Add(time.Second)
+		r := f.result()
+		e := ciFind(t, r, name)
+		if r.Disposition != "green" || e.Tested != f.Head || e.RevisionKind != "source" || e.Reason != "" {
+			t.Fatal(e)
+		}
+	})
+	raw := f.logs[21]
+	proof := log + "\n" + start + f.merge
+	pull := "refs/remotes/pull/4/merge"
+	checkout := cmd + "checkout --progress --force " + pull
+	boundary := next + "##[group]" + ciFixtureSteps("linux-0")[2]["name"].(string)
+	for _, tc := range []struct{ name, from, to string }{
+		{"wrong workspace", "Working directory is '/home", "Working directory is '/elsewhere"},
+		{"wrong safe directory", "safe.directory /home", "safe.directory /other"},
+		{"wrong origin", "remote add origin https://github.com/example", "remote add origin https://github.com/other"},
+		{"wrong fetch", "+" + f.merge, "+" + f.Head},
+		{"wrong fetch result", f.merge + " ->", f.Head + " ->"},
+		{"wrong pull", pull, "refs/remotes/pull/5/merge"},
+		{"missing fetch", start + cmd + "-c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --progress --depth=1 origin +" + f.merge + ":" + pull + "\n", ""},
+		{"duplicate checkout", checkout, checkout + "\n" + start + checkout},
+		{"missing checkout", start + checkout + "\n", ""},
+		{"wrong kind", checkout, cmd + "checkout --progress --force " + f.merge},
+		{"wrong switch", checkout, checkout + "\n" + start + "Note: switching to '" + f.Head + "'."},
+		{"wrong init banner", "repository in /home", "repository in /other"},
+		{"extra fetch argument", "--progress --depth", "--progress --progress --depth"},
+		{"unmasked header", "basic ***", "basic exposed"},
+		{"wrong cleanup query", "--get-all includeif.gitdir:/home", "--get-all includeif.gitdir:/other"},
+		{"mismatched cleanup file", "123456789abc.config\n" + start + cmd + "config --local --unset ", "123456789def.config\n" + start + cmd + "config --local --unset "},
+		{"after cleanup", boundary, start + "workspace now " + f.Head + "\n" + boundary},
+		{"duplicate boundary", boundary, boundary + "\n" + next + close + "\n" + boundary},
+		{"malformed late row", raw, raw + "no timestamp\n"},
+		{"wrong summary", "HEAD is now at " + f.merge[:7], "HEAD is now at " + f.Head},
+		{"unknown before", log, "unframed output\n" + start + log},
+		{"conflict before", log, "revision chosen " + f.Head + "\n" + start + log},
+		{"missing proof", start + proof + "\n", ""},
+		{"duplicate proof", proof, proof + "\n" + start + proof},
+		{"abbreviated proof", proof, log + "\n" + start + f.merge[:12]},
+		{"unknown after", cleanup, "unframed output\n" + start + cleanup},
+		{"conflict after", cleanup, "workspace now " + f.Head + "\n" + start + cleanup},
+		{"wrong cleanup", "Removing credentials config '/home", "Removing credentials config '/other"},
+		{"unclosed cleanup", start + close + "\n" + boundary, boundary},
+		{"missing next", boundary, next + "##[group]Run other"},
+		{"open next", next + close + "\n", ""},
+		{"unexpected next input", "    cache: false", "    ref: " + f.Head},
+		{"overlapping revision", next + close, next + close + "\n" + next + f.Head},
+		{"premature proof", raw, start + proof + "\n" + raw},
+		{"backdated row", raw, raw + start + f.Head + "\n"},
+		{"partial action", raw, strings.Split(raw, "Syncing repository:")[0] + proof + "\n" + boundary + strings.Split(raw, boundary)[1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.logs[21] = strings.Replace(raw, tc.from, tc.to, 1)
+			if f.logs[21] == raw {
+				t.Fatal("fixture unchanged")
+			}
+			f.Policy.Deadline = f.nowAt.Add(time.Second)
+			r := f.result()
+			checkCIUnverified(t, r, "linux-0", "checkout evidence")
+		})
+	}
+	for _, tc := range []struct {
+		name, cause string
+		change      func(*ciFixture)
+	}{
+		{"failed job without cleanup", "checkout evidence", func(f *ciFixture) { f.logs[21] = strings.Split(f.logs[21], start+cleanup)[0] }},
+		{"wrong attempt", "attempt", func(f *ciFixture) { f.responses["actions/runs/12/attempts/2"].(ciJSON)["run_attempt"] = 1 }},
+		{"changed attempt", "recheck", func(f *ciFixture) { f.flipAttempt = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCIFixture(t)
+			f.fail(1)
+			f.step(1, 5, "failure")
+			f.logs[21] += ciFailureLog
+			tc.change(f)
+			checkCIUnverified(t, f.result(), "linux-0", tc.cause)
+		})
+	}
+}
+
+func checkCIUnverified(t *testing.T, r ciResult, job, cause string) {
+	t.Helper()
+	e := ciFind(t, r, job)
+	if r.Disposition != "deadline" || e.Kind != "unverified" || e.Tested != "" || e.RevisionKind != "" || e.Diagnostic != "" ||
+		!strings.Contains(e.Reason, "Could not verify what CI tested") || !strings.Contains(e.Reason, cause) || !strings.Contains(r.Next, "fresh binding") {
+		t.Fatalf("%s: %+v", r.Disposition, e)
+	}
 }

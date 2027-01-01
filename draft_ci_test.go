@@ -127,19 +127,14 @@ func rawCIFixture(t *testing.T, d ciDelivery, merge string) *ciFixture {
 		job := ciJSON{"id": id, "name": name, "run_attempt": 2, "run_id": 12, "head_sha": d.Head, "html_url": details, "check_run_url": api + root + "/" + path, "steps": steps, "status": "completed", "conclusion": "success"}
 		jobs = append(jobs, ciCopy(job))
 		f.responses[fmt.Sprintf("actions/jobs/%d", id)] = job
-		oid := merge
-		lines := []string{"##[group]Run actions/checkout@" + checkoutPin, "  with:", "    repository: " + repo, "    persist-credentials: false"}
-		if name == release {
-			oid = d.Head
-			lines = append(lines, "    ref: "+oid)
-		}
-		lines = append(lines, "##[endgroup]", "[command]/usr/bin/git log -1 --format=%H", oid)
-		for _, line := range lines {
-			f.logs[id] += "2027-01-01T00:00:00Z " + line + "\n"
-		}
 		if len(steps) > 2 {
-			f.logs[id] += "2027-01-01T00:00:01.123Z ##[group]" + steps[2]["name"].(string) + "\n2027-01-01T00:00:01.2Z ##[endgroup]\n2027-01-01T00:00:02.234Z " + d.Base + "\n"
+			oid := merge
+			if name == release {
+				oid = d.Head
+			}
+			f.logs[id] = f.checkoutLog(name, steps[2]["name"].(string), oid)
 		}
+
 	}
 	f.responses["actions/runs/12/attempts/2/jobs?per_page=100&page=1"] = ciJSON{"jobs": jobs, "total_count": len(jobs)}
 	f.responses["check-suites/11/check-runs?filter=all&per_page=100&page=1"] = ciJSON{"check_runs": checks, "total_count": len(checks)}
@@ -155,6 +150,7 @@ func (f *ciFixture) fail(n int) {
 }
 func TestDraftCIObserverEvidence(t *testing.T) {
 	t.Run("raw regressions", ciRawRegressions)
+	t.Run("checkout proof", ciCheckoutProof)
 	t.Run("signed log hops", checkCILogHops)
 	t.Run("other workflow", checkIndependentWorkflow)
 	f := newCIFixture(t)
@@ -178,7 +174,7 @@ func TestDraftCIObserverEvidence(t *testing.T) {
 			other := strings.TrimSpace(git(t, f.Store, "commit-tree", f.Head+"^{tree}", "-p", f.Base, "-p", f.Head, "-m", "other merge"))
 			for key := range f.responses {
 				if oid, ok := strings.CutPrefix(key, "git/commits/"); ok {
-					f.logs[22] = strings.Replace(f.logs[22], oid, other, 1)
+					f.logs[22] = f.checkoutLog("linux-1", ciFixtureSteps("linux-1")[2]["name"].(string), other)
 					f.responses["git/commits/"+other] = ciJSON{"sha": other, "parents": []ciJSON{{"sha": f.Base}, {"sha": f.Head}}}
 					f.responses["contents/"+checksPath+"?ref="+other] = f.responses["contents/"+checksPath+"?ref="+oid]
 					break
@@ -254,7 +250,7 @@ func TestDraftCIObserverWait(t *testing.T) {
 	f.responses["pulls/4"].(ciJSON)["head"].(ciJSON)["sha"] = f.Head
 	f.Policy.Deadline = f.nowAt.Add(time.Second)
 	before := f.refsRead
-	if r := f.result(); r.Disposition != "deadline" || f.refsRead-before != 3 || r.Source != f.Head || r.Gates[0].Reason != "PR rollup or required inventory incomplete" {
+	if r := f.result(); r.Disposition != "deadline" || f.refsRead-before != 3 || r.Source != f.Head || r.Gates[0].Reason != ciUnverified+": PR rollup or required inventory incomplete" {
 		t.Fatal(r)
 	}
 	merge := strings.TrimSpace(git(t, f.Store, "commit-tree", f.Head+"^{tree}", "-p", f.Base, "-p", f.Head, "-m", "new merge"))
@@ -405,7 +401,7 @@ func checkIndependentWorkflow(t *testing.T) {
 	f.responses["check-runs/145"] = check
 	f.responses["actions/runs/42/attempts/4/jobs?per_page=100&page=1"] = ciJSON{"jobs": []ciJSON{ciCopy(job)}, "total_count": 1}
 	f.responses["check-suites/41/check-runs?filter=all&per_page=100&page=1"] = ciJSON{"check_runs": []ciJSON{ciCopy(check)}, "total_count": 1}
-	f.logs[45] = strings.Replace(f.logs[25], ciFixtureSteps(macGate)[2]["name"].(string), "Run true", 1)
+	f.logs[45] = f.checkoutLog(name, "Run true", f.Head)
 	if r := f.result(); r.Disposition != "green" {
 		t.Fatal(r)
 	}
@@ -427,7 +423,7 @@ func checkIndependentWorkflow(t *testing.T) {
 		f.Policy.Additional[name] = gate
 		f.responses["contents/"+path+"?ref="+f.Head].(ciJSON)["content"] = base64.StdEncoding.EncodeToString([]byte(bad))
 		f.Policy.Deadline = f.nowAt.Add(time.Second)
-		if r := f.result(); r.Disposition != "deadline" || r.Gates[0].Reason != "workflow revision unverified" {
+		if r := f.result(); r.Disposition != "deadline" || r.Gates[0].Reason != ciUnverified+": workflow revision unverified" {
 			t.Fatal(r)
 		}
 	}
