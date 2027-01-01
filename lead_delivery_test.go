@@ -1358,16 +1358,21 @@ func forwardLeadDelivery(t *testing.T, events []leadTranscriptEvent, scenario st
 	pr.Head = "F"
 	advance("T")
 	cleanup := fixtureValue(observe("cleanup-after", "F", old))
-	advance("edit")
+	live := "T"
+	if scenario != "cleanup base current" {
+		advance("edit")
+		live = "L"
+	}
 	edit := fixtureValue(observe("edit-before", "F", old))
 	if edit.Proof.Previous != cleanup.Refs.GitBase || edit.BodySHA256 != digestBytes([]byte(old.body)) || !strings.HasPrefix(events[16].Detail, "pr edit 17 ") {
 		t.Fatal("unbound edit intent")
 	}
-	editRecord := struct {
+	type ordinaryEditRecord struct {
 		Cleanup, Before, After publicationObservation
 		ExpectedBody, Response string
 		Confirmed              bool
-	}{Cleanup: cleanup, Before: edit, ExpectedBody: digestBytes([]byte(next.body))}
+	}
+	editRecord := ordinaryEditRecord{Cleanup: cleanup, Before: edit, ExpectedBody: digestBytes([]byte(next.body))}
 	dir := t.TempDir()
 	writeJobRecord(t, dir, "edit.json", editRecord)
 	edits := 0
@@ -1384,7 +1389,9 @@ func forwardLeadDelivery(t *testing.T, events []leadTranscriptEvent, scenario st
 	if editErr != nil {
 		editRecord.Response = editErr.Error()
 	}
-	advance("L")
+	if live == "L" {
+		advance(live)
+	}
 	switch scenario {
 	case "wrong edit":
 		body = old.body
@@ -1394,29 +1401,33 @@ func forwardLeadDelivery(t *testing.T, events []leadTranscriptEvent, scenario st
 	after, readErr := observe("edit-after", "F", next)
 	editRecord.After, editRecord.Confirmed = after, editErr == nil && readErr == nil
 	writeJobRecord(t, dir, "edit.json", editRecord)
-	resumed := editRecord
+	var resumed ordinaryEditRecord
 	fixtureOK(readJobJSON(dir, "edit.json", &resumed))
-	if edits != 1 || resumed.Confirmed != (scenario == "forward") {
+	if edits != 1 || resumed.Confirmed != (scenario == "forward" || scenario == "cleanup base current") {
 		t.Fatal("incorrect edit fence")
 	}
+	if continuationDigest(resumed.Cleanup) != continuationDigest(cleanup) {
+		t.Fatal("edit changed the confirmed cleanup receipt")
+	}
 	if !resumed.Confirmed {
-		if resumed.ExpectedBody != digestBytes([]byte(next.body)) || resumed.Before.Refs.GitBase != f.oid["edit"] ||
-			continuationDigest(resumed.Cleanup) != continuationDigest(cleanup) {
+		if resumed.ExpectedBody != digestBytes([]byte(next.body)) || resumed.Before.Refs.GitBase != f.oid["edit"] {
 			t.Fatal("unresolved edit lost its cleanup receipt or exact intent")
 		}
 		if scenario == "lost edit" {
 			if resumed.Response == "" || readErr != nil {
 				t.Fatal("missing uncertain response with independent desired-state observation")
 			}
+			previous = resumed.After.Refs.GitBase
 			reconciled := fixtureValue(observe("edit-reconcile", "F", next))
-			if reconciled.Refs.GitBase != f.oid["L"] || reconciled.Refs.Topic != final ||
+			if reconciled.Proof.Previous != resumed.After.Refs.GitBase || reconciled.Refs.GitBase != f.oid["L"] || reconciled.Refs.Topic != final ||
 				reconciled.BodySHA256 != resumed.ExpectedBody || edits != 1 {
 				t.Fatal("observation-only edit reconciliation lost the exact binding")
 			}
 		}
 		return f, pr
 	}
-	if after.Proof.Previous != edit.Refs.GitBase || previous != f.oid["L"] || cleanup.Refs.GitBase != f.oid["T"] || after.BodySHA256 != digestBytes([]byte(next.body)) || bareTopic(t, f.remote) != final {
+	if resumed.After.Proof.Previous != edit.Refs.GitBase || resumed.After.Refs.GitBase != f.oid[live] ||
+		cleanup.Refs.GitBase != f.oid["T"] || resumed.After.BodySHA256 != resumed.ExpectedBody || bareTopic(t, f.remote) != final {
 		t.Fatal("edit lost live binding")
 	}
 	return f, pr

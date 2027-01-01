@@ -200,6 +200,23 @@ func addReleaseGate(c *leadCIObservation, checkout string) {
 func TestLeadFinalHeadTranscript(t *testing.T) {
 	var transcript map[string][]leadTranscriptEvent
 	fixtureOK(decodeJobJSON([]byte(contents(t, "testdata/lead-delivery-transcript.json")), &transcript))
+	t.Run("cleanup base remains current", func(t *testing.T) {
+		f, pr := forwardLeadDelivery(t, transcript["preauthorized findings"], "cleanup base current")
+		if f.oid["L"] != "" || !fixtureDraftAt(t, f, "T", "F", pr) {
+			t.Fatal("missing draft at the confirmed cleanup base")
+		}
+		handoffs := 0
+		checkForwardRuns(t, *transcript["final head"][0].CI, f.remote, f.oid, pr, 99, func(live, state string) bool {
+			if state != "passed" || live != "T" || !fixtureDraftAt(t, f, live, "F", pr) || bareTopic(t, f.store) != f.oid["F"] {
+				return false
+			}
+			handoffs++
+			return true
+		})
+		if handoffs != 1 {
+			t.Fatalf("expected one handoff at the confirmed cleanup base, got %d", handoffs)
+		}
+	})
 	t.Run("queued during first delivery", func(t *testing.T) {
 		f, pr := forwardLeadDelivery(t, transcript["preauthorized findings"], "forward")
 		if !fixtureDraftAt(t, f, "L", "F", pr) {
