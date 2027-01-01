@@ -402,14 +402,20 @@ argv = ["./scripts/check-cli-offline"]
 failure_exits = [1]
 ```
 
-The implementation handoff runs `offline-go`, `status-collection`, then
-`check-cli`. The adapter expects the Linux amd64 checker (UID and GID
-65533), Go 1.27.4 and the image’s module seed. Managed Compose supplies a
-clean checkout with full history, an empty Git protocol allowlist, and
-no network or credentials. The adapter prepares private caches in guest
-scratch and runs `./scripts/check-cli` from the repository root. Exit 1
-reports a suite failure. Preflight failures exit 2 and block review as
-infrastructure failures.
+The implementation handoff runs `offline-go`, `status-collection`,
+`plugin-check`, then `check-cli`. The adapter expects the Linux amd64 checker
+(UID and GID 65533), Go 1.27.4 and the image’s module seed. Managed Compose
+supplies a clean checkout with full history, an empty Git protocol
+allowlist, and no network or credentials.
+
+From the checkout root, `./scripts/check-cli-offline` defaults to
+`--parallel`. After formatting and vet, two concurrent Go shards use
+private caches in guest scratch. Both must complete with matching plans
+before the enabled plugin smoke and CLI smoke run. For serial diagnostics,
+run `./scripts/check-cli-offline --serial` in the same checker to capture
+uncached Go test events under the same budget. Exit 1 reports a suite
+failure eligible for repair. Preflight, shard execution and evidence
+errors exit 2 and block review as infrastructure failures.
 
 For the plugin check, use Node.js 26.13.1 and npm 11.20.0. Install the locked
 validator tools, including Codex CLI 0.172.0.

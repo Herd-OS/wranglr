@@ -269,6 +269,27 @@ EOF
 	}
 }
 
+func TestHostedShardTimeoutLikeOutput(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	const pkg = "example.test/hosted"
+	if err := os.WriteFile("go.mod", []byte("module "+pkg+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("hosted_test.go", []byte(`package hosted
+import "testing"
+func TestLogsTimeout(t *testing.T) {
+	t.Log("expected diagnostic: panic: test timed out after 20m0s")
+}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(pkg, []string{"TestLogsTimeout"}, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOutcomes(t *testing.T) {
 	stream := func(enabled bool, actions ...string) error {
 		var buf bytes.Buffer
@@ -300,5 +321,141 @@ func TestOutcomes(t *testing.T) {
 	}
 	if stream(true, "start", start, skip, "pass") == nil {
 		t.Fatal("enabled smoke skipped")
+	}
+}
+
+func TestLocalFailureOrder(t *testing.T) {
+	checkFailure := func(actions string, names ...string) error {
+		if len(names) == 0 {
+			names = []string{"TestA", "TestB"}
+		}
+		v := newValidation(root, names, false, true, true)
+		if err := v.accept(event{Package: root, Action: "start"}); err != nil {
+			return err
+		}
+		for _, step := range strings.Fields(actions) {
+			action, test, _ := strings.Cut(step, ":")
+			e := event{Package: root, Action: action, Test: test}
+			switch action {
+			case "frame", "error-frame", "untyped-frame":
+				e.Action = "output"
+				e.Output = "=== RUN   " + test + "\n"
+				wire := map[string]string{
+					"Package": e.Package, "Test": e.Test,
+					"Action": e.Action, "Output": e.Output,
+				}
+				switch action {
+				case "frame":
+					wire["OutputType"] = "frame"
+				case "error-frame":
+					wire["OutputType"] = "error"
+				}
+				data, err := json.Marshal(wire)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(data, &e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := v.accept(e); err != nil {
+				return err
+			}
+		}
+		for _, out := range []string{"FAIL\n", "FAIL\t" + root + "\t0.01s\n"} {
+			if err := v.accept(event{Package: root, Action: "output", Output: out}); err != nil {
+				return err
+			}
+		}
+		if err := v.accept(event{Package: root, Action: "fail"}); err != nil {
+			return err
+		}
+		return v.finish()
+	}
+	for _, good := range []string{
+		"run:TestA fail:TestA run:TestB pass:TestB",
+		"run:TestA pause:TestA run:TestB pause:TestB cont:TestB cont:TestA run:TestA/sub run:TestA/sub/child fail:TestA/sub/child fail:TestA/sub pass:TestB fail:TestA",
+		"run:TestA run:TestA/sub pause:TestA/sub run:TestA/other pass:TestA/other cont:TestA/sub fail:TestA/sub fail:TestA run:TestB pass:TestB",
+	} {
+		if err := checkFailure(good); err != errFailure {
+			t.Fatalf("%s: %v", good, err)
+		}
+	}
+	for _, bad := range []string{
+		"run:TestA run:TestB fail:TestA pass:TestB",
+		"run:TestA pause:TestA run:TestB cont:TestA fail:TestA pass:TestB",
+		"run:TestA pause:TestA cont:TestA fail:TestA run:TestB pass:TestB",
+		"run:TestA pause:TestA run:TestB pass:TestB cont:TestA pause:TestA cont:TestA fail:TestA",
+		"run:TestA run:TestA/sub pause:TestA/sub cont:TestA/sub pause:TestA/sub cont:TestA/sub fail:TestA/sub fail:TestA run:TestB pass:TestB",
+		"run:TestA run:TestA/missing/child fail:TestA/missing/child fail:TestA run:TestB pass:TestB",
+		"run:TestA run:TestA/sub pass:TestA/sub run:TestA/sub/child fail:TestA/sub/child fail:TestA run:TestB pass:TestB",
+		"run:TestA run:TestA/sub pause:TestA/sub run:TestA/sub/child fail:TestA/sub/child cont:TestA/sub fail:TestA/sub fail:TestA run:TestB pass:TestB",
+	} {
+		if err := checkFailure(bad); err == nil || err == errFailure {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+
+	const overlapping = "run:TestA run:TestA/sub run:TestA/sub/child frame:TestA/sub/child fail:TestA/sub/child pass:TestA/sub fail:TestA"
+	for _, tc := range []struct {
+		name, actions, diagnostic string
+		names                     []string
+	}{
+		{"phases", "run:TestA pause:TestA cont:TestA fail:TestA run:FuzzA run:FuzzA/seed#0 pass:FuzzA/seed#0 pass:FuzzA run:Example pass:Example", "", []string{"TestA", "FuzzA", "Example"}},
+		{"paused-before-example", "run:TestA pause:TestA run:Example pass:Example cont:TestA fail:TestA", "out of order run: Example", []string{"TestA", "Example"}},
+		{"paused-before-fuzz", "run:TestA pause:TestA run:FuzzA pass:FuzzA cont:TestA fail:TestA", "out of order run: FuzzA", []string{"TestA", "FuzzA"}},
+		{"fuzz-after-example", "run:TestA fail:TestA run:Example pass:Example run:FuzzA pass:FuzzA", "out of order run: FuzzA", []string{"TestA", "FuzzA", "Example"}},
+		{"unfinished-child", "run:TestA run:TestA/sub run:TestA/sub/child fail:TestA/sub", "unfinished children of TestA/sub", []string{"TestA"}},
+		{"literal-label-before-prefix", "run:TestA run:TestA/sub/child frame:TestA/sub/child pause:TestA/sub/child run:TestA/sub pass:TestA/sub cont:TestA/sub/child fail:TestA/sub/child fail:TestA", "", []string{"TestA"}},
+		{"literal-label-after-prefix", "run:TestA run:TestA/sub pass:TestA/sub run:TestA/sub/child frame:TestA/sub/child fail:TestA/sub/child fail:TestA", "", []string{"TestA"}},
+		{"overlap-typed-frame", overlapping, "", []string{"TestA"}},
+		{"overlap-error-frame", strings.Replace(overlapping, "frame:", "error-frame:", 1), "invalid run frame type", []string{"TestA"}},
+		{"overlap-untyped-frame", strings.Replace(overlapping, "frame:", "untyped-frame:", 1), "invalid run frame type", []string{"TestA"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkFailure(tc.actions, tc.names...)
+			if tc.diagnostic == "" {
+				if err != errFailure {
+					t.Fatalf("expected verified failure, got %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("expected %q, got %v", tc.diagnostic, err)
+			}
+		})
+	}
+}
+
+func TestLocalTimeoutFragments(t *testing.T) {
+	const panicLine = "panic: test timed out after 20m0s\n"
+	for split := 1; split < len(panicLine); split++ {
+		v := newValidation(root, []string{"TestA"}, false, true, true)
+		var err error
+		for _, e := range []event{
+			{Package: root, Action: "start"},
+			{Package: root, Test: "TestA", Action: "run"},
+			{Package: root, Test: "TestA", Action: "output", Output: panicLine[:split]},
+			{Package: root, Test: "TestA", Action: "output", Output: panicLine[split:]},
+			{Package: root, Test: "TestA", Action: "output", Output: "testing.(*M).startAlarm.func1()\n"},
+			{Package: root, Action: "output", Output: "FAIL\t" + root + "\t20.000s\n"},
+			{Package: root, Action: "fail"},
+		} {
+			if err = v.accept(e); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			err = v.finish()
+		}
+		if err == nil || err == errFailure {
+			t.Fatalf("accepted runtime termination with a split panic at %d: %v", split, err)
+		}
+	}
+	// cmd/go adds its kill diagnostic before the package summary, so it
+	// cannot complete the ordinary failure trailer even if FAIL was printed.
+	for _, line := range []string{"*** Test killed with quit: ran too long (21m0s).\n", "*** Test killed: ran too long (21m0s).\n"} {
+		v := validation{pkg: root, local: true, raw: true, started: true, failed: true, footer: true}
+		if err := v.accept(event{Package: root, Action: "output", Output: line}); err == nil {
+			t.Fatalf("accepted kill diagnostic in failure trailer: %q", line)
+		}
 	}
 }

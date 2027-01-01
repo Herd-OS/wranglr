@@ -59,8 +59,17 @@ cmp -s go.mod "$scratch/go.mod" && cmp -s go.sum "$scratch/go.sum" ||
   fail 'offline dependencies require module file changes'
 
 if [ "$#" -eq 0 ]; then
-  exec ./scripts/check-cli
+  set -- --parallel
 fi
-[ "$#" -eq 1 ] && [ "$1" = --focused ] || fail 'expected no arguments or --focused'
-go build -o "$scratch/focused" ./scripts/focused || fail 'cannot build focused selector'
-exec "$scratch/focused"
+[ "$#" -eq 1 ] || fail 'expected no arguments, --parallel, --serial or --focused'
+case "$1" in
+  --parallel|--serial)
+    [ -x ./scripts/check-cli-full ] || fail 'missing offline full checker'
+    exec ./scripts/check-cli-full "$1" "$scratch"
+    ;;
+  --focused)
+    go build -o "$scratch/focused" ./scripts/focused || fail 'cannot build focused selector'
+    exec "$scratch/focused"
+    ;;
+  *) fail 'expected --parallel, --serial or --focused' ;;
+esac

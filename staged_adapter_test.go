@@ -59,7 +59,7 @@ if [ "$#" -eq 0 ]; then`, runtime.GOROOT(), filepath.Join(t.TempDir(), "build"))
 		"value.go":                  "package main\nconst value=false\n",
 		"value_test.go":             "package main\nimport \"testing\"\nfunc TestSibling(t *testing.T){}\n",
 		"scripts/check-cli-offline": offline, "scripts/focused/main.go": selector,
-		"scripts/check-cli": "#!/bin/sh\ntest -z \"$WRANGLR_CHECK_BASE_OID\" || exit 2\necho full-suite\n",
+		"scripts/check-cli-full": "#!/bin/sh\ntest -z \"$WRANGLR_CHECK_BASE_OID\" || exit 2\necho full-suite\n",
 	} {
 		file := filepath.Join(f.root, path)
 		fixtureOK(os.MkdirAll(filepath.Dir(file), 0700))
