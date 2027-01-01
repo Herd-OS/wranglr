@@ -26,12 +26,13 @@ check_case() {
   mkdir -p "$fixture/scripts"
   cp go.mod go.sum "$fixture/"
   cp scripts/check-cli-offline "$fixture/scripts/"
-  cat > "$fixture/scripts/check-cli" <<SUITE
+  cp scripts/check-cli "$fixture/scripts/"
+  cat > "$fixture/scripts/check-cli-full" <<SUITE
 #!/bin/sh
 echo invoked > ../$1.invoked
 exit $2
 SUITE
-  chmod +x "$fixture/scripts/check-cli"
+  chmod +x "$fixture/scripts/check-cli-full"
   (
     cd "$fixture"
     git init -q

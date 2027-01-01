@@ -1,0 +1,84 @@
+#!/bin/sh
+# Full lanes share the offline adapter's verified scratch and toolchain.
+set -eu
+lane=$1
+scratch=$2
+echo "offline Go suite $lane"
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+  printf 'Run gofmt on these files:\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+echo 'formatting passed'
+go vet ./...
+echo 'vet passed'
+unset WRANGLR_PLUGIN_SMOKE
+case "$lane" in
+  --serial)
+    go test -count=1 -json -timeout 20m ./...
+    ;;
+  --parallel)
+    go build -o "$scratch/goshard" ./scripts/goshard || exit 2
+    go build -o "$scratch/offline" ./scripts/offline || exit 2
+    for index in 0 1; do
+      dir="$scratch/$index"
+      mkdir -m 700 "$dir" &&
+        mkdir -m 700 "$dir/home" "$dir/cache" "$dir/config" "$dir/build" "$dir/go" "$dir/tmp" &&
+        cp -R "$GOMODCACHE" "$dir/modules" || exit 2
+    done
+    # A signal sent to the adapter alone must also reach the coordinator.
+    # An interrupted wait returns before its child, so wait again for cleanup.
+    interrupted=0
+    coordinator=
+    interrupt() {
+      interrupted=1
+      if [ -n "$coordinator" ]; then
+        kill -TERM "$coordinator" 2>/dev/null || :
+      fi
+    }
+    trap interrupt HUP INT TERM
+    "$scratch/offline" "$scratch" &
+    coordinator=$!
+    if [ "$interrupted" = 1 ]; then interrupt; fi
+    status=0
+    wait "$coordinator" || status=$?
+    if [ "$interrupted" = 1 ]; then
+      trap '' HUP INT TERM
+      wait "$coordinator" 2>/dev/null || :
+      exit 2
+    fi
+    trap - HUP INT TERM
+    case "$status" in
+      0) ;;
+      1) exit 1 ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  *) exit 2 ;;
+esac
+echo 'enabled plugin smoke'
+WRANGLR_PLUGIN_SMOKE=1 go test -count=1 -json -run '^TestPluginInstallSmoke$' .
+out=$(mktemp -d "$scratch"/wranglr-cli.XXXXXXXX)
+trap 'rm -rf "$out"' EXIT
+go build -o "$out/wranglr" .
+
+mkdir "$out/empty-bin"
+(
+  cd "$out"
+  env -i PATH="$out/empty-bin" ./wranglr --version >stdout 2>stderr
+  printf '%s\n' 'wranglr 0.0.0-dev' | cmp - stdout
+  test ! -s stderr
+
+  rejected_status=0
+  env -i PATH="$out/empty-bin" ./wranglr --help extra >stdout 2>stderr || rejected_status=$?
+  test "$rejected_status" -eq 2
+  test ! -s stdout
+  grep -Fq 'wranglr --help' stderr
+
+  rejected_status=0
+  env -i PATH="$out/empty-bin" ./wranglr compose-v2 inventory >stdout 2>stderr || rejected_status=$?
+  test "$rejected_status" -eq 1
+  test ! -s stdout
+  grep -Fq 'wranglr.toml' stderr
+)
+echo 'CLI smoke passed'
