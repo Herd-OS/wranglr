@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -272,6 +273,7 @@ func readLocalCandidateEvidence(dir string, out jobOutcome, imported inspectedDe
 }
 
 type verifiedLocalOrigin struct {
+	preDraft *preDraftBinding
 	book     cookbook
 	out      jobOutcome
 	store    planningGit
@@ -308,6 +310,7 @@ func (origin verifiedLocalOrigin) verifyLocalOrigin(ctx context.Context, dir, sc
 			return origin, err
 		}
 	}
+	origin.preDraft = pre
 	if *d.PlanningSeconds >= *p.Limits.ActiveSeconds-*origin.out.Consumption.ActiveSeconds {
 		return origin, errors.New("local repair has insufficient remaining active allowance")
 	}
@@ -413,23 +416,13 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 	if err != nil {
 		return preparedPlan{}, err
 	}
-	// The request identifies evidence. Only the original seal supplies authority.
-	var pre *preDraftBinding
+	// Snapshot the Lead's expectations. verifyLocalOrigin checks them against
+	// the sealed grant and terminal before returning a confirmed binding.
+	var proposed *preDraftBinding
 	if expected != nil {
-		handoff := handoffDigest(p)
-		if !p.hasPreDraftGrant() || expected.handoff != handoff {
-			return preparedPlan{}, errors.New("private repair does not match the original draft handoff and allowance")
-		}
-		reviews := make(map[string]string, len(origin.out.Reviews))
-		for _, review := range origin.out.Reviews {
-			reviews[review.Pass] = review.EvidenceSHA256
-		}
-		if !reflect.DeepEqual(expected.reviews, reviews) {
-			return preparedPlan{}, errors.New("private pre-draft review binding changed")
-		}
-		pre = &preDraftBinding{Handoff: handoff, Reviews: reviews}
+		proposed = &preDraftBinding{Handoff: expected.handoff, Reviews: maps.Clone(expected.reviews)}
 	}
-	origin, err = origin.verifyLocalOrigin(ctx, dir, scratch, p, d, pre, nil)
+	origin, err = origin.verifyLocalOrigin(ctx, dir, scratch, p, d, proposed, nil)
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -442,7 +435,7 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 		Base: p.BaseID, SpecCommit: p.CommitID, SpecEntry: origin.entry, SpecPath: p.SpecPath, SpecSHA256: p.Approval.Binding.SHA256,
 		Decision: d.continuationDecision,
 		Carried:  planningConsumption{origin.out.Consumption.Corrections, new(*origin.out.Consumption.ActiveSeconds + *d.PlanningSeconds)},
-		Local:    &localContinuationRecord{PreDraft: pre, Origin: origin.evidence, Groups: d.Groups},
+		Local:    &localContinuationRecord{PreDraft: origin.preDraft, Origin: origin.evidence, Groups: d.Groups},
 	}
 	r.Seed = filepath.Join(filepath.Dir(dir), "continuation-seed-"+r.ID)
 	if err := writeLocalContinuation(dir, localReservationPin, r.digest(), r); err != nil {

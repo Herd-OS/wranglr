@@ -52,7 +52,14 @@ func TestManagedLocalReviewRepair(t *testing.T) {
 
 func setupLocalReviewOrigin(t, owner *testing.T, scenario, git string) (fixture, approvedPlan, jobOutcome) {
 	t.Helper()
-	f, brief := managedPlanningFixtureWithOwner(t, owner, true, []string{"verify", "literal"})
+	checks := []string{"verify", "literal"}
+	if scenario == "local-private-checks" {
+		checks = repairCheckNames
+	}
+	f, brief := managedPlanningFixtureWithOwner(t, owner, true, checks)
+	if scenario == "local-private-checks" {
+		seedPrivateCheckInputs(t, f, &brief)
+	}
 	log := installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), git)
 	defer checkLocalRemoteTripwire(t, "original job", log)
 	brief.Limits = planningLimits{new(int64(0)), new(int64(14400)), ""}
@@ -74,6 +81,9 @@ func setupLocalReviewOrigin(t, owner *testing.T, scenario, git string) (fixture,
 	spec, fault := "# Application behavior\n\nVerify each approved application input.\n", "rounds-original"
 	if scenario == "four-blockers" {
 		spec, fault = privateRepairSpec, "rounds-local-four-original"
+	}
+	if scenario == "local-private-checks" {
+		spec, fault = privateRepairSpec, "rounds-private-original"
 	}
 	writeDraft(t, prepared, spec)
 	approval := reviewDraft(t, prepared)

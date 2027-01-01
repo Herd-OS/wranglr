@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -109,7 +110,40 @@ func TestCappedPrivateReview(t *testing.T) {
 	checkLocalRemoteTripwire(t, "capped repair", origin.remoteLog)
 }
 
+func testLocalOnlyAdmission(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	_, p, out := setupLocalReviewOrigin(t, t, "local-private-checks", fixtureValue(exec.LookPath("git")))
+	prior := fixtureValue(verifiedContinuationTerminal(t.Context(), p.directory(), p, out.Candidate))
+	assertPrivateChecks(t, p, prior)
+	book := fixtureValue(p.currentCookbook())
+	fixtureOK(p.preDraftChecks(book.Config, fixtureValue(book.Config.resolveImplementationChecks(p.RequiredChecks))))
+	d := fourBlockerDecision(t, p, prior, false)
+	fixtureOK(d.verifyPrivateGroups(prior, privateRepairSpec, true))
+	if p.DraftIntent != nil || p.hasPreDraftGrant() {
+		t.Fatal("expected local-only original")
+	}
+	refusedPrivateWriter(t, p, preDraftDecision{d, preDraftBinding{handoffDigest(p), ownerFixtureDigests(prior)}}, "exact pre-draft repair grant")
+
+	var child preparedPlan
+	planSuccess(t, d, &child, "prepare", "--managed-local-review-repair")
+	var review reviewProposal
+	planSuccess(t, nil, &review, "review", child.JobID)
+	if child.RepairProof.PreDraft || review.LocalRepair == nil || !review.LocalRepair.LocalOnly {
+		t.Fatal("expected a separate local repair review")
+	}
+	approval := planningApproval{Binding: review.Binding, Decision: "owner approved local repair", Consumption: child.RepairProof.Carried}
+	planFails(t, approval, "distinct owner decision", "seal", child.JobID)
+	approval.LocalRepairSHA256 = review.LocalRepair.Digest
+	original := approval
+	original.Decision = p.Approval.Decision
+	planFails(t, original, "distinct owner decision", "seal", child.JobID)
+	var sealed approvedPlan
+	planSuccess(t, approval, &sealed, "seal", child.JobID)
+	assertAbsent(t, filepath.Join(p.directory(), localClaimPin))
+}
+
 func TestJobStatusRecoveredRepairGrantAdmission(t *testing.T) {
+	t.Run("local only", testLocalOnlyAdmission)
 	origin := runOriginWithChecks(t, t, "rounds-private-original", privateRepairSpec, grantRepair, repairCheckNames, false)
 	ctx, p := t.Context(), origin.plan
 	dir := p.directory()
@@ -121,6 +155,23 @@ func TestJobStatusRecoveredRepairGrantAdmission(t *testing.T) {
 	fixtureOK(d.verifyPrivateGroups(prior, privateRepairSpec, true))
 	fixtureOK(want.verify(dir, p, d, prior, fixtureValue(p.currentCookbook()), nil))
 	fixtureOK(unusedPrivateSlot(dir))
+	t.Run("different handoff", func(t *testing.T) {
+		other := digestBytes([]byte("different handoff"))
+		if other == expected.handoff {
+			t.Fatal("expected a different handoff digest")
+		}
+		refusedPrivateWriter(t, p, preDraftDecision{d, preDraftBinding{other, expected.reviews}}, "original draft handoff")
+	})
+	t.Run("missing review", func(t *testing.T) {
+		reviews := ownerFixtureDigests(prior)
+		delete(reviews, prior.Reviews[0].Pass)
+		refusedPrivateWriter(t, p, preDraftDecision{d, preDraftBinding{expected.handoff, reviews}}, "complete verified review set")
+	})
+	t.Run("additional review", func(t *testing.T) {
+		reviews := ownerFixtureDigests(prior)
+		reviews["additional"] = prior.Reviews[0].EvidenceSHA256
+		refusedPrivateWriter(t, p, preDraftDecision{d, preDraftBinding{expected.handoff, reviews}}, "complete verified review set")
+	})
 	record := func(name string) string { return contents(t, filepath.Join(dir, name)) }
 	original := map[string]string{}
 	for _, name := range []string{handoffFile, draftDecisionFile, draftReviewFile, jobRecordFile, jobCleanupFile} {
