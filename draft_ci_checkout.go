@@ -18,8 +18,11 @@ var ciGitCommand = regexp.MustCompile(`(?i)\[command\]|\bgit(?:\.exe)?(?:\s|$)`)
 var ciHeadAt = regexp.MustCompile(`^HEAD is now at ([0-9a-f]{4,40})(?: (.+))?$`)
 var ciHeadValue = regexp.MustCompile(`^HEAD\s*[:=]\s*([0-9a-f]{4,40})$`)
 var ciScopeLabel = regexp.MustCompile(`(?i)\b(?:GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|CONFIG\w*)|sparse-checkout|repository|ref|path)\s*[:=]`)
-var ciHeadLabel = regexp.MustCompile(`(?i)\bHEAD\b|\b(?:revision|commit|sha|oid)\b\s*(?:[:=]|is\b|at\b|detached\b|[0-9a-f]{4,}\b)|\bswitching to\b`)
+var ciHeadWord = regexp.MustCompile(`(?i)\bHEAD\b`)
+var ciSubjectCommand = regexp.MustCompile(`(?i)\[command\]|/git(?:\.exe)?\s|\bgit(?:\.exe)?\s+(?:-|(?:checkout|switch|reset|restore|worktree|sparse-checkout|fetch|pull|clone|init|config|remote|submodule|merge|rebase|log|rev-parse|update-ref|symbolic-ref|read-tree|checkout-index)\b)`)
+var ciHeadLabel = regexp.MustCompile(`(?i)\bHEAD\b\s*(?:[:=]|detached\b|is now at\b|(?:is\s+|at\s+)?[0-9a-f]{4,}\b)|\b(?:revision|commit|sha|oid)\b\s*(?:[:=]|is\b|at\b|detached\b|[0-9a-f]{4,}\b)|\bswitching to\b`)
 var ciRevisionOutput = regexp.MustCompile(`(?i)[0-9a-f]{40}`)
+var ciFetchRow = regexp.MustCompile(`^(?:[*+!=t-]\s+(?:\[|branch\b|.*->)|[0-9a-f]+\.\.[0-9a-f]+\s+.*->)`)
 var ciFetchResult = regexp.MustCompile(`^\* (?:\[new ref\]|branch)\s+([0-9a-f]{40})\s+-> (\S+)$`)
 var ciUnsupportedGroup = regexp.MustCompile(`(?i)^##\[group\].*\b(?:sparse[- ]checkout|lfs|submodules?|rest|removing auth)\b`)
 var ciVersion = regexp.MustCompile(`^git version [0-9]+(?:\.[0-9]+){2,3}(?: \(Apple Git-[0-9.]+\))?$`)
@@ -167,12 +170,16 @@ func (out *ciCheckoutOutput) accept(line string, d ciDelivery, direct bool, pull
 		if !direct && match[2] == "Merge "+d.Head+" into "+d.Base {
 			return true
 		}
-		return !ciCheckoutMarker(match[2])
+		return !ciSubjectCommand.MatchString(match[2]) && !ciCheckoutEvidence(match[2])
 	}
 	if match := ciHeadValue.FindStringSubmatch(line); match != nil {
 		return out.agree(match[1])
 	}
-	if match := ciFetchResult.FindStringSubmatch(line); match != nil {
+	if ciFetchRow.MatchString(line) {
+		match := ciFetchResult.FindStringSubmatch(line)
+		if match == nil {
+			return false
+		}
 		if direct {
 			return strings.HasPrefix(line, "* branch ") && match[2] == "FETCH_HEAD" && out.agree(match[1])
 		}
@@ -195,7 +202,7 @@ func (out *ciCheckoutOutput) accept(line string, d ciDelivery, direct bool, pull
 		return true
 	}
 	if path, ok := strings.CutPrefix(line, "Initialized empty Git repository in "); ok {
-		return ciRunnerPath.MatchString(strings.TrimSuffix(path, "/")) && strings.HasSuffix(path, "/.git/")
+		return out.workspace != "" && path == out.workspace+"/.git/"
 	}
 	if path, ok := strings.CutPrefix(line, "Temporarily overriding HOME='"); ok {
 		path, ok = strings.CutSuffix(path, "' before making global git config changes")
@@ -207,8 +214,13 @@ func (out *ciCheckoutOutput) accept(line string, d ciDelivery, direct bool, pull
 // At second precision setup and the next step can overlap checkout. Their
 // output cannot supply a second checkout, input selection or revision.
 func ciCheckoutMarker(line string) bool {
+	return ciGitCommand.MatchString(line) || ciHeadWord.MatchString(line) || ciCheckoutEvidence(line)
+}
+
+// A commit subject can mention Git or HEAD in ordinary prose.
+func ciCheckoutEvidence(line string) bool {
 	line = strings.TrimSpace(line)
-	if ciUnsupportedGroup.MatchString(line) || strings.HasPrefix(line, "##[group]Run actions/checkout@") || ciScopeLabel.MatchString(line) || ciHeadLabel.MatchString(line) || ciRevisionOutput.MatchString(line) || ciGitCommand.MatchString(line) {
+	if ciUnsupportedGroup.MatchString(line) || strings.HasPrefix(line, "##[group]Run actions/checkout@") || ciScopeLabel.MatchString(line) || ciHeadLabel.MatchString(line) || ciRevisionOutput.MatchString(line) || ciFetchRow.MatchString(line) {
 		return true
 	}
 	return ciCheckoutInput(line)

@@ -1157,19 +1157,30 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			body = strings.ReplaceAll(body, "/usr/bin/git ", "/opt/homebrew/bin/git ")
 			log := runner(direct, f.Head, body)
 			log = strings.Replace(log, closeNext, echo+"  env:\n"+echo+"    CANDIDATE_COMMIT: "+f.Head+"\n"+closeNext, 1)
-			for _, wrong := range []bool{false, true} {
-				f.logs[25] = log
-				if wrong {
-					f.logs[25] = strings.Replace(log, f.Head+" -> FETCH_HEAD", f.Base+" -> FETCH_HEAD", 1)
-				}
+			for _, tc := range []struct {
+				from, to string
+				pass     bool
+			}{
+				{"subject", "subject", true},
+				{"subject", "Improve Git compatibility", true},
+				{"subject", "Handle repositories where HEAD is missing", true},
+				{"subject", "Validate checkout markers through the next runner input group and corroborate HEAD", true},
+				{"subject", "notice: HEAD is now at " + f.Base[:7], false},
+				{"subject", "notice: git switch other", false},
+				{"subject", "[command]git co other", false},
+				{"subject", "notice: path: other", false},
+				{f.Head + " -> FETCH_HEAD", f.Base + " -> FETCH_HEAD", false},
+			} {
+				f.logs[25] = strings.Replace(log, tc.from, tc.to, 1)
 				f.Policy.Deadline = f.nowAt.Add(time.Second)
-				if r := f.result(); (r.Disposition == "green") == wrong || !wrong && ciFind(t, r, "release-candidate (ubuntu-latest, linux_amd64)").Tested != f.Head {
-					t.Fatal(r.Disposition)
+				if r := f.result(); (r.Disposition == "green") != tc.pass || tc.pass && ciFind(t, r, "release-candidate (ubuntu-latest, linux_amd64)").Tested != f.Head {
+					t.Errorf("%q: %s", tc.to, r.Disposition)
 				}
 			}
 		})
 		const removing = "##[group]Removing auth"
 		for name, replacement := range map[string][2]string{
+			"wrong init banner":        {"repository in /home/runner/work/project/project/.git/", "repository in /other/project/.git/"},
 			"unsafe init":              {"init /home", "init /../home"},
 			"extra init argument":      {"init /home", "init --bare /home"},
 			"extra progress":           {"--progress --depth", "--progress --progress --depth"},
@@ -1192,6 +1203,10 @@ func TestDraftCIObserverContinuation(t *testing.T) {
 			"supported runner":         {},
 			"wrong pull":               {"pull/4/merge", "pull/5/merge"},
 			"wrong fetch":              {"+" + f.merge, "+" + f.Head},
+			"conflicting fetch scope":  {f.merge + " -> pull/4/merge", "refs/pull/5/merge -> pull/5/merge"},
+			"unsupported fetch row":    {"[new ref]         " + f.merge, "[new branch]      main"},
+			"invalid fetch source":     {f.merge + " ->", "invalid ->"},
+			"wrong fetch destination":  {"-> pull/4/merge", "-> pull/5/merge"},
 			"wrong fetch output":       {f.merge + " ->", f.Base + " ->"},
 			"wrong merge subject":      {"into " + f.Base, "into " + f.Head},
 			"extra config argument":    {"gc.auto 0", "gc.auto 0 --file other"},
