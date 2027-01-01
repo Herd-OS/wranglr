@@ -161,13 +161,11 @@ func (r ciRows) boundary(g ciGate, d ciDelivery) bool {
 		if !ok || cmd == "" {
 			return false
 		}
-		if len(r) > 1 {
-			if !r.take(cmd) && !r.take("  "+cmd) && !r.take("\x1b[36;1m"+cmd+"\x1b[0m") {
-				return false
-			}
-			if !r.take("  shell: /usr/bin/bash -e {0}") && !r.take("  shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}") {
-				return false
-			}
+		if !r.take(cmd) && !r.take("  "+cmd) && !r.take("\x1b[36;1m"+cmd+"\x1b[0m") {
+			return false
+		}
+		if !r.take("  shell: /usr/bin/bash -e {0}") && !r.take("  shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}") {
+			return false
 		}
 	case strings.HasPrefix(name, "Run actions/setup-go@"):
 		if !r.take("  with:", "    go-version-file: go.mod", "    cache: false") {

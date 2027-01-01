@@ -401,7 +401,12 @@ func checkIndependentWorkflow(t *testing.T) {
 	f.responses["check-runs/145"] = check
 	f.responses["actions/runs/42/attempts/4/jobs?per_page=100&page=1"] = ciJSON{"jobs": []ciJSON{ciCopy(job)}, "total_count": 1}
 	f.responses["check-suites/41/check-runs?filter=all&per_page=100&page=1"] = ciJSON{"check_runs": []ciJSON{ciCopy(check)}, "total_count": 1}
-	f.logs[45] = f.checkoutLog(name, "Run true", f.Head)
+	const next = "2027-01-01T00:00:01.123Z "
+	const shell = "  shell: /usr/bin/bash -e {0}"
+	const end = "##[endgroup]"
+	raw := f.checkoutLog(name, "Run true", f.Head)
+	full := strings.Replace(raw, next+end, next+"true\n"+next+shell+"\n"+next+end+"\n"+next+"ok", 1)
+	f.logs[45] = full
 	if r := f.result(); r.Disposition != "green" {
 		t.Fatal(r)
 	}
@@ -414,14 +419,12 @@ func checkIndependentWorkflow(t *testing.T) {
 	}
 	t.Run("checkout progress", func(t *testing.T) {
 		const start = "2027-01-01T00:00:00Z "
-		const next = "2027-01-01T00:00:01.123Z "
-		raw := f.logs[45]
-		defer func() { f.logs[45] = raw }()
+		defer func() { f.logs[45] = full }()
 		f.logs[45] = start + "Complete job name: additional\n" + strings.NewReplacer(
 			"From https://", "Receiving objects: 100% (5/5), done.\n"+start+"From https://",
 			"Note: switching", "Updating files: 100% (3/3), done.\n"+start+"Note: switching",
-			next+"##[endgroup]", next+"\x1b[36;1mtrue\x1b[0m\n"+next+"  shell: /usr/bin/bash -e {0}\n"+next+"##[endgroup]",
-		).Replace(raw)
+			next+"true", next+"\x1b[36;1mtrue\x1b[0m",
+		).Replace(full)
 		r := f.result()
 		e := ciFind(t, r, name)
 		if r.Disposition != "green" || e.Tested != f.Head || e.RevisionKind != "source" {
@@ -429,19 +432,11 @@ func checkIndependentWorkflow(t *testing.T) {
 		}
 	})
 	t.Run("shell boundary", func(t *testing.T) {
-		const next = "2027-01-01T00:00:01.123Z "
-		const shell = "  shell: /usr/bin/bash -e {0}"
-		const end = "##[endgroup]"
-		raw := f.logs[45]
-		defer func() { f.logs[45] = raw }()
-		full := strings.Replace(raw, next+end, next+"true\n"+next+shell+"\n"+next+end+"\n"+next+"ok", 1)
-		f.logs[45] = full
-		if r := f.result(); r.Disposition != "green" {
-			t.Fatal(r)
-		}
+		defer func() { f.logs[45] = full }()
 		for _, tc := range []struct{ from, to string }{
 			{next + "true", next + "false"},
 			{next + "true", next + "true\n" + next + "true"},
+			{next + "true\n" + next + shell + "\n", ""},
 			{next + shell + "\n", ""},
 			{next + end + "\n", ""},
 			{next + "ok", next + f.Base},
