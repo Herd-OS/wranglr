@@ -11,6 +11,38 @@ For a local-only handoff, report PR CI as not observed. With authorized access
 unavailable, preserve the accepted delivery and report the publication or CI
 blocker.
 
+## Run the observer
+
+Use the read-only observer only after verifying the existing authority and
+confirmed delivery. No additional approval is needed for covered reads.
+Build private `ci.json` from those records. Copy the original `job` and
+`decision` identifiers, `destination` (the approved draft intent),
+`delivery_git_dir`, `pr` (repository_id, number, node_id, url), boolean
+`draft`, `original_base` B, independently accepted `accepted_base` T and
+`source` H. Never fill a pin from a new live observation.
+
+In `policy` supply the approved numeric `checks_workflow_id` and Actions
+`app_id`, exact approved signed-log HTTPS hostnames in `log_hosts`, and any
+earlier job or user wall `deadline` in RFC 3339. The built-in Checks policy
+pins the workflow bytes, checkout inputs, Linux dependencies, macOS and
+plugin jobs. Include every additional approved brief/config gate in
+`additional`, keyed by exact job name. Each entry pins `workflow_id`, `path`,
+`sha256` of approved workflow bytes, `checkout_pin` (full action OID),
+`direct_head` (true for explicit source checkout, false for PR merge), and
+the exact approved `project_step` name if known. Require the first action
+to be that checkout with credentials persistence disabled. Use the Checks
+pins and direct head for required release-candidate matrix jobs. Unknown
+required gates block until their approved policy is available.
+
+The observer reads the numbered PR rollup and per-context required flags
+together. Keep its JSON private alongside the input. Wait in the foreground
+for up to two hours per verified head, clipped to the earlier deadline.
+Passive waits spend no repair allowance or active repair time. Resume by
+rechecking the binding and running the same command with fresh evidence.
+After any authorized update start over with the new confirmed head.
+Publication alone leaves CI incomplete. Report the PR, source and each
+tested revision separately from local results.
+
 ## Bind the check evidence
 
 For an explicitly authorized [owner follow-up](recovery.md#later-owner-follow-up),
@@ -238,7 +270,8 @@ after linked acceptance above.
   by authorized read. Report CI as pending for this new head. Stop on an
   uncertain effect or concurrent movement. Preserve the draft and leave
   readiness, review requests and merge to the owner.
-- Observe CI for `Fr` from the beginning. Repeat repair only for new bound
+- Run `wranglr job observe-draft-ci draft < ci.json` again for `Fr` from the
+  beginning. Require green before completion. Repeat repair only for new bound
   actionable evidence within the original allowance. Hand back the draft URL
   and state, accepted base, original and linked job/commit identities, gate
   attempts and tested revisions, appendix and digest, verification and cleanup,

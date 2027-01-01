@@ -271,6 +271,10 @@ push. Apply the same durable intent and fast-forward lease rules. State is
 an observation, so if it changes during an effect keep both observations and
 stop. Never change review state, request review, comment or merge.
 
+After confirming the authorized open or update and verifying the final head,
+release effect locks. Run `wranglr job observe-draft-ci follow-up < ci.json`
+with the [recorded delivery and policy](final-head.md#run-the-observer).
+Require exit zero and `Disposition` equal to `green` for completion.
 Observe CI read-only at the exact follow-up head using every existing
 final-head evidence join and tested-revision check, with the pinned
 draft/ready state substituted only for the draft observation predicate.

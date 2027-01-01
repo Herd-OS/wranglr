@@ -848,18 +848,18 @@ current attempt, `go (ubuntu-latest)`, `go (macos-latest)`, `plugin-check` and
 all additional required gates. Verify each direct checkout or actual merge with ordered
 parents `B, F` under that policy. Retain source and tested revisions separately. Run
 `wranglr job verify-managed-draft-handoff ORIGINAL_JOB < handoff.json`.
-Construct that private JSON object from the Lead's verified results.
+Construct that private JSON object from the confirmed cleanup and approved policy.
 
 - Keep the command's complete JSON as `initial`. Record the independent
   draft observation in `observation` using the same fields as
   `initial.cleanup_push.after`, plus the verbatim historical link in
   `appendix`. Include exact creation metadata and raw appendix digest.
-- Supply the full `source` OID and the Lead's `disposition`. Only `passed`
-  can qualify. Keep the complete per-gate and checkout evidence in the
-  private Lead observation described in the policy. The command checks
-  the binding and repeats the draft reads. It cannot qualify CI itself.
+- Supply the full `source` OID and [observer policy](final-head.md#run-the-observer)
+  as `policy`. Omit `disposition`. The command runs the shared observer
+  against the sealed destination after releasing the lock. Only its green
+  result qualifies CI. Retain the JSON evidence on stderr privately.
 
-The adapter repeats confirmed finalization read-only after CI reads and
+The adapter repeats confirmed finalization read-only before polling and
 immediately at handoff. Require exit zero and `{"eligible":true}`. Keep pending results
 pending. Missing, ambiguous, stale or failed evidence or drift blocks completion.
 Report completion only when all gates succeed. Report the open draft URL,
@@ -917,8 +917,12 @@ cleanup and Lead acceptance result, downstream changes or stale specs, and the
 draft URL or publication decision/blocker. Check the final Git boundaries and
 run any required, available affected non-CI checks in the approved environment.
 Report checks at `C` and `F` separately. On the unpublished path, record
-PR CI as not observed. For the authorized draft, follow
-[final-head CI and bounded repair](final-head.md) before handoff.
+PR CI as not observed. For the authorized draft, release effect locks after
+the confirmed final update and verification above. Run
+`wranglr job observe-draft-ci draft < ci.json` using the
+[recorded delivery and policy](final-head.md#run-the-observer).
+Require exit zero and `Disposition` equal to `green` before handoff.
+Follow [final-head CI and bounded repair](final-head.md) for failures.
 Leave readiness, review requests and merging to the owner.
 
 ### Completed local delivery

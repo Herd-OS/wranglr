@@ -33,6 +33,7 @@ var cliVersion = "wranglr 0.0.0-dev"
 const forkUsage = "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n"
 
 type cli struct {
+	ciReads        *ciReads
 	pluginHome     pluginClient
 	finalRemote    finalizationRemote
 	confirmedOnly  bool

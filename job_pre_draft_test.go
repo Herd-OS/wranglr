@@ -14,6 +14,9 @@ import (
 )
 
 func TestManagedPrivatePreDraftRepair(t *testing.T) {
+	runPrivatePreDraftRepair(t, testRepairedDraftCI)
+}
+func runPrivatePreDraftRepair(t *testing.T, check func(*testing.T, approvedPlan, string, finalizationResult, string, *fixtureContinuationRemote)) {
 	plan := repairCheckPlan
 	requireOwnerFixtureHost(t)
 	transcript := contents(t, "testdata/lead-delivery-transcript.json")
@@ -652,7 +655,7 @@ if grep -qx 'native turn' "$HOME/docker-trace" 2>/dev/null; then touch "$HOME/fi
 			t.Fatal("repaired receipt changed")
 		}
 		assertPrivateChecks(t, p, out)
-		testRepairedDraftCI(t, p, store, final, transcript, remote)
+		check(t, p, store, final, transcript, remote)
 		again := fixtureValue(finalizeManagedDraft(ctx, p.JobID, remote))
 		if again.Final != final.Final || remote.creationCount != 1 || !slices.Equal(remote.oldValues, []string{"", out.Candidate}) || remote.body != body {
 			t.Fatal("re-entry changed publication")
@@ -900,9 +903,10 @@ func testRepairedDraftCI(t *testing.T, p approvedPlan, store string, result fina
 			}
 		}
 		state := fixtureCheckEvidence(t, f, "B", "F", pr, ci, repository)
-		h := draftHandoff{Initial: result, Observation: result.Effect.After, Appendix: result.Appendix, Source: f.oid[ci.Source], Disposition: state}
+		sim := rawCIFixture(t, ciDelivery{Destination: *p.DraftIntent, Store: store, PR: result.Draft, Draft: &result.Effect.After.Refs.IsDraft, Original: p.BaseID, Base: p.BaseID, Head: result.Final}, merge)
+		h := draftHandoff{Policy: sim.Policy, Initial: result, Observation: result.Effect.After, Appendix: result.Appendix, Source: f.oid[ci.Source], Disposition: state}
 		var output, diagnostic bytes.Buffer
-		command := cli{in: bytes.NewReader(fixtureValue(json.Marshal(h))), out: &output, err: &diagnostic, finalRemote: remote}
+		command := cli{ciReads: &sim.ciReads, in: bytes.NewReader(fixtureValue(json.Marshal(h))), out: &output, err: &diagnostic, finalRemote: remote}
 		code := command.run([]string{"job", "verify-managed-draft-handoff", p.JobID})
 		remote.drift = nil
 		var decision struct {
