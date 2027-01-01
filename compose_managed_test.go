@@ -1647,6 +1647,20 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 			return errors.New("exact resource absent")
 		}
 		if kind == "container" {
+			if fault, err := os.ReadFile(filepath.Join(f.home, "fixture-task-limit")); err == nil {
+				raw := fixtureValue(json.Marshal(obj))
+				var data map[string]json.RawMessage
+				fixtureOK(json.Unmarshal(raw, &data))
+				var host map[string]json.RawMessage
+				fixtureOK(json.Unmarshal(data["HostConfig"], &host))
+				if string(fault) == "missing" {
+					delete(host, "PidsLimit")
+				} else {
+					host["PidsLimit"] = fault
+				}
+				data["HostConfig"] = fixtureValue(json.Marshal(host))
+				return json.NewEncoder(os.Stdout).Encode(data)
+			}
 			switch f.reviewFault() {
 			case "retention-container-inspect-fails":
 				return errors.New("fixture cannot inspect listed container")
@@ -1774,6 +1788,7 @@ func (f composeDockerFixture) createContainer(args []string) error {
 		Services map[string]struct {
 			Image             string
 			Container         string `json:"container_name"`
+			PidsLimit         int64  `json:"pids_limit"`
 			Network           string `json:"network_mode"`
 			Command, Networks []string
 			Tmpfs             []string
@@ -1796,6 +1811,14 @@ func (f composeDockerFixture) createContainer(args []string) error {
 	obj.Config.Labels["com.docker.compose.project"] = args[2]
 	obj.Config.Labels["com.docker.compose.service"] = "job"
 	obj.Config.User, obj.Config.OpenStdin = "0:0", true
+	obj.HostConfig.PidsLimit = s.PidsLimit
+	want := int64(512)
+	if s.Command[2] == "check" || s.Command[2] == "proof-validate" {
+		want = 1024
+	}
+	if s.PidsLimit != want {
+		return fmt.Errorf("unexpected task limit %d for %s", s.PidsLimit, s.Command[2])
+	}
 	obj.HostConfig.ReadonlyRootfs = true
 	obj.HostConfig.Tmpfs = map[string]string{}
 	for _, mount := range s.Tmpfs {
@@ -2121,6 +2144,9 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			}
 		}
 		if action == "proof-validate" {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-proof-metrics")); err == nil {
+				cmd.Args[2] = "echo EAGAIN >&2; " + cmd.Args[2]
+			}
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-check-supervision")); err == nil {
 				return composeNativeStatus{}, errors.New("private fixture diagnostic")
 			}
@@ -2143,6 +2169,24 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 				return composeNativeStatus{}, err
 			}
 			cmd.Env = append(cmd.Env, "WRANGLR_COMPOSE_NATIVE_FIXTURE="+f.home, "WRANGLR_COMPOSE_SPEC="+state.Prepared.SpecPath, "WRANGLR_COMPOSE_ACTION="+action)
+		}
+		if action == "check" && cmd.Args[0] == "./scripts/check-cli-offline" {
+			scenario, _ := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-validation"))
+			switch string(scenario) {
+			case "direct-eagain":
+				cmd.Err = syscall.EAGAIN
+				return superviseComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil }, func() composeTaskSample {
+					return composeTaskSample{"1024", "900", "0", "0"}
+				})
+			case "vet-capacity":
+				return superviseComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil }, func() composeTaskSample { return sampleComposeTasks("", false) })
+			case "timeout":
+				ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+				defer cancel()
+				timed := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
+				timed.Dir, timed.Env, timed.SysProcAttr = cmd.Dir, cmd.Env, cmd.SysProcAttr
+				return captureComposeProcess(ctx, timed, dir, out, diagnostic, func() error { return nil })
+			}
 		}
 		status, err := captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
 		if err == nil && action == composeReadOnlyTurn {
@@ -2947,7 +2991,10 @@ func TestManagedComposeCredentialFreePrepareAndStop(t *testing.T) {
 	}
 	request := recipeRequest{Version: 1, ProofID: "setup-qualify", EvidenceDir: evidence,
 		SourceCheckout: f.root, Revision: strings.TrimSpace(git(t, f.root, "rev-parse", "HEAD"))}
+	write(t, filepath.Join(dir, "fixture-proof-metrics"), "", 0600)
 	prepare, prepareErr := book.operation(t.Context(), recipeOperation{"prepare", book.Config.Prepare}, operationTimeout, request)
+	owner := filepath.Join(dir, "compose-owner")
+	log, logErr := os.ReadFile(filepath.Join(owner, "fake-volume", ".runner", "validation.log"))
 	stop, stopErr := book.stopProof(request)
 	if err := errors.Join(prepareErr, stopErr); err != nil {
 		t.Fatal(err)
@@ -2958,7 +3005,9 @@ func TestManagedComposeCredentialFreePrepareAndStop(t *testing.T) {
 	if err := checkStopped(stop, request.ProofID); err != nil {
 		t.Fatal(err)
 	}
-	owner := filepath.Join(dir, "compose-owner")
+	if logErr != nil || string(log) != "EAGAIN\n" || !composeTaskEvidence(contents(t, filepath.Join(owner, "attempt-0-check-0001.tasks"))).complete() {
+		t.Fatalf("proof log and separate metrics: %q %v", log, logErr)
+	}
 	if trace := contents(t, filepath.Join(owner, "docker-trace")); trace != "launch prepare\nlaunch proof-validate\nlaunch read-only-probe\n" {
 		t.Fatalf("qualification launched an unexpected operation: %s", trace)
 	}
@@ -3053,7 +3102,7 @@ func TestManagedComposeReadOnlyMountRefusesWritableAliases(t *testing.T) {
 		"Path":"/usr/local/bin/wranglr-compose",
 		"Args":["compose-v2","guest","read-only-probe"],
 		"Config":{"User":"0:0","OpenStdin":true},
-		"HostConfig":{"NetworkMode":"none","ReadonlyRootfs":true,
+		"HostConfig":{"PidsLimit":512,"NetworkMode":"none","ReadonlyRootfs":true,
 			"Tmpfs":{"/tmp":"rw,exec,nosuid,nodev,mode=1777"},
 			"Mounts":[
 				{"Type":"volume","Source":"owned","Target":"/job/checkout","ReadOnly":true,"VolumeOptions":{"Subpath":"checkout"}},
@@ -3166,5 +3215,314 @@ func TestManagedComposeReadOnlyTurnRequiresPreAndPostflight(t *testing.T) {
 			assertAbsent(t, filepath.Join(owner, "fake-volume"))
 			assertAbsent(t, filepath.Join(owner, "fake-tmpfs"))
 		})
+	}
+}
+
+func TestManagedComposeTaskLimits(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		want   int64
+	}{
+		{"check", 1024}, {"proof-validate", 1024},
+		{"prepare", 512}, {"collect", 512}, {"proof-collect", 512},
+		{"turn", 512}, {composeReadOnlyTurn, 512}, {composeReadOnlyProbe, 512},
+		{composeReviewPrepare, 512}, {composeReviewTurn, 512}, {composeReviewProbe, 512}, {composeReviewClear, 512},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			dir := t.TempDir()
+			e := composeEngine{binary: "/fixture/runner", settings: managedTestSettings("/fixture/auth"),
+				owner: composeOwner{Name: "fixture", Volume: composeClaim{Name: "owned"}, Network: composeClaim{Name: "network"}}}
+			data := fixtureValue(e.composeFile(tc.action, "container"))
+			write(t, filepath.Join(dir, "model.json"), string(data), 0600)
+			fixtureOK(saveJSON(dir, "volume.json", composeDockerObject{}))
+			fixtureOK((composeDockerFixture{dir}).createContainer([]string{"compose", "--project-name", "fixture"}))
+			var obj composeDockerObject
+			fixtureOK(readJSON(dir, "container.json", &obj))
+			if obj.HostConfig.PidsLimit != tc.want || obj.Action != tc.action {
+				t.Fatalf("rendered %s with limit %d", obj.Action, obj.HostConfig.PidsLimit)
+			}
+			fixtureOK(e.verifyContainer(obj.composeResource, tc.action))
+			obj.HostConfig.PidsLimit = 512
+			if tc.want == 512 {
+				obj.HostConfig.PidsLimit = 1024
+			}
+			if e.verifyContainer(obj.composeResource, tc.action) == nil {
+				t.Fatal("accepted swapped task limit")
+			}
+		})
+	}
+}
+
+func TestManagedComposeCollectWithoutChecks(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	f, brief := managedPlanningFixtureWithReviews(t, false, []string{})
+	a := approveImplementationWithPlanningCount(t, brief, 600, 0, 0)
+	write(t, filepath.Join(a.directory(), "fixture-candidate"), "final", 0600)
+	out := requireJobState(t, f, a.JobID, "run", 0, "ready", "removed", "--implement")
+	trace := contents(t, filepath.Join(a.directory(), "compose-owner", "docker-trace"))
+	if out.Validation != "no_checks_required" || strings.Count(trace, "launch collect\n") != 1 || strings.Contains(trace, "launch check\n") {
+		t.Fatalf("unexpected collection %s: %s", out.Validation, trace)
+	}
+}
+
+func TestManagedComposeRefusesTaskLimitBeforeStart(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	base := canonicalTempDir(t)
+	bin := filepath.Join(base, "bin")
+	mkdir(t, bin)
+	installManagedDockerStub(t, bin)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, fault := range []string{"missing", "0", "-1", "512", "2048"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := filepath.Join(base, fault, "setup-limit", "evidence")
+			mkdir(t, dir)
+			e, close, err := lockComposeOwner(dir, "setup-limit", managedTestSettings(filepath.Join(base, "auth")), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer close()
+			fixtureOK(e.bindDaemon(t.Context()))
+			fixtureOK(e.claim("check"))
+			write(t, filepath.Join(e.dir, "fixture-task-limit"), fault, 0600)
+			if err := e.run(t.Context(), "check", nil, io.Discard); err == nil || !strings.Contains(err.Error(), "task limit") {
+				t.Fatalf("launch error %v", err)
+			}
+			var obj composeDockerObject
+			fixtureOK(readJSON(e.dir, "container.json", &obj))
+			if obj.State.Status != "created" || obj.ID != e.owner.Container.ID {
+				t.Fatal("container started or lost ownership")
+			}
+			assertAbsent(t, filepath.Join(e.dir, "docker-trace"))
+			fixtureOK(e.stop(t.Context(), false))
+			for _, file := range []string{"container.json", "volume.json", "fake-volume", "network.json"} {
+				assertAbsent(t, filepath.Join(e.dir, file))
+			}
+		})
+	}
+}
+
+const vetCapacityReport = "go: error obtaining buildID for go tool vet: fork/exec /go/vet: resource temporarily unavailable\n"
+
+// Run the actual full adapter with a Go driver that fails after starting.
+const vetCapacityFixture = `#!/bin/sh
+gofmt() { :; }
+go() {
+  [ "$*" = "vet ./..." ] || exit 77
+  echo 'go: error obtaining buildID for go tool vet: fork/exec /go/vet: resource temporarily unavailable' >&2
+  return 1
+}
+set -- --parallel "$HOME"
+`
+
+func TestManagedComposeTaskEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, events, local, peak, source string
+		launch                            bool
+	}{
+		{"local", "max 6", "max 4", "1024", "local", false},
+		{"aggregate only", "max 6", "max 3", "1024", "unknown", false},
+		{"no local metric", "max 6", "", "1024", "unknown", false},
+		{"inconsistent peak", "max 6", "max 4", "500", "unknown", false},
+		{"unavailable", "", "", "", "unknown", false},
+		{"direct launch", "max 6", "max 4", "1024", "local", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, root := t.TempDir(), t.TempDir()
+			write(t, filepath.Join(root, "pids.max"), "1024\n", 0600)
+			write(t, filepath.Join(root, "pids.events"), "max 5\n", 0600)
+			write(t, filepath.Join(root, "pids.events.local"), "max 3\n", 0600)
+			samples := 0
+			sample := func() composeTaskSample {
+				samples++
+				if samples == 2 {
+					if tc.peak == "" {
+						return sampleComposeTasks("", false)
+					}
+					write(t, filepath.Join(root, "pids.peak"), tc.peak, 0600)
+					write(t, filepath.Join(root, "pids.events"), tc.events, 0600)
+					write(t, filepath.Join(root, "pids.events.local"), tc.local, 0600)
+				}
+				return sampleComposeTasks(root, true)
+			}
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo 'fork/exec tool: resource temporarily unavailable' >&2; exit 2")
+			cmd.SysProcAttr = composeFixtureProcessGroup()
+			if tc.launch {
+				cmd.Err = syscall.EAGAIN
+			}
+			var metrics composeTaskEvidence
+			ctx := context.WithValue(t.Context(), composeDiagnosticKey{}, &metrics)
+			status, err := superviseComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil }, sample)
+			if err != nil || samples != 2 {
+				t.Fatalf("samples=%d err=%v", samples, err)
+			}
+			if tc.launch {
+				if status.Status != "launch" || status.Exit != nil {
+					t.Fatalf("changed launch: %+v", status)
+				}
+			} else if status.Status != "exit" || status.Exit == nil || *status.Exit != 2 {
+				t.Fatalf("changed exit: %+v", status)
+			}
+			want := "fork/exec tool: resource temporarily unavailable\n"
+			if tc.launch {
+				want = ""
+			}
+			log := string(metrics)
+			if contents(t, filepath.Join(dir, "stderr")) != want || !metrics.complete() || !strings.Contains(log, "source="+tc.source) ||
+				(tc.source == "local" && !strings.Contains(log, "pids.max=1024 pids.peak=1024 pids.events.max=6 delta=1 pids.events.local.max=4 local_delta=1")) {
+				t.Fatalf("wrong evidence: %s", log)
+			}
+		})
+	}
+}
+
+func TestManagedComposeVetExit(t *testing.T) {
+	const source = "main.go:12:3: unreachable code\n"
+	for _, tc := range []struct {
+		name, diagnostic string
+		exit             int
+	}{
+		{"project", source, 1},
+		{"mixed", source + "fork/exec vet: resource temporarily unavailable\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			driver := `gofmt() { :; }
+go() {
+  echo 'vet stdout'
+  printf '%s' "$REPORT" >&2
+  return 1
+}
+set -- --parallel "$HOME"
+`
+			cmd := boundedCommand(t.Context(), dir, "/bin/sh", "-c", driver+contents(t, "scripts/check-cli-full"))
+			cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "REPORT=" + tc.diagnostic}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != tc.exit || stderr.String() != tc.diagnostic ||
+				!bytes.HasSuffix(out, []byte("vet stdout\n")) {
+				t.Fatalf("vet exit %v, stdout %q, stderr %q", err, out, stderr.String())
+			}
+		})
+	}
+}
+
+func TestManagedComposeVetCapacityDeadline(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var metrics composeTaskEvidence
+	ctx = context.WithValue(ctx, composeDiagnosticKey{}, &metrics)
+	// Replace only the fake driver's return. The adapter and supervisor still
+	// have to forward stderr and kill the whole group at the deadline.
+	driver := strings.Replace(vetCapacityFixture, "return 1", "exec /bin/sleep 30", 1)
+	cmd := boundedCommand(ctx, dir, "/bin/sh", "-c", driver+contents(t, "scripts/check-cli-full"))
+	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
+	cmd.SysProcAttr = composeFixtureProcessGroup()
+	sample := func() composeTaskSample { return sampleComposeTasks("", false) }
+	status, err := superviseComposeProcess(ctx, cmd, dir, "stdout", "stderr", func() error { return nil }, sample)
+	if err != nil || status.Status != "timeout" || status.Exit != nil {
+		t.Fatalf("vet deadline: %+v %v", status, err)
+	}
+	log := contents(t, filepath.Join(dir, "stderr"))
+	if log != vetCapacityReport || metrics != composeTaskEvidence(sample().diagnostic(sample())) {
+		t.Fatalf("lost vet deadline evidence: %q, metrics %q", log, metrics)
+	}
+}
+
+func TestManagedComposeTaskEvidenceBudget(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	ctx := t.Context()
+	base := canonicalTempDir(t)
+	bin, repo, evidence := filepath.Join(base, "bin"), filepath.Join(base, "repo"), filepath.Join(base, "tasks", "evidence")
+	mkdir(t, bin)
+	mkdir(t, repo)
+	mkdir(t, evidence)
+	installManagedDockerStub(t, bin)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	git(t, repo, "init", "-q", "-b", "topic")
+	write(t, filepath.Join(repo, "file"), "candidate", 0600)
+	commitPlanningFixture(t, repo, "candidate", ".")
+	head := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	bundle := filepath.Join(base, "candidate.bundle")
+	git(t, repo, "bundle", "create", bundle, "refs/heads/topic")
+	e, release, err := lockComposeOwner(evidence, "tasks", managedTestSettings(filepath.Join(base, "absent")), false)
+	fixtureOK(err)
+	defer release()
+	fixtureOK(e.bindDaemon(ctx))
+	fixtureOK(e.claim(finalMode))
+	wire := composeGuestRequest{Version: jobAgreement, Job: jobRequest{Version: jobAgreement, Mode: finalMode,
+		jobBinding: jobBinding{Branch: "topic", Commit: head}, Implementation: &implementationDispatch{Head: head}}}
+	fixtureOK(e.exchange(ctx, "prepare", wire, map[string]composeTransferFile{"approved.bundle": composeLocalFile(bundle)}, t.TempDir(), map[string]int64{"prepared.json": smallFileLimit}))
+
+	// Each check crosses a decimal width if metrics leak into stderr.
+	// Together their original bytes exactly exhaust runCheck's host budget.
+	const stdout = "passed\n"
+	stderr := "EAGAIN" + strings.Repeat("x", 993)
+	const checks = 3
+	left := int64(checks * (len(stdout) + len(stderr)))
+	root := fixtureValue(os.OpenRoot(evidence))
+	defer root.Close()
+	for i := range checks {
+		wire.Position, wire.BudgetMS = i, 5000
+		wire.Check = implementationCheck{Name: fmt.Sprintf("pass-%d", i), Argv: []string{"/bin/sh", "-c", `printf 'passed\n'; printf '%s' "$1" >&2`, "check", stderr}, FailureExits: []int{}}
+		path := filepath.Join(e.dir, "attempt-0-"+implementationLog(i, "tasks"))
+		if i == 2 {
+			// Exclusive retention must tolerate an occupied destination.
+			mkdir(t, path)
+		}
+		r, _, err := e.runCheck(ctx, wire, t.TempDir(), evidence, &left)
+		fixtureOK(err)
+		if r.Revision != head || !r.InputsVerified || fixtureValue(verifyImplementationCheck(ctx, root, i, wire.Check, r)) != "passed" ||
+			contents(t, filepath.Join(evidence, implementationLog(i, "stdout"))) != stdout ||
+			contents(t, filepath.Join(evidence, implementationLog(i, "stderr"))) != stderr {
+			t.Fatalf("changed originals at check %d: %+v", i, r)
+		}
+		if i < 2 && !composeTaskEvidence(contents(t, path)).complete() {
+			t.Fatalf("missing private metrics at check %d", i)
+		}
+	}
+	if left != 0 || len(fixtureValue(os.ReadDir(evidence))) != 2*checks {
+		t.Fatal("metrics charged to original evidence")
+	}
+	fixtureOK(e.stop(ctx, false))
+	for _, file := range []string{"container.json", "volume.json", "fake-volume", "network.json"} {
+		assertAbsent(t, filepath.Join(e.dir, file))
+	}
+}
+
+func TestManagedComposeOptionalTaskItem(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	sample := sampleComposeTasks("", false)
+	line := sample.diagnostic(sample)
+	// A short payload in a complete archive is optional. Archive framing,
+	// action restrictions, and per-entry limits still apply.
+	write(t, filepath.Join(dir, "original"), "EAGAIN", 0600)
+	write(t, filepath.Join(dir, "short"), strings.TrimSuffix(line, "\n"), 0600)
+	files := map[string]composeTransferFile{
+		"stderr":        composeLocalFile(filepath.Join(dir, "original")),
+		composeTaskFile: composeLocalFile(filepath.Join(dir, "short")),
+	}
+	var archive bytes.Buffer
+	fixtureOK(writeComposeArchive(ctx, &archive, files, ""))
+	allowed := map[string]int64{"stderr": implementationByteLimit}
+	var metrics composeTaskEvidence
+	out := t.TempDir()
+	fixtureOK(readComposeArchive(ctx, bytes.NewReader(archive.Bytes()), out, allowed, &metrics))
+	metrics.retain(dir, 1, 0)
+	assertAbsent(t, filepath.Join(dir, "attempt-1-check-0001.tasks"))
+	if contents(t, filepath.Join(out, "stderr")) != "EAGAIN" || len(fixtureValue(os.ReadDir(out))) != 1 {
+		t.Fatal("truncated metrics changed required evidence")
+	}
+	if readComposeArchive(ctx, bytes.NewReader(archive.Bytes()), t.TempDir(), allowed, nil) == nil {
+		t.Fatal("accepted metrics outside a check")
+	}
+	archive.Reset()
+	write(t, filepath.Join(dir, "short"), strings.Repeat("x", composeTaskEvidenceLimit+1), 0600)
+	fixtureOK(writeComposeArchive(ctx, &archive, files, ""))
+	if readComposeArchive(ctx, &archive, t.TempDir(), allowed, &metrics) == nil {
+		t.Fatal("accepted oversized metrics")
 	}
 }

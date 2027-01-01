@@ -4,13 +4,35 @@ set -eu
 lane=$1
 scratch=$2
 echo "offline Go suite $lane"
-unformatted=$(gofmt -l .)
+unformatted=$(gofmt -l .) || exit 2
 if [ -n "$unformatted" ]; then
   printf 'Run gofmt on these files:\n%s\n' "$unformatted" >&2
   exit 1
 fi
 echo 'formatting passed'
-go vet ./...
+# Vet can exit 1 when the Go driver cannot start a tool. Only a source
+# diagnostic without a runner failure is evidence for a project repair.
+vet_log="$scratch/vet.stderr"
+# Stream stderr even if the supervisor kills the group before vet exits.
+# Keep stdout separate and save vet's own status since the pipeline reports tee's.
+{
+  {
+    vet_status=0
+    go vet ./... || vet_status=$?
+    printf '%s\n' "$vet_status" >"$scratch/vet.status"
+  } 2>&1 >&3 | tee "$vet_log" >&2 || exit 2
+} 3>&1
+read -r vet_status <"$scratch/vet.status" || exit 2
+if [ "$vet_status" -ne 0 ]; then
+  [ "$vet_status" -eq 1 ] || exit 2
+  grep -Eq '\.go:[0-9]+(:[0-9]+)?: ' "$vet_log" || exit 2
+  if grep -Ei 'fork/exec|resource temporarily unavailable|EAGAIN|cannot fork|can.t fork|newosproc|failed to create new OS thread|timed out|deadline exceeded|signal:|no space left on device' "$vet_log" >/dev/null; then
+    exit 2
+  else
+    [ "$?" -eq 1 ] || exit 2
+  fi
+  exit 1
+fi
 echo 'vet passed'
 unset WRANGLR_PLUGIN_SMOKE
 go build -o "$scratch/goshard" ./scripts/goshard || exit 2
@@ -60,7 +82,7 @@ echo 'enabled plugin smoke'
 WRANGLR_PLUGIN_SMOKE=1 "$scratch/goshard" -local-suite smoke
 out=$(mktemp -d "$scratch"/wranglr-cli.XXXXXXXX)
 trap 'rm -rf "$out"' EXIT
-go build -o "$out/wranglr" .
+go build -o "$out/wranglr" . || exit 2
 
 mkdir "$out/empty-bin"
 (
