@@ -32,10 +32,12 @@ func (c cli) setupManagedAuth(p project, input *bufio.Reader, previous verificat
 		}
 		book, err := p.match(previous)
 		if err != nil {
+			fmt.Fprintln(c.out, "Saved cookbook binding unconfirmed. Inspect and repair in the setup conversation. Startup sign-in skipped.")
 			return "", nil
 		}
 		settings, err := book.boundComposeSettings()
 		if err != nil {
+			fmt.Fprintln(c.out, "Login binding unconfirmed. Inspect the settings in the setup conversation.")
 			return "", nil
 		}
 		pinned = settings.AuthFile
@@ -78,6 +80,7 @@ func (c cli) setupManagedAuth(p project, input *bufio.Reader, previous verificat
 	home := filepath.Join(data, managedLoginHome)
 	auth := filepath.Join(home, composeNativeAuthName)
 	if pinned != "" && pinned != auth {
+		fmt.Fprintf(c.out, "Using the owner-managed isolated login pin %q.\n", pinned)
 		return pinned, nil
 	}
 	if strings.ContainsAny(auth, "\r\n") {
@@ -95,8 +98,9 @@ func (c cli) setupManagedAuth(p project, input *bufio.Reader, previous verificat
 	if err := checkHostCodexScope(home, p.root); err != nil {
 		return "", err
 	}
+	fmt.Fprintf(c.out, "Checking the isolated sandbox login at %q.\n", auth)
 	if err := c.prepareManagedLogin(home, input, pinned == ""); err != nil {
-		return "", fmt.Errorf("managed Codex sign-in at %q: %w", home, err)
+		return "", fmt.Errorf("Isolated login unavailable. Inspect %q and run wranglr setup --interactive. Managed Codex sign-in failed: %w", home, err)
 	}
 	return auth, nil
 }
@@ -226,12 +230,16 @@ func (c cli) prepareManagedLogin(home string, input *bufio.Reader, confirmed boo
 	loggedIn, err := probeManagedLogin(ctx, home, directory, held, c.setupAuthOwner)
 	err = errors.Join(err, ctx.Err())
 	stop()
-	if err != nil || loggedIn {
+	if err != nil {
 		return err
+	}
+	if loggedIn {
+		fmt.Fprintln(c.out, "Reusing the isolated Codex login.")
+		return nil
 	}
 	if !confirmed {
 		selected, err := c.chooseManagedLogin(input,
-			"Managed login is missing: [1] Sign in at the pinned path, [2] Continue to setup (default): ", false)
+			"Managed login is missing. Sign-in prepares the isolated sandbox login, separate from regular Codex. Setup then resumes in the conversation for review and proof approval.\n[1] Sign in at the pinned path, [2] Continue to setup (default): ", false)
 		if err != nil || !selected {
 			return err
 		}

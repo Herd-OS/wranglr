@@ -15,13 +15,14 @@ const usage = `Usage: wranglr [command]
 Commands:
   (none)             Start a fresh Lead for the verified project.
   plugin install     Install the matching Wranglr plugin in Codex.
-  setup [--interactive]  Set up, upgrade, or repair the project.
+  setup [--interactive] [--verbose]  Set up, upgrade, or repair the project.
   fork SESSION_ID    Fork a Lead by source Codex conversation UUID.
-  doctor             Check local prerequisites and verified project readiness.
+  doctor [--verbose] Check local prerequisites and verified project readiness.
   plan               Prepare, review, or seal a host planning checkout.
   job                Run, inspect, resume, or stop approved sandbox jobs.
 
 Options:
+  --verbose   Show setup or doctor diagnostics.
   -h, --help  Show this help.
   --version   Show the CLI version.
 `
@@ -33,6 +34,7 @@ var cliVersion = "wranglr 0.0.0-dev"
 const forkUsage = "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n"
 
 type cli struct {
+	verbose        bool
 	pluginHome     pluginClient
 	finalRemote    finalizationRemote
 	confirmedOnly  bool
@@ -47,11 +49,18 @@ func (c cli) run(args []string) int {
 	// must never initialize host state. Setup selects scratch after
 	// discovering its target checkout.
 	hostCommands := []string{"setup-proof", "setup-compose", "doctor", "fork"}
+	if len(args) > 1 && args[0] == "doctor" && !slices.Equal(args[1:], []string{"--verbose"}) {
+		fmt.Fprintln(c.err, "Usage: wranglr doctor [--verbose]")
+		return 2
+	}
 	if len(args) == 0 || slices.Contains(hostCommands, args[0]) {
 		// Bare startup selects and validates scratch without creating it.
 		// Recipe readiness allocates it only after the Lead is enabled.
 		restore, err := exportScratchForProject("", len(args) != 0)
 		if err != nil {
+			if len(args) > 0 && args[0] == "doctor" {
+				return c.doctorScratchFailure(err)
+			}
 			return c.report(err)
 		}
 		defer restore()
@@ -65,12 +74,24 @@ func (c cli) run(args []string) int {
 		return 0
 	case slices.Equal(args, []string{"plugin", "install"}):
 		return c.report(c.pluginInstall())
-	case len(args) == 1 && args[0] == "doctor":
+	case len(args) > 0 && args[0] == "doctor":
+		c.verbose = len(args) == 2
 		return c.doctor()
-	case len(args) == 1 && args[0] == "setup":
-		return c.report(c.setup(false))
-	case len(args) == 2 && args[0] == "setup" && args[1] == "--interactive":
-		return c.report(c.setup(true))
+	case len(args) > 0 && args[0] == "setup":
+		interactive := false
+		c.verbose = false
+		for _, arg := range args[1:] {
+			switch {
+			case arg == "--interactive" && !interactive:
+				interactive = true
+			case arg == "--verbose" && !c.verbose:
+				c.verbose = true
+			default:
+				fmt.Fprintln(c.err, "Usage: wranglr setup [--interactive] [--verbose]")
+				return 2
+			}
+		}
+		return c.report(c.setup(interactive))
 	case len(args) == 0:
 		return c.report(c.lead(""))
 	case args[0] == "fork":
