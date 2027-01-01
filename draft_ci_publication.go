@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 )
 
 // Replay the immutable opening pair at B. Later effects have their own
@@ -56,11 +57,15 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 		i, result := e.Intent, e.Disposition
 		if result == nil || result.Outcome != "confirmed" || result.Reason != "" || result.IntentSHA256 != continuationDigest(i) ||
 			i.JobID != first.JobID || i.HandoffSHA256 != first.HandoffSHA256 || i.Decision != first.Decision || i.DraftReviewSHA256 != first.DraftReviewSHA256 ||
-			i.Destination != first.Destination || i.SpecCommit != first.SpecCommit || i.SpecPath != first.SpecPath || i.SpecSHA256 != first.SpecSHA256 || i.SpecEntry != first.SpecEntry ||
-			i.Finalization != nil || i.Old != last.Intent.New || !revisionPattern.MatchString(i.Base) || !revisionPattern.MatchString(i.New) ||
+			i.Destination != first.Destination || i.SpecCommit != first.SpecCommit || i.SpecPath != first.SpecPath ||
+			i.Finalization != nil || !revisionPattern.MatchString(i.Old) || !revisionPattern.MatchString(i.Base) || !revisionPattern.MatchString(i.New) ||
 			i.Before.Refs.checkOpenPR(d.PR, d.Destination, i.Base, i.Old, i.Before.Refs.IsDraft) != nil ||
 			result.After.Refs.checkOpenPR(d.PR, d.Destination, i.Base, i.New, i.Before.Refs.IsDraft) != nil || result.After.Refs.DefaultRef != i.Before.Refs.DefaultRef {
 			return errors.New("unverified publication update")
+		}
+		linkedPush := i.Kind == "push" && i.Continuation != nil && i.Continuation.NewCollection.StoreIdentity == ""
+		if !linkedPush && (i.Old != last.Intent.New || i.SpecSHA256 != last.Intent.SpecSHA256 || i.SpecEntry != last.Intent.SpecEntry) {
+			return errors.New("unassigned topic or appendix change")
 		}
 		if !i.Before.matchesPublishedMetadata(created, body) {
 			return errors.New("publication metadata differs from the previous observation")
@@ -72,6 +77,7 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 			body = result.After.BodySHA256
 			continue
 		}
+		created.AppendixSHA256 = i.SpecSHA256
 		if !result.After.matchesPublishedMetadata(created, body) {
 			return errors.New("push changed the published metadata")
 		}
@@ -102,8 +108,18 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 					return err
 				}
 			}
+			// The sealed intent digest includes all preceding closures, including
+			// reconciled reservations that never produced a publication effect.
+			for linked < len(record.Attempts) && record.Attempts[linked].Job != i.Continuation.NewJob {
+				linked++
+			}
 			if linked >= len(record.Attempts) || record.Attempts[linked].Category != "follow_up" && !last.Disposition.After.Refs.IsDraft {
 				return errors.New("missing linked publication assignment")
+			}
+			a := record.Attempts[linked]
+			stateChanged := i.Before.Refs.IsDraft != last.Disposition.After.Refs.IsDraft
+			if !a.matchesCIState(dir, i.Before.Refs, stateChanged) {
+				return errors.New("missing recorded owner approval for changed PR state")
 			}
 			selected, out, err = verifiedCILinkedPush(ctx, p, record, linked, i)
 			if err != nil {
@@ -111,6 +127,9 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 			}
 			linked++
 			store = filepath.Join(selected.executionDir(), "delivery.git")
+			if _, err := implementationGitOutput(ctx, store, "merge-base", "--is-ancestor", last.Intent.New, i.Old); err != nil {
+				return errors.New("assigned head does not descend from the previous published tip")
+			}
 			if _, err := implementationGitOutput(ctx, store, "merge-base", "--is-ancestor", last.Intent.Base, i.Base); err != nil {
 				return errors.New("accepted base does not descend from the previous base")
 			}
@@ -132,6 +151,9 @@ func (d ciDelivery) verifyPublication(ctx context.Context, dir string, p approve
 		return errors.New("unmatched repair history")
 	}
 	i := last.Intent
+	if i.New == out.Candidate {
+		return errors.New("missing final appendix deletion")
+	}
 	if i.Kind != "push" || last.Disposition.After.AppendixSHA256 != i.SpecSHA256 || continuationDigest(last.Disposition) != continuationDigest(confirmation) || i.New != d.Head || i.Base != d.Base || i.Before.Refs.IsDraft != *d.Draft || store != d.Store || linked != len(record.Attempts) {
 		return errors.New("confirmation differs from the final recorded push")
 	}
@@ -184,19 +206,55 @@ func verifyCIPush(ctx context.Context, store string, i publicationIntent) error 
 	return nil
 }
 
-// The final suite checked the collected candidate. Only a deletion of
-// the approved appendix can carry that receipt to a different topic tip.
+// The outgoing inspection binds the complete diff. Replay each Lead commit
+// separately so a temporary implementation or spec change cannot disappear
+// in the net diff at the appendix parent.
 func verifyCICleanup(ctx context.Context, p approvedPlan, store, candidate string, e publicationEffect) error {
+	get := func(args ...string) (string, error) { return implementationGitOutput(ctx, store, args...) }
+	ids := p.GitIdentity.identities()
 	i := e.Intent
-	if i.New != candidate {
-		get := func(args ...string) (string, error) { return implementationGitOutput(ctx, store, args...) }
-		parents, err := get("rev-list", "--parents", "-n", "1", i.New)
-		entry, entryErr := get("ls-tree", "-z", candidate, "--", i.SpecPath)
-		diff, diffErr := get("diff-tree", "--no-renames", "--no-commit-id", "-r", "--name-status", "-z", candidate, i.New)
-		if err != nil || entryErr != nil || diffErr != nil || parents != i.New+" "+candidate+"\n" || entry != i.SpecEntry || diff != "D\x00"+i.SpecPath+"\x00" {
-			return errors.New("final tip differs from reviewed appendix deletion")
-		}
+	if i.New == candidate {
+		return errors.New("missing final appendix deletion")
 	}
+	for tip := i.New; tip != candidate; {
+		record, err := get("log", "-1", "--format=%P%n%an <%ae>%n%cn <%ce>", tip)
+		parent, identities, ok := strings.Cut(record, "\n")
+		if err != nil || !ok || !revisionPattern.MatchString(parent) || identities != ids[0]+"\n"+ids[1]+"\n" {
+			return errors.New("expected a single parent and recorded Lead identities")
+		}
+		diff, err := get("diff-tree", "--raw", "--no-abbrev", "--no-renames", "--no-commit-id", "-r", "-z", parent, tip)
+		if err != nil || diff == "" {
+			return errors.New("missing Lead commit changes")
+		}
+		if tip == i.New {
+			entry, err := get("ls-tree", "-z", parent, "--", i.SpecPath)
+			fields := strings.Fields(entry)
+			if err != nil || entry != i.SpecEntry || len(fields) < 3 || diff != ":"+fields[0]+" 000000 "+fields[2]+" "+strings.Repeat("0", len(tip))+" D\x00"+i.SpecPath+"\x00" {
+				return errors.New("final tip differs from reviewed appendix deletion")
+			}
+		} else if !ciDownstreamDocs(diff, i.SpecPath) {
+			return errors.New("unverified change outside downstream plans or designs")
+		}
+		tip = parent
+	}
+	return verifyCIValidation(ctx, p, candidate, e)
+}
+
+func ciDownstreamDocs(diff, spec string) bool {
+	for diff != "" {
+		header, rest, _ := strings.Cut(diff, "\x00")
+		path, tail, ok := strings.Cut(rest, "\x00")
+		fields := strings.Fields(header)
+		if !ok || len(fields) != 5 || (fields[0] != ":100644" && fields[0] != ":000000") || fields[1] != "100644" ||
+			path == spec || !strings.HasSuffix(path, ".md") || !(strings.HasPrefix(path, "plans/") || strings.HasPrefix(path, "docs/plans/") || strings.HasPrefix(path, "docs/designs/")) {
+			return false
+		}
+		diff = tail
+	}
+	return true
+}
+
+func verifyCIValidation(ctx context.Context, p approvedPlan, candidate string, e publicationEffect) error {
 	if p.Stages == nil {
 		if e.Final != "" {
 			return errors.New("unexpected validation receipt")
@@ -208,6 +266,25 @@ func verifyCICleanup(ctx context.Context, p approvedPlan, store, candidate strin
 		return errors.New("missing final validation at the reviewed candidate")
 	}
 	return nil
+}
+
+// A closed follow-up binds its decision and private inspection locator in
+// the sealed reservation. Replay the original pinned PR observation there.
+// An opaque locator or the later publication observations cannot prove a
+// change of state. The observation alone never authorizes a follow-up.
+func (a repairAttempt) matchesCIState(dir string, want continuationObservation, changed bool) bool {
+	if a.Category != "follow_up" || !filepath.IsLocal(a.Evidence) || filepath.Base(a.Evidence) != a.Evidence {
+		return !changed
+	}
+	if !changed && !strings.HasSuffix(a.Evidence, ".json") && requireAbsent(dir, a.Evidence) == nil {
+		return true
+	}
+	raw, err := readBoundedJobFile(dir, a.Evidence, true)
+	var observed continuationObservation
+	var flag struct {
+		Draft *bool `json:"is_draft"`
+	}
+	return err == nil && decodeJobJSONWithKeys(raw, &observed, true) == nil && json.Unmarshal(raw, &flag) == nil && flag.Draft != nil && observed == want
 }
 
 func verifiedCILinkedPush(ctx context.Context, p approvedPlan, r repairRecord, n int, i publicationIntent) (approvedPlan, jobOutcome, error) {
@@ -224,6 +301,7 @@ func verifiedCILinkedPush(ctx context.Context, p approvedPlan, r repairRecord, n
 	child, err := readSealedJob(dir)
 	if err != nil || child.Repair == nil || *child.Repair != a.Input || child.BaseID != a.Seed ||
 		child.Approval.Decision != a.Decision || child.RepairProof == nil || child.RepairProof.Appendix != a.Appendix ||
+		child.RepairProof.SpecSHA256 != a.SpecSHA256 || child.RepairProof.SpecMode != a.SpecMode || a.SpecSHA256 != i.SpecSHA256 ||
 		child.Approval.Binding.SHA256 != i.SpecSHA256 || child.SpecPath != i.SpecPath || child.stageDigest() != p.stageDigest() || handoffDigest(child) != a.Claim {
 		return p, out, errors.New("linked approval differs from assignment")
 	}
@@ -238,6 +316,10 @@ func verifiedCILinkedPush(ctx context.Context, p approvedPlan, r repairRecord, n
 	}
 	if err := verifyRepairAppendix(store, p, a, *child.RepairProof); err != nil {
 		return p, out, err
+	}
+	entry, err := implementationGitOutput(ctx, store.dir, "ls-tree", "-z", a.Appendix, "--", i.SpecPath)
+	if err != nil || entry != i.SpecEntry {
+		return p, out, errors.New("linked appendix differs from its approved entry")
 	}
 	out, err = verifiedRepairUsage(ctx, dir, a.Job)
 	if err != nil || out.BoundaryState != "removed" || (out.Outcome != "reviews_complete_no_findings" && out.Outcome != resolutionDone) || !revisionPattern.MatchString(out.Candidate) {
@@ -330,5 +412,5 @@ func verifiedCIContinuation(ctx context.Context, dir string, p approvedPlan, ope
 			return p, prior, invalid
 		}
 	}
-	return child, next, verifyCICleanup(ctx, child, store, next.Candidate, e)
+	return child, next, verifyCIValidation(ctx, child, next.Candidate, e)
 }

@@ -35,12 +35,11 @@ func checkoutRevision(data []byte, g ciGate, d ciDelivery, step, next ciStep) (s
 			if line == "##[group]"+next.Name || line == "##[group]"+step.Name {
 				return "", false
 			}
-			if !previous.Truncate(time.Second).After(next.Completed) {
-				if !ok || err != nil || at.Before(previous) || !at.Truncate(time.Second).After(step.Completed) && strings.Contains(line, "git log -1 --format=") {
-					return "", false
-				}
-				previous = at
+			if !ok || err != nil || at.Before(previous) ||
+				!at.Truncate(time.Second).After(step.Completed) && strings.Contains(line, "git log -1 --format=") {
+				return "", false
 			}
+			previous = at
 			continue
 		}
 		if !ok || err != nil {

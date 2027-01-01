@@ -362,14 +362,18 @@ func (d ciDelivery) observationGrant(dir string, p approvedPlan) error {
 		// The publication decision can be an opaque reference. Reopen
 		// the private owner evidence independently of the spec decision.
 		file := draftDecisionFile
-		if filepath.IsLocal(d.Decision) && filepath.Base(d.Decision) == d.Decision && requireAbsent(dir, d.Decision) != nil {
+		// A named record stays authoritative even when it has disappeared.
+		if strings.HasSuffix(d.Decision, ".json") || filepath.IsLocal(d.Decision) && filepath.Base(d.Decision) == d.Decision && requireAbsent(dir, d.Decision) != nil {
+			if !filepath.IsLocal(d.Decision) || filepath.Base(d.Decision) != d.Decision {
+				return errors.New("invalid original grant file reference")
+			}
 			file = d.Decision
 		}
 		raw, err := readBoundedJobFile(dir, file, true)
 		var owner legacyDraftOwnerGrant
 		var saved legacyDraftAuthorization
 		dest := d.Destination
-		want := legacyDraftOwnerGrant{Job: p.JobID, Base: p.BaseID, Spec: p.Approval.Binding.SHA256, Scope: "host delivery", Repository: dest.Repository, Endpoint: dest.PushEndpoint, BaseRef: dest.BaseRef, TopicRef: dest.TopicRef, Draft: true, Update: true}
+		want := legacyDraftOwnerGrant{Job: p.JobID, Base: p.BaseID, Spec: p.CommitID, Scope: "host delivery", Repository: dest.Repository, Endpoint: dest.PushEndpoint, BaseRef: dest.BaseRef, TopicRef: dest.TopicRef, Draft: true, Update: true}
 		standalone := decodeJobJSONWithKeys(raw, &owner, true) == nil && owner == want
 		if err != nil || !standalone && (decodeJobJSONWithKeys(raw, &saved, true) != nil || !saved.matches(want)) {
 			return errors.New("missing original pre-seal publication grant")
