@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -272,6 +273,7 @@ func readLocalCandidateEvidence(dir string, out jobOutcome, imported inspectedDe
 }
 
 type verifiedLocalOrigin struct {
+	preDraft *preDraftBinding
 	book     cookbook
 	out      jobOutcome
 	store    planningGit
@@ -279,10 +281,10 @@ type verifiedLocalOrigin struct {
 	evidence localCandidateEvidence
 }
 
-func verifyLocalOrigin(ctx context.Context, dir, scratch string, p approvedPlan, d localContinuationDecision, pre *preDraftBinding, published *verifiedDraftHistory) (verifiedLocalOrigin, error) {
+func verifyPrivateTerminal(ctx context.Context, dir string, p approvedPlan, d localContinuationDecision, localOnly bool) (verifiedLocalOrigin, error) {
 	var origin verifiedLocalOrigin
 	var err error
-	if p.Repair != nil || p.PublicationAuthorized || pre == nil && (p.DraftIntent != nil || p.Approval.DraftReviewSHA256 != "" ||
+	if p.Repair != nil || p.PublicationAuthorized || localOnly && (p.DraftIntent != nil || p.Approval.DraftReviewSHA256 != "" ||
 		p.Approval.DraftOwnerResponse != "") || d.Rounds != nil || d.AcceptanceSHA256 != "" ||
 		d.AutomaticReviewRepair || d.PlanningSeconds == nil || *d.PlanningSeconds < 0 {
 		return origin, errors.New("local repair requires an original local implementation and a bounded Lead decision")
@@ -299,11 +301,16 @@ func verifyLocalOrigin(ctx context.Context, dir, scratch string, p approvedPlan,
 	if err != nil || origin.out.Outcome != ownerFindingsOutcome || origin.out.Preservation != nil {
 		return origin, errors.Join(err, errors.New("local repair requires verified findings and a destructively removed original job"))
 	}
+	return origin, nil
+}
+
+func (origin verifiedLocalOrigin) verifyLocalOrigin(ctx context.Context, dir, scratch string, p approvedPlan, d localContinuationDecision, pre *preDraftBinding, published *verifiedDraftHistory) (verifiedLocalOrigin, error) {
 	if pre != nil {
 		if err := pre.verify(dir, p, d, origin.out, origin.book, published); err != nil {
 			return origin, err
 		}
 	}
+	origin.preDraft = pre
 	if *d.PlanningSeconds >= *p.Limits.ActiveSeconds-*origin.out.Consumption.ActiveSeconds {
 		return origin, errors.New("local repair has insufficient remaining active allowance")
 	}
@@ -373,7 +380,14 @@ func prepareLocalContinuation(ctx context.Context, d localContinuationDecision) 
 	return preparePrivateContinuation(ctx, d, nil)
 }
 
-func preparePrivateContinuation(ctx context.Context, d localContinuationDecision, pre *preDraftBinding) (preparedPlan, error) {
+// These identify the evidence supplied by the Lead, independent of the
+// binding selected from the sealed job. The local-only command supplies none.
+type privateOriginExpectations struct {
+	handoff string
+	reviews map[string]string
+}
+
+func preparePrivateContinuation(ctx context.Context, d localContinuationDecision, expected *privateOriginExpectations) (preparedPlan, error) {
 	dir, unlock, err := lockJob(d.OriginalJob)
 	if err != nil {
 		return preparedPlan{}, err
@@ -382,7 +396,7 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 	if err := unusedPrivateSlot(dir); err != nil {
 		return preparedPlan{}, fmt.Errorf("private repair slot spent or uncertain, inspect the retained claim: %w", err)
 	}
-	if pre == nil {
+	if expected == nil {
 		if err := requireLocalOrigin(dir); err != nil {
 			return preparedPlan{}, err
 		}
@@ -398,7 +412,17 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 		return preparedPlan{}, err
 	}
 	defer os.RemoveAll(scratch)
-	origin, err := verifyLocalOrigin(ctx, dir, scratch, p, d, pre, nil)
+	origin, err := verifyPrivateTerminal(ctx, dir, p, d, expected == nil)
+	if err != nil {
+		return preparedPlan{}, err
+	}
+	// Snapshot the Lead's expectations. verifyLocalOrigin checks them against
+	// the sealed grant and terminal before returning a confirmed binding.
+	var proposed *preDraftBinding
+	if expected != nil {
+		proposed = &preDraftBinding{Handoff: expected.handoff, Reviews: maps.Clone(expected.reviews)}
+	}
+	origin, err = origin.verifyLocalOrigin(ctx, dir, scratch, p, d, proposed, nil)
 	if err != nil {
 		return preparedPlan{}, err
 	}
@@ -411,7 +435,7 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 		Base: p.BaseID, SpecCommit: p.CommitID, SpecEntry: origin.entry, SpecPath: p.SpecPath, SpecSHA256: p.Approval.Binding.SHA256,
 		Decision: d.continuationDecision,
 		Carried:  planningConsumption{origin.out.Consumption.Corrections, new(*origin.out.Consumption.ActiveSeconds + *d.PlanningSeconds)},
-		Local:    &localContinuationRecord{PreDraft: pre, Origin: origin.evidence, Groups: d.Groups},
+		Local:    &localContinuationRecord{PreDraft: origin.preDraft, Origin: origin.evidence, Groups: d.Groups},
 	}
 	r.Seed = filepath.Join(filepath.Dir(dir), "continuation-seed-"+r.ID)
 	if err := writeLocalContinuation(dir, localReservationPin, r.digest(), r); err != nil {
@@ -498,7 +522,12 @@ func (p approvedPlan) verifyLocalHistory(ctx context.Context, dir string, r cont
 		return err
 	}
 	defer os.RemoveAll(scratch)
-	replayed, err := verifyLocalOrigin(ctx, dir, scratch, original, localContinuationDecision{r.Decision, r.Local.Groups}, r.Local.PreDraft, published)
+	d := localContinuationDecision{r.Decision, r.Local.Groups}
+	origin, err := verifyPrivateTerminal(ctx, dir, original, d, r.Local.PreDraft == nil)
+	if err != nil {
+		return err
+	}
+	replayed, err := origin.verifyLocalOrigin(ctx, dir, scratch, original, d, r.Local.PreDraft, published)
 	if err != nil {
 		return err
 	}
