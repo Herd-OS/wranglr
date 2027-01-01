@@ -31,6 +31,8 @@ const gatePredicate = new RegExp(
   String.raw`[ \t]*&&[ \t\n]*test[ \t]+-n[ \t]+"\$PLAN_A"` +
   String.raw`[ \t]*&&[ \t\n]*test[ \t]+"\$PLAN_A"[ \t]+=[ \t]+"\$PLAN_B"(?=[ \t]*(?:\n|$)|[ \t]+#)`,
 );
+// A comment on the predicate's line needs a blank before its #.
+const gateSuffix = /^(?:[ \t]+(?:#[^\n]*)?)?(?:\n[ \t]*(?:#[^\n]*)?)*$/;
 
 function decode(text) {
   const doc = parseDocument(text, { uniqueKeys: true });
@@ -111,6 +113,10 @@ function gateScript(text) {
       if (Object.hasOwn(step, 'run')) {
         absent(step, path, 'uses');
         assert.equal(typeof step.run, 'string', `${path}.run`);
+        if (id !== 'linux' && step.run !== install) {
+          const { GOTOOLCHAIN } = { ...workflow.env, ...job.env, ...step.env };
+          assert.equal(GOTOOLCHAIN, 'local', `${path} effective GOTOOLCHAIN must be local`);
+        }
       } else {
         assert.equal(typeof step.uses, 'string', `${path}.uses`);
       }
@@ -143,6 +149,10 @@ function gateScript(text) {
   for (const [key, binding] of Object.entries(inputs)) {
     assert.equal(step.env?.[key], binding, `linux.steps[0].env.${key}`);
   }
+  assert.equal(Object.keys(step.env).length, Object.keys(inputs).length,
+    'linux.steps[0].env must contain exactly the four gate bindings');
+  const effectiveEnv = { ...workflow.env, ...gate.env, ...step.env };
+  assert.deepEqual(effectiveEnv, inputs, 'linux.steps[0] effective env must contain exactly the four gate bindings');
   assert.ok(!step.run.includes('${{'), 'linux.steps[0].run must not contain Actions expressions');
   // Require the predicate before any other command, then exercise the entire script.
   assert.match(step.run, gatePredicate, 'linux.steps[0].run must start with the gate predicate');
@@ -174,6 +184,8 @@ function checkWorkflow(text) {
     check({ PLAN_B: '' }, 1);
     check({ PLAN_A: '', PLAN_B: '' }, 1);
     check({ PLAN_B: 'different' }, 1);
+    assert.match(script.replace(gatePredicate, ''), gateSuffix,
+      'linux.steps[0].run must end after the gate predicate except for whitespace or comments');
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
@@ -188,10 +200,12 @@ for (const style of [Scalar.QUOTE_SINGLE, Scalar.QUOTE_DOUBLE]) {
       workflow.jobs.linux.needs.reverse();
       workflow.jobs.linux['continue-on-error'] = false;
       workflow.jobs['linux-0'].steps.at(-1)['continue-on-error'] = false;
-      workflow.env = { CI_LABEL: 'checks' };
-      workflow.jobs.go.env.CI_LABEL = 'serial';
+      const { go } = workflow.jobs;
+      go.env = { ...go.env, CI_LABEL: 'checks' };
+      delete go.env.GOTOOLCHAIN;
+      const execution = go.steps.at(-1);
+      execution.env = { ...execution.env, GOTOOLCHAIN: 'local' };
       const [step] = workflow.jobs.linux.steps;
-      step.env.CI_LABEL = 'gate';
       step.run = step.run.replaceAll(' &&', '\t&&').replace('&&\n', flow ? '&& ' : '&&\n\n  ');
       const doc = new Document(workflow);
       doc.getIn(['jobs', 'linux', 'needs']).flow = flow;
@@ -334,3 +348,16 @@ test('reject merge, alias and tagged fields in checked mappings', () => {
   gate.set('steps', steps);
   assert.throws(() => gateScript(doc.toString()), /unsupported alias/);
 });
+
+// BEGIN RECOVERY NEGATIVE CONTROLS
+rejectChange('recovery control quiet tool failure after the predicate', ({ step }) => {
+  step.run += '\ntest "$?" -eq 0\n';
+}, /linux\.steps\[0\]\.run must end after the gate predicate except for whitespace or comments/);
+rejectChange('recovery control extra gate binding', ({ linux }) => {
+  linux.env = { ...linux.env, CI_LABEL: 'gate' };
+}, /linux\.steps\[0\] effective env must contain exactly the four gate bindings/);
+rejectChange('recovery control conflicting Go toolchain', ({ second }) => {
+  const execution = second.steps.at(-1);
+  execution.env = { ...execution.env, GOTOOLCHAIN: 'auto' };
+}, /linux-1\.steps\[\d+\] effective GOTOOLCHAIN must be local/);
+// END RECOVERY NEGATIVE CONTROLS
