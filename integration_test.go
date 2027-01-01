@@ -209,10 +209,39 @@ func fakeCodex(args []string) int {
 					skills = append(skills, map[string]any{"name": "wranglr:" + name, "pluginId": plugin, "enabled": status != "disabled",
 						"path": filepath.Join(base, version, "skills", name, "SKILL.md")})
 				}
-				if status == "duplicate" {
+				switch status {
+				case "unrelated":
+					for _, name := range []string{"wranglr-helper", "other:wranglr-lead-extra"} {
+						skills = append(skills, map[string]any{"name": name, "pluginId": "other@tools", "enabled": true, "path": filepath.Join(root, name, "SKILL.md")})
+					}
+				case "shadow", "setup-shadow":
+					name := "other:wranglr-lead"
+					if status == "setup-shadow" {
+						name = "wranglr-setup"
+					}
+					skills = append(skills, map[string]any{"name": name, "pluginId": "other@tools", "enabled": true, "path": filepath.Join(root, "shadow", "SKILL.md")})
+				case "disabled-roles":
+					for _, name := range []string{"wranglr-execution", "wranglr-review"} {
+						path := filepath.Join(base, version, "skills", name, "SKILL.md")
+						fixtureOK(os.MkdirAll(filepath.Dir(path), 0700))
+						fixtureOK(os.WriteFile(path, []byte(name), 0600))
+						skills = append(skills, map[string]any{"name": "wranglr:" + name, "pluginId": pluginID, "enabled": false, "path": path})
+					}
+				case "disabled-lead":
+					skills[0]["enabled"] = false
+				case "disabled-setup", "duplicate-setup", "wrong-setup":
+					skills[1]["enabled"] = false
+					if status == "duplicate-setup" {
+						skills = append(skills, skills[1])
+					}
+					if status == "wrong-setup" {
+						skills[1]["path"] = skills[0]["path"]
+					}
+				case "duplicate":
 					skills = append(skills, skills[0])
-				}
-				if status == "mixed" {
+				case "mixed":
+					market, _ := fixturePluginState()
+					fixtureInstalledFiles(os.Getenv("CODEX_HOME"), market, "1.3.8")
 					skills[1]["path"] = filepath.Join(base, "1.3.8", "skills", "wranglr-setup", "SKILL.md")
 				}
 				if status == "escape" {

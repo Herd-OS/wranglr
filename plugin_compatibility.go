@@ -20,7 +20,7 @@ const compatibilityFile = "wranglr-compatibility.json"
 var contractPattern = regexp.MustCompile(`^wranglr-cli-skills-v[1-9][0-9]{0,8}$`)
 
 func pluginJSON(data []byte, target any) error {
-	if len(data) > manifestLimit || !utf8.Valid(data) || uniqueJSONKeys(json.NewDecoder(bytes.NewReader(data))) != nil {
+	if len(data) > manifestLimit || !utf8.Valid(data) || validateJSONKeys(json.NewDecoder(bytes.NewReader(data)), false, foldJSONFieldName) != nil {
 		return errors.New("invalid, duplicate or oversized plugin JSON")
 	}
 	return json.Unmarshal(data, target)
@@ -201,19 +201,23 @@ func (e *pluginEvidence) registration(home, expected string) error {
 	if err != nil {
 		return fmt.Errorf("partial Wranglr marketplace: %w", err)
 	}
-	var index struct {
-		Name    string
-		Plugins []struct {
-			Name   string
-			Source map[string]string
-		}
-	}
-	if pluginJSON(data, &index) != nil || index.Name != localMarket || len(index.Plugins) != 1 {
-		return errors.New("invalid wranglr-local marketplace index")
-	}
-	entry := index.Plugins[0]
-	if entry.Name != "wranglr" || len(entry.Source) != 2 || entry.Source["source"] != "local" || entry.Source["path"] != "./wranglr" {
+	if !validMarketplaceIndex(data) {
 		return errors.New("invalid wranglr-local marketplace index")
 	}
 	return nil
+}
+
+// Struct decoding accepts case-insensitive aliases. Look up the exact
+// identity keys while leaving optional marketplace and entry metadata alone.
+func validMarketplaceIndex(data []byte) bool {
+	var index map[string]json.RawMessage
+	var entries []map[string]json.RawMessage
+	var market, name string
+	var source map[string]string
+	return pluginJSON(data, &index) == nil &&
+		json.Unmarshal(index["name"], &market) == nil && market == localMarket &&
+		json.Unmarshal(index["plugins"], &entries) == nil && len(entries) == 1 &&
+		json.Unmarshal(entries[0]["name"], &name) == nil && name == "wranglr" &&
+		json.Unmarshal(entries[0]["source"], &source) == nil && len(source) == 2 &&
+		source["source"] == "local" && source["path"] == "./wranglr"
 }

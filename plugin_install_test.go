@@ -37,6 +37,9 @@ func fixturePluginHome(t *testing.T, f fixture) {
 
 func fixtureSource(market string) pluginSource {
 	if os.Getenv("WRANGLR_GIT_REF") != "" {
+		if os.Getenv("WRANGLR_LIST_FAULT") == "other-repo" {
+			return pluginSource{SourceType: "git", Source: "Other/wranglr"}
+		}
 		return pluginSource{SourceType: "git", Source: "Herd-OS/wranglr"}
 	}
 	return pluginSource{SourceType: "local", Source: market}
@@ -82,6 +85,9 @@ func fixturePluginState() (string, bool) {
 	}
 	market, _ := os.ReadFile(filepath.Join(home, "registration"))
 	_, err := os.Stat(filepath.Join(home, "installed"))
+	if err == nil && os.Getenv("WRANGLR_FIRST_INSTALL") == "post-registration" {
+		return filepath.Join(home, "replacement"), true
+	}
 	return string(market), err == nil
 }
 
@@ -91,7 +97,7 @@ func fixturePluginConfig() {
 	if market != "" {
 		src := fixtureSource(market)
 		cfg := map[string]string{"source": src.Source, "source_type": src.SourceType}
-		if ref := os.Getenv("WRANGLR_GIT_REF"); ref != "" {
+		if ref := os.Getenv("WRANGLR_GIT_REF"); ref != "" && os.Getenv("WRANGLR_LIST_FAULT") != "missing-ref" {
 			cfg["ref"] = ref
 		}
 		if os.Getenv("WRANGLR_LIST_FAULT") == "config" {
@@ -143,6 +149,8 @@ func fixturePluginCommand(args []string) int {
 		if installed {
 			rows = append(rows, row)
 			switch os.Getenv("WRANGLR_LIST_FAULT") {
+			case "identity":
+				row["pluginId"] = "wranglr@other"
 			case "duplicate":
 				rows = append(rows, row)
 			case "disabled":
@@ -177,6 +185,13 @@ func fixturePluginCommand(args []string) int {
 			return 1
 		}
 		fixtureOK(os.WriteFile(filepath.Join(home, "installed"), []byte(market), 0600))
+		if mode == "post-registration" {
+			fixtureOK(os.CopyFS(filepath.Join(home, "replacement"), os.DirFS(market)))
+		}
+		if mode == "post-contract" {
+			fixtureInstalledFiles(home, market, pluginVersion)
+			fixtureOK(os.WriteFile(filepath.Join(cache, compatibilityFile), []byte("{}"), 0600))
+		}
 		fmt.Printf(`{"pluginId":%q,"name":"wranglr","marketplaceName":"wranglr-local","version":%q,"installedPath":%q}`+"\n", pluginID, pluginVersion, cache)
 	default:
 		panic("unexpected plugin operation " + strings.Join(args, " "))
@@ -238,6 +253,12 @@ func TestPluginInstallStates(t *testing.T) {
 		{"plugin-fail", "plugin add", 2, 2},
 		{"discovery-fail", "verify installed Lead", 2, 2},
 		{"wrong-release", "exact requested release", 2, 2},
+		{"post-source", "installed plugin source disagrees", 2, 2},
+		{"post-registration", "unexpected marketplace registration change", 2, 2},
+		{"post-disabled", "Wranglr is disabled", 2, 2},
+		{"post-path", "native installed path or version disagrees", 2, 2},
+		{"post-contract", "invalid compatibility metadata", 2, 2},
+		{"post-setup", "enable Codex skill $" + setupSkill, 2, 2},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newFixture(t)
@@ -249,6 +270,10 @@ func TestPluginInstallStates(t *testing.T) {
 			registration := filepath.Join(home, "registration")
 			data := archive
 			switch tc.mode {
+			case "post-source", "post-disabled", "post-path":
+				t.Setenv("WRANGLR_LIST_FAULT", strings.TrimPrefix(tc.mode, "post-"))
+			case "post-setup":
+				t.Setenv("WRANGLR_SKILL", "disabled-setup")
 			case "wrong-release":
 				t.Setenv("WRANGLR_CACHE_VERSION", "1.3.5")
 			case "duplicate", "partial":
@@ -293,8 +318,15 @@ func TestPluginInstallStates(t *testing.T) {
 			if *downloads != tc.downloads || writes != tc.writes || contents(t, sentinel) != "keep" {
 				t.Fatalf("downloads=%d writes=%d", *downloads, writes)
 			}
-			if tc.mode == "raced" && contents(t, registration) != home+"/external" {
-				t.Fatal("competing registration lost")
+			if tc.mode == "raced" {
+				for _, entry := range fixtureValue(os.ReadDir(home)) {
+					if entry.IsDir() {
+						t.Fatalf("unexpected staging directory %s", entry.Name())
+					}
+				}
+				if contents(t, registration) != home+"/external" {
+					t.Fatal("competing registration lost")
+				}
 			}
 			if writes > 0 && tc.mode != "market-fail" {
 				if _, err := os.Stat(filepath.Join(contents(t, registration), marketManifest)); err != nil {

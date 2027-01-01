@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -22,6 +23,7 @@ type pluginBinding struct {
 
 type pluginClient struct {
 	binding             pluginBinding
+	installPolicy       bool
 	required            []string
 	cwd, home, selected string
 	anchor              *os.Root
@@ -378,6 +380,7 @@ func (p pluginClient) listings(e *pluginEvidence) error {
 
 func (p *pluginClient) inspect(expected string, allowDisabledSetup bool, required ...string) (bool, error) {
 	if len(required) == 0 {
+		p.installPolicy = true
 		required = []string{leadSkill}
 	}
 	e := pluginEvidence{required: required}
@@ -394,6 +397,24 @@ func (p *pluginClient) inspect(expected string, allowDisabledSetup bool, require
 	installed, err := e.classify(expected, p.home, names)
 	if err != nil || !installed {
 		return false, err
+	}
+	// Native Git listings can omit the ref. Bracket them with effective
+	// project configuration from separate app-server processes, including
+	// on the final inspection before interactive handoff.
+	if e.ref != "" {
+		ref := e.ref
+		if err := p.discovery(&e, false); err != nil {
+			return false, err
+		}
+		if err := p.checkHome(); err != nil {
+			return false, err
+		}
+		if _, err := e.classify(expected, p.home, names); err != nil {
+			return false, err
+		}
+		if e.ref != ref {
+			return false, errors.New("effective Wranglr Git ref changed during discovery")
+		}
 	}
 	if err := e.files.verify(); err != nil {
 		return false, err
@@ -419,8 +440,14 @@ func (p pluginClient) discoveredNames(e *pluginEvidence, allowDisabledSetup bool
 		if skill.Name == "" || skill.Path == "" {
 			return nil, errors.New("incomplete Codex skill discovery")
 		}
-		if !strings.HasPrefix(skill.Plugin, "wranglr@") && !strings.HasPrefix(skill.Name, "wranglr:") &&
-			!strings.HasPrefix(skill.Name, "wranglr-") && !strings.Contains(skill.Name, ":wranglr-") && !within(cache, skill.Path) {
+		affiliated := strings.HasPrefix(skill.Plugin, "wranglr@") || strings.HasPrefix(skill.Name, "wranglr:") || within(cache, skill.Path)
+		if !affiliated {
+			for _, required := range e.required {
+				local := strings.TrimPrefix(required, "wranglr:")
+				if skill.Name == local || strings.HasSuffix(skill.Name, ":"+local) {
+					return nil, errors.New("ambiguous Wranglr discovery; competing skill shadows " + required)
+				}
+			}
 			continue
 		}
 		if skill.Plugin != pluginID || names[skill.Name] || !strings.HasPrefix(skill.Name, "wranglr:") {
@@ -432,9 +459,8 @@ func (p pluginClient) discoveredNames(e *pluginEvidence, allowDisabledSetup bool
 		default:
 			return nil, errors.New("unexpected Wranglr skill")
 		}
-		optional := allowDisabledSetup && skill.Name == setupSkill ||
-			len(e.required) == 1 && e.required[0] == setupSkill && skill.Name == leadSkill
-		if skill.Enabled == nil || !*skill.Enabled && !optional {
+		mustEnable := slices.Contains(e.required, skill.Name) || p.installPolicy && !(allowDisabledSetup && skill.Name == setupSkill)
+		if skill.Enabled == nil || mustEnable && !*skill.Enabled {
 			return nil, fmt.Errorf("enable Codex skill $%s from %s. Inspect effective configuration", skill.Name, pluginID)
 		}
 		root := filepath.Dir(filepath.Dir(filepath.Dir(skill.Path)))

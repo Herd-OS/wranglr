@@ -81,11 +81,20 @@ class Marketplace(unittest.TestCase):
         return git("--git-dir=../fixture.git", *args, **kwargs)
 
     def test_contract(self):
-        for value in [None, b"{}", b'{"contract":"wranglr-cli-skills-v01"}',
-                      b'{"contract":"wranglr-cli-skills-v999999991"}',
+        with self.assertRaisesRegex(ValueError, "missing tracked archive files"):
+            market.delivery_tree(archive("v1.2.3", contract=None), self.source, "v1.2.3")
+        with self.assertRaisesRegex(ValueError, "plugin contract differs from source"):
+            mismatch = b'{"contract":"wranglr-cli-skills-v999999991"}'
+            market.delivery_tree(archive("v1.2.3", contract=mismatch), self.source, "v1.2.3")
+
+        # Match the archive bytes in the tracked tree so only parsing can reject them.
+        for value in [b"{}", b'{"contract":"wranglr-cli-skills-v01"}',
                       b'{"contract":"wranglr-cli-skills-v1","contract":"wranglr-cli-skills-v2"}']:
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                market.delivery_tree(archive("v1.2.3", contract=value), self.source, "v1.2.3")
+            with self.subTest(value=value):
+                Path("plugins", CONTRACT).write_bytes(value)
+                git("commit", "-qam", "malformed contract")
+                with self.assertRaisesRegex(ValueError, "invalid plugin contract"):
+                    market.delivery_tree(archive("v1.2.3", contract=value), git("rev-parse", "HEAD"), "v1.2.3")
 
     def test_archive(self):
         tag = "v1.2.3"

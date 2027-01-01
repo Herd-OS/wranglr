@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,8 @@ func TestPluginContractSyntax(t *testing.T) {
 	}
 }
 
+var gitInspectCalls = slices.Concat(pluginInspectCalls, pluginDiscoveryCalls[1:5])
+
 // Codex 0.172.0 and 0.174.0 report the Git source and .tmp snapshot
 // through marketplace list, and the ref separately in config/read. The
 // installed row's inner source remains local to that snapshot.
@@ -34,6 +37,11 @@ func TestPluginCompatibilityMatrix(t *testing.T) {
 		t.Run("ref="+ref, func(t *testing.T) {
 			f := newFixture(t)
 			t.Setenv("WRANGLR_GIT_REF", ref)
+			inspect, launch := pluginInspectCalls, leadCalls
+			if ref != "" {
+				inspect = gitInspectCalls
+				launch = append(slices.Concat(inspect, inspect[1:]), "--cd")
+			}
 			t.Setenv("WRANGLR_SELECTION", "personal")
 			f.writeCookbook(t, f.p.personal, "", "")
 			expect(t, 0, "Verified personal", "setup")
@@ -50,8 +58,8 @@ func TestPluginCompatibilityMatrix(t *testing.T) {
 					expect(t, 1, "release pin", "plugin", "install")
 					continue
 				}
-				f.checkCalls(t, []string{"plugin", "install"}, "", 0, "version "+v+" is enabled", pluginInspectCalls, "")
-				f.checkCalls(t, nil, "", 0, "", leadCalls, f.p.personal, "readiness")
+				f.checkCalls(t, []string{"plugin", "install"}, "", 0, "version "+v+" is enabled", inspect, "")
+				f.checkCalls(t, nil, "", 0, "", launch, f.p.personal, "readiness")
 				expect(t, 0, "Recipe readiness: passed", "doctor")
 				expect(t, 0, "", "fork", fixtureID)
 				if v != pluginVersion {
@@ -107,8 +115,17 @@ func TestPluginGitRegistrationAndDrift(t *testing.T) {
 		t.Setenv("WRANGLR_LIST_FAULT", mode)
 		expect(t, 1, "Inspect effective configuration", "plugin", "install")
 	}
+	for _, mode := range []string{"other-repo", "missing-ref"} {
+		t.Setenv("WRANGLR_LIST_FAULT", mode)
+		expect(t, 1, "expected official Wranglr Git marketplace", "plugin", "install")
+	}
+	t.Setenv("WRANGLR_LIST_FAULT", "identity")
+	expect(t, 1, "ambiguous native plugin identity", "plugin", "install")
 	t.Setenv("WRANGLR_LIST_FAULT", "")
-	for _, mode := range []string{"duplicate", "mixed", "escape", "disabled", "other-marketplace"} {
+	t.Setenv("WRANGLR_GIT_REF", "main")
+	expect(t, 1, "expected official Wranglr Git marketplace", "plugin", "install")
+	t.Setenv("WRANGLR_GIT_REF", "plugin-stable")
+	for _, mode := range []string{"duplicate", "escape", "disabled", "other-marketplace"} {
 		t.Setenv("WRANGLR_SKILL", mode)
 		expect(t, 1, "Inspect effective configuration", "plugin", "install")
 	}
@@ -136,6 +153,10 @@ func TestPluginGitRegistrationAndDrift(t *testing.T) {
 	write(t, snapshot, snap, 0600)
 	manifest := filepath.Join(root, ".codex-plugin/plugin.json")
 	original := contents(t, manifest)
+	for _, field := range []string{`"wranglr"`, `"./skills/"`} {
+		write(t, manifest, strings.Replace(original, field, `"other"`, 1), 0600)
+		expect(t, 1, "invalid Wranglr plugin manifest identity", "plugin", "install")
+	}
 	write(t, manifest, strings.Replace(original, pluginVersion, "2.3.4", 1), 0600)
 	expect(t, 1, "cache version", "plugin", "install")
 	write(t, manifest, original, 0600)
@@ -146,7 +167,7 @@ func TestPluginGitRegistrationAndDrift(t *testing.T) {
 	fixtureOK(os.Rename(root+".copy", root))
 	pluginInterleave(t, f.p.personal+"/recipe", `if test "$1" = readiness; then cp `+shellArg(path)+` `+shellArg(path+".new")+` && mv `+shellArg(path+".new")+` `+shellArg(path)+`; fi`)
 	expect(t, 0, "Verified personal", "setup")
-	f.checkCalls(t, nil, "", 1, "plugin path replaced", pluginInspectCalls, f.p.personal, "readiness")
+	f.checkCalls(t, nil, "", 1, "plugin path replaced", gitInspectCalls, f.p.personal, "readiness")
 	fixtureOK(os.RemoveAll(filepath.Join(home, "plugins")))
 	t.Setenv("WRANGLR_AVAILABLE", "1")
 	expect(t, 1, "codex plugin add wranglr@wranglr-local", "plugin", "install")
@@ -155,5 +176,87 @@ func TestPluginGitRegistrationAndDrift(t *testing.T) {
 	expect(t, 1, "plugin-stable", "plugin", "install")
 	if *downloads != 0 {
 		t.Fatal("download despite Git registration")
+	}
+}
+
+func TestPluginGitRefChangesDuringListing(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("WRANGLR_GIT_REF", "plugin-stable")
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	f.writeCookbook(t, f.p.personal, "", "")
+	expect(t, 0, "Verified personal", "setup")
+	// Change only config/read during the last scoped listing. Both refs
+	// independently match the installed release and the same snapshot.
+	pluginInterleave(t, f.base+"/bin/codex", `
+if test "$*" = 'plugin list --marketplace wranglr-local --json'; then
+  if test -f "$CODEX_HOME/first"; then touch "$CODEX_HOME/changed"; fi
+  touch "$CODEX_HOME/first"
+fi
+if test -f "$CODEX_HOME/changed"; then export WRANGLR_GIT_REF=plugin-v`+pluginVersion+`; fi`)
+	f.checkCalls(t, nil, "", 1, "effective Wranglr Git ref changed during discovery", slices.Concat(gitInspectCalls, gitInspectCalls[1:]), f.p.personal, "readiness")
+}
+
+func TestPluginHostSkillScope(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("WRANGLR_SELECTION", "personal")
+	f.writeCookbook(t, f.p.personal, "", "")
+	for _, mode := range []string{"unrelated", "disabled-roles"} {
+		t.Setenv("WRANGLR_SKILL", mode)
+		expect(t, 0, "Verified personal", "setup")
+		expect(t, 0, "Recipe readiness: passed", "doctor")
+		expect(t, 0, "", "fork", fixtureID)
+		if mode == "unrelated" {
+			expect(t, 0, "is enabled", "plugin", "install")
+			expect(t, 0, "")
+		} else {
+			expect(t, 1, "enable Codex skill $wranglr:wranglr-execution", "plugin", "install")
+			expect(t, 1, "enable Codex skill $wranglr:wranglr-execution")
+		}
+	}
+	t.Setenv("WRANGLR_SKILL", "disabled-lead")
+	expect(t, 0, "Verified personal", "setup")
+	expect(t, 1, "enable Codex skill $"+leadSkill, "doctor")
+	t.Setenv("WRANGLR_SKILL", "disabled-setup")
+	expect(t, 0, "is enabled", "plugin", "install")
+	expect(t, 0, "")
+	expect(t, 0, "", "fork", fixtureID)
+	expect(t, 1, "enable Codex skill $"+setupSkill, "setup")
+	t.Setenv("WRANGLR_SKILL", "setup-shadow")
+	expect(t, 1, "competing skill shadows "+setupSkill, "setup")
+	for _, tc := range []struct{ mode, want string }{
+		{"duplicate-setup", "ambiguous Wranglr discovery; install or enable only the intended Lead"},
+		{"wrong-setup", "unexpected Wranglr skill path"},
+		{"shadow", "ambiguous Wranglr discovery; competing skill shadows " + leadSkill},
+		{"mixed", "unexpected Wranglr skill path"},
+	} {
+		t.Setenv("WRANGLR_SKILL", tc.mode)
+		p := fixtureValue(resolvePluginClient(f.root))
+		_, err := p.inspect("", true)
+		p.anchor.Close()
+		if err == nil || err.Error() != tc.want {
+			t.Fatalf("%s: got %v, want %s", tc.mode, err, tc.want)
+		}
+	}
+}
+
+func TestPluginMarketplaceIndexKeys(t *testing.T) {
+	newFixture(t)
+	t.Setenv("WRANGLR_GIT_REF", "plugin-stable")
+	market, _ := fixturePluginState()
+	fixtureInstalledFiles(os.Getenv("CODEX_HOME"), market, pluginVersion)
+	path := filepath.Join(market, marketManifest)
+	const valid = `{"name":"wranglr-local","plugins":[{"name":"wranglr","source":{"source":"local","path":"./wranglr"},"category":"Tools"}],"interface":{"displayName":"Tools"}}`
+	write(t, path, valid, 0600)
+	expect(t, 0, "is enabled", "plugin", "install")
+	for _, key := range []string{`"name":"wranglr-local"`, `"plugins"`, `"name":"wranglr"`, `"source":{`, `"source":"local"`, `"path"`} {
+		alias := strings.ToUpper(key[:2]) + key[2:]
+		for _, replacement := range []string{alias, `"missing` + key[1:]} {
+			write(t, path, strings.Replace(valid, key, replacement, 1), 0600)
+			expect(t, 1, "invalid wranglr-local marketplace index", "plugin", "install")
+		}
+	}
+	for _, extra := range []string{`"name":"wranglr",`, `"Name":"other",`, `"Source":{},`, `"ſource":{},`} {
+		write(t, path, strings.Replace(valid, `"category"`, extra+`"category"`, 1), 0600)
+		expect(t, 1, "invalid wranglr-local marketplace index", "plugin", "install")
 	}
 }
