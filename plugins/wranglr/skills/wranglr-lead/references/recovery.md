@@ -111,6 +111,36 @@ applicable. Record raw observations or private evidence locators and their
 identities with each disposition. Keep repair intent, claim and spending in
 the original repair record.
 
+### Describe the next verified effect
+
+Only when the existing procedure verifies the exact recovered candidate,
+original grant, evidence and eligibility, with neither effect ever attempted,
+proceed after the usual checks without another decision.
+
+> **I’ll push `topic` to `github.example.invalid/team/project` and open one draft against `main`.**
+> It will stay in draft. I won’t request review. No action needed.
+
+If evidence is missing, hold the affected step. For an outstanding effect,
+use the [existing reconciliation steps](#reconcile-one-outstanding-effect)
+and the interrupted push example above. Never offer a replay or replacement.
+
+> **The draft is on hold because the original push record is missing.**
+> I’ll check the retained operation evidence before continuing. No action needed.
+
+For an open draft, name the verified draft and only the covered effects.
+After the existing checks, proceed under the grant. Omit the description
+edit unless it is covered.
+
+> **I’ll push `topic` to update draft PR 17 in `github.example.invalid/team/project` and edit its description.**
+> It will stay in draft. I won’t request review. No action needed.
+
+Only where the existing route accepts a decision for an uncovered update,
+ask once for that exact effect and link its reviewed details.
+
+> **Should I update the description of draft PR 17?**
+> `[Reviewed description](description-review.md)`
+> Only the description will change. It will stay in draft. I won’t request review.
+
 ### First draft after private repair
 
 Keep `B/S/C0/C/P/F`, the repaired receipt pinned at `C`, inspected request,

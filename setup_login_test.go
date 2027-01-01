@@ -273,8 +273,9 @@ func TestSetupManagedLoginFreshAndReuse(t *testing.T) {
 	const warning = "Docker sandbox setup: If a sandbox login isn't already available, Codex will\n" +
 		"ask you to sign in again. Use your usual ChatGPT account. This separate login\n" +
 		"is for sandbox jobs; your regular Codex login stays unchanged.\n\n"
-	calls, _ := f.checkCalls(t, []string{"setup"}, f.root+"\n\n", 1,
-		warning+freshSandboxChoice+sandboxSignInExplanation+"\nFake native login stream", nativeSetupCalls("login", "login status"), "")
+	calls, first := f.checkCalls(t, []string{"setup"}, f.root+"\n\n", 1,
+		warning+freshSandboxChoice, nativeSetupCalls("login", "login status"), "")
+	assertTranscriptOrder(t, first, warning+freshSandboxChoice, auth, sandboxSignInExplanation+"\nFake native login stream", "Opening the setup conversation")
 	checkPrompt(t, calls[len(calls)-1], []string{"-c", autoReviewOverride, "--cd", f.root, "--"}, "$wranglr:wranglr-setup\n", auth)
 	t.Chdir(f.root)
 	if got := contents(t, auth); got != fakeSetupCredential {
@@ -383,6 +384,7 @@ func TestSetupManagedLoginKeepsInstalledPins(t *testing.T) {
 		record := installSetupLoginTestPin(t, f, external)
 		before := contents(t, record)
 		f.checkCalls(t, []string{"setup"}, "unexpected startup question\n", 1, "cancelled or incomplete", nativeSetupCalls(), "")
+		f.checkCalls(t, []string{"setup", "--interactive"}, "unexpected startup question\n", 1, "owner-managed isolated login", nativeSetupCalls(), "")
 		assertAbsent(t, filepath.Dir(external))
 		assertAbsent(t, filepath.Dir(auth))
 		if contents(t, record) != before || !strings.Contains(contents(t, filepath.Join(f.p.personal, "compose.toml")), external) {
@@ -396,8 +398,10 @@ func TestSetupManagedLoginKeepsInstalledPins(t *testing.T) {
 		record := installSetupLoginTestPin(t, f, auth)
 		before := contents(t, record)
 		f.checkCalls(t, []string{"setup"}, "\n", 1, "Managed login is missing", nativeSetupCalls(), "")
+		f.checkCalls(t, []string{"setup", "--interactive"}, "\n", 1, "Managed login is missing", nativeSetupCalls(), "")
 		assertAbsent(t, auth)
-		f.checkCalls(t, []string{"setup"}, "1\n", 1, "Fake native login stream", nativeSetupCalls("login", "login status"), "")
+		_, transcript := f.checkCalls(t, []string{"setup", "--interactive"}, "1\n", 1, "Fake native login stream", nativeSetupCalls("login", "login status"), "")
+		assertTranscriptOrder(t, transcript, auth, "separate from regular Codex", "Fake native login stream", "Opening the setup conversation")
 		if contents(t, auth) != fakeSetupCredential || contents(t, record) != before {
 			t.Fatal("default sign-in did not restore the pinned login and preserve verification")
 		}
@@ -431,6 +435,8 @@ func TestSetupManagedLoginFailuresStopBeforeTUI(t *testing.T) {
 
 	mode := filepath.Join(f.base, "setup-login-mode")
 	write(t, mode, "fail", 0600)
+	f.checkCalls(t, []string{"setup", "--interactive"}, "1\n", 1, "exit status 7", append(slices.Clone(modelFreeCalls), "login"), "")
+	assertPreserved()
 	f.checkCalls(t, []string{"setup"}, "1\n", 1, "exit status 7", append(slices.Clone(modelFreeCalls), "login"), "")
 	assertPreserved()
 

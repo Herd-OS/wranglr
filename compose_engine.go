@@ -906,6 +906,8 @@ func checkComposeAuth(path, projectRoot string) error {
 	return checkComposeAuthWithOwner(path, projectRoot, nil)
 }
 
+var errComposeLoginMissing = errors.New("approved isolated native login file is missing; have the owner provision the separate login at the pinned auth_file path before setup proof or a native turn")
+
 func checkComposeAuthWithOwner(path, projectRoot string, authOwner composeAuthOwner) error {
 	target, err := canonicalPath(path)
 	if err != nil || target != path {
@@ -916,7 +918,7 @@ func checkComposeAuthWithOwner(path, projectRoot string, authOwner composeAuthOw
 	}
 	info, statErr := os.Lstat(path)
 	if errors.Is(statErr, os.ErrNotExist) {
-		return errors.New("approved isolated native login file is missing; have the owner provision the separate login at the pinned auth_file path before setup proof or a native turn")
+		return errComposeLoginMissing
 	}
 	if statErr != nil || !validComposeAuthFileWithOwner(path, info, authOwner) {
 		return errors.New("approved isolated native login file is unsafe; have the owner provide a private regular 0600 file at the pinned auth_file path")

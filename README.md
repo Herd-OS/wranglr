@@ -192,6 +192,14 @@ wranglr
 wranglr fork SESSION_ID
 ```
 
+Setup reports progress and the next action. Doctor prints the first blocker
+on stderr before a checklist on stdout. A skipped check appears as
+`Not checked`. A healthy checklist ends with `Ready to start: wranglr`.
+Redirected output uses plain labels. Set `NO_COLOR` for plain terminal output.
+Use `wranglr doctor --verbose` or `wranglr setup [--interactive] --verbose`
+for paths, observed versions and applicable pins. These options leave checks
+and approvals unchanged.
+
 Wranglr requests native Codex Auto-review for Lead, fork, and the final setup
 conversation. This session override takes precedence over a local
 `approvals_reviewer = "user"` setting. Codex still applies its configured
@@ -255,6 +263,9 @@ discover the matching enabled Lead skill before running readiness.
 An intact kit with a different launcher takes the managed upgrade path.
 The preview preserves the saved settings byte for byte, including pins,
 checks, the isolated login path, and omitted or explicit review settings.
+While setup waits, run the printed `cat` command in another terminal on
+the same host to see all five staged paths, file identities, pins and literal
+checks. If the private view is unavailable, setup shows those details inline.
 Docker and proof work begin after one **Install and verify** choice.
 While the decision is pending, choose **Stop**, press Ctrl-C, or end input
 to leave the installed kit in place. After a successful install, proof,
@@ -262,11 +273,22 @@ cleanup, and final verification, setup saves automatically and prints the
 next commands.
 
 Use `wranglr setup --interactive` to inspect or repair drift, change pins,
-or recover the isolated login at its approved path. Failed upgrades report
-the blocker and retain the previous verification and any backup created.
-Inspect the reported destination, backup, and private evidence before
-retrying. If cleanup is unconfirmed, follow the evidence and reconciliation
-instructions in the [cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md).
+or recover the isolated login at its approved path. When setup can confirm
+the saved binding and the default isolated login needs repair, choose sign-in
+to prepare that login separately from regular Codex. You manage external
+pins yourself. A changed kit can prevent startup sign-in, including after
+an upgrade installed the kit but failed verification. In that case, inspect
+the selection and repair it in the conversation. Setup checks the binding
+again on each invocation. Sign-in returns to review and requires separate
+proof approval. After proof and cleanup, type `/exit` to save verification.
+
+Failed upgrades report the blocker and retain the previous verification
+and any backup created.
+For an interrupted install, inspect the listed destination, sibling backup
+and retained setup attempt. Reconcile which kit is present and preserve the
+backup. Confirm the proof has stopped and all temporary resources and private
+credential copies are gone before retrying. If cleanup is unconfirmed,
+follow the evidence and reconciliation instructions in the [cookbook agreement](plugins/wranglr/skills/wranglr-setup/references/cookbook.md).
 
 ### Managed implementation
 
