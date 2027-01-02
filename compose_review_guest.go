@@ -239,19 +239,19 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	postCtx, cancelPost := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancelPost()
 	auth := removeComposeNative(filepath.Join(p.home, composeNativeAuthName))
-	var preserved error
-	if info, err := os.Lstat(result); err == nil {
-		// Leave an oversized terminal report out of the capture. The
-		// receipt can still authenticate the reviewer with no report digest.
-		oversized := req.Review.Terminal != nil && run.code() == nil &&
-			info.Mode().IsRegular() && info.Size() > smallFileLimit
-		if !oversized {
+	terminalSuccess := req.Review.Terminal != nil && run.code() == nil
+	if !terminalSuccess {
+		var preserved error
+		if _, err := os.Lstat(result); err == nil {
 			preserved = g.admitLastMessage(result)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			preserved = err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		preserved = err
+		if preserved != nil {
+			return errors.Join(runErr, auth, preserved)
+		}
 	}
-	if err := errors.Join(runErr, auth, preserved); err != nil {
+	if err := errors.Join(runErr, auth); err != nil {
 		return err
 	}
 	if run.Status == "launch" {
@@ -275,14 +275,39 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 		if err != nil {
 			return err
 		}
-		report, err := readJobBytes(g.out, "result.json")
-		if err == nil {
+		if terminalSuccess {
+			receipt.ReportSHA256 = g.admitTerminalReviewReport(result)
+		} else {
+			report, err := readJobBytes(g.out, "result.json")
+			if err != nil {
+				return err
+			}
 			receipt.ReportSHA256 = digestBytes(report)
-		} else if req.Review.Terminal == nil || !errors.Is(err, os.ErrNotExist) {
-			return err
 		}
 	}
 	return errors.Join(saveJSON(g.out, "native-status.json", run), saveJSON(g.out, "review.json", receipt))
+}
+
+// Publish only a complete bounded report. Any admission error leaves the
+// terminal receipt without a report digest and the transfer without a report.
+func (g composeGuestRun) admitTerminalReviewReport(path string) string {
+	report, err := readJobBytes(filepath.Dir(path), filepath.Base(path))
+	if err != nil {
+		return ""
+	}
+	staged, err := os.CreateTemp(filepath.Dir(g.out), ".review-report-")
+	if err != nil {
+		return ""
+	}
+	defer os.Remove(staged.Name())
+	_, err = staged.Write(report)
+	if errors.Join(err, staged.Close()) != nil {
+		return ""
+	}
+	if err := os.Rename(staged.Name(), filepath.Join(g.out, "result.json")); err != nil {
+		return ""
+	}
+	return digestBytes(report)
 }
 
 func composeReviewArgs(schema, result string) []string {

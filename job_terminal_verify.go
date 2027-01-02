@@ -438,10 +438,9 @@ func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a
 		return err
 	}
 	var reportCtx context.Context
-	if !a.ReviewerIdentities && mayRetry {
-		// Older measurements could lose a validated finding after cancellation.
-		// Check for findings when a report can be validated. Identity replay
-		// itself only requires the exact authenticated capture.
+	if mayRetry {
+		// An interruption can leave an intact report outside the completed
+		// prefix. Recheck it for findings without crediting a passing review.
 		reportCtx = ctx
 	}
 	authenticated := false

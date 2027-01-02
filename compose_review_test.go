@@ -243,6 +243,8 @@ func runManagedReviewFixture(args []string) int {
 		raw = append(raw, strings.Repeat(" ", smallFileLimit+1-len(raw))...)
 		fixtureOK(os.WriteFile(args[9], raw, 0600))
 	case pass == "correctness" && fault == "terminal-missing-report":
+	case pass == "correctness" && fault == "terminal-nonregular-report":
+		fixtureOK(os.Mkdir(args[9], 0700))
 	default:
 		fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
 	}

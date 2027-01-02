@@ -100,6 +100,7 @@ exec %q "$@"
 	restore := f.seedManagedCases(t, t)
 	for _, scenario := range []string{"accept", "origin-receipt-swap", "nonblocking", "blocker", "retry", "retry-reused-incomplete-root", "uncertain", "cleanup", "failed-check",
 		"retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root", "retry-reused-canceled-root", "unauthenticated-review",
+		"retry-reused-nonregular-report-root", "retry-canceled-clean-report", "retry-canceled-report-finding",
 		"first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
@@ -578,7 +579,8 @@ exec %q "$@"
 			case "retry-reused-incomplete-root":
 				fault("terminal-incomplete-root")
 				expected = terminalFailed
-			case "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root", "retry-reused-canceled-root":
+			case "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root",
+				"retry-reused-nonregular-report-root", "retry-reused-canceled-root", "retry-canceled-clean-report", "retry-canceled-report-finding":
 				switch scenario {
 				case "retry-reused-malformed-root":
 					fault("terminal-malformed-report")
@@ -586,6 +588,10 @@ exec %q "$@"
 					fault("terminal-missing-report")
 				case "retry-reused-oversized-report-root":
 					fault("terminal-oversized-report")
+				case "retry-reused-nonregular-report-root":
+					fault("terminal-nonregular-report")
+				case "retry-canceled-report-finding":
+					fault("owner-findings")
 				}
 				expected = terminalFailed
 				reviewerCaptured = func(path string, cancel context.CancelFunc) {
@@ -595,10 +601,11 @@ exec %q "$@"
 					captured = new(terminalReviewerIdentity)
 					fixtureOK(readImplementationJSON(path, terminalReviewerIdentityFile, captured))
 					switch scenario {
-					case "retry-reused-canceled-root":
+					case "retry-reused-canceled-root", "retry-canceled-clean-report", "retry-canceled-report-finding":
 						var report reviewResult
 						fixtureOK(readJobJSON(path, "result.json", &report))
-						if report.Coverage != "complete" || report.Candidate != d.Candidate {
+						if report.Coverage != "complete" || report.Candidate != d.Candidate ||
+							(len(report.Findings) > 0) != (scenario == "retry-canceled-report-finding") {
 							t.Fatalf("cancellation did not interrupt a qualifying report: %+v", report)
 						}
 						cancel()
@@ -640,7 +647,7 @@ exec %q "$@"
 			}
 			first := run(expected, args...)
 			reviewerCaptured = nil
-			if scenario != "unauthenticated-review" && first != run(expected, args...) {
+			if scenario != "unauthenticated-review" && scenario != "retry-canceled-report-finding" && first != run(expected, args...) {
 				t.Fatal("launch replay changed")
 			}
 			ledger := read()
@@ -747,6 +754,18 @@ exec %q "$@"
 					t.Fatal("original job or publication state changed")
 				}
 				return
+			} else if scenario == "retry-canceled-report-finding" {
+				retry := run(refused, append(args, "--retry")...)
+				if captured == nil || len(a.Reviews) != 1 || a.IncompleteReview != nil || a.Findings || a.Balance <= 0 ||
+					!removedTerminalOwner(owner(a)) || !strings.Contains(retry.Reason, "failed attempt has a verified review finding") ||
+					!reflect.DeepEqual(ledger, read()) || trace(a) != initial {
+					t.Fatalf("retry did not veto the uncredited report's verified finding: %+v %+v", retry, a)
+				}
+				assertAbsent(t, filepath.Join(root, "accepted"))
+				if contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {
+					t.Fatal("original job or publication state changed")
+				}
+				return
 			} else if strings.HasPrefix(scenario, "retry-reused-") {
 				incomplete := scenario == "retry-reused-incomplete-root"
 				if a.Findings || a.Balance <= 0 || len(a.Reviews) != 1 ||
@@ -773,10 +792,10 @@ exec %q "$@"
 					}
 				case "retry-reused-missing-report-root":
 					assertAbsent(t, filepath.Join(path, "result.json"))
-				case "retry-reused-oversized-report-root":
+				case "retry-reused-oversized-report-root", "retry-reused-nonregular-report-root":
 					assertAbsent(t, filepath.Join(path, "result.json"))
 					if firstReview.ReportSHA256 != "" || firstReview.NativeStatus != "exit" || string(firstReview.NativeExit) != "0" {
-						t.Fatalf("oversized output did not preserve a receipt for the successful native exit without a report digest: %+v", firstReview)
+						t.Fatalf("rejected output did not preserve a receipt for the successful native exit without a report digest: %+v", firstReview)
 					}
 				case "retry-reused-canceled-root":
 					var failure string
@@ -822,7 +841,7 @@ exec %q "$@"
 					t.Fatal("original job or publication state changed")
 				}
 				return
-			} else if scenario == "retry" || scenario == "uncertain" {
+			} else if scenario == "retry" || scenario == "uncertain" || scenario == "retry-canceled-clean-report" {
 				fault("")
 				if scenario == "uncertain" {
 					// Simulate a controller interruption after removal, before elapsed time was saved.
@@ -836,6 +855,13 @@ exec %q "$@"
 					run(refused, append(args, "--retry")...)
 					assertAbsent(t, filepath.Join(root, "accepted"))
 					return
+				}
+				if scenario == "retry-canceled-clean-report" {
+					if captured == nil || len(a.Reviews) != 1 || a.IncompleteReview != nil || a.Findings || a.Balance <= 0 ||
+						!removedTerminalOwner(owner(a)) {
+						t.Fatalf("canceled empty report qualified or lost its retry eligibility: %+v", a)
+					}
+					assertAbsent(t, filepath.Join(root, "accepted"))
 				}
 				run(terminalAccepted, append(args, "--retry")...)
 			}
@@ -865,9 +891,14 @@ exec %q "$@"
 					run(refused, append(args, "--retry")...)
 				}
 				if scenario == "retry" {
-					run(terminalAccepted, append(args, "--retry")...)
 					if a.IncompleteReview == nil || len(a.Reviews) != 1 || !reflect.DeepEqual(a, receipt.Attempts[0]) {
 						t.Fatal("fresh retry did not preserve the first incomplete attempt")
+					}
+				}
+				if scenario == "retry" || scenario == "retry-canceled-clean-report" {
+					run(terminalAccepted, append(args, "--retry")...)
+					if !reflect.DeepEqual(a, receipt.Attempts[0]) {
+						t.Fatal("fresh retry changed the earlier attempt")
 					}
 					for _, pass := range reviewPasses[:2] {
 						var prior, fresh terminalReviewerIdentity
