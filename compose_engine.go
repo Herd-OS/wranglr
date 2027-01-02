@@ -83,6 +83,8 @@ type composeEngine struct {
 	owner               composeOwner
 	authOwner           composeAuthOwner
 	reviewOperation     string
+	terminalVolume      bool
+	beforeVolumeCreate  func()
 }
 
 func newComposeEngine(dir string, s composeSettings) (composeEngine, error) {
@@ -129,6 +131,9 @@ func (e composeEngine) dockerOutput(ctx context.Context, args ...string) (string
 		cmd.Stderr = &stderr
 	}
 	if err := cmd.Run(); err != nil || out.truncated {
+		if e.terminalVolume && len(args) >= 2 && args[0] == "volume" && args[1] == "create" && cmd.Process == nil {
+			return "", errors.Join(errDockerVolumeCreateNotStarted, err)
+		}
 		if networkCreate {
 			return "", &networkCreateError{
 				status: networkCreateStatus(cmd, err), stdoutOverflow: out.truncated,
@@ -513,6 +518,8 @@ func (e composeEngine) verifyContainerMounts(r composeResource, action string, r
 	return nil
 }
 
+var errDockerVolumeCreateNotStarted = errors.New("terminal Docker volume creation process did not start")
+
 func (e *composeEngine) allocate(ctx context.Context, kind string, claim *composeClaim) error {
 	if claim.Name != "" {
 		if claim.ID == "" {
@@ -534,7 +541,16 @@ func (e *composeEngine) allocate(ctx context.Context, kind string, claim *compos
 	if kind == "network" {
 		args = append(args, "--driver", "bridge")
 	}
+	if kind == "volume" && e.beforeVolumeCreate != nil {
+		e.beforeVolumeCreate()
+	}
 	if _, err := e.dockerOutput(ctx, append(args, name)...); err != nil {
+		if errors.Is(err, errDockerVolumeCreateNotStarted) {
+			// This command was never submitted. If the rollback cannot be
+			// confirmed, replay still treats a visible claim as unresolved.
+			*claim = composeClaim{}
+			return errors.Join(err, e.save())
+		}
 		return err
 	}
 	r, err := e.inspectResource(ctx, kind, *claim)

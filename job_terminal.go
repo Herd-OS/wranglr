@@ -38,6 +38,7 @@ type terminalAttempt struct {
 	terminalInput
 	Resumable   bool            `json:"resumable,omitempty"`
 	Owner       string          `json:"owner,omitempty"`
+	Transport   string          `json:"prelaunch_transport_sha256,omitempty"`
 	SetupError  string          `json:"setup_error,omitempty"`
 	Evidence    string          `json:"evidence_sha256"`
 	EvidenceDir string          `json:"evidence_directory"`
@@ -167,8 +168,18 @@ func (t terminalTriage) disposition(s terminalSource, a terminalAttempt, reviews
 	return state, nil
 }
 
-func (r terminalRecord) save(root string) error {
-	return replaceJSON(root, terminalState, ".verification-", r, true)
+func (c cli) saveTerminalRecord(root string, r terminalRecord) error {
+	if err := replaceJSONFile(root, terminalState, ".verification-", r, true); err != nil {
+		return err
+	}
+	return c.confirmTerminalLedger(root)
+}
+
+func (c cli) confirmTerminalLedger(root string) error {
+	if c.terminalLedgerSync != nil {
+		return c.terminalLedgerSync(root)
+	}
+	return syncDirectory(root)
 }
 func (r terminalRecord) last() *terminalAttempt { return &r.Attempts[len(r.Attempts)-1] }
 
@@ -208,6 +219,11 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return out, err
 	}
+	if len(record.Attempts) != 0 {
+		if err := c.confirmTerminalLedger(root); err != nil {
+			return out, err
+		}
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return out, err
@@ -238,7 +254,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 			return out, err
 		}
 	}
-	selected, reviews, err := record.replay(ctx, s, root, scratch, c.syncTerminalEvidence)
+	selected, reviews, err := c.replayTerminalRecord(ctx, s, root, scratch, record)
 	if errors.Is(err, errTerminalRemoval) {
 		return record.result(root), nil
 	}
@@ -279,12 +295,13 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 				return out, err
 			}
 			last.Triage, last.State = &triage, state
-			if err := record.save(root); err != nil {
+			if err := c.saveTerminalRecord(root, record); err != nil {
 				return out, err
 			}
 		}
 	case last != nil && reflect.DeepEqual(d, last.Decision) && hash == last.Bundle && (!opt.retry || last.Ordinal == 2 && record.Attempts[0].State == terminalFailed):
-		launch = last.State == terminalRunning
+		reservedRetry := last.Ordinal == 2 && record.Attempts[0].State == terminalFailed
+		launch = last.State == terminalRunning && (!reservedRetry || opt.retry)
 		if launch {
 			if _, err := os.Lstat(filepath.Join(root, last.Invocation)); errors.Is(err, os.ErrNotExist) {
 				got, err := selected.correction(ctx, opt.bundle, d)
@@ -334,7 +351,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		a := terminalAttempt{terminalInput: terminalInput{len(record.Attempts) + 1, rand.Text(), hash, d, runner, balance}, State: terminalRunning, Resumable: true}
 		a.EvidenceDir = a.evidence(root)
 		record.Attempts = append(record.Attempts, a)
-		if err := record.save(root); err != nil {
+		if err := c.saveTerminalRecord(root, record); err != nil {
 			return out, err
 		}
 		last, selected, launch = record.last(), s, true
@@ -349,7 +366,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 			return out, err
 		}
 		if last.State == terminalPending {
-			if _, _, err := record.replay(ctx, s, root, scratch, c.syncTerminalEvidence); err != nil {
+			if _, _, err := c.replayTerminalRecord(ctx, s, root, scratch, record); err != nil {
 				return out, err
 			}
 		}
@@ -363,7 +380,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		if err := readImplementationJSON(root, terminalState, &saved); err != nil || !reflect.DeepEqual(saved, record) {
 			return out, errors.New("verification record changed before promotion")
 		}
-		selected, _, err = record.replay(ctx, s, root, scratch, c.syncTerminalEvidence)
+		selected, _, err = c.replayTerminalRecord(ctx, s, root, scratch, record)
 		if err != nil {
 			return out, err
 		}
@@ -378,10 +395,10 @@ func (c cli) runTerminalAttempt(ctx context.Context, s terminalSource, root stri
 	a := record.last()
 	saveSetupError := func(err error) error {
 		a.SetupError = err.Error()
-		return record.save(root)
+		return c.saveTerminalRecord(root, record)
 	}
 	if a.Owner == "" {
-		if err := c.stageTerminalInvocation(ctx, s, root, *a); err != nil {
+		if err := c.stageTerminalInvocation(ctx, s, root, record); err != nil {
 			return saveSetupError(err)
 		}
 		var owner composeOwner
@@ -389,7 +406,7 @@ func (c cli) runTerminalAttempt(ctx context.Context, s terminalSource, root stri
 			return saveSetupError(err)
 		}
 		a.Owner = owner.Name
-		if err := record.save(root); err != nil {
+		if err := c.saveTerminalRecord(root, record); err != nil {
 			return err
 		}
 	}
@@ -402,7 +419,7 @@ func (c cli) runTerminalAttempt(ctx context.Context, s terminalSource, root stri
 		return nil
 	}
 	*a = attempt
-	return record.save(root)
+	return c.saveTerminalRecord(root, record)
 }
 
 func (a terminalAttempt) ownerDir(root string) string {
@@ -432,7 +449,8 @@ func (r terminalRecord) result(root string) terminalResult {
 
 // The invocation is installed as one synced directory. An interrupted setup
 // leaves either the reservation alone or an intact seed and initial owner.
-func (c cli) stageTerminalInvocation(ctx context.Context, s terminalSource, root string, a terminalAttempt) error {
+func (c cli) stageTerminalInvocation(ctx context.Context, s terminalSource, root string, record terminalRecord) error {
+	a := record.last()
 	dest := filepath.Join(root, a.Invocation)
 	if _, err := os.Lstat(dest); err == nil {
 		return syncDirectory(root)
@@ -460,10 +478,17 @@ func (c cli) stageTerminalInvocation(ctx context.Context, s terminalSource, root
 	if err := replaceJSON(ownerDir, composeJournal, ".owner-", owner, true); err != nil {
 		return err
 	}
-	if err := s.stageTerminalChecks(ctx, evidence, a, owner); err != nil {
+	transport, err := s.stageTerminalChecks(ctx, evidence, *a, owner)
+	if err != nil {
 		return err
 	}
 	if err := c.syncTerminalEvidence(stage); err != nil {
+		return err
+	}
+	// Pin the transport before its invocation directory becomes visible. An
+	// absent invocation with no pinned owner has never been able to dispatch.
+	a.Transport = transport
+	if err := c.saveTerminalRecord(root, record); err != nil {
 		return err
 	}
 	if err := renameDeliveryStore(stage, dest); err != nil {
@@ -492,6 +517,10 @@ func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string,
 	}
 	defer release()
 	e.authOwner = c.setupAuthOwner
+	e.terminalVolume = true
+	if c.terminalBeforeVolumeCreate != nil {
+		e.beforeVolumeCreate = func() { c.terminalBeforeVolumeCreate(cancel) }
+	}
 	if e.owner.Name != a.Owner {
 		return errors.New("terminal owner differs from the reserved boundary"), nil
 	}
@@ -508,7 +537,7 @@ func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string,
 	}
 	verifyErr := s.verifyCandidate(run, root, a, &e)
 	// The first volume claim is saved before the first resource operation.
-	// Once recorded, even an unacknowledged create must go through removal.
+	// Only a proved subprocess non-start can clear that claim here.
 	if e.owner.Volume == (composeClaim{}) {
 		return errors.Join(errors.New("verification stopped before resource dispatch"), verifyErr), nil
 	}
@@ -836,7 +865,7 @@ var errTerminalRemoval = errors.New("terminal removal remains unresolved")
 
 // Replay in order. A replacement is never admitted or promoted from just the
 // digest of a previous blocker, even when its own fresh reviews are clean.
-func (record terminalRecord) replay(ctx context.Context, s terminalSource, root, scratch string, sync func(string) error) (terminalSource, []reviewSummary, error) {
+func (c cli) replayTerminalRecord(ctx context.Context, s terminalSource, root, scratch string, record terminalRecord) (terminalSource, []reviewSummary, error) {
 	var err error
 	dir := filepath.Dir(root)
 	var reviews []reviewSummary
@@ -890,14 +919,14 @@ func (record terminalRecord) replay(ctx context.Context, s terminalSource, root,
 			return selected, nil, errors.New("pinned correction changed")
 		}
 		if a.State == terminalRunning {
-			settled, err := s.reconcile(root, a, sync)
+			settled, err := s.reconcile(root, a, c.syncTerminalEvidence)
 			if err != nil {
 				return selected, nil, errTerminalRemoval
 			}
 			if !settled {
 				return selected, nil, nil
 			}
-			if err := record.save(root); err != nil {
+			if err := c.saveTerminalRecord(root, record); err != nil {
 				return selected, nil, err
 			}
 		}

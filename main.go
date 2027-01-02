@@ -34,16 +34,18 @@ var cliVersion = "wranglr 0.0.0-dev"
 const forkUsage = "Usage: wranglr fork SESSION_ID\nSupply the UUID of the source Codex conversation.\n"
 
 type cli struct {
-	ciReads        *ciReads
-	verbose        bool
-	pluginHome     pluginClient
-	finalRemote    finalizationRemote
-	liveDraft      *publicationObservation
-	in             io.Reader
-	out, err       io.Writer
-	setupAuthOwner composeAuthOwner
-	terminalSync   func(string) error
-	preDraftWriter func(context.Context, string, string, string) (jobOutcome, error)
+	ciReads                    *ciReads
+	verbose                    bool
+	pluginHome                 pluginClient
+	finalRemote                finalizationRemote
+	liveDraft                  *publicationObservation
+	in                         io.Reader
+	out, err                   io.Writer
+	setupAuthOwner             composeAuthOwner
+	terminalSync               func(string) error
+	terminalLedgerSync         func(string) error
+	terminalBeforeVolumeCreate func(context.CancelFunc)
+	preDraftWriter             func(context.Context, string, string, string) (jobOutcome, error)
 }
 
 func (c cli) run(args []string) int {

@@ -61,11 +61,8 @@ func (s terminalSource) verifyChecks(ctx context.Context, root string, a termina
 	if result.Intent != a.intent(s) || result.Boundary != owner.Name || !reflect.DeepEqual(result.Plan, s.record.Implementation.Checks) || len(result.Receipts) != len(result.Plan) || a.Checks != continuationDigest(result) {
 		return m, errors.New("check receipts differ from the reserved plan")
 	}
-	for name, hash := range map[string]string{"approved.bundle": s.ApprovalBundle, "candidate.bundle": result.Bundle, "seed.bundle": result.Seed} {
-		got, err := terminalFile(ctx, filepath.Join(dir, name))
-		if err != nil || got != hash {
-			return m, errors.New("verification transport changed")
-		}
+	if err := s.verifyTerminalTransport(ctx, dir, result); err != nil {
+		return m, err
 	}
 	files, err := os.OpenRoot(dir)
 	if err != nil {
@@ -82,9 +79,19 @@ func (s terminalSource) verifyChecks(ctx context.Context, root string, a termina
 	return reviewManifest{a.Decision.Candidate, a.Checks, result.Receipts, []string{}}, nil
 }
 
-func (s terminalSource) stageTerminalChecks(ctx context.Context, dir string, a terminalAttempt, owner composeOwner) error {
+func (s terminalSource) verifyTerminalTransport(ctx context.Context, dir string, checks terminalChecks) error {
+	for name, hash := range map[string]string{"approved.bundle": s.ApprovalBundle, "candidate.bundle": checks.Bundle, "seed.bundle": checks.Seed} {
+		got, err := terminalFile(ctx, filepath.Join(dir, name))
+		if err != nil || got != hash {
+			return errors.New("verification transport changed")
+		}
+	}
+	return nil
+}
+
+func (s terminalSource) stageTerminalChecks(ctx context.Context, dir string, a terminalAttempt, owner composeOwner) (string, error) {
 	if err := snapshotDeliveryBundle(ctx, s.scratch, filepath.Join(dir, "approved.bundle"), s.ApprovalBundle); err != nil {
-		return err
+		return "", err
 	}
 	result := terminalChecks{Intent: a.intent(s), Boundary: owner.Name, Plan: s.record.Implementation.Checks}
 	for name, hash := range map[string]*string{"seed.bundle": &result.Seed, "candidate.bundle": &result.Bundle} {
@@ -94,15 +101,15 @@ func (s terminalSource) stageTerminalChecks(ctx context.Context, dir string, a t
 			args = append(args, "^"+s.Job.Commit)
 		}
 		if _, err := implementationGitOutput(ctx, s.store, args...); err != nil {
-			return err
+			return "", err
 		}
 		digest, err := terminalFile(ctx, path)
 		if err != nil {
-			return err
+			return "", err
 		}
 		*hash = digest
 	}
-	return replaceJSON(dir, "checks.json", ".pending-", result, true)
+	return continuationDigest(result), replaceJSON(dir, "checks.json", ".pending-", result, true)
 }
 
 func (s terminalSource) runChecks(ctx context.Context, root string, a *terminalAttempt, e *composeEngine) error {
@@ -111,8 +118,11 @@ func (s terminalSource) runChecks(ctx context.Context, root string, a *terminalA
 	if err := readImplementationJSON(dir, "checks.json", &result); err != nil {
 		return err
 	}
-	if result.Intent != a.intent(s) || result.Boundary != e.owner.Name || !reflect.DeepEqual(result.Plan, s.record.Implementation.Checks) || len(result.Receipts) != 0 {
+	if result.Intent != a.intent(s) || result.Boundary != e.owner.Name || !reflect.DeepEqual(result.Plan, s.record.Implementation.Checks) || len(result.Receipts) != 0 || continuationDigest(result) != a.Transport {
 		return errors.New("changed offline checker seed")
+	}
+	if err := s.verifyTerminalTransport(ctx, dir, result); err != nil {
+		return err
 	}
 	wire := composeGuestRequest{Version: jobAgreement, Terminal: result.Intent, TerminalPlan: result.Plan, Job: jobRequest{Version: jobAgreement, Mode: finalMode, jobBinding: s.Job, Implementation: &implementationDispatch{Head: a.Decision.Candidate, Identity: &s.plan.GitIdentity}}}
 	tmp, err := os.MkdirTemp(e.dir, "seed-")
@@ -120,12 +130,16 @@ func (s terminalSource) runChecks(ctx context.Context, root string, a *terminalA
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	seed := filepath.Join(tmp, "seed.bundle")
+	if err := snapshotDeliveryBundle(ctx, dir, seed, result.Seed); err != nil {
+		return err
+	}
 	if !e.owner.Claims["terminal-checks"] {
 		if err := e.claim("terminal-checks"); err != nil {
 			return err
 		}
 	}
-	if err := e.exchange(ctx, "prepare", wire, map[string]composeTransferFile{"approved.bundle": composeLocalFile(filepath.Join(dir, "seed.bundle"))}, tmp, map[string]int64{"prepared.json": smallFileLimit}); err != nil {
+	if err := e.exchange(ctx, "prepare", wire, map[string]composeTransferFile{"approved.bundle": composeLocalFile(seed)}, tmp, map[string]int64{"prepared.json": smallFileLimit}); err != nil {
 		return err
 	}
 	wire.TerminalPlan = nil

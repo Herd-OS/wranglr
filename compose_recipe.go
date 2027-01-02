@@ -620,13 +620,26 @@ func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, 
 		return result.Receipt, 0, exchangeErr
 	}
 
-	if exchangeErr == nil && wire.Terminal != "" {
+	if wire.Terminal != "" {
+		// Boundary failures can carry diagnostic streams without a receipt.
+		// Keep those transfers out of the terminal check evidence slots.
+		if exchangeErr != nil {
+			return result.Receipt, 0, exchangeErr
+		}
 		if err := readJSON(dir, "check.json", &result); err != nil {
 			return result.Receipt, 0, err
 		}
 		head := wire.Job.Implementation.Head
 		if result.Receipt.Revision != head || result.Receipt.TerminalDispatch != terminalCheckDispatch(wire.Terminal, e.owner.Name, wire.Position, head) {
 			return result.Receipt, 0, errors.New("terminal check transfer belongs to a different dispatch")
+		}
+		files, err := os.OpenRoot(dir)
+		if err != nil {
+			return result.Receipt, 0, err
+		}
+		_, verifyErr := verifyImplementationCheck(ctx, files, wire.Position, wire.Check, result.Receipt)
+		if err := errors.Join(verifyErr, files.Close()); err != nil {
+			return result.Receipt, 0, err
 		}
 	}
 
