@@ -63,7 +63,7 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 	if err != nil {
 		return outcome, err
 	}
-	if approved.hasPreDraftGrant() {
+	if approved.requiresDraftReviewPin() {
 		if err := modernDraftGrant(approved.directory(), approved, draftInitialPush, draftCreate); err != nil {
 			return outcome, err
 		}

@@ -96,7 +96,7 @@ func modernDraftGrant(dir string, p approvedPlan, effects ...draftEffect) error 
 	if err != nil || digestBytes(spec) != p.Approval.Binding.SHA256 {
 		return errors.Join(err, errors.New("original approved draft review is missing or changed"))
 	}
-	if p.hasPreDraftGrant() {
+	if p.requiresDraftReviewPin() {
 		if err := p.checkFreshDraftReview(p.Approval, true); err != nil {
 			return err
 		}

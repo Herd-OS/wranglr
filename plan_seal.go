@@ -255,7 +255,7 @@ func (p preparedPlan) review() (reviewProposal, error) {
 			// host and live login prerequisites for private repair.
 			if p.canReviewDraftRounds() {
 				proposal.RoundPolicy = new(p.roundPolicy())
-				proposal.DraftReviewSHA256 = p.legacyRoundsDigest(proposal.Binding)
+				proposal.DraftReviewSHA256 = p.fallbackDraftReviewDigest(proposal.Binding)
 			}
 		} else {
 			proposal.DraftReviewSHA256 = p.roundsDraftReviewDigest(proposal.Binding)
@@ -329,13 +329,14 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 		return errors.New("explicit owner approval requires a decision reference")
 	}
 	preDraft := p.reviewedPreDraftPolicy(approval)
+	fallback := p.reviewedDraftFallback(approval)
 	if digest := approval.DraftReviewSHA256; digest != "" {
 		if p.DraftIntent == nil || (string(digest) != p.draftReviewDigest(binding) &&
-			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.legacyRoundsDigest(binding) && preDraft == nil) {
+			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.legacyRoundsDigest(binding) && preDraft == nil && !fallback) {
 			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
 		}
 	}
-	if (approval.DraftOwnerResponse != "" || preDraft != nil) &&
+	if (approval.DraftOwnerResponse != "" || preDraft != nil || fallback) &&
 		(p.DraftIntent == nil || approval.DraftReviewSHA256 == "" || !p.Setup.hasBoundManagedRunner() ||
 			!exactDraftSelection(approval.DraftOwnerResponse, p.DraftIntent.Repository)) {
 		return errors.New("draft_owner_response must be the exact unrestricted standard draft choice")
@@ -607,7 +608,7 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 			return approvedPlan{}, err
 		}
 	}
-	if result.hasPreDraftGrant() {
+	if result.requiresDraftReviewPin() {
 		if err := p.checkFreshDraftReview(approval, true); err != nil {
 			return approvedPlan{}, err
 		}

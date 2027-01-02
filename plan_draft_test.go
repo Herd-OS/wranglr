@@ -254,7 +254,7 @@ func TestPlanDraftMenuSeal(t *testing.T) {
 
 func expectedHostDraftDigest(p preparedPlan, binding proposalBinding) string {
 	if !ownerFixtureSupported() {
-		return p.legacyRoundsDigest(binding)
+		return p.fallbackDraftReviewDigest(binding)
 	}
 	return p.roundsDraftReviewDigest(binding)
 }

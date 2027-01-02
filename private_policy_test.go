@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,6 +17,58 @@ func historicalPolicyInput() approvedPlan {
 	p.DraftIntent = &draftIntent{"github.example.invalid/team/project", "https://github.example.invalid/team/project.git", "https", "refs/heads/main", "refs/heads/topic"}
 	p.Approval = planningApproval{Binding: proposalBinding{"", p.JobID, p.SpecPath, p.BaseID, strings.Repeat("b", 64), grantRepair}, Decision: "draft approved", DraftOwnerResponse: "1", Consumption: planningConsumption{new(int64(0)), new(int64(12))}}
 	return p
+}
+
+func TestHistoricalStagedPrivatePolicy(t *testing.T) {
+	requireOwnerFixtureHost(t)
+	f, b := managedPlanningFixtureWithReviews(t, true, stagedFixtureChecks)
+	seedPrivateCheckInputs(t, f, &b)
+	b.RequiredChecks = []string{"status-collection", "offline-go"}
+	b.FinalChecks = finalSelection{"plugin-check", "check-cli"}
+	b.DraftIntent = fixtureDraftIntent(b)
+	b.Limits = planningLimits{new(int64(0)), new(int64(600)), grantRepair}
+	var p preparedPlan
+	planSuccess(t, b, &p, "prepare")
+	writeDraft(t, p, privateRepairSpec)
+	approval := reviewDraft(t, p)
+	approval.DraftOwnerResponse = "1"
+	digest := p.preDraftReviewDigest(approval.Binding, p.legacyPreDraftPolicy())
+	approval.DraftReviewSHA256 = draftReviewHash(digest)
+	fixtureOK(replaceJSON(p.directory(), draftReviewFile, ".draft-reviewed-", reviewedDraft{approval.Binding, digest}, true))
+	var sealed approvedPlan
+	planSuccess(t, approval, &sealed, "seal", p.JobID)
+	planSuccess(t, approval, nil, "seal", p.JobID)
+	fixtureOK(sealed.verifyRoundGrant(p.directory()))
+	if !reflect.DeepEqual(sealed.Stages.Focused, []implementationCheck{repairCheckPlan[1], repairCheckPlan[0]}) ||
+		!reflect.DeepEqual(sealed.Stages.Final, repairCheckPlan[2:]) {
+		t.Fatal("historical seal changed literal check mappings or their stage order")
+	}
+	config := fixtureValue(sealed.currentCookbook()).Config
+	for _, tc := range []struct {
+		name, diagnostic string
+		focused, final   []string
+		editCommand      bool
+	}{
+		{"missing command", "missing or changed required pre-draft check", []string{"offline-go"}, b.FinalChecks, false},
+		{"changed command", "missing or changed required pre-draft check", b.RequiredChecks, b.FinalChecks, true},
+		{"extra final command", "additional pre-draft checks must be focused", b.RequiredChecks, []string{"plugin-check", "check-cli", "check-cli-focused"}, false},
+		{"check-cli focused", "full suite must run at final inspection", []string{"status-collection", "offline-go", "check-cli"}, []string{"plugin-check"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := sealed.preparedPlan, config
+			p.RequiredChecks, p.FinalChecks = tc.focused, tc.final
+			if tc.editCommand {
+				c.ImplementationChecks = slices.Clone(c.ImplementationChecks)
+				c.ImplementationChecks[0].Argv = []string{"/usr/local/bin/wranglr-go-check", "different"}
+			}
+			p.Stages = fixtureValue(p.resolveStages(c))
+			fixtureOK(p.preDraftChecks(c, p.Stages.Focused))
+			if err := p.checkReviewedPlan(sealed.legacyPreDraftPolicy(), p.Stages.Focused); err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("historical plan should refuse %q, got %v", tc.diagnostic, err)
+			}
+			fixtureOK(p.checkReviewedPlan(p.preDraftPolicy(), p.Stages.Focused))
+		})
+	}
 }
 
 // Captured with the serializers at 6d2db43de468847e81f51b42d0e936442c145ff4

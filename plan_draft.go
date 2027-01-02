@@ -180,6 +180,17 @@ func (p preparedPlan) legacyRoundsDigest(binding proposalBinding) string {
 	}{p.draftReviewDigest(binding), p.roundPolicy()})
 }
 
+// A fresh rounds-only review requires the retained pin and owner response.
+func (p preparedPlan) fallbackDraftReviewDigest(binding proposalBinding) string {
+	return continuationDigest(struct {
+		Rounds string `json:"rounds_only_draft_review_sha256"`
+	}{p.legacyRoundsDigest(binding)})
+}
+
+func (p preparedPlan) reviewedDraftFallback(a planningApproval) bool {
+	return string(a.DraftReviewSHA256) == p.fallbackDraftReviewDigest(a.Binding)
+}
+
 type preDraftPolicy struct {
 	Slots         int    `json:"slots"`
 	Eligibility   string `json:"eligibility"`
@@ -267,7 +278,11 @@ func (p preparedPlan) canReviewDraftRounds() bool {
 }
 
 func (p approvedPlan) hasDraftRounds() bool {
-	return p.hasPreDraftGrant() || string(p.Approval.DraftReviewSHA256) == p.legacyRoundsDigest(p.Approval.Binding)
+	return p.requiresDraftReviewPin() || string(p.Approval.DraftReviewSHA256) == p.legacyRoundsDigest(p.Approval.Binding)
+}
+
+func (p approvedPlan) requiresDraftReviewPin() bool {
+	return p.hasPreDraftGrant() || p.reviewedDraftFallback(p.Approval)
 }
 
 func (p approvedPlan) verifyRoundGrant(dir string) error {

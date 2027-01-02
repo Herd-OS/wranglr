@@ -164,6 +164,11 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if err != nil {
 		return deliveryResult{}, err
 	}
+	if approved.reviewedDraftFallback(approved.Approval) {
+		if err := modernDraftGrant(dir, approved, draftInitialPush, draftCreate); err != nil {
+			return deliveryResult{}, err
+		}
+	}
 	if approved.successor && record.Outcome != "reviews_complete_no_findings" {
 		return deliveryResult{}, errors.New("a corrected candidate requires finding-free reviews")
 	}
