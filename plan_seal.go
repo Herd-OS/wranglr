@@ -689,7 +689,7 @@ func (p approvedPlan) sealBinding() []byte {
 func (p approvedPlan) verifySealBinding() error {
 	if p.Version != boundDraftSealVersion {
 		if p.DraftIntent == nil {
-			return nil
+			return requireAbsent(p.directory(), sealBindingFile)
 		}
 		sealed, err := p.draftPreparationSealed(p.directory())
 		if err != nil {

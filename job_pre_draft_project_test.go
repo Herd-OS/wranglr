@@ -515,6 +515,23 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 			planFails(t, changed.Approval, sealMismatch, "seal", p.JobID)
 		})
 	}
+	t.Run("local impersonation with rewritten preparation", func(t *testing.T) {
+		changed := sealed
+		changed.Version = 1
+		changed.DraftIntent = nil
+		changed.Approval.DraftReviewSHA256 = ""
+		changed.Approval.DraftOwnerResponse = ""
+		for _, name := range []string{"prepared.json", handoffFile, draftPreparationFile} {
+			path := filepath.Join(dir, name)
+			defer write(t, path, contents(t, path), 0600)
+		}
+		fixtureOK(saveJSON(dir, "prepared.json", changed.preparedPlan))
+		fixtureOK(saveJSON(dir, handoffFile, changed))
+		fixtureOK(os.Remove(filepath.Join(dir, draftPreparationFile)))
+		diagnostic := sealBindingFile + " already exists"
+		refuse(t, diagnostic)
+		planFails(t, changed.Approval, diagnostic, "seal", p.JobID)
+	})
 	for _, tc := range []struct{ name, binding string }{
 		{"missing seal binding", ""},
 		{"altered seal binding", digestBytes([]byte("different handoff")) + "\n"},
