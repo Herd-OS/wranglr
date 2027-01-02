@@ -241,7 +241,15 @@ single draft and ordinary branch and description updates. Link the exact
 reviewed effects and limits. If review returns `pre_draft_repair`, show the
 conditional slot in choice 1 and link its exact eligibility, scope, single
 writer limit and cumulative active time. Keep blockers private. Omit this slot
-when absent. Only for older grants explain there that verified, safe substantive
+when absent. Explain the concrete consequence of any
+`pre_draft_repair_limitation` in the owner prompt. If the affected route is
+required, block approval until it is available and review again. Use the
+host's eligibility result for the exact project selection. Only an explicit
+`required_checks: []` can mean no runner checks, and only when the project
+and delivery requirements allow it. Even then the verified runner, candidate
+collection and all three reviews are required.
+
+Only for older grants explain there that verified, safe substantive
 findings within scope may appear in the draft under the unrestricted grant
 after the [disclosure checks](delivery.md#unresolved-review-findings).
 Readiness, review requests, merging, expanded repair and extra permissions

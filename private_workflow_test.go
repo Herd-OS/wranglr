@@ -56,7 +56,11 @@ func fourBlockerDecision(t *testing.T, p approvedPlan, prior jobOutcome, exclude
 func assertPrivateChecks(t *testing.T, p approvedPlan, out jobOutcome) {
 	t.Helper()
 	receipt := fixtureValue(readCollectionReceipt(filepath.Join(out.EvidenceDir, "implementation-1", "collect")))
-	if out.LastAttempt != 1 || out.Validation != "passed" || out.BoundaryState != "removed" || receipt.Candidate != out.Candidate || len(receipt.Checks) != len(p.RequiredChecks) || len(out.Reviews) != len(reviewPasses) {
+	wantValidation := "passed"
+	if p.RequiredChecks != nil && len(p.RequiredChecks) == 0 {
+		wantValidation = "no_checks_required"
+	}
+	if out.LastAttempt != 1 || out.Validation != wantValidation || out.BoundaryState != "removed" || receipt.Candidate != out.Candidate || len(receipt.Checks) != len(p.RequiredChecks) || len(out.Reviews) != len(reviewPasses) {
 		t.Fatal("missing checked and reviewed attempt")
 	}
 	for n, check := range receipt.Checks {

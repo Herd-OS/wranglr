@@ -229,7 +229,7 @@ echo $$ >adapter-pid
 				return stream
 			}
 			receipt := implementationCheckReceipt{Status: "exit", Exit: []byte(strconv.Itoa(cmd.ProcessState.ExitCode())), Stdout: record("stdout", stdout.String()), Stderr: record("stderr", stderr.String())}
-			got, err := verifyImplementationCheck(t.Context(), root, 3, preDraftPlan[3], receipt)
+			got, err := verifyImplementationCheck(t.Context(), root, 3, repairCheckPlan[3], receipt)
 			if err != nil || got != []string{"passed", "check_failed", "unclassified_exit_2"}[tc.code] {
 				t.Fatalf("classification %s: %v", got, err)
 			}

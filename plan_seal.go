@@ -248,7 +248,9 @@ func (p preparedPlan) review() (reviewProposal, error) {
 	}
 	if p.DraftIntent != nil {
 		proposal.DraftReviewSHA256 = p.draftReviewDigest(proposal.Binding)
-		if p.canReviewDraftRounds() {
+		if err := p.preDraftEligibility(); err != nil {
+			proposal.PreDraftLimitation = err.Error()
+		} else {
 			proposal.DraftReviewSHA256 = p.roundsDraftReviewDigest(proposal.Binding)
 			proposal.RoundPolicy = new(p.roundPolicy())
 			proposal.PreDraft = new(p.preDraftPolicy())
@@ -381,6 +383,14 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 	}
 	if err := p.checkApproval(approval); err != nil {
 		return approvedPlan{}, err
+	}
+	if p.reviewedPreDraftPolicy(approval) != nil {
+		if err := p.preDraftEligibility(); err != nil {
+			return approvedPlan{}, err
+		}
+		if *approval.Consumption.ActiveSeconds >= *p.Limits.ActiveSeconds {
+			return approvedPlan{}, errors.New("draft implementation requires remaining active time")
+		}
 	}
 	if (approvedPlan{preparedPlan: p, Approval: approval}).hasDraftRounds() && !draftRounds {
 		return approvedPlan{}, errors.New("review no longer supports the automatic draft repair policy")

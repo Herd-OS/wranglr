@@ -34,52 +34,71 @@ func (d *preDraftDecision) UnmarshalJSON(data []byte) error {
 const preDraftCollectionPin = "managed-pre-draft-collection.json"
 const missingPrivateReceiptReason = "missing_check_receipt"
 
-var preDraftPlan = []implementationCheck{
-	{"offline-go", []string{"/usr/local/bin/wranglr-go-check", "probe"}, []int{}},
-	{"status-collection", []string{"/usr/local/bin/wranglr-go-check", "status-collection"}, []int{}},
-	{"plugin-check", []string{"/usr/local/bin/wranglr-plugin-check"}, []int{1}},
-	{"check-cli", []string{"./scripts/check-cli-offline"}, []int{1}},
+func (p approvedPlan) usesPreDraftChecks() bool {
+	return p.hasPreDraftGrant() || p.isLocalReviewRepair() && p.RepairProof.PreDraft
 }
 
-func requirePreDraftPlan(c cookbookConfig, checks []implementationCheck) error {
-	if c.Runner != composeRunner || !c.implementationEnabled() || !c.ImplementationReviews || c.ImplementationReviewResolution || !reflect.DeepEqual(checks, preDraftPlan) {
-		return errors.New("private pre-draft repair requires Managed Compose v2 with focused reviews, resolution disabled and the four frozen checks")
+// The prepared digest binds both the ordered selection and the identities of
+// the cookbook and compose.toml. Authenticate the latter even for zero checks.
+func (p preparedPlan) checkPreDraftRunner(book cookbook, checks []implementationCheck) error {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		return errors.New("private pre-draft repair requires Linux amd64")
 	}
-	return nil
-}
-
-func (record jobExecution) verifyPreDraftChecks(ctx context.Context, original approvedPlan) error {
-	book, err := record.verifyFrozenCookbook(false, boundedInputs(ctx))
-	if err != nil {
-		return err
+	if !book.Config.ImplementationReviews {
+		return errors.New("private pre-draft repair requires focused implementation reviews to be enabled")
+	}
+	if !p.supportsDraftRounds(book.Config) || p.Setup.Proof.ResolutionCodex != "" {
+		return errors.New("private pre-draft repair requires verified personal Managed Compose v2, focused reviews, resolution disabled and zero generic corrections")
+	}
+	if p.Limits.ActiveSeconds == nil || *p.Limits.ActiveSeconds <= 0 || *p.Limits.ActiveSeconds > maxImplementationSeconds {
+		return errors.New("private pre-draft repair needs a supported active time limit")
 	}
 	settings, err := book.boundComposeSettings()
 	if err != nil {
-		return err
+		return fmt.Errorf("verify pre-draft runner settings: %w", err)
 	}
-	if original.preDraftChecks(book.Config, record.Implementation.Checks) != nil || record.Setup.Runner != composeRunner ||
-		!reflect.DeepEqual(book.Config.ImplementationChecks, settings.Checks) ||
-		checkImplementationPlan(book.Config, original.RequiredChecks, record.Implementation.Checks) != nil {
-		return errors.New("repair checks differ from the authenticated managed runner")
+	if !settings.Reviews || !reflect.DeepEqual(book.Config.ImplementationChecks, settings.Checks) {
+		return errors.New("pre-draft checks or focused reviews differ from the authenticated managed runner")
 	}
-	_, err = record.frozenIdentity(book.Dir, composeEntry)
-	return err
+	return p.preDraftChecks(book.Config, checks)
 }
 
-func readPreDraftCandidateRecord(dir, candidate, digest string) (jobExecution, error) {
+func (p preparedPlan) preDraftEligibility() error {
+	if p.Setup.Runner != composeRunner {
+		return errors.New("private pre-draft repair requires personal Managed Compose v2")
+	}
+	book, err := (approvedPlan{preparedPlan: p}).currentCookbook()
+	if err != nil {
+		return err
+	}
+	checks, err := book.Config.resolveImplementationChecks(p.RequiredChecks)
+	if err != nil {
+		return err
+	}
+	return p.checkPreDraftRunner(book, checks)
+}
+
+func (p preparedPlan) successfulValidation() string {
+	if len(p.RequiredChecks) == 0 {
+		return "no_checks_required"
+	}
+	return "passed"
+}
+
+func readPreDraftCandidateRecord(p approvedPlan, candidate, digest string) (jobExecution, error) {
 	var record jobExecution
-	raw, err := readBoundedJobFile(dir, jobRecordFile, true)
+	raw, err := readBoundedJobFile(p.directory(), jobRecordFile, true)
 	if err != nil || digestBytes(raw) != digest || decodeJobJSON(raw, &record) != nil ||
 		record.Implementation == nil || len(record.Implementation.Attempts) != 1 ||
 		record.Implementation.Attempts[0].Candidate != candidate ||
-		record.Implementation.Attempts[0].Validation != "passed" {
+		record.Implementation.Attempts[0].Validation != p.successfulValidation() {
 		return record, errors.New("pre-draft execution differs from its verified candidate evidence")
 	}
 	return record, nil
 }
 
 func preDraftCheckArtifacts(ctx context.Context, p approvedPlan, imported inspectedDelivery, evidence localCandidateEvidence) ([]implementationStream, error) {
-	record, err := readPreDraftCandidateRecord(p.directory(), imported.candidate, evidence.Execution)
+	record, err := readPreDraftCandidateRecord(p, imported.candidate, evidence.Execution)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +172,7 @@ func missingPrivateCheckArtifact(ctx context.Context, p approvedPlan, r continua
 		return false
 	}
 	dir := p.directory()
-	record, err := readPreDraftCandidateRecord(dir, r.Closed.Revision, r.Local.Candidate.Execution)
+	record, err := readPreDraftCandidateRecord(p, r.Closed.Revision, r.Local.Candidate.Execution)
 	if err != nil {
 		return false
 	}
@@ -195,15 +214,14 @@ func (b preDraftBinding) verify(dir string, p approvedPlan, d localContinuationD
 	if err := b.verifyGrant(dir, p, d.continuationDecision); err != nil {
 		return err
 	}
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || book.Config.Version != jobAgreement ||
-		out.Validation != "passed" || out.LastAttempt != 1 || len(b.Reviews) != len(reviewPasses) {
+	if out.Validation != p.successfulValidation() || out.LastAttempt != 1 || len(b.Reviews) != len(reviewPasses) {
 		return errors.New("private pre-draft repair requires the original draft choice, first candidate and complete verified review set")
 	}
 	checks, err := book.Config.resolveImplementationChecks(p.RequiredChecks)
 	if err != nil {
 		return err
 	}
-	if err := p.preDraftChecks(book.Config, checks); err != nil {
+	if err := p.checkPreDraftRunner(book, checks); err != nil {
 		return err
 	}
 	for _, r := range out.Reviews {
@@ -337,8 +355,8 @@ func (a *preDraftAcceptance) verify(ctx context.Context, p approvedPlan, importe
 	// receipts from that replay can satisfy an acceptance requirement.
 	collection := imported.collection
 	passing := make(map[string]bool, len(collection.Checks))
-	if imported.validation != "passed" || collection.Candidate != imported.candidate ||
-		len(collection.Checks) != len(p.RequiredChecks) || len(collection.rawReceipt) == 0 {
+	if p.RequiredChecks == nil || imported.validation != p.successfulValidation() || collection.Candidate != imported.candidate ||
+		collection.Checks == nil || collection.Unrun == nil || len(collection.Unrun) != 0 || len(collection.Checks) != len(p.RequiredChecks) || len(collection.rawReceipt) == 0 {
 		return "", errors.New("corrected candidate lacks its verified ordered check receipt")
 	}
 	for i, check := range collection.Checks {
@@ -450,11 +468,20 @@ func verifyPrivateRepair(ctx context.Context, dir string, original approvedPlan,
 		if _, err := inspectPrivateFinal(ctx, dir, p, r, out, imported, *r.Local.Inspection, false); err != nil {
 			return err
 		}
-		record, err := readPreDraftCandidateRecord(childDir, imported.candidate, r.Local.Candidate.Execution)
+		// Before installing or publishing, bind the pinned child execution
+		// directly to the original approval, including older closure records.
+		record, err := readPreDraftCandidateRecord(p, imported.candidate, r.Local.Candidate.Execution)
 		if err != nil {
 			return err
 		}
-		if err := record.verifyPreDraftChecks(ctx, original); err != nil {
+		book, err := record.verifyFrozenCookbook(false, boundedInputs(ctx))
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(record.Setup, original.Setup) {
+			return errors.New("private runner differs from the original verified setup")
+		}
+		if err := original.checkPreDraftRunner(book, record.Implementation.Checks); err != nil {
 			return err
 		}
 		if published != nil {

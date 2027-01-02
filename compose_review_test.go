@@ -76,6 +76,11 @@ func runManagedReviewFixture(args []string) int {
 				panic("staged review lost focused evidence")
 			}
 		}
+	} else if strings.HasPrefix(fault, "rounds-readme-") {
+		plan := fixtureValue(readSealedJob(filepath.Dir(f.home)))
+		if !slices.Equal(reviewCheckNames(manifest), plan.RequiredChecks) || len(manifest.Unrun) != 0 {
+			panic("README review lost its check selection")
+		}
 	} else if fault == "owner-findings-empty-checks" {
 		if len(manifest.Checks) != 0 || len(manifest.Unrun) != 0 {
 			panic("empty sealed plan supplied check rows")

@@ -198,6 +198,14 @@ func (p preparedPlan) cappedPreDraftPolicy() preDraftPolicy {
 }
 
 func (p preparedPlan) preDraftPolicy() preDraftPolicy {
+	policy := p.legacyPreDraftPolicy()
+	if len(p.RequiredChecks) == 0 {
+		policy.Eligibility = strings.Replace(policy.Eligibility, "passing ordered checks", "an authenticated no_checks_required collection for the explicit empty plan", 1)
+	}
+	return policy
+}
+
+func (p preparedPlan) legacyPreDraftPolicy() preDraftPolicy {
 	policy := p.cappedPreDraftPolicy()
 	policy.Scope = "One private writer for all verified in-scope blockers regardless of count, within existing assignment, time and evidence limits, then rerun all checks and focused reviews. " +
 		"Require Lead acceptance before initial push and draft. No further writer or publication of blockers."
@@ -221,7 +229,7 @@ func (p preparedPlan) reviewedPreDraftPolicy(a planningApproval) *preDraftPolicy
 	if a.DraftReviewSHA256 == "" {
 		return nil
 	}
-	for _, policy := range []preDraftPolicy{p.preDraftPolicy(), p.cappedPreDraftPolicy()} {
+	for _, policy := range []preDraftPolicy{p.preDraftPolicy(), p.legacyPreDraftPolicy(), p.cappedPreDraftPolicy()} {
 		if string(a.DraftReviewSHA256) == p.preDraftReviewDigest(a.Binding, policy) {
 			return &policy
 		}
@@ -237,18 +245,6 @@ func (p preparedPlan) supportsDraftRounds(config cookbookConfig) bool {
 	return p.Setup.hasBoundManagedRunner() && p.Limits.CorrectionsPerCategory != nil && *p.Limits.CorrectionsPerCategory == 0 &&
 		config.Version == jobAgreement && config.Runner == composeRunner &&
 		config.implementationEnabled() && config.ImplementationReviews && !config.ImplementationReviewResolution
-}
-
-func (p preparedPlan) canReviewDraftRounds() bool {
-	if p.Setup.Runner != composeRunner {
-		return false
-	}
-	project, err := projectAt(p.Source)
-	if err != nil {
-		return false
-	}
-	book, err := project.match(p.Setup)
-	return err == nil && p.supportsDraftRounds(book.Config)
 }
 
 func (p approvedPlan) hasDraftRounds() bool {

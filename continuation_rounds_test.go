@@ -65,6 +65,16 @@ func fixtureRoundWriter(fault, dir string, git func(...string) string) {
 }
 
 func fixtureRoundReport(report *reviewResult, fault, prompt, dir string) {
+	if fault == "rounds-readme-original" {
+		if report.Pass == "correctness" {
+			for i, fix := range readmeFixes {
+				report.Findings = append(report.Findings, reviewFinding{
+					Location:    reviewLocation{"source", &report.Candidate, "README.md", new(fmt.Sprint(i + 2))},
+					Observation: "README says " + fix.before, Impact: fix.impact, Suggestion: fix.requirement})
+			}
+		}
+		return
+	}
 	baseline := report.Candidate
 	if fault == "rounds-private-original" || fault == "rounds-local-four-original" {
 		cases := map[string][]int{"complexity": {1}, "correctness": {2}, "tests": {3, 4}}
@@ -80,7 +90,7 @@ func fixtureRoundReport(report *reviewResult, fault, prompt, dir string) {
 	}
 	if fault != "rounds-original" {
 		baseline = string(fixtureValue(os.ReadFile(filepath.Join(dir, "fixture-expected-baseline"))))
-		if fault == "rounds-private-final" || fault == "rounds-local-four-final" || fault == "rounds-local-final" || fault == "rounds-local-rejected" || fault == "rounds-local-gap" || fault == "rounds-local-nonprogress" {
+		if fault == "rounds-readme-final" || fault == "rounds-private-final" || fault == "rounds-local-four-final" || fault == "rounds-local-final" || fault == "rounds-local-rejected" || fault == "rounds-local-gap" || fault == "rounds-local-nonprogress" {
 			if !strings.Contains(prompt, "targeted follow-up from exact predecessor "+baseline) {
 				panic("local follow-up did not receive the exact predecessor")
 			}

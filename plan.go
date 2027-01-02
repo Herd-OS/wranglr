@@ -104,6 +104,7 @@ type proposalBinding struct {
 }
 
 type reviewProposal struct {
+	PreDraftLimitation    string                   `json:"pre_draft_repair_limitation,omitempty"`
 	Stages                *validationStages        `json:"validation_stages,omitempty"`
 	ValidationRepairScope string                   `json:"validation_repair_scope,omitempty"`
 	LocalRepair           *localContinuationReview `json:"local_review_repair,omitempty"`
