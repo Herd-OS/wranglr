@@ -27,6 +27,12 @@ type composeBoundaryFailure struct {
 	ReviewReportSave                                     bool `json:",omitempty"`
 }
 
+func readComposeBoundaryFailure(dir string) (composeBoundaryFailure, error) {
+	var marker composeBoundaryFailure
+	err := readJSON(dir, composeBoundaryErrorFile, &marker)
+	return marker, err
+}
+
 // Offline guest diagnostics carry only a fixed phase code. Early failures can
 // use the process exit status when there is no response archive to transfer.
 type composeOfflineFailure int
@@ -307,8 +313,8 @@ func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req 
 		name := entry.Name()
 		if name == composeBoundaryErrorFile {
 			boundaryFailure = errComposeBoundary
-			var marker composeBoundaryFailure
-			if err := readJSON(received, name, &marker); err != nil {
+			marker, err := readComposeBoundaryFailure(received)
+			if err != nil {
 				return err
 			}
 			if marker.ReadOnlyMount {

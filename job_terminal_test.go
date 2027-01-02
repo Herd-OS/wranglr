@@ -743,10 +743,9 @@ exec %q "$@"
 				before, initial := read(), trace(a)
 				capture := filepath.Join(a.ownerDir(root), terminalReviewCaptureDir)
 				path := filepath.Join(a.evidence(root), "review-correctness")
-				var marker composeBoundaryFailure
 				var receipt reviewReceipt
 				var report reviewResult
-				fixtureOK(readImplementationJSON(capture, composeBoundaryErrorFile, &marker))
+				marker := fixtureValue(readComposeBoundaryFailure(capture))
 				fixtureOK(readImplementationJSON(capture, "review.json", &receipt))
 				fixtureOK(readImplementationJSON(capture, terminalUnsavedReviewReport, &report))
 				raw := fixtureValue(os.ReadFile(filepath.Join(capture, terminalUnsavedReviewReport)))

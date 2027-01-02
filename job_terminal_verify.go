@@ -276,8 +276,7 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 	}
 	finish := func(finalize context.Context, stage string) error {
 		if err := requireAbsent(stage, composeBoundaryErrorFile); err != nil {
-			var marker composeBoundaryFailure
-			if readJSON(stage, composeBoundaryErrorFile, &marker) == nil && marker.ReviewReportSave {
+			if marker, readErr := readComposeBoundaryFailure(stage); readErr == nil && marker.ReviewReportSave {
 				return errComposeReviewReportSave
 			}
 			return err
