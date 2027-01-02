@@ -47,6 +47,8 @@ type cli struct {
 	terminalVolumeClaimSync    func(string) error
 	terminalBeforeVolumeCreate func(context.CancelFunc)
 	preDraftWriter             func(context.Context, string, string, string) (jobOutcome, error)
+
+	terminalBeforeOriginSnapshot func(string)
 }
 
 func (c cli) run(args []string) int {

@@ -137,7 +137,7 @@ func runManagedReviewFixture(args []string) int {
 		}
 	case "timeout":
 		time.Sleep(30 * time.Second)
-	case "coverage-gap", "terminal-save-check":
+	case "coverage-gap", "terminal-save-check", "terminal-incomplete-root":
 		if pass == "correctness" {
 			report.Coverage, report.Gaps = "incomplete", []reviewGap{{Scope: "unseen branch", Reason: "fixture gap"}}
 		}
@@ -239,6 +239,9 @@ func runManagedReviewFixture(args []string) int {
 	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", strings.Count(previous, "review fixture ")+7)
 	if strings.Contains(f.home, "/terminal-acceptance/") {
 		root = digestBytes([]byte(f.home + pass))[:8] + root[8:]
+	}
+	if pass == "correctness" && (fault == "terminal-incomplete-root" || fault == "terminal-reuse-incomplete-root") {
+		root = "feedbeef-1111-2222-3333-bbbbbbbbbbbb"
 	}
 	if fault == "stale-root" {
 

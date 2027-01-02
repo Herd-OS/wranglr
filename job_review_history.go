@@ -15,11 +15,20 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	return r.readBoundReview(ctx, dir, store, req, status, identities, r.Implementation.Prepared.Context.jobContext, nil)
 }
 
-func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, req jobRequest, status jobProcessStatus, identities reviewNativeIdentities, authority jobContext, terminal *composeOwner) (reviewRun, error) {
+type terminalReviewBinding struct {
+	owner      composeOwner
+	invocation []byte
+}
+
+func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, req jobRequest, status jobProcessStatus, identities reviewNativeIdentities, authority jobContext, terminal *terminalReviewBinding) (reviewRun, error) {
 	var run reviewRun
 	var receipt reviewReceipt
-	if err := readImplementationJSON(dir, "review.json", &receipt); err != nil {
+	receiptBytes, err := readJobBytes(dir, "review.json")
+	if err != nil {
 		return run, err
+	}
+	if err := decodeJobJSONWithKeys(receiptBytes, &receipt, true); err != nil {
+		return run, fmt.Errorf("invalid review.json: %w", err)
 	}
 	dispatch := req.Review
 	if receipt.jobBinding != req.jobBinding || receipt.reviewIdentity != dispatch.reviewIdentity ||
@@ -135,7 +144,9 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 	}
 	if managed {
 		if terminal != nil {
-			if err := verifyManagedReviewPhase(dir, *terminal, reviewOperation(dispatch.Pass)); err != nil {
+			owner, operation := terminal.owner, reviewOperation(dispatch.Pass)
+			want := managedReviewCleanup{owner.Binding, owner.Name, owner.Daemon, operation, digestBytes(terminal.invocation), digestBytes(receiptBytes)}
+			if err := checkManagedReviewPhase(dir, owner, operation, want); err != nil {
 				return run, err
 			}
 		} else if err := verifyManagedReviewCleanup(dir, req, receipt); err != nil {
@@ -144,6 +155,15 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 		names = append(names, managedReviewCleanupFile)
 	}
 	var evidence bytes.Buffer
+	if terminal != nil {
+		// Keep the evidence digest format while using the authenticated reads.
+		fmt.Fprintf(&evidence, "invocation.json %d %s\n", len(terminal.invocation), digestBytes(terminal.invocation))
+		if err := appendImplementationEvidence(ctx, dir, &evidence, "exit.json"); err != nil {
+			return run, err
+		}
+		fmt.Fprintf(&evidence, "review.json %d %s\n", len(receiptBytes), digestBytes(receiptBytes))
+		names = names[3:]
+	}
 	if err := appendImplementationEvidence(ctx, dir, &evidence, names...); err != nil {
 		return run, err
 	}

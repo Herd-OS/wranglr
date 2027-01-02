@@ -34,6 +34,8 @@ type terminalPass struct {
 	Seconds        int64  `json:"seconds"`
 }
 
+const terminalReviewCoverageError = "focused review is incomplete or rejected"
+
 func (a terminalAttempt) evidence(root string) string {
 	return filepath.Join(root, a.Invocation, a.Decision.JobID, "evidence")
 }
@@ -276,28 +278,85 @@ func (s terminalSource) verifiedReview(ctx context.Context, req jobRequest, owne
 	var saved jobRequest
 	var status jobProcessStatus
 	dir := req.ArtifactDir
-	if err := errors.Join(readImplementationJSON(dir, "invocation.json", &saved), readImplementationJSON(dir, "exit.json", &status), syncImplementationInventory(dir, "turn", req, true)); err != nil {
+	invocation, err := readJobBytes(dir, "invocation.json")
+	if err != nil {
+		return reviewSummary{}, err
+	}
+	if err := errors.Join(decodeJobJSONWithKeys(invocation, &saved, true), readImplementationJSON(dir, "exit.json", &status), syncImplementationInventory(dir, "turn", req, true)); err != nil {
 		return reviewSummary{}, err
 	}
 	if !reflect.DeepEqual(saved, req) || !status.successful() {
 		return reviewSummary{}, errors.New("review invocation mismatch")
 	}
 	authority := jobContext{Boundary: owner.Name, Checkout: digestBytes([]byte(owner.Name + "/checkout")), Workdir: req.Checkout}
-	run, err := s.record.readBoundReview(ctx, dir, s.store, req, status, ids, authority, &owner)
+	binding := terminalReviewBinding{owner, invocation}
+	run, err := s.record.readBoundReview(ctx, dir, s.store, req, status, ids, authority, &binding)
 	if err != nil {
 		return reviewSummary{}, err
-	}
-	if run.Summary.State != "complete" || run.Summary.Report == nil {
-		return run.Summary, errors.New("focused review is incomplete or rejected")
 	}
 	return run.Summary, nil
 }
 
-func (s terminalSource) verifyCandidate(ctx context.Context, root string, a *terminalAttempt, e *composeEngine) error {
+func (s terminalSource) replayReview(ctx context.Context, root string, a terminalAttempt, owner composeOwner, ids reviewNativeIdentities, pass terminalPass, coverage string) (reviewSummary, error) {
+	req, err := s.reviewRequest(ctx, root, a, owner, pass.Pass, pass.Seconds)
+	if err != nil {
+		return reviewSummary{}, err
+	}
+	summary, err := s.verifiedReview(ctx, req, owner, ids)
+	if err != nil {
+		return reviewSummary{}, err
+	}
+	if summary.State != coverage || summary.Report == nil || summary.EvidenceSHA256 != pass.EvidenceSHA256 || summary.rawSHA256 != pass.ReportSHA256 {
+		return reviewSummary{}, errors.New("review coverage or digest changed")
+	}
+	return summary, nil
+}
+
+func (s terminalSource) replayIncompleteReview(ctx context.Context, root string, a terminalAttempt, owner composeOwner, ids reviewNativeIdentities) error {
+	next := len(a.Reviews)
+	if p := a.IncompleteReview; p != nil {
+		if a.ElapsedMS <= 0 || next >= len(reviewPasses) || p.Pass != reviewPasses[next] {
+			return errors.New("unexpected incomplete review")
+		}
+		_, err := s.replayReview(ctx, root, a, owner, ids, *p, "incomplete")
+		return err
+	}
+
+	// Earlier measurements only recorded the completed prefix. The sealed
+	// failure and capture still let us reverify the next review in full.
+	if a.ElapsedMS <= 0 || next >= len(reviewPasses) {
+		return nil
+	}
+	evidence := a.evidence(root)
+	var failure string
+	if err := readImplementationJSON(evidence, "failure.json", &failure); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if failure != terminalReviewCoverageError {
+		return nil
+	}
+	pass := reviewPasses[next]
+	var saved jobRequest
+	if err := readImplementationJSON(filepath.Join(evidence, reviewOperation(pass)), "invocation.json", &saved); err != nil {
+		return err
+	}
+	req, err := s.reviewRequest(ctx, root, a, owner, pass, saved.Seconds)
+	if err != nil {
+		return err
+	}
+	summary, err := s.verifiedReview(ctx, req, owner, ids)
+	if err == nil && summary.State != "incomplete" && summary.State != "rejected" {
+		return errors.New("review coverage conflicts with the recorded failure")
+	}
+	return err
+}
+
+func (s terminalSource) verifyCandidate(ctx context.Context, root string, a *terminalAttempt, e *composeEngine, ids reviewNativeIdentities) error {
 	if err := s.runChecks(ctx, root, a, e); err != nil {
 		return err
 	}
-	ids := s.record.reviewIdentities()
 	deadline, _ := ctx.Deadline()
 	for _, pass := range reviewPasses {
 		seconds := int64(time.Until(deadline) / time.Second)
@@ -309,13 +368,20 @@ func (s terminalSource) verifyCandidate(ctx context.Context, root string, a *ter
 			return err
 		}
 		summary, err := s.verifiedReview(ctx, req, e.owner, ids)
-		if summary.Report != nil && len(summary.Report.Findings) > 0 {
-			a.Findings = true
-		}
 		if err != nil {
 			return err
 		}
-		a.Reviews = append(a.Reviews, terminalPass{pass, summary.EvidenceSHA256, summary.rawSHA256, seconds})
+		if summary.Report != nil && len(summary.Report.Findings) > 0 {
+			a.Findings = true
+		}
+		verified := terminalPass{pass, summary.EvidenceSHA256, summary.rawSHA256, seconds}
+		if summary.State == "incomplete" && summary.Report != nil {
+			a.IncompleteReview = &verified
+		}
+		if summary.State != "complete" || summary.Report == nil {
+			return errors.New(terminalReviewCoverageError)
+		}
+		a.Reviews = append(a.Reviews, verified)
 	}
 	return ctx.Err()
 }

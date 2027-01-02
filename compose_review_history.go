@@ -404,13 +404,20 @@ func verifyManagedReviewCleanup(dir string, req jobRequest, receipt reviewReceip
 }
 
 func verifyManagedReviewPhase(dir string, owner composeOwner, operation string) error {
+	want, err := managedReviewCleanupBinding(dir, owner, operation)
+	if err != nil {
+		return errors.Join(err, errors.New("managed review lacks the exact completed phase and cleanup proof"))
+	}
+	return checkManagedReviewPhase(dir, owner, operation, want)
+}
+
+func checkManagedReviewPhase(dir string, owner composeOwner, operation string, want managedReviewCleanup) error {
 	var saved managedReviewCleanup
 	if err := readImplementationJSON(dir, managedReviewCleanupFile, &saved); err != nil {
 		return err
 	}
-	want, err := managedReviewCleanupBinding(dir, owner, operation)
-	if err != nil || saved != want || !owner.Claims[operation] || !owner.Claims[operation+"-complete"] {
-		return errors.Join(err, errors.New("managed review lacks the exact completed phase and cleanup proof"))
+	if saved != want || !owner.Claims[operation] || !owner.Claims[operation+"-complete"] {
+		return errors.New("managed review lacks the exact completed phase and cleanup proof")
 	}
 	return nil
 }

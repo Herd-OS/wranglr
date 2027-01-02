@@ -98,7 +98,7 @@ exec %q "$@"
 	}
 	original := snapshot()
 	restore := f.seedManagedCases(t, t)
-	for _, scenario := range []string{"accept", "nonblocking", "blocker", "retry", "uncertain", "cleanup", "failed-check",
+	for _, scenario := range []string{"accept", "origin-receipt-swap", "nonblocking", "blocker", "retry", "retry-reused-incomplete-root", "uncertain", "cleanup", "failed-check",
 		"first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
@@ -108,10 +108,11 @@ exec %q "$@"
 			args := []string{"job", "accept-terminal-candidate", p.JobID, "--correction-bundle", bundle, "--decision", file}
 			var terminalSync, ledgerSync, volumeClaimSync func(string) error
 			var beforeVolumeCreate func(context.CancelFunc)
+			var beforeOriginSnapshot func(string)
 			run := func(want string, argv ...string) terminalResult {
 				t.Helper()
 				var stdout, stderr strings.Builder
-				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner(), terminalSync: terminalSync, terminalLedgerSync: ledgerSync, terminalVolumeClaimSync: volumeClaimSync, terminalBeforeVolumeCreate: beforeVolumeCreate}).run(argv)
+				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner(), terminalSync: terminalSync, terminalLedgerSync: ledgerSync, terminalVolumeClaimSync: volumeClaimSync, terminalBeforeVolumeCreate: beforeVolumeCreate, terminalBeforeOriginSnapshot: beforeOriginSnapshot}).run(argv)
 				var got terminalResult
 				if json.Unmarshal([]byte(stdout.String()), &got) != nil || got.Outcome != want || (code == 0) != (want == terminalAccepted) {
 					t.Fatalf("wanted %s, got %d %s %s", want, code, stdout.String(), stderr.String())
@@ -198,6 +199,56 @@ exec %q "$@"
 				}
 			}
 			d := correction(scenario)
+			if scenario == "origin-receipt-swap" {
+				collect := filepath.Join(r.implementationAttemptDir(1), "collect")
+				bundlePath := filepath.Join(collect, "candidate.bundle")
+				receiptPath := filepath.Join(collect, "collected.json")
+				originalBundle := fixtureValue(os.ReadFile(bundlePath))
+				originalReceipt := fixtureValue(os.ReadFile(receiptPath))
+				t.Cleanup(func() {
+					fixtureOK(os.WriteFile(bundlePath, originalBundle, 0600))
+					fixtureOK(os.WriteFile(receiptPath, originalReceipt, 0600))
+				})
+				// Change only the prerequisite description. The replacement
+				// imports the same objects at the same refs with different bytes.
+				header, pack, ok := bytes.Cut(originalBundle, []byte("\n\n"))
+				if !ok {
+					t.Fatal("retained bundle has no header separator")
+				}
+				lines := strings.Split(string(header), "\n")
+				changed := false
+				for i, line := range lines {
+					if strings.HasPrefix(line, "-") {
+						prerequisite, _, _ := strings.Cut(line, " ")
+						lines[i] = prerequisite + " substituted fixture description"
+						changed = true
+					}
+				}
+				if !changed {
+					t.Fatal("retained bundle has no prerequisite")
+				}
+				substitute := append([]byte(strings.Join(lines, "\n")+"\n\n"), pack...)
+				alternate := filepath.Join(t.TempDir(), "candidate.bundle")
+				fixtureOK(os.WriteFile(alternate, substitute, 0600))
+				git(t, dir, "bundle", "verify", alternate)
+				receipt := fixtureValue(readCollectionReceipt(collect))
+				receipt.BundleSHA256 = digestBytes(substitute)
+				swaps := 0
+				beforeOriginSnapshot = func(path string) {
+					if path != collect {
+						t.Fatalf("unexpected collection at snapshot boundary: %s", path)
+					}
+					swaps++
+					fixtureOK(os.WriteFile(bundlePath, substitute, 0600))
+					fixtureOK(replaceJSON(collect, "collected.json", ".fixture-", receipt, true))
+				}
+				got := run(refused, args...)
+				if swaps != 1 || !strings.Contains(got.Reason, "original collection evidence changed before snapshot") {
+					t.Fatalf("substituted origin was not refused at snapshot selection: %+v", got)
+				}
+				assertAbsent(t, root)
+				return
+			}
 			trace := func(a terminalAttempt) string {
 				return contents(t, filepath.Join(a.ownerDir(root), "docker-trace"))
 			}
@@ -521,6 +572,9 @@ exec %q "$@"
 			case "retry", "uncertain":
 				fault("coverage-gap")
 				expected = terminalFailed
+			case "retry-reused-incomplete-root":
+				fault("terminal-incomplete-root")
+				expected = terminalFailed
 			}
 			if scenario == "nonblocking" {
 				// The canonical pending record is already visible at the sync
@@ -638,6 +692,38 @@ exec %q "$@"
 					submit(triage, refused)
 					d = replacement
 				}
+			} else if scenario == "retry-reused-incomplete-root" {
+				if a.Findings || a.Balance <= 0 || len(a.Reviews) != 1 || a.IncompleteReview == nil || a.IncompleteReview.Pass != "correctness" {
+					t.Fatalf("first attempt lost the verified incomplete review or retry eligibility: %+v", a)
+				}
+				fault("terminal-reuse-incomplete-root")
+				retry := append(args, "--retry")
+				failed := run(terminalFailed, retry...)
+				settled := read()
+				last := settled.last()
+				var failure string
+				fixtureOK(readImplementationJSON(last.evidence(root), "failure.json", &failure))
+				var firstReview, retryReview reviewReceipt
+				fixtureOK(readImplementationJSON(filepath.Join(a.evidence(root), "review-correctness"), "review.json", &firstReview))
+				fixtureOK(readImplementationJSON(filepath.Join(last.evidence(root), "review-correctness"), "review.json", &retryReview))
+				if len(settled.Attempts) != 2 || !reflect.DeepEqual(a, settled.Attempts[0]) ||
+					last.Reserved != a.Balance || last.Decision.Candidate != a.Decision.Candidate ||
+					last.Invocation == a.Invocation || last.Cleanup == "" || last.Charge < 1 ||
+					len(last.Reviews) != 1 || last.IncompleteReview != nil ||
+					firstReview.Root == "" || retryReview.Root != firstReview.Root ||
+					retryReview.Context.Checkout == firstReview.Context.Checkout || retryReview.Context.Private == firstReview.Context.Private ||
+					!strings.Contains(failure, "native events do not establish a distinct review root") ||
+					strings.Count(trace(*last), "review fixture ") != 2 {
+					t.Fatalf("retry qualified the reused reviewer or did not settle: %s %+v", failure, last)
+				}
+				if run(terminalFailed, retry...) != failed || !reflect.DeepEqual(settled, read()) || trace(a) != initial {
+					t.Fatal("failed retry replay changed settled evidence")
+				}
+				assertAbsent(t, filepath.Join(root, "accepted"))
+				if contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {
+					t.Fatal("original job or publication state changed")
+				}
+				return
 			} else if scenario == "retry" || scenario == "uncertain" {
 				fault("")
 				if scenario == "uncertain" {

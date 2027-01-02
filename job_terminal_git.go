@@ -36,7 +36,7 @@ func removedTerminalOwner(o composeOwner) bool {
 	return o.Permanent && !o.ReviewUncertain && o.Volume == (composeClaim{}) && o.Network == (composeClaim{}) && o.Container == (composeClaim{}) && o.GuestCopy == "" && o.RetentionVolumeRoot == ""
 }
 
-func terminalOriginAt(ctx context.Context, dir, id, scratch string) (s terminalSource, err error) {
+func (c cli) terminalOriginAt(ctx context.Context, dir, id, scratch string) (s terminalSource, err error) {
 	r := &s.record
 	if err = readJobJSON(dir, jobRecordFile, r); err != nil {
 		return
@@ -101,9 +101,17 @@ func terminalOriginAt(ctx context.Context, dir, id, scratch string) (s terminalS
 		return
 	}
 	collect := filepath.Join(r.implementationAttemptDir(1), "collect")
+	if c.terminalBeforeOriginSnapshot != nil {
+		c.terminalBeforeOriginSnapshot(collect)
+	}
 	receipt, err := readCollectionReceipt(collect)
 	if err != nil {
 		return s, err
+	}
+	// Bind the exact receipt bytes used to select the snapshot digest to the
+	// same original ledger and collection evidence checked above.
+	if digest, err := receipt.digest(ctx, collect); err != nil || digest != a.CollectionSHA256 {
+		return s, errors.Join(err, errors.New("original collection evidence changed before snapshot"))
 	}
 	s.terminalOrigin = terminalOrigin{1, p.binding(), nonblockingTerminalDigest(*r, cleanup), continuationDigest(owner), handoffDigest(p), r.BundleSHA256, receipt.BundleSHA256, a.Candidate, balance}
 	for path, hash := range map[string]string{"approved.bundle": s.ApprovalBundle, "candidate.bundle": s.RetainedBundle} {

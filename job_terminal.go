@@ -52,6 +52,8 @@ type terminalAttempt struct {
 	ElapsedMS   int64           `json:"elapsed_ms"`
 	Charge      int64           `json:"charge"`
 	Balance     int64           `json:"balance"`
+
+	IncompleteReview *terminalPass `json:"incomplete_review,omitempty"`
 }
 type terminalRecord struct {
 	Origin   terminalOrigin    `json:"origin"`
@@ -198,7 +200,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		return out, err
 	}
 	defer os.RemoveAll(scratch)
-	s, err := terminalOriginAt(ctx, dir, opt.id, scratch)
+	s, err := c.terminalOriginAt(ctx, dir, opt.id, scratch)
 	if err != nil {
 		return out, err
 	}
@@ -255,7 +257,8 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 			return out, err
 		}
 	}
-	selected, reviews, err := c.replayTerminalRecord(ctx, s, root, scratch, record)
+	ids := s.record.reviewIdentities()
+	selected, reviews, err := c.replayTerminalRecord(ctx, s, root, scratch, record, ids)
 	if errors.Is(err, errTerminalRemoval) {
 		return record.result(root), nil
 	}
@@ -363,11 +366,11 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		if err := errors.Join(syncDirectory(root), syncDirectory(dir)); err != nil {
 			return out, err
 		}
-		if err := c.runTerminalAttempt(ctx, selected, root, record); err != nil {
+		if err := c.runTerminalAttempt(ctx, selected, root, record, ids); err != nil {
 			return out, err
 		}
 		if last.State == terminalPending {
-			if _, _, err := c.replayTerminalRecord(ctx, s, root, scratch, record); err != nil {
+			if _, _, err := c.replayTerminalRecord(ctx, s, root, scratch, record, s.record.reviewIdentities()); err != nil {
 				return out, err
 			}
 		}
@@ -381,7 +384,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		if err := readImplementationJSON(root, terminalState, &saved); err != nil || !reflect.DeepEqual(saved, record) {
 			return out, errors.New("verification record changed before promotion")
 		}
-		selected, _, err = c.replayTerminalRecord(ctx, s, root, scratch, record)
+		selected, _, err = c.replayTerminalRecord(ctx, s, root, scratch, record, s.record.reviewIdentities())
 		if err != nil {
 			return out, err
 		}
@@ -392,7 +395,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 	return record.result(root), nil
 }
 
-func (c cli) runTerminalAttempt(ctx context.Context, s terminalSource, root string, record terminalRecord) error {
+func (c cli) runTerminalAttempt(ctx context.Context, s terminalSource, root string, record terminalRecord, ids reviewNativeIdentities) error {
 	a := record.last()
 	saveSetupError := func(err error) error {
 		a.SetupError = err.Error()
@@ -412,7 +415,7 @@ func (c cli) runTerminalAttempt(ctx context.Context, s terminalSource, root stri
 		}
 	}
 	attempt := *a
-	setupErr, settlementErr := c.executeTerminal(ctx, s, root, &attempt)
+	setupErr, settlementErr := c.executeTerminal(ctx, s, root, &attempt, ids)
 	if setupErr != nil {
 		return saveSetupError(setupErr)
 	}
@@ -543,7 +546,7 @@ func (c cli) buildTerminalStage(ctx context.Context, s terminalSource, root, sta
 	return renameDeliveryStore(scratch, stage)
 }
 
-func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string, a *terminalAttempt) (setupErr, settlementErr error) {
+func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string, a *terminalAttempt, ids reviewNativeIdentities) (setupErr, settlementErr error) {
 	runner, err := s.currentLauncher()
 	if err != nil {
 		return err, nil
@@ -582,7 +585,7 @@ func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string,
 	if err := e.readiness(run); err != nil {
 		return err, nil
 	}
-	verifyErr := s.verifyCandidate(run, root, a, &e)
+	verifyErr := s.verifyCandidate(run, root, a, &e, ids)
 	// The first volume claim is saved before the first resource operation.
 	// Claim-save failure and subprocess non-start both prove no submission.
 	if e.owner.Volume == (composeClaim{}) {
@@ -599,7 +602,11 @@ func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string,
 	if err := terminalRemoval(clean, &e); err != nil {
 		return nil, err
 	}
-	measured := terminalMeasurement{a.intent(s), int64((elapsed + time.Millisecond - 1) / time.Millisecond), a.Findings, verifyErr == nil, a.Checks, a.Manifest, a.Reviews}
+	measured := terminalMeasurement{
+		Intent: a.intent(s), Milliseconds: int64((elapsed + time.Millisecond - 1) / time.Millisecond),
+		Findings: a.Findings, Complete: verifyErr == nil, Checks: a.Checks, Manifest: a.Manifest,
+		Reviews: a.Reviews, IncompleteReview: a.IncompleteReview,
+	}
 	if err := replaceJSON(a.evidence(root), "measurement.json", ".measured-", measured, true); err != nil {
 		return nil, err
 	}
@@ -644,10 +651,13 @@ type terminalMeasurement struct {
 	Checks       string         `json:"checks"`
 	Manifest     string         `json:"manifest"`
 	Reviews      []terminalPass `json:"reviews"`
+
+	IncompleteReview *terminalPass `json:"incomplete_review,omitempty"`
 }
 
 func (a *terminalAttempt) applyMeasurement(owner composeOwner, m terminalMeasurement) {
 	a.Findings, a.Checks, a.Manifest, a.Reviews = m.Findings, m.Checks, m.Manifest, m.Reviews
+	a.IncompleteReview = m.IncompleteReview
 	a.State = terminalFailed
 	if m.Complete && m.Milliseconds > 0 && m.Milliseconds <= a.Reserved*1000 {
 		a.State = terminalPromote
@@ -781,7 +791,7 @@ func (s terminalSource) replay(ctx context.Context, root string, a terminalAttem
 	}
 	if a.ElapsedMS != 0 {
 		var m terminalMeasurement
-		if err := readImplementationJSON(evidence, "measurement.json", &m); err != nil || m.Intent != a.intent(s) || m.Milliseconds != a.ElapsedMS || m.Findings != a.Findings || m.Checks != a.Checks || m.Manifest != a.Manifest || !reflect.DeepEqual(m.Reviews, a.Reviews) || (m.Complete && m.Milliseconds <= a.Reserved*1000) != (a.State != terminalFailed) {
+		if err := readImplementationJSON(evidence, "measurement.json", &m); err != nil || m.Intent != a.intent(s) || m.Milliseconds != a.ElapsedMS || m.Findings != a.Findings || m.Checks != a.Checks || m.Manifest != a.Manifest || !reflect.DeepEqual(m.Reviews, a.Reviews) || !reflect.DeepEqual(m.IncompleteReview, a.IncompleteReview) || (m.Complete && m.Milliseconds <= a.Reserved*1000) != (a.State != terminalFailed) {
 			return nil, errors.New("contradictory elapsed time or verdict")
 		}
 	}
@@ -794,23 +804,17 @@ func (s terminalSource) replay(ctx context.Context, root string, a terminalAttem
 		if a.Triage != nil {
 			return nil, errors.New("failed attempt contains triage")
 		}
-		// Even an incomplete sequence can have verified earlier reports. Their
-		// native identities cannot be reused by a same-head retry.
 		for i, pass := range a.Reviews {
 			if i >= len(reviewPasses) || pass.Pass != reviewPasses[i] {
 				return nil, errors.New("unexpected failed review sequence")
 			}
-			var receipt reviewReceipt
-			if err := readImplementationJSON(filepath.Join(evidence, reviewOperation(pass.Pass)), "review.json", &receipt); err != nil {
+			if _, err := s.replayReview(ctx, root, a, owner, ids, pass, "complete"); err != nil {
 				return nil, err
 			}
-			ids.roots[receipt.Root] = true
-			ids.views[receipt.Context.Checkout] = true
-			ids.homes[receipt.Context.Private] = true
 		}
-		return nil, nil
+		return nil, s.replayIncompleteReview(ctx, root, a, owner, ids)
 	}
-	if a.ElapsedMS <= 0 || a.ElapsedMS > a.Reserved*1000 || len(a.Reviews) != len(reviewPasses) || !owner.Claims["terminal-checks"] || len(owner.Claims) != 2+2*len(reviewPasses) {
+	if a.IncompleteReview != nil || a.ElapsedMS <= 0 || a.ElapsedMS > a.Reserved*1000 || len(a.Reviews) != len(reviewPasses) || !owner.Claims["terminal-checks"] || len(owner.Claims) != 2+2*len(reviewPasses) {
 		return nil, errors.New("incomplete verification")
 	}
 	var summaries []reviewSummary
@@ -820,16 +824,9 @@ func (s terminalSource) replay(ctx context.Context, root string, a terminalAttem
 		if p.Pass != reviewPasses[i] {
 			return nil, errors.New("review sequence changed")
 		}
-		req, err := s.reviewRequest(ctx, root, a, owner, p.Pass, p.Seconds)
+		summary, err := s.replayReview(ctx, root, a, owner, ids, p, "complete")
 		if err != nil {
 			return nil, err
-		}
-		summary, err := s.verifiedReview(ctx, req, owner, ids)
-		if err != nil {
-			return nil, err
-		}
-		if summary.EvidenceSHA256 != p.EvidenceSHA256 || summary.rawSHA256 != p.ReportSHA256 {
-			return nil, errors.New("review digest changed")
 		}
 		findings = findings || len(summary.Report.Findings) > 0
 		summaries = append(summaries, summary)
@@ -912,14 +909,13 @@ var errTerminalRemoval = errors.New("terminal removal remains unresolved")
 
 // Replay in order. A replacement is never admitted or promoted from just the
 // digest of a previous blocker, even when its own fresh reviews are clean.
-func (c cli) replayTerminalRecord(ctx context.Context, s terminalSource, root, scratch string, record terminalRecord) (terminalSource, []reviewSummary, error) {
+func (c cli) replayTerminalRecord(ctx context.Context, s terminalSource, root, scratch string, record terminalRecord, ids reviewNativeIdentities) (terminalSource, []reviewSummary, error) {
 	var err error
 	dir := filepath.Dir(root)
 	var reviews []reviewSummary
 	var selected terminalSource
 	var last *terminalAttempt
 	balance := s.Allowance
-	ids := s.record.reviewIdentities()
 	for i := range record.Attempts {
 		a := &record.Attempts[i]
 		if !proposalDigest.MatchString(a.Runner) || a.Reserved != balance || balance <= 0 || a.Ordinal != i+1 || len(a.Invocation) != len(rand.Text()) || !filepath.IsLocal(a.Invocation) || filepath.Base(a.Invocation) != a.Invocation || strings.ContainsAny(a.Invocation, "./\\") {
@@ -935,7 +931,7 @@ func (c cli) replayTerminalRecord(ctx context.Context, s terminalSource, root, s
 		} else if err := a.Decision.eligible(last); err != nil {
 			return selected, nil, err
 		}
-		selected, err = terminalOriginAt(ctx, dir, s.Job.JobID, scratch)
+		selected, err = c.terminalOriginAt(ctx, dir, s.Job.JobID, scratch)
 		if err != nil || selected.terminalOrigin != record.Origin {
 			return selected, nil, errors.New("original provenance changed")
 		}
