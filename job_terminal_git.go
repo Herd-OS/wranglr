@@ -131,29 +131,37 @@ func terminalOriginAt(ctx context.Context, dir, id, scratch string) (s terminalS
 	return
 }
 
-func (s terminalSource) currentKit() (cookbook, error) {
+func (s terminalSource) currentLauncher() (string, error) {
 	project, err := projectAt(s.plan.Source)
 	if err != nil {
-		return cookbook{}, err
+		return "", err
 	}
 	v, b, err := project.verified()
 	if err != nil {
-		return b, err
+		return "", err
 	}
 	if v.Selection != "personal" || v.Runner != composeRunner || b.Config.Version != jobAgreement || !reflect.DeepEqual(b.Config, composeConfig(s.settings)) {
-		return b, errors.New("current verification differs from the approved Compose plan")
+		return "", errors.New("current verification differs from the approved Compose plan")
 	}
 	current, err := b.boundComposeSettings()
 	if err != nil || !reflect.DeepEqual(current, s.settings) {
-		return b, errors.New("Compose settings changed")
+		return "", errors.New("Compose settings changed")
 	}
 	for _, dir := range []string{b.Dir, filepath.Join(s.record.EvidenceDir, "cookbook")} {
 		data, err := os.ReadFile(filepath.Join(dir, composeTemplateFile))
 		if err != nil || string(data) != composeTemplate {
-			return b, errors.New("Compose template changed")
+			return "", errors.New("Compose template changed")
 		}
 	}
-	return b, b.verifyManagedExecutable()
+	if err := b.verifyManagedExecutable(); err != nil {
+		return "", err
+	}
+	for _, f := range b.Files {
+		if f.Path == composeEntry && proposalDigest.MatchString(f.SHA256) {
+			return f.SHA256, nil
+		}
+	}
+	return "", errors.New("current launcher is unbound")
 }
 
 type terminalDecision struct {

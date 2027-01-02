@@ -248,8 +248,7 @@ func lockComposeOwner(evidence, id string, s composeSettings, strict bool) (comp
 			err = readJSON(dir, composeJournal, &e.owner)
 		}
 		if mkdir == nil && errors.Is(err, os.ErrNotExist) {
-			nonce := rand.Text()
-			e.owner = composeOwner{Binding: id, Nonce: nonce, Name: composeOwnerName(evidence, nonce), Image: s.Image, Claims: map[string]bool{}}
+			e.owner = newComposeOwner(evidence, id, s.Image)
 			err = e.save()
 		}
 		if err == nil && (e.owner.Binding != id || e.owner.Image != s.Image || e.owner.Nonce == "" ||
@@ -264,14 +263,26 @@ func lockComposeOwner(evidence, id string, s composeSettings, strict bool) (comp
 	return e, closeOwner, nil
 }
 
+func newComposeOwner(evidence, id, image string) composeOwner {
+	nonce := rand.Text()
+	return composeOwner{Binding: id, Nonce: nonce, Name: composeOwnerName(evidence, nonce), Image: image, Claims: map[string]bool{}}
+}
+
 func composeOwnerName(evidence, nonce string) string {
 	return "wranglr-" + digestBytes([]byte(evidence + "\x00" + nonce))[:32]
 }
 
 func (e *composeEngine) bindDaemon(ctx context.Context) error {
+	return e.bindExpectedDaemon(ctx, "")
+}
+
+func (e *composeEngine) bindExpectedDaemon(ctx context.Context, expected string) error {
 	daemon, err := e.dockerOutput(ctx, "info", "--format", "{{.ID}}")
 	if err != nil || daemon == "" || strings.ContainsAny(daemon, " \r\n\t") {
 		return errors.New("local Docker daemon identity is unavailable")
+	}
+	if expected != "" && expected != daemon {
+		return errors.New("local Docker daemon differs from the approved boundary")
 	}
 	if e.owner.Daemon == daemon {
 		return nil

@@ -36,6 +36,9 @@ type terminalInput struct {
 }
 type terminalAttempt struct {
 	terminalInput
+	Resumable   bool            `json:"resumable,omitempty"`
+	Owner       string          `json:"owner,omitempty"`
+	SetupError  string          `json:"setup_error,omitempty"`
 	Evidence    string          `json:"evidence_sha256"`
 	EvidenceDir string          `json:"evidence_directory"`
 	State       string          `json:"state"`
@@ -195,10 +198,11 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 			return out, err
 		}
 		record = terminalRecord{}
-		if err := readImplementationJSON(root, terminalState, &record); err != nil {
+		if err := readImplementationJSON(root, terminalState, &record); errors.Is(err, os.ErrNotExist) {
+			record = terminalRecord{Origin: s.terminalOrigin}
+		} else if err != nil {
 			return out, err
-		}
-		if record.Origin != s.terminalOrigin || len(record.Attempts) < 1 || len(record.Attempts) > 2 {
+		} else if record.Origin != s.terminalOrigin || len(record.Attempts) < 1 || len(record.Attempts) > 2 {
 			return out, errors.New("changed origin or verification ledger")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -210,7 +214,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == terminalState || name == "accepted" || strings.HasPrefix(name, ".promotion-") {
+		if name == terminalState || name == "accepted" || strings.HasPrefix(name, ".promotion-") || terminalJSONTemp(entry, ".verification-") {
 			continue
 		}
 		matched := false
@@ -234,7 +238,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 			return out, err
 		}
 	}
-	selected, reviews, err := record.replay(ctx, s, root, scratch)
+	selected, reviews, err := record.replay(ctx, s, root, scratch, c.syncTerminalEvidence)
 	if errors.Is(err, errTerminalRemoval) {
 		return record.result(root), nil
 	}
@@ -252,6 +256,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 			return out, err
 		}
 	}
+	launch := false
 	switch {
 	case opt.triage != "":
 		var triage terminalTriage
@@ -279,8 +284,21 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 			}
 		}
 	case last != nil && reflect.DeepEqual(d, last.Decision) && hash == last.Bundle && (!opt.retry || last.Ordinal == 2 && record.Attempts[0].State == terminalFailed):
-	// An exact repeat is read-only except for an interrupted promotion.
+		launch = last.State == terminalRunning
+		if launch {
+			if _, err := os.Lstat(filepath.Join(root, last.Invocation)); errors.Is(err, os.ErrNotExist) {
+				got, err := selected.correction(ctx, opt.bundle, d)
+				if err != nil || got != last.Bundle {
+					return out, errors.New("bundle changed during admission")
+				}
+			} else if err != nil {
+				return out, err
+			}
+		}
 	default:
+		if last != nil && last.State == terminalRunning {
+			return record.result(root), nil
+		}
 		if len(record.Attempts) >= 2 || balance <= 0 {
 			return out, errors.New("terminal verification allowance exhausted")
 		}
@@ -298,7 +316,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		if got != hash {
 			return out, errors.New("bundle changed during admission")
 		}
-		book, err := s.currentKit()
+		runner, err := s.currentLauncher()
 		if err != nil {
 			return out, err
 		}
@@ -309,47 +327,34 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 			return out, err
 		}
 		if last == nil {
-			if err := os.Mkdir(root, 0700); err != nil {
+			if err := os.Mkdir(root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 				return out, err
 			}
 		}
-		var runner string
-		for _, f := range book.Files {
-			if f.Path == composeEntry {
-				runner = f.SHA256
-			}
-		}
-		if !proposalDigest.MatchString(runner) {
-			return out, errors.New("current launcher is unbound")
-		}
-		a := terminalAttempt{terminalInput: terminalInput{len(record.Attempts) + 1, rand.Text(), hash, d, runner, balance}, State: terminalRunning}
+		a := terminalAttempt{terminalInput: terminalInput{len(record.Attempts) + 1, rand.Text(), hash, d, runner, balance}, State: terminalRunning, Resumable: true}
 		a.EvidenceDir = a.evidence(root)
-		if err := os.MkdirAll(a.evidence(root), 0700); err != nil {
-			return out, err
-		}
-		if err := snapshotDeliveryBundle(ctx, s.scratch, filepath.Join(a.evidence(root), "correction.bundle"), hash); err != nil {
-			return out, err
-		}
-		if err := syncEvidence(filepath.Join(root, a.Invocation)); err != nil {
-			return out, err
-		}
 		record.Attempts = append(record.Attempts, a)
-		if err := errors.Join(record.save(root), syncDirectory(dir)); err != nil {
-			return out, err
-		}
-		last = record.last()
-		if err := s.execute(ctx, root, last, c.setupAuthOwner); err != nil {
-			return record.result(root), nil
-		}
 		if err := record.save(root); err != nil {
 			return out, err
 		}
+		last, selected, launch = record.last(), s, true
+	}
+	if launch {
+		// This is the durable reservation, including on reentry after an
+		// interrupted directory sync. Resources require the owner journal below.
+		if err := errors.Join(syncDirectory(root), syncDirectory(dir)); err != nil {
+			return out, err
+		}
+		if err := c.runTerminalAttempt(ctx, selected, root, record); err != nil {
+			return out, err
+		}
 		if last.State == terminalPending {
-			if _, _, err := record.replay(ctx, s, root, scratch); err != nil {
+			if _, _, err := record.replay(ctx, s, root, scratch, c.syncTerminalEvidence); err != nil {
 				return out, err
 			}
 		}
 	}
+
 	if last.State == terminalPromote {
 		if err := ctx.Err(); err != nil {
 			return out, err
@@ -358,7 +363,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		if err := readImplementationJSON(root, terminalState, &saved); err != nil || !reflect.DeepEqual(saved, record) {
 			return out, errors.New("verification record changed before promotion")
 		}
-		selected, _, err = record.replay(ctx, s, root, scratch)
+		selected, _, err = record.replay(ctx, s, root, scratch, c.syncTerminalEvidence)
 		if err != nil {
 			return out, err
 		}
@@ -367,6 +372,41 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		}
 	}
 	return record.result(root), nil
+}
+
+func (c cli) runTerminalAttempt(ctx context.Context, s terminalSource, root string, record terminalRecord) error {
+	a := record.last()
+	saveSetupError := func(err error) error {
+		a.SetupError = err.Error()
+		return record.save(root)
+	}
+	if a.Owner == "" {
+		if err := c.stageTerminalInvocation(ctx, s, root, *a); err != nil {
+			return saveSetupError(err)
+		}
+		var owner composeOwner
+		if err := readReviewRetentionOwner(a.ownerDir(root), &owner); err != nil {
+			return saveSetupError(err)
+		}
+		a.Owner = owner.Name
+		if err := record.save(root); err != nil {
+			return err
+		}
+	}
+	attempt := *a
+	setupErr, settlementErr := c.executeTerminal(ctx, s, root, &attempt)
+	if setupErr != nil {
+		return saveSetupError(setupErr)
+	}
+	if settlementErr != nil {
+		return nil
+	}
+	*a = attempt
+	return record.save(root)
+}
+
+func (a terminalAttempt) ownerDir(root string) string {
+	return filepath.Join(filepath.Dir(a.evidence(root)), "compose-owner")
 }
 
 func (r terminalRecord) result(root string) terminalResult {
@@ -390,23 +430,88 @@ func (r terminalRecord) result(root string) terminalResult {
 	return out
 }
 
-func (s terminalSource) execute(ctx context.Context, root string, a *terminalAttempt, auth composeAuthOwner) error {
+// The invocation is installed as one synced directory. An interrupted setup
+// leaves either the reservation alone or an intact seed and initial owner.
+func (c cli) stageTerminalInvocation(ctx context.Context, s terminalSource, root string, a terminalAttempt) error {
+	dest := filepath.Join(root, a.Invocation)
+	if _, err := os.Lstat(dest); err == nil {
+		return syncDirectory(root)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	stage, err := os.MkdirTemp(s.scratch, ".invocation-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	dir := filepath.Join(stage, s.Job.JobID)
+	evidence := filepath.Join(dir, "evidence")
+	if err := os.MkdirAll(evidence, 0700); err != nil {
+		return err
+	}
+	if err := snapshotDeliveryBundle(ctx, s.scratch, filepath.Join(evidence, "correction.bundle"), a.Bundle); err != nil {
+		return err
+	}
+	owner := newComposeOwner(a.evidence(root), s.Job.JobID, s.settings.Image)
+	ownerDir := filepath.Join(dir, "compose-owner")
+	if err := os.Mkdir(ownerDir, 0700); err != nil {
+		return err
+	}
+	if err := replaceJSON(ownerDir, composeJournal, ".owner-", owner, true); err != nil {
+		return err
+	}
+	if err := s.stageTerminalChecks(ctx, evidence, a, owner); err != nil {
+		return err
+	}
+	if err := c.syncTerminalEvidence(stage); err != nil {
+		return err
+	}
+	if err := renameDeliveryStore(stage, dest); err != nil {
+		return err
+	}
+	return syncDirectory(root)
+}
+
+func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string, a *terminalAttempt) (setupErr, settlementErr error) {
+	runner, err := s.currentLauncher()
+	if err != nil {
+		return err, nil
+	}
+	if runner != a.Runner {
+		return errors.New("current launcher differs from the reserved launcher"), nil
+	}
+	if err := checkComposeAuthWithOwner(s.settings.AuthFile, s.plan.Source, c.setupAuthOwner); err != nil {
+		return err, nil
+	}
 	start := time.Now()
 	run, cancel := context.WithTimeout(ctx, time.Duration(a.Reserved)*time.Second)
 	defer cancel()
 	e, release, err := lockComposeOwner(a.evidence(root), s.Job.JobID, s.settings, true)
 	if err != nil {
-		return err
+		return err, nil
 	}
 	defer release()
-	e.authOwner = auth
-	if err = e.bindDaemon(run); err != nil || e.owner.Daemon != s.daemon {
-		return errors.New("Docker daemon changed")
+	e.authOwner = c.setupAuthOwner
+	if e.owner.Name != a.Owner {
+		return errors.New("terminal owner differs from the reserved boundary"), nil
 	}
-	if err = e.claim(a.intent(s)); err != nil {
-		return err
+	if err := e.bindExpectedDaemon(run, s.daemon); err != nil {
+		return err, nil
+	}
+	if !e.owner.Claims[a.intent(s)] {
+		if err := e.claim(a.intent(s)); err != nil {
+			return err, nil
+		}
+	}
+	if err := e.readiness(run); err != nil {
+		return err, nil
 	}
 	verifyErr := s.verifyCandidate(run, root, a, &e)
+	// The first volume claim is saved before the first resource operation.
+	// Once recorded, even an unacknowledged create must go through removal.
+	if e.owner.Volume == (composeClaim{}) {
+		return errors.Join(errors.New("verification stopped before resource dispatch"), verifyErr), nil
+	}
 	if verifyErr != nil {
 		if err := replaceJSON(a.evidence(root), "failure.json", ".failure-", verifyErr.Error(), true); err != nil {
 			verifyErr = errors.Join(verifyErr, err)
@@ -415,21 +520,43 @@ func (s terminalSource) execute(ctx context.Context, root string, a *terminalAtt
 	elapsed := time.Since(start)
 	clean, stop := context.WithTimeout(context.Background(), operationTimeout)
 	defer stop()
-	if err = e.stopBoundary(clean, false, false); err != nil || !removedTerminalOwner(e.owner) {
-		return errors.New("removal unverified")
+	if err := terminalRemoval(clean, &e); err != nil {
+		return nil, err
 	}
 	measured := terminalMeasurement{a.intent(s), int64((elapsed + time.Millisecond - 1) / time.Millisecond), a.Findings, verifyErr == nil, a.Checks, a.Manifest, a.Reviews}
 	if err := replaceJSON(a.evidence(root), "measurement.json", ".measured-", measured, true); err != nil {
+		return nil, err
+	}
+	return nil, a.finishSettlement(clean, root, e.owner, measured, c.syncTerminalEvidence)
+}
+
+func terminalRemoval(ctx context.Context, e *composeEngine) error {
+	if err := e.stopBoundary(ctx, false, false); err != nil {
 		return err
 	}
-	if err := syncEvidence(a.evidence(root)); err != nil {
+	if !removedTerminalOwner(e.owner) {
+		return errors.New("unconfirmed removal")
+	}
+	return nil
+}
+
+func (c cli) syncTerminalEvidence(dir string) error {
+	if c.terminalSync != nil {
+		return c.terminalSync(dir)
+	}
+	return syncEvidence(dir)
+}
+
+func (a *terminalAttempt) finishSettlement(ctx context.Context, root string, owner composeOwner, m terminalMeasurement, sync func(string) error) error {
+	if err := sync(a.evidence(root)); err != nil {
 		return err
 	}
-	a.Evidence, err = a.evidenceDigest(clean, root)
+	digest, err := a.evidenceDigest(ctx, root)
 	if err != nil {
 		return err
 	}
-	a.applyMeasurement(e.owner, measured)
+	a.Evidence = digest
+	a.applyMeasurement(owner, m)
 	return nil
 }
 
@@ -464,46 +591,104 @@ func (a *terminalAttempt) settle(owner composeOwner, elapsed int64) {
 	}
 	a.Balance = a.Reserved - a.Charge
 }
-func (s terminalSource) reconcile(root string, a *terminalAttempt) error {
-	evidence := a.evidence(root)
-	dir := filepath.Join(filepath.Dir(evidence), "compose-owner")
-	if err := checkComposeArtifactDir(root, dir); err != nil {
-		return err
+
+func terminalJSONTemp(entry fs.DirEntry, prefix string) bool {
+	suffix, ok := strings.CutPrefix(entry.Name(), prefix)
+	if !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
+		return false
 	}
-	if err := checkComposeOwnerReplacement(dir); err != nil {
-		return err
+	info, err := entry.Info()
+	return err == nil && info.Mode() == 0600
+}
+
+// Reconcile returns false without an error only for a proved pre-dispatch owner.
+func (s terminalSource) reconcile(root string, a *terminalAttempt, sync func(string) error) (bool, error) {
+	evidence := a.evidence(root)
+	dir := a.ownerDir(root)
+	if err := checkComposeArtifactDir(root, dir); err != nil {
+		return false, err
+	}
+	if _, err := jobEvidenceDirectory(filepath.Dir(evidence), "compose-owner"); err != nil {
+		return false, err
 	}
 	e, close, err := lockComposeOwner(evidence, s.Job.JobID, s.settings, true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer close()
-	if !e.owner.Claims[a.intent(s)] || e.owner.Daemon != s.daemon {
-		return errors.New("unknown terminal boundary")
-	}
 	clean, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
-	if err := e.bindDaemon(clean); err != nil {
-		return err
+	intent := a.intent(s)
+	owner := e.owner
+	if a.Owner != "" && a.Owner != owner.Name {
+		return false, errors.New("unknown terminal owner")
 	}
-	if err := e.stopBoundary(clean, false, false); err != nil || !removedTerminalOwner(e.owner) {
-		return errors.New("unconfirmed removal")
+	if a.Resumable && !owner.Permanent && !owner.ReviewUncertain && owner.Volume == (composeClaim{}) &&
+		owner.Network == (composeClaim{}) && owner.Container == (composeClaim{}) && owner.GuestCopy == "" &&
+		owner.RetentionVolumeRoot == "" && owner.ValidationProof == "" {
+		for claim, present := range owner.Claims {
+			if !present || claim != intent && (claim != "terminal-checks" || !owner.Claims[intent]) {
+				return false, errors.New("unknown pre-dispatch claim")
+			}
+		}
+		if err := e.bindExpectedDaemon(clean, s.daemon); err != nil {
+			return false, err
+		}
+		for _, kind := range []string{"container", "network", "volume"} {
+			if err := e.verifyNoProjectResources(clean, kind); err != nil {
+				return false, err
+			}
+			suffix := kind
+			if kind == "container" {
+				suffix = "prepare"
+			}
+			if present, err := e.exists(clean, kind, owner.Name+"-"+suffix); err != nil || present {
+				return false, errors.New("pre-dispatch resource absence is unconfirmed")
+			}
+		}
+		// An unpublished owner replacement cannot authorize resource creation.
+		// Discard only private atomic-write temps after proving no launch.
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".owner-") {
+				if !terminalJSONTemp(entry, ".owner-") {
+					return false, errors.New("unknown owner replacement")
+				}
+				if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+					return false, err
+				}
+			}
+		}
+		return false, syncDirectory(dir)
 	}
-	a.Evidence, err = a.evidenceDigest(clean, root)
-	if err != nil {
-		return err
+	if err := checkComposeOwnerReplacement(dir); err != nil {
+		return false, err
+	}
+	if a.Resumable && a.Owner == "" {
+		return false, errors.New("resource effects without a reserved owner")
+	}
+	if !owner.Claims[intent] || owner.Daemon != s.daemon || owner.Claims["turn"] || owner.Claims["prepare"] {
+		return false, errors.New("unknown terminal boundary")
+	}
+	if err := e.bindExpectedDaemon(clean, s.daemon); err != nil {
+		return false, err
+	}
+	if err := terminalRemoval(clean, &e); err != nil {
+		return false, err
 	}
 	var measured terminalMeasurement
-	if err := readImplementationJSON(evidence, "measurement.json", &measured); err != nil || measured.Intent != a.intent(s) || measured.Milliseconds <= 0 || measured.Milliseconds > a.Reserved*1000 {
+	if err := readImplementationJSON(evidence, "measurement.json", &measured); err != nil || measured.Intent != intent || measured.Milliseconds <= 0 || measured.Milliseconds > a.Reserved*1000 {
 		measured = terminalMeasurement{}
 	}
-	a.applyMeasurement(e.owner, measured)
-	return nil
+	return true, a.finishSettlement(clean, root, e.owner, measured, sync)
 }
 
 func (s terminalSource) replay(ctx context.Context, root string, a terminalAttempt, ids reviewNativeIdentities) ([]reviewSummary, error) {
 	evidence := a.evidence(root)
-	dir := filepath.Join(filepath.Dir(evidence), "compose-owner")
+	dir := a.ownerDir(root)
 	var owner composeOwner
 	if err := checkComposeArtifactDir(root, dir); err != nil {
 		return nil, err
@@ -511,7 +696,7 @@ func (s terminalSource) replay(ctx context.Context, root string, a terminalAttem
 	if err := errors.Join(checkComposeOwnerReplacement(dir), readReviewRetentionOwner(dir, &owner)); err != nil {
 		return nil, err
 	}
-	if !removedTerminalOwner(owner) || owner.Daemon != s.daemon || owner.Name != composeOwnerName(evidence, owner.Nonce) || owner.Binding != s.Job.JobID || owner.Image != s.settings.Image || !owner.Claims[a.intent(s)] || owner.Claims["turn"] || owner.Claims["prepare"] {
+	if (a.Resumable && a.Owner != owner.Name) || !removedTerminalOwner(owner) || owner.Daemon != s.daemon || owner.Name != composeOwnerName(evidence, owner.Nonce) || owner.Binding != s.Job.JobID || owner.Image != s.settings.Image || !owner.Claims[a.intent(s)] || owner.Claims["turn"] || owner.Claims["prepare"] {
 		return nil, errors.New("terminal removal or invocation changed")
 	}
 	digest, err := a.evidenceDigest(ctx, root)
@@ -651,7 +836,7 @@ var errTerminalRemoval = errors.New("terminal removal remains unresolved")
 
 // Replay in order. A replacement is never admitted or promoted from just the
 // digest of a previous blocker, even when its own fresh reviews are clean.
-func (record terminalRecord) replay(ctx context.Context, s terminalSource, root, scratch string) (terminalSource, []reviewSummary, error) {
+func (record terminalRecord) replay(ctx context.Context, s terminalSource, root, scratch string, sync func(string) error) (terminalSource, []reviewSummary, error) {
 	var err error
 	dir := filepath.Dir(root)
 	var reviews []reviewSummary
@@ -681,6 +866,21 @@ func (record terminalRecord) replay(ctx context.Context, s terminalSource, root,
 		if a.Decision.JobID != s.Job.JobID || a.EvidenceDir != a.evidence(root) {
 			return selected, nil, errors.New("changed job binding")
 		}
+		if a.State == terminalRunning {
+			if i != len(record.Attempts)-1 {
+				return selected, nil, errors.New("unsettled prior attempt")
+			}
+			if a.Resumable {
+				if _, err := os.Lstat(filepath.Join(root, a.Invocation)); errors.Is(err, os.ErrNotExist) {
+					if a.Owner != "" {
+						return selected, nil, errTerminalRemoval
+					}
+					return selected, nil, nil
+				} else if err != nil {
+					return selected, nil, err
+				}
+			}
+		}
 		if err := checkComposeArtifactDir(root, a.evidence(root)); err != nil {
 			return selected, nil, err
 		}
@@ -690,11 +890,12 @@ func (record terminalRecord) replay(ctx context.Context, s terminalSource, root,
 			return selected, nil, errors.New("pinned correction changed")
 		}
 		if a.State == terminalRunning {
-			if i != len(record.Attempts)-1 {
-				return selected, nil, errors.New("unsettled prior attempt")
-			}
-			if err := s.reconcile(root, a); err != nil {
+			settled, err := s.reconcile(root, a, sync)
+			if err != nil {
 				return selected, nil, errTerminalRemoval
+			}
+			if !settled {
+				return selected, nil, nil
 			}
 			if err := record.save(root); err != nil {
 				return selected, nil, err

@@ -137,7 +137,7 @@ func runManagedReviewFixture(args []string) int {
 		}
 	case "timeout":
 		time.Sleep(30 * time.Second)
-	case "coverage-gap":
+	case "coverage-gap", "terminal-save-check":
 		if pass == "correctness" {
 			report.Coverage, report.Gaps = "incomplete", []reviewGap{{Scope: "unseen branch", Reason: "fixture gap"}}
 		}

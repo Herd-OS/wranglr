@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -94,17 +98,19 @@ exec %q "$@"
 	}
 	original := snapshot()
 	restore := f.seedManagedCases(t, t)
-	for _, scenario := range []string{"accept", "nonblocking", "blocker", "retry", "uncertain", "cleanup", "failed-check"} {
+	for _, scenario := range []string{"accept", "nonblocking", "blocker", "retry", "uncertain", "cleanup", "failed-check",
+		"first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
 			root := filepath.Join(p.directory(), "terminal-acceptance")
 			bundle := filepath.Join(dir, "correction.bundle")
 			file := filepath.Join(dir, "decision.json")
 			args := []string{"job", "accept-terminal-candidate", p.JobID, "--correction-bundle", bundle, "--decision", file}
+			var terminalSync func(string) error
 			run := func(want string, argv ...string) terminalResult {
 				t.Helper()
 				var stdout, stderr strings.Builder
-				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner()}).run(argv)
+				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner(), terminalSync: terminalSync}).run(argv)
 				var got terminalResult
 				if json.Unmarshal([]byte(stdout.String()), &got) != nil || got.Outcome != want || (code == 0) != (want == terminalAccepted) {
 					t.Fatalf("wanted %s, got %d %s %s", want, code, stdout.String(), stderr.String())
@@ -191,6 +197,183 @@ exec %q "$@"
 				}
 			}
 			d := correction(scenario)
+			trace := func(a terminalAttempt) string {
+				return contents(t, filepath.Join(a.ownerDir(root), "docker-trace"))
+			}
+			owner := func(a terminalAttempt) composeOwner {
+				var o composeOwner
+				fixtureOK(readReviewRetentionOwner(a.ownerDir(root), &o))
+				return o
+			}
+			assertRunning := func(want terminalResult, prior []terminalAttempt) terminalAttempt {
+				t.Helper()
+				ledger := read()
+				a := *ledger.last()
+				if len(ledger.Attempts) != len(prior)+1 || !reflect.DeepEqual(ledger.Attempts[:len(prior)], prior) ||
+					a.Ordinal != want.Attempt || a.Invocation != want.Invocation || a.State != terminalRunning ||
+					a.Charge != 0 || a.Balance != 0 || a.Evidence != "" || a.Cleanup != "" {
+					t.Fatalf("reservation changed before settlement: %+v", ledger)
+				}
+				assertAbsent(t, filepath.Join(root, "accepted"))
+				return a
+			}
+			if scenario == "first-pre-dispatch" || scenario == "second-pre-dispatch" {
+				prior := []terminalAttempt{}
+				launchArgs := args
+				if scenario == "second-pre-dispatch" {
+					fault("coverage-gap")
+					run(terminalFailed, args...)
+					prior = read().Attempts
+					fault("")
+					launchArgs = append(args, "--retry")
+				} else {
+					// No reservation was published by this interrupted atomic write.
+					mkdir(t, root)
+					write(t, filepath.Join(root, ".verification-123"), "partial", 0600)
+				}
+				const setupFailure = "fixture interrupted before invocation installation"
+				terminalSync = func(path string) error {
+					if !strings.HasPrefix(filepath.Base(path), ".invocation-") {
+						t.Fatalf("unexpected sync at %s", path)
+					}
+					return errors.New(setupFailure)
+				}
+				pending := run(terminalRunning, launchArgs...)
+				a := assertRunning(pending, prior)
+				allowance := read().Origin.Allowance
+				if len(prior) == 1 {
+					allowance = prior[0].Balance
+				}
+				if a.Reserved != allowance || a.Owner != "" || a.SetupError != setupFailure {
+					t.Fatalf("wrong reservation before installation: %+v", a)
+				}
+				assertAbsent(t, filepath.Join(root, a.Invocation))
+				terminalSync = nil
+				fault("terminal-wrong-daemon")
+				run(terminalRunning, launchArgs...)
+				a = assertRunning(pending, prior)
+				o := owner(a)
+				if a.Owner != o.Name || o.Daemon != "" || len(o.Claims) != 0 || !strings.Contains(a.SetupError, "approved boundary") {
+					t.Fatalf("bound the wrong daemon: %+v %+v", a, o)
+				}
+				fault("terminal-readiness")
+				run(terminalRunning, launchArgs...)
+				a = assertRunning(pending, prior)
+				o = owner(a)
+				if o.Name != a.Owner || o.Daemon != "fixture-daemon" || len(o.Claims) != 1 ||
+					!o.Claims[a.intent(terminalSource{terminalOrigin: read().Origin})] || o.Volume != (composeClaim{}) ||
+					!strings.Contains(a.SetupError, "local Docker Engine") {
+					t.Fatalf("unexpected owner at the dispatch boundary: %+v %+v", a, o)
+				}
+				assertAbsent(t, filepath.Join(a.ownerDir(root), "docker-trace"))
+				// An exact owner label with no journaled resource is an unknown effect.
+				volume := composeDockerObject{composeResource: composeResource{Name: o.Name + "-volume", Labels: map[string]string{composeOwnerLabel: o.Name}}}
+				fixtureOK(saveJSON(a.ownerDir(root), "volume.json", volume))
+				fault("")
+				run(terminalRunning, launchArgs...)
+				assertRunning(pending, prior)
+				if !reflect.DeepEqual(owner(a), o) {
+					t.Fatal("unknown effect changed the owner")
+				}
+				var preserved composeDockerObject
+				fixtureOK(readJSON(a.ownerDir(root), "volume.json", &preserved))
+				if !reflect.DeepEqual(volume, preserved) {
+					t.Fatal("unknown effect was removed or replaced")
+				}
+				assertAbsent(t, filepath.Join(a.ownerDir(root), "docker-trace"))
+				fixtureOK(os.Remove(filepath.Join(a.ownerDir(root), "volume.json")))
+				accepted := run(terminalAccepted, launchArgs...)
+				settled := read()
+				last := settled.last()
+				if accepted.Invocation != pending.Invocation || last.Owner != o.Name || len(settled.Attempts) != len(prior)+1 ||
+					!reflect.DeepEqual(settled.Attempts[:len(prior)], prior) || last.Reserved != allowance ||
+					last.Charge != implementationCharge(last.ElapsedMS, allowance) || last.Balance != allowance-last.Charge ||
+					strings.Count(trace(*last), "launch prepare\n") != 1 || strings.Count(trace(*last), "launch check\n") != 2 ||
+					strings.Count(trace(*last), "review fixture ") != 3 {
+					t.Fatalf("resumed verification did not use the exact reservation: %+v", settled)
+				}
+				if replay := run(terminalAccepted, launchArgs...); replay != accepted || !reflect.DeepEqual(read(), settled) {
+					t.Fatal("settled reservation was replayed more than once")
+				}
+			} else if scenario == "evidence-sync" {
+				syncs := 0
+				terminalSync = func(path string) error {
+					if filepath.Base(path) != "evidence" {
+						return syncEvidence(path)
+					}
+					syncs++
+					if _, err := os.Stat(filepath.Join(path, "measurement.json")); err != nil {
+						t.Fatalf("evidence sync preceded measurement: %v", err)
+					}
+					if syncs <= 2 {
+						return errors.New("fixture interrupted at measured evidence sync")
+					}
+					return syncEvidence(path)
+				}
+				pending := run(terminalRunning, args...)
+				a := assertRunning(pending, []terminalAttempt{})
+				before := read()
+				launches := trace(a)
+				o := owner(a)
+				if syncs != 1 || !removedTerminalOwner(o) || strings.Count(launches, "launch check\n") != 2 {
+					t.Fatalf("measurement was not reached after exact removal: %d %+v %s", syncs, o, launches)
+				}
+				var measured terminalMeasurement
+				fixtureOK(readImplementationJSON(a.evidence(root), "measurement.json", &measured))
+				run(terminalRunning, args...)
+				assertRunning(pending, []terminalAttempt{})
+				if syncs != 2 || !reflect.DeepEqual(before, read()) || trace(a) != launches {
+					t.Fatal("interrupted reconciliation settled or launched")
+				}
+				accepted := run(terminalAccepted, args...)
+				settled := read()
+				last := settled.last()
+				if syncs != 3 || accepted.Invocation != a.Invocation || trace(a) != launches ||
+					last.Cleanup != continuationDigest(o) || last.ElapsedMS != measured.Milliseconds ||
+					last.Charge != implementationCharge(measured.Milliseconds, a.Reserved) ||
+					last.Balance != a.Reserved-last.Charge {
+					t.Fatalf("wrong reconciliation settlement: %+v", last)
+				}
+				run(terminalAccepted, args...)
+				if syncs != 3 || !reflect.DeepEqual(read(), settled) || trace(a) != launches {
+					t.Fatal("replay resettled or relaunched")
+				}
+			} else if scenario == "stale-check" || scenario == "wrong-position" {
+				launchArgs := args
+				want := composeGuestCheckInputs.Error()
+				if scenario == "stale-check" {
+					fault("terminal-save-check")
+					run(terminalFailed, args...)
+					prior := read().Attempts[0]
+					if prior.Checks == "" || prior.Manifest == "" || strings.Count(trace(prior), "launch check\n") != 2 {
+						t.Fatal("prior attempt did not produce a valid check transfer")
+					}
+					fault("terminal-stale-check")
+					launchArgs = append(args, "--retry")
+					want = "terminal check transfer belongs to a different dispatch"
+				} else {
+					fault("terminal-wrong-position")
+				}
+				run(terminalFailed, launchArgs...)
+				a := *read().last()
+				var failure string
+				fixtureOK(readImplementationJSON(a.evidence(root), "failure.json", &failure))
+				var checks terminalChecks
+				fixtureOK(readImplementationJSON(a.evidence(root), "checks.json", &checks))
+				if !strings.Contains(failure, want) || len(checks.Receipts) != 0 ||
+					strings.Count(trace(a), "launch check\n") != 1 || strings.Contains(trace(a), "review") {
+					t.Fatalf("invalid receipt reached qualification: %s %+v %s", failure, checks, trace(a))
+				}
+				assertAbsent(t, filepath.Join(a.evidence(root), implementationLog(0, "stdout")))
+				assertAbsent(t, filepath.Join(root, "accepted"))
+			}
+			switch scenario {
+			case "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position":
+				if contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {
+					t.Fatal("original job or publication state changed")
+				}
+				return
+			}
 			expected := terminalAccepted
 			switch scenario {
 			case "cleanup":
@@ -231,9 +414,6 @@ exec %q "$@"
 			a := *ledger.last()
 			if a.Runner != digestBytes(current) || a.Charge < 1 || a.Reserved != a.Charge+a.Balance || a.Cleanup == "" {
 				t.Fatalf("unsettled %+v", a)
-			}
-			trace := func(a terminalAttempt) string {
-				return contents(t, filepath.Join(filepath.Dir(a.evidence(root)), "compose-owner", "docker-trace"))
 			}
 			initial := trace(a)
 			if strings.Contains(initial, "launch turn") || strings.Count(initial, "launch check\n") != 2 {
@@ -382,4 +562,66 @@ exec %q "$@"
 			}
 		})
 	}
+}
+
+// Keep the guest, transfer reader and host capture on their usual paths. The
+// fixture changes the check request or the returned guest archive at the fake
+// Docker attach boundary, before the host inventories or wraps the receipt.
+func (f composeDockerFixture) terminalCheckTransfer(g composeGuestRun, output io.Writer) error {
+	ctx := context.Background()
+	input := io.Reader(os.Stdin)
+	fault := f.reviewFault()
+	if fault == "terminal-wrong-position" {
+		dir, err := os.MkdirTemp(f.home, "check-request-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		if err := readComposeArchive(ctx, input, dir, map[string]int64{"request.json": smallFileLimit}, nil); err != nil {
+			return err
+		}
+		var req composeGuestRequest
+		if err := readJSON(dir, "request.json", &req); err != nil {
+			return err
+		}
+		if req.Terminal == "" || req.Position != 0 || len(req.TerminalPlan) != 2 {
+			return errors.New("fixture expected the first terminal check request")
+		}
+		req.Position++
+		if err := replaceJSON(dir, "request.json", ".request-", req, false); err != nil {
+			return err
+		}
+		var changed bytes.Buffer
+		if err := writeComposeArchive(ctx, &changed, map[string]composeTransferFile{
+			"request.json": composeLocalFile(filepath.Join(dir, "request.json")),
+		}, ""); err != nil {
+			return err
+		}
+		return (cli{in: &changed, out: output, err: os.Stderr}).runComposeGuest(g)
+	}
+	var captured bytes.Buffer
+	if err := (cli{in: input, out: &captured, err: os.Stderr}).runComposeGuest(g); err != nil {
+		return err
+	}
+	saved := filepath.Join(os.Getenv(composeFixtureBaseEnv), "terminal-prior-check.tar")
+	if fault == "terminal-save-check" {
+		file, err := os.OpenFile(saved, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil {
+			_, err := file.Write(captured.Bytes())
+			if err := errors.Join(err, file.Close()); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+	} else {
+		prior, err := os.ReadFile(saved)
+		if err != nil {
+			return err
+		}
+		_, err = output.Write(prior)
+		return err
+	}
+	_, err := captured.WriteTo(output)
+	return err
 }

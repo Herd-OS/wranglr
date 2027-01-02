@@ -42,6 +42,7 @@ type cli struct {
 	in             io.Reader
 	out, err       io.Writer
 	setupAuthOwner composeAuthOwner
+	terminalSync   func(string) error
 	preDraftWriter func(context.Context, string, string, string) (jobOutcome, error)
 }
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"syscall"
@@ -571,6 +572,19 @@ func (g *composeGuestRun) check(control context.Context) (err error) {
 	} else if candidate == "" || g.req.Job.Implementation.Head != candidate {
 		return errors.New("no sealed candidate for checks")
 	}
+	if g.state.Terminal != g.req.Terminal {
+		return errors.New("check intent differs from the offline seed")
+	}
+	var dispatch string
+	if g.state.Terminal != "" {
+		i := g.req.Position
+		if isProof || g.req.Job.Mode != finalMode || g.req.Owner != g.state.Owner ||
+			i < 0 || i >= len(g.state.TerminalPlan) || i != g.state.TerminalNext ||
+			!reflect.DeepEqual(g.state.TerminalPlan[i], g.req.Check) {
+			return errors.New("check position or command differs from the offline seed")
+		}
+		dispatch = terminalCheckDispatch(g.state.Terminal, g.state.Owner, i, candidate)
+	}
 	if err := validateImplementationChecks([]implementationCheck{g.req.Check}); err != nil {
 		return err
 	}
@@ -659,8 +673,14 @@ func (g *composeGuestRun) check(control context.Context) (err error) {
 	}
 	exit, _ := json.Marshal(status.Exit)
 	evidence := composeCheckTransfer{
-		implementationCheckReceipt{Name: check.Name, Argv: check.Argv, Revision: candidate, Status: status.Status, Exit: exit,
+		implementationCheckReceipt{TerminalDispatch: dispatch, Name: check.Name, Argv: check.Argv, Revision: candidate, Status: status.Status, Exit: exit,
 			Stdout: stdout, Stderr: stderr, InputsVerified: true}, status.Elapsed,
+	}
+	if dispatch != "" {
+		g.state.TerminalNext++
+		if err := g.save(); err != nil {
+			return err
+		}
 	}
 	return saveJSON(g.out, "check.json", evidence)
 }

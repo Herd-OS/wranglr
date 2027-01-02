@@ -620,6 +620,16 @@ func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, 
 		return result.Receipt, 0, exchangeErr
 	}
 
+	if exchangeErr == nil && wire.Terminal != "" {
+		if err := readJSON(dir, "check.json", &result); err != nil {
+			return result.Receipt, 0, err
+		}
+		head := wire.Job.Implementation.Head
+		if result.Receipt.Revision != head || result.Receipt.TerminalDispatch != terminalCheckDispatch(wire.Terminal, e.owner.Name, wire.Position, head) {
+			return result.Receipt, 0, errors.New("terminal check transfer belongs to a different dispatch")
+		}
+	}
+
 	for _, name := range []string{out, diagnostic} {
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if exchangeErr != nil && errors.Is(err, os.ErrNotExist) {
@@ -643,8 +653,10 @@ func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, 
 	if exchangeErr != nil {
 		return result.Receipt, 0, exchangeErr
 	}
-	if err := readJSON(dir, "check.json", &result); err != nil {
-		return result.Receipt, 0, err
+	if wire.Terminal == "" {
+		if err := readJSON(dir, "check.json", &result); err != nil {
+			return result.Receipt, 0, err
+		}
 	}
 	return result.Receipt, result.Elapsed, nil
 }

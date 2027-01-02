@@ -44,6 +44,13 @@ func (a terminalAttempt) intent(s terminalSource) string {
 	}{s.terminalOrigin, a.terminalInput})
 }
 
+func terminalCheckDispatch(intent, owner string, position int, head string) string {
+	return continuationDigest(struct {
+		Intent, Owner, Head string
+		Position            int
+	}{intent, owner, head, position})
+}
+
 func (s terminalSource) verifyChecks(ctx context.Context, root string, a terminalAttempt, owner composeOwner) (reviewManifest, error) {
 	var m reviewManifest
 	dir := a.evidence(root)
@@ -68,19 +75,18 @@ func (s terminalSource) verifyChecks(ctx context.Context, root string, a termina
 	for i, r := range result.Receipts {
 		check := result.Plan[i]
 		verdict, err := verifyImplementationCheck(ctx, files, i, check, r)
-		if err != nil || verdict != "passed" || r.Revision != a.Decision.Candidate || !r.InputsVerified || r.Name != check.Name || !slices.Equal(r.Argv, check.Argv) {
+		if err != nil || verdict != "passed" || r.TerminalDispatch != terminalCheckDispatch(result.Intent, owner.Name, i, a.Decision.Candidate) || r.Revision != a.Decision.Candidate || !r.InputsVerified || r.Name != check.Name || !slices.Equal(r.Argv, check.Argv) {
 			return m, fmt.Errorf("invalid or failed check %q", check.Name)
 		}
 	}
 	return reviewManifest{a.Decision.Candidate, a.Checks, result.Receipts, []string{}}, nil
 }
 
-func (s terminalSource) runChecks(ctx context.Context, root string, a *terminalAttempt, e *composeEngine) error {
-	dir := a.evidence(root)
+func (s terminalSource) stageTerminalChecks(ctx context.Context, dir string, a terminalAttempt, owner composeOwner) error {
 	if err := snapshotDeliveryBundle(ctx, s.scratch, filepath.Join(dir, "approved.bundle"), s.ApprovalBundle); err != nil {
 		return err
 	}
-	result := terminalChecks{Intent: a.intent(s), Boundary: e.owner.Name, Plan: s.record.Implementation.Checks}
+	result := terminalChecks{Intent: a.intent(s), Boundary: owner.Name, Plan: s.record.Implementation.Checks}
 	for name, hash := range map[string]*string{"seed.bundle": &result.Seed, "candidate.bundle": &result.Bundle} {
 		path := filepath.Join(dir, name)
 		args := []string{"bundle", "create", path, s.plan.branchRef()}
@@ -96,21 +102,33 @@ func (s terminalSource) runChecks(ctx context.Context, root string, a *terminalA
 		}
 		*hash = digest
 	}
-	wire := composeGuestRequest{Version: jobAgreement, Terminal: result.Intent, Job: jobRequest{Version: jobAgreement, Mode: finalMode, jobBinding: s.Job, Implementation: &implementationDispatch{Head: a.Decision.Candidate, Identity: &s.plan.GitIdentity}}}
+	return replaceJSON(dir, "checks.json", ".pending-", result, true)
+}
+
+func (s terminalSource) runChecks(ctx context.Context, root string, a *terminalAttempt, e *composeEngine) error {
+	dir := a.evidence(root)
+	var result terminalChecks
+	if err := readImplementationJSON(dir, "checks.json", &result); err != nil {
+		return err
+	}
+	if result.Intent != a.intent(s) || result.Boundary != e.owner.Name || !reflect.DeepEqual(result.Plan, s.record.Implementation.Checks) || len(result.Receipts) != 0 {
+		return errors.New("changed offline checker seed")
+	}
+	wire := composeGuestRequest{Version: jobAgreement, Terminal: result.Intent, TerminalPlan: result.Plan, Job: jobRequest{Version: jobAgreement, Mode: finalMode, jobBinding: s.Job, Implementation: &implementationDispatch{Head: a.Decision.Candidate, Identity: &s.plan.GitIdentity}}}
 	tmp, err := os.MkdirTemp(e.dir, "seed-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	if err := replaceJSON(dir, "checks.json", ".pending-", result, true); err != nil {
-		return err
-	}
-	if err := e.claim("terminal-checks"); err != nil {
-		return err
+	if !e.owner.Claims["terminal-checks"] {
+		if err := e.claim("terminal-checks"); err != nil {
+			return err
+		}
 	}
 	if err := e.exchange(ctx, "prepare", wire, map[string]composeTransferFile{"approved.bundle": composeLocalFile(filepath.Join(dir, "seed.bundle"))}, tmp, map[string]int64{"prepared.json": smallFileLimit}); err != nil {
 		return err
 	}
+	wire.TerminalPlan = nil
 	var head string
 	if err := readJSON(tmp, "prepared.json", &head); err != nil || head != a.Decision.Candidate {
 		return errors.New("wrong offline checker head")
@@ -253,9 +271,6 @@ func (s terminalSource) verifiedReview(ctx context.Context, req jobRequest, owne
 }
 
 func (s terminalSource) verifyCandidate(ctx context.Context, root string, a *terminalAttempt, e *composeEngine) error {
-	if err := e.readiness(ctx); err != nil {
-		return err
-	}
 	if err := s.runChecks(ctx, root, a, e); err != nil {
 		return err
 	}

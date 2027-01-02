@@ -1542,8 +1542,15 @@ func runManagedDockerFixture(args []string) error {
 	args = args[4:]
 	switch args[0] {
 	case "info":
+		if f.reviewFault() == "terminal-wrong-daemon" {
+			fmt.Println("fixture-other-daemon")
+			return nil
+		}
 		fmt.Println("fixture-daemon")
 	case "version":
+		if f.reviewFault() == "terminal-readiness" {
+			return errors.New("fixture interrupted before terminal resource dispatch")
+		}
 		fmt.Println("29.0.0")
 	case "image":
 		if len(args) != 5 || args[1] != "inspect" || args[2] != "--format" {
@@ -2215,7 +2222,12 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	if truncate {
 		output = &truncated
 	}
-	err = (cli{in: os.Stdin, out: output, err: os.Stderr}).runComposeGuest(g)
+	switch fault := f.reviewFault(); {
+	case action == "check" && (fault == "terminal-save-check" || fault == "terminal-stale-check" || fault == "terminal-wrong-position"):
+		err = f.terminalCheckTransfer(g, output)
+	default:
+		err = (cli{in: os.Stdin, out: output, err: os.Stderr}).runComposeGuest(g)
+	}
 	if truncate && err == nil {
 		if truncated.Len() < 1024 {
 			return errors.New("fixture did not capture a complete review transfer")
