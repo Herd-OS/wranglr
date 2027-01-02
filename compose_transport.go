@@ -84,6 +84,7 @@ func composeOfflineOperation(action string) bool {
 }
 
 type composeGuestRequest struct {
+	Terminal string `json:",omitempty"`
 	Version  int
 	Proof    recipeRequest
 	Job      jobRequest

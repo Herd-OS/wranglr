@@ -301,12 +301,15 @@ func (d *deliveryImport) inspect(ctx context.Context, evidence, dir string, appr
 }
 
 func snapshotDeliveryBundle(ctx context.Context, parent, destination, expectedSHA256 string) error {
+	return snapshotNamedBundle(ctx, parent, filepath.Base(destination), destination, expectedSHA256)
+}
+
+func snapshotNamedBundle(ctx context.Context, parent, name, destination, expectedSHA256 string) error {
 	root, err := os.OpenRoot(parent)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	name := filepath.Base(destination)
 	in, size, err := openImplementationFile(root, name)
 	if err != nil {
 		return err
@@ -318,7 +321,7 @@ func snapshotDeliveryBundle(ctx context.Context, parent, destination, expectedSH
 	}
 	hash := sha256.New()
 	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(contextReader{ctx, in}, size+1))
-	if err := errors.Join(err, out.Close()); err != nil {
+	if err := errors.Join(err, out.Sync(), out.Close()); err != nil {
 		return err
 	}
 	if n != size || fmt.Sprintf("%x", hash.Sum(nil)) != expectedSHA256 {

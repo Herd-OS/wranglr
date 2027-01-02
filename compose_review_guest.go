@@ -14,7 +14,18 @@ import (
 
 func (g composeGuestRun) prepareComposeReview(ctx context.Context) error {
 	req := g.req.Job
-	if !validComposeReviewRequest(req) || (req.Attempt == 2) != (g.state.ValidationProof != "") || g.state.Implementation == nil || g.state.Identity == nil ||
+	if !validComposeReviewRequest(req) {
+		return errors.New("invalid review assignment")
+	}
+	if t := req.Review.Terminal; t != nil {
+		if g.state.Terminal == "" || g.state.Terminal != t.Intent || g.state.Identity == nil || g.state.Implementation != nil || g.state.Session != "" || g.state.Candidate != req.Review.Candidate || req.Checkout != composeWork+"/checkout" || req.Codex != composeDiscoveryVersion {
+			return errors.New("review differs from the terminal verification seed")
+		}
+		parent, err := composeGitOutput(ctx, g.checkout(), "rev-list", "--parents", "-1", g.state.Candidate)
+		if err != nil || parent != g.state.Candidate+" "+t.Parent+"\n" {
+			return errors.New("terminal review has a different retained parent")
+		}
+	} else if (req.Attempt == 2) != (g.state.ValidationProof != "") || g.state.Implementation == nil || g.state.Identity == nil ||
 		g.state.Candidate != req.Review.Candidate || g.state.Prepared.Checkout != req.Checkout ||
 		g.state.Prepared.Codex != req.Codex || !sessionPattern.MatchString(g.state.Session) {
 		return errors.New("review differs from the fenced managed writer collection")
@@ -88,7 +99,10 @@ func (g composeGuestRun) prepareComposeReview(ctx context.Context) error {
 	if err := g.stageComposeReviewChecks(ctx, view); err != nil {
 		return err
 	}
-	authority := g.state.Implementation.Context
+	authority := implementationContext{jobContext: jobContext{Checkout: digestBytes([]byte(g.req.Owner + "/checkout")), Workdir: req.Checkout}}
+	if d.Terminal == nil {
+		authority = g.state.Implementation.Context
+	}
 	return saveJSON(g.out, "review-prepared.json", composePreparedReview{
 		SpecEntry: observer.state.SpecEntry, GitConfig: observer.state.GitConfig,
 		Authority: composeReviewGit(req, authority.Checkout, authority.Workdir),

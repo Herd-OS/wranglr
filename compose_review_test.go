@@ -29,7 +29,11 @@ func (f composeDockerFixture) captureReview(ctx context.Context, cmd *exec.Cmd, 
 }
 
 func (f composeDockerFixture) reviewFault() string {
-	fault, _ := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-review-fault"))
+	base := filepath.Dir(f.home)
+	if filepath.Base(filepath.Dir(filepath.Dir(base))) == "terminal-acceptance" {
+		base = filepath.Dir(filepath.Dir(filepath.Dir(base)))
+	}
+	fault, _ := os.ReadFile(filepath.Join(base, "fixture-review-fault"))
 	return string(fault)
 }
 
@@ -125,6 +129,12 @@ func runManagedReviewFixture(args []string) int {
 		fixtureRoundReport(&report, fault, prompt, filepath.Dir(f.home))
 	}
 	switch fault {
+	case "terminal-blocker":
+		if pass == "correctness" {
+			if _, err := os.Stat(filepath.Join(view, "checkout", "debug.txt")); err == nil {
+				report.Findings = []reviewFinding{{reviewLocation{"source", &candidate, "debug.txt", new("1")}, "The correction includes debug.txt.", "This violates the explicit exclusion in the fixture spec.", "Remove the debug file."}}
+			}
+		}
 	case "timeout":
 		time.Sleep(30 * time.Second)
 	case "coverage-gap":
@@ -227,6 +237,9 @@ func runManagedReviewFixture(args []string) int {
 	}
 	fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
 	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", strings.Count(previous, "review fixture ")+7)
+	if strings.Contains(f.home, "/terminal-acceptance/") {
+		root = digestBytes([]byte(f.home + pass))[:8] + root[8:]
+	}
 	if fault == "stale-root" {
 
 		root = fixtureID

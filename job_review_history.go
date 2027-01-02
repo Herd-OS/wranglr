@@ -12,6 +12,10 @@ import (
 )
 
 func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req jobRequest, status jobProcessStatus, identities reviewNativeIdentities) (reviewRun, error) {
+	return r.readBoundReview(ctx, dir, store, req, status, identities, r.Implementation.Prepared.Context.jobContext, nil)
+}
+
+func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, req jobRequest, status jobProcessStatus, identities reviewNativeIdentities, authority jobContext, terminal *composeOwner) (reviewRun, error) {
 	var run reviewRun
 	var receipt reviewReceipt
 	if err := readImplementationJSON(dir, "review.json", &receipt); err != nil {
@@ -48,13 +52,13 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	if receipt.FreshHome == original || (!original && identities.homes[context.Private]) {
 		return run, errors.New("review isolation, native policy or private home could not be verified")
 	}
-	if !context.validIdentities() || !direct && !context.valid() || context.Boundary != r.Implementation.Prepared.Context.Boundary ||
+	if !context.validIdentities() || !direct && !context.valid() || context.Boundary != authority.Boundary ||
 		context.Checkout != receipt.Pre.View.Checkout || context.Workdir != receipt.Pre.View.Workdir ||
 		!filepath.IsAbs(context.Workdir) || filepath.Clean(context.Workdir) != context.Workdir ||
 		receipt.ApprovalPolicy != "never" || !receipt.IsolatedInputs {
 		return run, errors.New("review isolation, native policy or private home could not be verified")
 	}
-	if receipt.Pre != receipt.Post || !r.validReviewObservation(req, receipt.Pre) {
+	if receipt.Pre != receipt.Post || !validBoundObservation(req, receipt.Pre, authority) {
 		return run, errors.New("review checkout, fence or staged check evidence disagrees with the validated candidate")
 	}
 	exit, err := implementationExit(receipt.NativeExit)
@@ -130,7 +134,11 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 		return run, errors.New("native review exit contradicts wrapper status")
 	}
 	if managed {
-		if err := verifyManagedReviewCleanup(dir, req, receipt); err != nil {
+		if terminal != nil {
+			if err := verifyManagedReviewPhase(dir, *terminal, reviewOperation(dispatch.Pass)); err != nil {
+				return run, err
+			}
+		} else if err := verifyManagedReviewCleanup(dir, req, receipt); err != nil {
 			return run, err
 		}
 		names = append(names, managedReviewCleanupFile)
@@ -218,14 +226,17 @@ func validReviewRoute(req jobRequest, receipt reviewReceipt) bool {
 }
 
 func (r jobExecution) validReviewObservation(req jobRequest, observation reviewObservation) bool {
+	return validBoundObservation(req, observation, r.Implementation.Prepared.Context.jobContext)
+}
+func validBoundObservation(req jobRequest, observation reviewObservation, authority jobContext) bool {
 	dispatch := req.Review
 	baseline, packet := req.reviewBaseline(), ""
 	if req.Mode == resolutionVerify {
 		baseline, packet = req.Resolution.Baseline, req.Resolution.Packet.SHA256
 	}
 	if observation.Baseline != baseline || observation.PacketSHA256 != packet ||
-		observation.Boundary != r.Implementation.Prepared.Context.Boundary ||
-		observation.Authority.Checkout != r.Implementation.Prepared.Context.Checkout || !nonblank(observation.View.Checkout) ||
+		observation.Boundary != authority.Boundary ||
+		observation.Authority.Checkout != authority.Checkout || !nonblank(observation.View.Checkout) ||
 		!observation.WriterFenced || !observation.Quiescent || !observation.ReadOnlyTree || !observation.ReadOnlyGit ||
 		!observation.ReadOnlyChecks || observation.ManifestSHA256 != dispatch.ManifestSHA256 {
 		return false
@@ -238,7 +249,7 @@ func (r jobExecution) validReviewObservation(req jobRequest, observation reviewO
 		return false
 	}
 	expected.Checkout = observation.Authority.Checkout
-	expected.Workdir = r.Implementation.Prepared.Context.Workdir
+	expected.Workdir = authority.Workdir
 	if observation.Authority.Checkout != observation.View.Checkout {
 		expected.SelfContainedGit = observation.Authority.SelfContainedGit
 	}

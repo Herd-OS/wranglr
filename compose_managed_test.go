@@ -1724,6 +1724,9 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		obj.State.Status, obj.State.Pid = "exited", 0
 		return saveJSON(f.home, path, obj)
 	case "rm":
+		if kind == "volume" && f.reviewFault() == "terminal-lost-removal" {
+			return errors.New("fixture refuses terminal volume removal")
+		}
 		if read != nil || (kind == "volume" && obj.Name != last || kind != "volume" && obj.ID != last) {
 			return errors.New("wrong resource removal target")
 		}

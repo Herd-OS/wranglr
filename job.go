@@ -18,6 +18,8 @@ import (
 )
 
 const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
+       wranglr job accept-terminal-candidate JOB_ID --correction-bundle FILE --decision FILE [--retry]
+       wranglr job accept-terminal-candidate JOB_ID --triage FILE
        wranglr job status JOB_ID
        wranglr job resume JOB_ID
        wranglr job stop JOB_ID [--preserve]
@@ -52,6 +54,8 @@ func (c cli) job(args []string) int {
 		defer restore()
 	}
 	switch {
+	case args[0] == "accept-terminal-candidate":
+		return c.acceptTerminal(args[1:])
 	case len(args) == 2 && args[0] == "repair-before-draft":
 		run := c.preDraftWriter
 		if run == nil {

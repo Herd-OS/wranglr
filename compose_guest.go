@@ -25,6 +25,7 @@ const (
 )
 
 type composeGuestState struct {
+	Terminal        string `json:",omitempty"`
 	FinalRepair     string `json:",omitempty"`
 	StagesSHA256    string `json:",omitempty"`
 	ValidationGrant string

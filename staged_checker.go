@@ -44,6 +44,20 @@ func (g *composeGuestRun) prepareFinal(ctx context.Context) error {
 		return err
 	}
 	g.state = composeGuestState{Owner: g.req.Owner, Candidate: head, GitConfig: digestBytes(config), Prepared: jobPrepared{jobObservation: jobObservation{jobBinding: req.jobBinding}}}
+	if g.req.Terminal != "" {
+		if !proposalDigest.MatchString(g.req.Terminal) || req.Implementation.Identity == nil {
+			return errors.New("unbound terminal seed")
+		}
+		g.state.Terminal = g.req.Terminal
+		g.state.Identity = req.Implementation.Identity
+		g.state.SpecEntry, err = composeSpecEntry(ctx, dir, req.jobBinding, req.Commit)
+		if err != nil {
+			return err
+		}
+		if err := g.verifyCandidate(ctx, head); err != nil {
+			return err
+		}
+	}
 	if err := g.verifyCheckout(ctx, dir, head, true); err != nil {
 		return err
 	}
