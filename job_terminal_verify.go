@@ -89,9 +89,9 @@ func (s terminalSource) verifyTerminalTransport(ctx context.Context, dir string,
 	return nil
 }
 
-func (s terminalSource) stageTerminalChecks(ctx context.Context, dir string, a terminalAttempt, owner composeOwner) (string, error) {
+func (s terminalSource) stageTerminalChecks(ctx context.Context, dir string, a terminalAttempt, owner composeOwner) error {
 	if err := snapshotDeliveryBundle(ctx, s.scratch, filepath.Join(dir, "approved.bundle"), s.ApprovalBundle); err != nil {
-		return "", err
+		return err
 	}
 	result := terminalChecks{Intent: a.intent(s), Boundary: owner.Name, Plan: s.record.Implementation.Checks}
 	for name, hash := range map[string]*string{"seed.bundle": &result.Seed, "candidate.bundle": &result.Bundle} {
@@ -101,27 +101,36 @@ func (s terminalSource) stageTerminalChecks(ctx context.Context, dir string, a t
 			args = append(args, "^"+s.Job.Commit)
 		}
 		if _, err := implementationGitOutput(ctx, s.store, args...); err != nil {
-			return "", err
+			return err
 		}
 		digest, err := terminalFile(ctx, path)
 		if err != nil {
-			return "", err
+			return err
 		}
 		*hash = digest
 	}
-	return continuationDigest(result), replaceJSON(dir, "checks.json", ".pending-", result, true)
+	return replaceJSON(dir, "checks.json", ".pending-", result, true)
+}
+
+func (s terminalSource) readTerminalSeed(ctx context.Context, dir string, a terminalAttempt, owner string) (terminalChecks, error) {
+	var result terminalChecks
+	if err := readImplementationJSON(dir, "checks.json", &result); err != nil {
+		return result, err
+	}
+	if result.Intent != a.intent(s) || result.Boundary != owner || !reflect.DeepEqual(result.Plan, s.record.Implementation.Checks) ||
+		len(result.Receipts) != 0 || (a.Transport != "" && continuationDigest(result) != a.Transport) {
+		return result, errors.New("changed offline checker seed")
+	}
+	return result, s.verifyTerminalTransport(ctx, dir, result)
 }
 
 func (s terminalSource) runChecks(ctx context.Context, root string, a *terminalAttempt, e *composeEngine) error {
 	dir := a.evidence(root)
-	var result terminalChecks
-	if err := readImplementationJSON(dir, "checks.json", &result); err != nil {
-		return err
+	if a.Transport == "" {
+		return errors.New("missing prelaunch transport pin")
 	}
-	if result.Intent != a.intent(s) || result.Boundary != e.owner.Name || !reflect.DeepEqual(result.Plan, s.record.Implementation.Checks) || len(result.Receipts) != 0 || continuationDigest(result) != a.Transport {
-		return errors.New("changed offline checker seed")
-	}
-	if err := s.verifyTerminalTransport(ctx, dir, result); err != nil {
+	result, err := s.readTerminalSeed(ctx, dir, *a, e.owner.Name)
+	if err != nil {
 		return err
 	}
 	wire := composeGuestRequest{Version: jobAgreement, Terminal: result.Intent, TerminalPlan: result.Plan, Job: jobRequest{Version: jobAgreement, Mode: finalMode, jobBinding: s.Job, Implementation: &implementationDispatch{Head: a.Decision.Candidate, Identity: &s.plan.GitIdentity}}}
@@ -163,7 +172,7 @@ func (s terminalSource) runChecks(ctx context.Context, root string, a *terminalA
 		if err != nil {
 			return err
 		}
-		receipt, elapsed, err := e.runCheck(ctx, wire, capture, dir, &left)
+		receipt, _, err := e.runCheck(ctx, wire, capture, dir, &left)
 		if err != nil {
 			return err
 		}
@@ -172,7 +181,7 @@ func (s terminalSource) runChecks(ctx context.Context, root string, a *terminalA
 			return err
 		}
 		verdict, err := verifyImplementationCheck(ctx, files, i, check, receipt)
-		if elapsed < 0 || elapsed > wire.BudgetMS || err != nil || verdict != "passed" || receipt.Revision != head || receipt.Name != check.Name || !receipt.InputsVerified || !slices.Equal(receipt.Argv, check.Argv) {
+		if err != nil || verdict != "passed" {
 			return fmt.Errorf("check %q did not pass (%s)", check.Name, verdict)
 		}
 	}

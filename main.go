@@ -44,6 +44,7 @@ type cli struct {
 	setupAuthOwner             composeAuthOwner
 	terminalSync               func(string) error
 	terminalLedgerSync         func(string) error
+	terminalVolumeClaimSync    func(string) error
 	terminalBeforeVolumeCreate func(context.CancelFunc)
 	preDraftWriter             func(context.Context, string, string, string) (jobOutcome, error)
 }

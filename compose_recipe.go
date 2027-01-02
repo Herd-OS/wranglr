@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -632,6 +633,10 @@ func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, 
 		head := wire.Job.Implementation.Head
 		if result.Receipt.Revision != head || result.Receipt.TerminalDispatch != terminalCheckDispatch(wire.Terminal, e.owner.Name, wire.Position, head) {
 			return result.Receipt, 0, errors.New("terminal check transfer belongs to a different dispatch")
+		}
+		if result.Receipt.Name != wire.Check.Name || !slices.Equal(result.Receipt.Argv, wire.Check.Argv) ||
+			!result.Receipt.InputsVerified || result.Elapsed <= 0 || result.Elapsed > wire.BudgetMS {
+			return result.Receipt, 0, errors.New("terminal check receipt differs from the dispatched command or budget")
 		}
 		files, err := os.OpenRoot(dir)
 		if err != nil {

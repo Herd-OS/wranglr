@@ -85,6 +85,7 @@ type composeEngine struct {
 	reviewOperation     string
 	terminalVolume      bool
 	beforeVolumeCreate  func()
+	volumeClaimSync     func(string) error
 }
 
 func newComposeEngine(dir string, s composeSettings) (composeEngine, error) {
@@ -520,6 +521,22 @@ func (e composeEngine) verifyContainerMounts(r composeResource, action string, r
 
 var errDockerVolumeCreateNotStarted = errors.New("terminal Docker volume creation process did not start")
 
+func (e *composeEngine) saveTerminalVolumeClaim() error {
+	if err := replaceJSONFile(e.dir, composeJournal, ".owner-", e.owner, true); err != nil {
+		return err
+	}
+	if e.volumeClaimSync != nil {
+		return e.volumeClaimSync(e.dir)
+	}
+	return syncDirectory(e.dir)
+}
+
+func (e *composeEngine) rollbackUnstartedClaim(claim *composeClaim, cause error) error {
+	// If rollback is interrupted, a visible claim still fences replay.
+	*claim = composeClaim{}
+	return errors.Join(cause, e.save())
+}
+
 func (e *composeEngine) allocate(ctx context.Context, kind string, claim *composeClaim) error {
 	if claim.Name != "" {
 		if claim.ID == "" {
@@ -534,7 +551,11 @@ func (e *composeEngine) allocate(ctx context.Context, kind string, claim *compos
 		return errors.New("managed Compose resource name is occupied or cannot be checked")
 	}
 	claim.Name = name
-	if err := e.save(); err != nil {
+	if e.terminalVolume && kind == "volume" {
+		if err := e.saveTerminalVolumeClaim(); err != nil {
+			return e.rollbackUnstartedClaim(claim, err)
+		}
+	} else if err := e.save(); err != nil {
 		return err
 	}
 	args := []string{kind, "create", "--label", composeOwnerLabel + "=" + e.owner.Name}
@@ -546,10 +567,7 @@ func (e *composeEngine) allocate(ctx context.Context, kind string, claim *compos
 	}
 	if _, err := e.dockerOutput(ctx, append(args, name)...); err != nil {
 		if errors.Is(err, errDockerVolumeCreateNotStarted) {
-			// This command was never submitted. If the rollback cannot be
-			// confirmed, replay still treats a visible claim as unresolved.
-			*claim = composeClaim{}
-			return errors.Join(err, e.save())
+			return e.rollbackUnstartedClaim(claim, err)
 		}
 		return err
 	}

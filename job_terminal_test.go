@@ -99,19 +99,19 @@ exec %q "$@"
 	original := snapshot()
 	restore := f.seedManagedCases(t, t)
 	for _, scenario := range []string{"accept", "nonblocking", "blocker", "retry", "uncertain", "cleanup", "failed-check",
-		"first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer"} {
+		"first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
 			root := filepath.Join(p.directory(), "terminal-acceptance")
 			bundle := filepath.Join(dir, "correction.bundle")
 			file := filepath.Join(dir, "decision.json")
 			args := []string{"job", "accept-terminal-candidate", p.JobID, "--correction-bundle", bundle, "--decision", file}
-			var terminalSync, ledgerSync func(string) error
+			var terminalSync, ledgerSync, volumeClaimSync func(string) error
 			var beforeVolumeCreate func(context.CancelFunc)
 			run := func(want string, argv ...string) terminalResult {
 				t.Helper()
 				var stdout, stderr strings.Builder
-				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner(), terminalSync: terminalSync, terminalLedgerSync: ledgerSync, terminalBeforeVolumeCreate: beforeVolumeCreate}).run(argv)
+				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner(), terminalSync: terminalSync, terminalLedgerSync: ledgerSync, terminalVolumeClaimSync: volumeClaimSync, terminalBeforeVolumeCreate: beforeVolumeCreate}).run(argv)
 				var got terminalResult
 				if json.Unmarshal([]byte(stdout.String()), &got) != nil || got.Outcome != want || (code == 0) != (want == terminalAccepted) {
 					t.Fatalf("wanted %s, got %d %s %s", want, code, stdout.String(), stderr.String())
@@ -250,10 +250,43 @@ exec %q "$@"
 				}
 				assertAbsent(t, filepath.Join(root, a.Invocation))
 				terminalSync = nil
+				var stagedOwner, stagedSeed, pin string
+				if scenario == "first-pre-dispatch" {
+					const interrupted = "fixture interrupted after staging pin"
+					ledgerSync = func(path string) error {
+						if err := syncDirectory(path); err != nil {
+							return err
+						}
+						if pin == "" {
+							pin = read().last().Transport
+							if pin != "" {
+								return errors.New(interrupted)
+							}
+						}
+						return nil
+					}
+					run(terminalRunning, launchArgs...)
+					ledgerSync = nil
+					a = assertRunning(pending, prior)
+					if pin == "" || a.Transport != pin || a.Owner != "" || a.SetupError != interrupted {
+						t.Fatalf("fixture did not stop after the exact staging pin: %+v", a)
+					}
+					assertAbsent(t, filepath.Join(root, a.Invocation))
+					staged := filepath.Join(root, a.stageName(), p.JobID)
+					stagedOwner = contents(t, filepath.Join(staged, "compose-owner", composeJournal))
+					stagedSeed = contents(t, filepath.Join(staged, "evidence", "seed.bundle"))
+				}
 				fault("terminal-wrong-daemon")
 				run(terminalRunning, launchArgs...)
 				a = assertRunning(pending, prior)
 				o := owner(a)
+				if pin != "" {
+					if a.Transport != pin || contents(t, filepath.Join(a.ownerDir(root), composeJournal)) != stagedOwner ||
+						contents(t, filepath.Join(a.evidence(root), "seed.bundle")) != stagedSeed {
+						t.Fatal("resumed invocation replaced the pinned staging bytes or owner")
+					}
+					assertAbsent(t, filepath.Join(root, a.stageName()))
+				}
 				if a.Owner != o.Name || o.Daemon != "" || len(o.Claims) != 0 || !strings.Contains(a.SetupError, "approved boundary") {
 					t.Fatalf("bound the wrong daemon: %+v %+v", a, o)
 				}
@@ -317,6 +350,22 @@ exec %q "$@"
 				assertAbsent(t, filepath.Join(a.ownerDir(root), "docker-trace"))
 				fixtureOK(os.Remove(filepath.Join(a.ownerDir(root), "volume.json")))
 				if scenario == "first-pre-dispatch" {
+					const interrupted = "fixture interrupted volume claim directory sync"
+					volumeClaimSync = func(path string) error {
+						if path != a.ownerDir(root) || owner(a).Volume != (composeClaim{Name: o.Name + "-volume"}) {
+							t.Fatal("fixture did not reach the renamed volume claim")
+						}
+						return errors.New(interrupted)
+					}
+					run(terminalRunning, launchArgs...)
+					volumeClaimSync = nil
+					rolledBack := assertRunning(pending, prior)
+					if rolledBack.SetupError == "" || !strings.Contains(rolledBack.SetupError, interrupted) ||
+						owner(a).Volume != (composeClaim{}) || owner(a).Permanent {
+						t.Fatalf("claim-save failure did not roll back the unlaunched claim: %+v", rolledBack)
+					}
+					assertAbsent(t, filepath.Join(a.ownerDir(root), "docker-trace"))
+					assertAbsent(t, filepath.Join(a.ownerDir(root), "volume.json"))
 					noStarts := 0
 					beforeVolumeCreate = func(cancel context.CancelFunc) {
 						noStarts++
@@ -391,7 +440,7 @@ exec %q "$@"
 				if syncs != 3 || !reflect.DeepEqual(read(), settled) || trace(a) != launches {
 					t.Fatal("replay resettled or relaunched")
 				}
-			} else if scenario == "stale-check" || scenario == "wrong-position" || scenario == "wrong-intent" || scenario == "failed-transfer" {
+			} else if scenario == "stale-check" || scenario == "wrong-position" || scenario == "wrong-intent" || scenario == "failed-transfer" || scenario == "wrong-check-metadata" {
 				launchArgs := args
 				want := "terminal check transfer belongs to a different dispatch"
 				if scenario == "stale-check" {
@@ -405,8 +454,11 @@ exec %q "$@"
 					launchArgs = append(args, "--retry")
 				} else {
 					fault("terminal-" + scenario)
-					if scenario == "failed-transfer" {
+					switch scenario {
+					case "failed-transfer":
 						want = composeGuestCheckInputs.Error()
+					case "wrong-check-metadata":
+						want = "terminal check receipt differs from the dispatched command or budget"
 					}
 				}
 				run(terminalFailed, launchArgs...)
@@ -424,7 +476,7 @@ exec %q "$@"
 				assertAbsent(t, filepath.Join(root, "accepted"))
 			}
 			switch scenario {
-			case "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer":
+			case "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata":
 				if contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {
 					t.Fatal("original job or publication state changed")
 				}
@@ -446,6 +498,14 @@ exec %q "$@"
 			case "failed-check":
 				run(terminalFailed, args...)
 				failed := read().Attempts[0]
+				var checks terminalChecks
+				fixtureOK(readImplementationJSON(failed.evidence(root), "checks.json", &checks))
+				if len(checks.Receipts) != 1 || !reflect.DeepEqual(checks.Receipts[0].Exit, json.RawMessage("1")) {
+					t.Fatalf("classified nonzero check evidence was lost: %+v", checks.Receipts)
+				}
+				for _, stream := range []string{"stdout", "stderr"} {
+					fixtureValue(os.Stat(filepath.Join(failed.evidence(root), implementationLog(0, stream))))
+				}
 				trace := contents(t, filepath.Join(filepath.Dir(failed.evidence(root)), "compose-owner", "docker-trace"))
 				if strings.Contains(trace, "review") || strings.Count(trace, "launch check\n") != 1 {
 					t.Fatal(trace)
@@ -656,7 +716,7 @@ func (f composeDockerFixture) terminalCheckTransfer(g composeGuestRun, output io
 		return err
 	}
 	switch fault {
-	case "terminal-wrong-position", "terminal-wrong-intent", "terminal-failed-transfer":
+	case "terminal-wrong-position", "terminal-wrong-intent", "terminal-failed-transfer", "terminal-wrong-check-metadata":
 		return f.alterTerminalCheckTransfer(ctx, g, &captured, output, fault)
 	}
 	saved := filepath.Join(os.Getenv(composeFixtureBaseEnv), "terminal-prior-check.tar")
@@ -721,15 +781,19 @@ func (f composeDockerFixture) alterTerminalCheckTransfer(ctx context.Context, g 
 		result.Receipt.TerminalDispatch != terminalCheckDispatch(state.Terminal, state.Owner, 0, state.Candidate) {
 		return errors.New("fixture did not capture a valid first terminal check receipt")
 	}
-	intent, position := state.Terminal, 0
-	if fault == "terminal-wrong-position" {
-		position++
-	} else {
-		intent = digestBytes([]byte(state.Terminal + "-other-invocation"))
+	switch fault {
+	case "terminal-wrong-position":
+		result.Receipt.TerminalDispatch = terminalCheckDispatch(state.Terminal, state.Owner, 1, state.Candidate)
+	case "terminal-wrong-intent":
+		intent := digestBytes([]byte(state.Terminal + "-other-invocation"))
+		result.Receipt.TerminalDispatch = terminalCheckDispatch(intent, state.Owner, 0, state.Candidate)
+	case "terminal-wrong-check-metadata":
+		result.Receipt.InputsVerified = false
 	}
-	result.Receipt.TerminalDispatch = terminalCheckDispatch(intent, state.Owner, position, state.Candidate)
-	if err := replaceJSON(dir, "check.json", ".receipt-", result, false); err != nil {
-		return err
+	if fault != "terminal-failed-transfer" {
+		if err := replaceJSON(dir, "check.json", ".receipt-", result, false); err != nil {
+			return err
+		}
 	}
 	files := map[string]composeTransferFile{
 		"check.json": composeLocalFile(filepath.Join(dir, "check.json")),

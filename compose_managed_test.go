@@ -2223,7 +2223,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 		output = &truncated
 	}
 	switch fault := f.reviewFault(); {
-	case action == "check" && (fault == "terminal-save-check" || fault == "terminal-stale-check" || fault == "terminal-wrong-position" || fault == "terminal-wrong-intent" || fault == "terminal-failed-transfer"):
+	case action == "check" && (fault == "terminal-save-check" || fault == "terminal-stale-check" || fault == "terminal-wrong-position" || fault == "terminal-wrong-intent" || fault == "terminal-failed-transfer" || fault == "terminal-wrong-check-metadata"):
 		err = f.terminalCheckTransfer(g, output)
 	default:
 		err = (cli{in: os.Stdin, out: output, err: os.Stderr}).runComposeGuest(g)

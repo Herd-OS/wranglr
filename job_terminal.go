@@ -235,7 +235,8 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		}
 		matched := false
 		for _, attempt := range record.Attempts {
-			if name == attempt.Invocation && entry.IsDir() {
+			staged := attempt.Resumable && attempt.State == terminalRunning && attempt.Owner == "" && name == attempt.stageName()
+			if entry.IsDir() && (name == attempt.Invocation || staged) {
 				matched = true
 			}
 		}
@@ -447,22 +448,77 @@ func (r terminalRecord) result(root string) terminalResult {
 	return out
 }
 
-// The invocation is installed as one synced directory. An interrupted setup
-// leaves either the reservation alone or an intact seed and initial owner.
+func (a terminalAttempt) stageName() string {
+	return ".prelaunch-" + a.Invocation
+}
+
+// Publish a durable staging name before pinning its contents. The exact
+// directory survives an interruption between the pin and the final rename.
 func (c cli) stageTerminalInvocation(ctx context.Context, s terminalSource, root string, record terminalRecord) error {
 	a := record.last()
 	dest := filepath.Join(root, a.Invocation)
 	if _, err := os.Lstat(dest); err == nil {
+		if err := requireAbsent(root, a.stageName()); err != nil {
+			return err
+		}
 		return syncDirectory(root)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	stage, err := os.MkdirTemp(s.scratch, ".invocation-")
+	stage := filepath.Join(root, a.stageName())
+	if _, err := os.Lstat(stage); errors.Is(err, os.ErrNotExist) && a.Transport == "" {
+		if err := c.buildTerminalStage(ctx, s, root, stage, *a); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return fmt.Errorf("cannot recover terminal staging directory: %w", err)
+	}
+	dir := filepath.Join(stage, s.Job.JobID)
+	evidence := filepath.Join(dir, "evidence")
+	ownerDir := filepath.Join(dir, "compose-owner")
+	for _, path := range []string{evidence, ownerDir} {
+		if err := checkComposeArtifactDir(root, path); err != nil {
+			return err
+		}
+	}
+	var owner composeOwner
+	if err := readReviewRetentionOwner(ownerDir, &owner); err != nil {
+		return err
+	}
+	expected := composeOwner{Binding: s.Job.JobID, Image: s.settings.Image, Nonce: owner.Nonce,
+		Name: composeOwnerName(a.evidence(root), owner.Nonce), Claims: map[string]bool{}}
+	if owner.Nonce == "" || !reflect.DeepEqual(owner, expected) {
+		return errors.New("changed staged terminal owner")
+	}
+	checks, err := s.readTerminalSeed(ctx, evidence, *a, owner.Name)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
-	dir := filepath.Join(stage, s.Job.JobID)
+	if got, err := terminalFile(ctx, filepath.Join(evidence, "correction.bundle")); err != nil || got != a.Bundle {
+		return errors.New("changed staged terminal correction")
+	}
+	if a.Transport == "" {
+		if err := syncDirectory(root); err != nil {
+			return err
+		}
+		a.Transport = continuationDigest(checks)
+		if err := c.saveTerminalRecord(root, record); err != nil {
+			return err
+		}
+	}
+	if err := renameDeliveryStore(stage, dest); err != nil {
+		return err
+	}
+	return syncDirectory(root)
+}
+
+func (c cli) buildTerminalStage(ctx context.Context, s terminalSource, root, stage string, a terminalAttempt) error {
+	scratch, err := os.MkdirTemp(s.scratch, ".invocation-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	dir := filepath.Join(scratch, s.Job.JobID)
 	evidence := filepath.Join(dir, "evidence")
 	if err := os.MkdirAll(evidence, 0700); err != nil {
 		return err
@@ -478,23 +534,13 @@ func (c cli) stageTerminalInvocation(ctx context.Context, s terminalSource, root
 	if err := replaceJSON(ownerDir, composeJournal, ".owner-", owner, true); err != nil {
 		return err
 	}
-	transport, err := s.stageTerminalChecks(ctx, evidence, *a, owner)
-	if err != nil {
+	if err := s.stageTerminalChecks(ctx, evidence, a, owner); err != nil {
 		return err
 	}
-	if err := c.syncTerminalEvidence(stage); err != nil {
+	if err := c.syncTerminalEvidence(scratch); err != nil {
 		return err
 	}
-	// Pin the transport before its invocation directory becomes visible. An
-	// absent invocation with no pinned owner has never been able to dispatch.
-	a.Transport = transport
-	if err := c.saveTerminalRecord(root, record); err != nil {
-		return err
-	}
-	if err := renameDeliveryStore(stage, dest); err != nil {
-		return err
-	}
-	return syncDirectory(root)
+	return renameDeliveryStore(scratch, stage)
 }
 
 func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string, a *terminalAttempt) (setupErr, settlementErr error) {
@@ -518,6 +564,7 @@ func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string,
 	defer release()
 	e.authOwner = c.setupAuthOwner
 	e.terminalVolume = true
+	e.volumeClaimSync = c.terminalVolumeClaimSync
 	if c.terminalBeforeVolumeCreate != nil {
 		e.beforeVolumeCreate = func() { c.terminalBeforeVolumeCreate(cancel) }
 	}
@@ -537,7 +584,7 @@ func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string,
 	}
 	verifyErr := s.verifyCandidate(run, root, a, &e)
 	// The first volume claim is saved before the first resource operation.
-	// Only a proved subprocess non-start can clear that claim here.
+	// Claim-save failure and subprocess non-start both prove no submission.
 	if e.owner.Volume == (composeClaim{}) {
 		return errors.Join(errors.New("verification stopped before resource dispatch"), verifyErr), nil
 	}
