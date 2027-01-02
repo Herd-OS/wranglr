@@ -213,6 +213,8 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 	return e.exchangeArchive(ctx, action, req, files, output, allowed, nil)
 }
 
+const composeOutputArchive = "output.tar"
+
 func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64, receivedArchive func(*os.File, map[string]int64) error) error {
 	scratch, err := os.MkdirTemp(e.dir, "transfer-")
 	if err != nil {
@@ -238,7 +240,13 @@ func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req 
 	if _, err := input.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(filepath.Join(scratch, "output.tar"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	archiveDir := scratch
+	if receivedArchive != nil {
+		// The terminal caller owns the archive through extraction and durable
+		// binding. Transfer scratch cleanup must leave that copy intact.
+		archiveDir = output
+	}
+	out, err := os.OpenFile(filepath.Join(archiveDir, composeOutputArchive), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}

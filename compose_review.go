@@ -305,13 +305,19 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 		return err
 	}
 	acknowledged := false
-	receiveErr := e.exchangeArchive(ctx, composeReviewTurn, env, nil, "", composeTurnOutputs("review.json"),
+	receiveErr := e.exchangeArchive(ctx, composeReviewTurn, env, nil, capture, composeTurnOutputs("review.json"),
 		func(archive *os.File, inventory map[string]int64) error {
 			acknowledged = true
 			finalize, stop := context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
 			defer stop()
-			onReceived(archive.Name())
-			extractErr := readComposeArchive(finalize, archive, capture, inventory, nil)
+			extractErr := errors.Join(archive.Sync(), syncDirectory(capture), finalize.Err())
+			if extractErr == nil {
+				onReceived(archive.Name())
+				extractErr = finalize.Err()
+			}
+			if extractErr == nil {
+				extractErr = readComposeArchive(finalize, archive, capture, inventory, nil)
+			}
 			if extractErr == nil {
 				extractErr = syncEvidence(capture)
 			}
@@ -327,8 +333,7 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 			return finalize.Err()
 		})
 	if acknowledged && receiveErr != nil {
-		// This durable, owner-scoped directory fences settlement even if
-		// extraction failed before any individual entry could be retained.
+		// Keep the raw archive and any extracted evidence behind the fence.
 		return receiveErr
 	}
 	if !acknowledged {

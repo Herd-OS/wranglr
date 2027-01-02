@@ -101,7 +101,7 @@ exec %q "$@"
 	for _, scenario := range []string{"accept", "origin-receipt-swap", "nonblocking", "blocker", "retry", "retry-reused-incomplete-root", "uncertain", "cleanup", "failed-check",
 		"retry-reused-empty-report-root", "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root", "retry-reused-canceled-root", "unauthenticated-review",
 		"retry-reused-nonregular-report-root", "retry-canceled-clean-report", "retry-canceled-report-finding",
-		"cancel-completed-capture", "completed-capture-sync", "terminal-nonzero", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
+		"cancel-completed-capture", "completed-capture-sync", "completed-capture-extract", "terminal-nonzero", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
 			root := filepath.Join(p.directory(), "terminal-acceptance")
@@ -144,7 +144,7 @@ exec %q "$@"
 					paths = []string{p.SpecPath}
 				default:
 					write(t, filepath.Join(dir, "application.txt"), "final", 0600)
-					if kind == "blocker" || kind == "cancel-completed-capture" || kind == "completed-capture-sync" {
+					if kind == "blocker" || kind == "cancel-completed-capture" || kind == "completed-capture-sync" || kind == "completed-capture-extract" {
 						write(t, filepath.Join(dir, "debug.txt"), "debug", 0600)
 						paths = append(paths, "debug.txt")
 					}
@@ -541,6 +541,7 @@ exec %q "$@"
 			received := map[string][]byte{}
 			syncFailures := 0
 			partialIdentity := map[string][]byte{}
+			var archiveDigest string
 			switch scenario {
 			case "cleanup":
 				fault("terminal-lost-removal")
@@ -620,9 +621,12 @@ exec %q "$@"
 						fixtureOK(os.Mkdir(filepath.Join(filepath.Dir(path), "failure.json"), 0700))
 					}
 				}
-			case "cancel-completed-capture", "completed-capture-sync":
+			case "cancel-completed-capture", "completed-capture-sync", "completed-capture-extract":
 				fault("terminal-blocker")
 				expected = terminalFailed
+				if scenario == "completed-capture-extract" {
+					expected = terminalRunning
+				}
 				if scenario == "completed-capture-sync" {
 					expected = terminalRunning
 					reviewSync = func(path string) error {
@@ -646,9 +650,9 @@ exec %q "$@"
 					}
 				}
 				reviewReceived = func(archive string, cancel context.CancelFunc) {
-					assertAbsent(t, filepath.Join(filepath.Dir(filepath.Dir(archive)), terminalReviewCaptureDir, "review.json"))
+					assertAbsent(t, filepath.Join(filepath.Dir(archive), "review.json"))
 					// Inspect a separate copy of the acknowledged bytes. The production
-					// receive directory is still empty when this hook cancels the run.
+					// receive directory contains only the raw archive at this point.
 					source := fixtureValue(os.Open(archive))
 					stage := t.TempDir()
 					fixtureOK(readComposeArchive(context.Background(), source, stage, composeTurnOutputs("review.json"), nil))
@@ -669,6 +673,13 @@ exec %q "$@"
 					if receipt.ReportSHA256 != digestBytes(received["result.json"]) || report.Candidate != d.Candidate ||
 						report.Coverage != "complete" || len(report.Findings) != 1 || report.Findings[0].Location.Reference != "debug.txt" {
 						t.Fatalf("received capture lacks the exact material finding: %+v", report)
+					}
+					if scenario == "completed-capture-extract" {
+						archiveDigest = digestBytes(fixtureValue(os.ReadFile(archive)))
+						// Force the exclusive receipt extraction to fail without
+						// changing the acknowledged archive.
+						fixtureOK(os.Mkdir(filepath.Join(filepath.Dir(archive), "review.json"), 0700))
+						return
 					}
 					cancel()
 				}
@@ -707,6 +718,43 @@ exec %q "$@"
 			}
 			first := run(expected, args...)
 			reviewerCaptured, reviewReceived, reviewSync = nil, nil, nil
+			if scenario == "completed-capture-extract" {
+				a := assertRunning(first, []terminalAttempt{})
+				before, initial := read(), trace(a)
+				path := filepath.Join(a.evidence(root), "review-correctness")
+				var failure string
+				fixtureOK(readImplementationJSON(a.evidence(root), "failure.json", &failure))
+				assertAbsent(t, filepath.Join(path, "review.json"))
+				assertAbsent(t, filepath.Join(path, terminalReviewerIdentityFile))
+				assertAbsent(t, filepath.Join(a.evidence(root), "measurement.json"))
+				assertAbsent(t, filepath.Join(a.evidence(root), "review-tests"))
+				o := owner(a)
+				if !strings.Contains(failure, "review.json: file exists") || !removedTerminalOwner(o) ||
+					o.Claims["review-correctness-complete"] || strings.Count(initial, "review fixture ") != 2 ||
+					strings.Count(initial, "launch review-clear\n") != 2 {
+					t.Fatalf("extraction failure did not leave the cleared capture unresolved: %s %+v", failure, o)
+				}
+				run(terminalRunning, append(args, "--retry")...)
+				run(terminalRunning, args...)
+				archive := filepath.Join(a.ownerDir(root), terminalReviewCaptureDir, composeOutputArchive)
+				raw := fixtureValue(os.ReadFile(archive))
+				if archiveDigest == "" || digestBytes(raw) != archiveDigest || len(received) != 4 {
+					t.Fatal("acknowledged archive was lost or changed")
+				}
+				inspection := t.TempDir()
+				fixtureOK(readComposeArchive(context.Background(), bytes.NewReader(raw), inspection, composeTurnOutputs("review.json"), nil))
+				for name, want := range received {
+					if !bytes.Equal(fixtureValue(os.ReadFile(filepath.Join(inspection, name))), want) {
+						t.Fatalf("retained archive no longer contains exact %s", name)
+					}
+				}
+				assertAbsent(t, filepath.Join(root, "accepted"))
+				if !reflect.DeepEqual(before, read()) || trace(a) != initial ||
+					contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {
+					t.Fatal("inspection changed the original job, settled, or relaunched")
+				}
+				return
+			}
 			if scenario == "completed-capture-sync" || scenario == "unauthenticated-review" {
 				a := assertRunning(first, []terminalAttempt{})
 				before, initial := read(), trace(a)
