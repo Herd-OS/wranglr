@@ -17,6 +17,9 @@ func TestJobCollectTerminalCandidateAcceptance(t *testing.T) {
 		t.Skip("Managed Compose requires Linux amd64")
 	}
 	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+	scratch := filepath.Join(f.base, "explicit-host-scratch")
+	mkdir(t, scratch)
+	t.Setenv("TMPDIR", scratch)
 	installed := filepath.Join(f.p.personal, composeEntry)
 	current := fixtureValue(os.ReadFile(installed))
 	install := func(data []byte) {
