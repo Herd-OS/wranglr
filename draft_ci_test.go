@@ -115,7 +115,7 @@ func rawCIFixture(t *testing.T, d ciDelivery, merge string) *ciFixture {
 	var jobs, checks []ciJSON
 	release := "release-candidate (ubuntu-latest, linux_amd64)"
 	f.Policy.Additional[release] = ciGate{Workflow: 2, Path: checksPath, Digest: checksDigest, Pin: checkoutPin, Direct: true}
-	for n, name := range []string{linuxGate, "linux-0", "linux-1", macGate, "plugin-check", release} {
+	for n, name := range []string{linuxGate, "linux-0", "linux-1", macGate, "plugin-check", release, "macos-0", "macos-1"} {
 		id := int64(n + 20)
 		details := fmt.Sprintf("https://%s/actions/runs/12/job/%d", d.Destination.Repository, id)
 		f.rows = append(f.rows, ciJSON{"__typename": "CheckRun", "name": name, "id": fmt.Sprint("CHECK_", id), "detailsUrl": details, "status": "COMPLETED", "conclusion": "SUCCESS", "isRequired": name == release})
@@ -154,15 +154,69 @@ func TestDraftCIObserverEvidence(t *testing.T) {
 	t.Run("signed log hops", checkCILogHops)
 	t.Run("other workflow", checkIndependentWorkflow)
 	f := newCIFixture(t)
-	if r := f.result(); r.Disposition != "green" || len(r.Gates) != 6 || r.Source != f.Head || f.Base == f.Original {
+	if r := f.result(); r.Disposition != "green" || len(r.Gates) != 8 || r.Source != f.Head || f.Base == f.Original {
 		t.Fatalf("%+v", r)
 	}
+	t.Run("merge workflow digest", func(t *testing.T) {
+		f := rawCIFixture(t, f.ciDelivery, f.merge)
+		f.responses["contents/"+checksPath+"?ref="+f.merge].(ciJSON)["content"] = "eA=="
+		checkCIUnverified(t, f.result(), "macos-1", "checkout evidence")
+	})
+	t.Run("runner cleanup", func(t *testing.T) {
+		steps := ciFixtureSteps("linux-0")
+		post := func(i int) string { return "Post " + steps[i]["name"].(string) }
+		withPosts := rawCIFixture(t, f.ciDelivery, f.merge)
+		withPosts.appendSteps(0, "Complete job")
+		withPosts.appendSteps(1, post(3), post(2), post(1), "Complete job")
+		withPosts.appendSteps(7, post(1), "Complete job")
+		if r := withPosts.result(); r.Disposition != "green" {
+			t.Fatal(r)
+		}
+		withPosts.step(1, 6, "skipped") // setup-node
+		withPosts.step(7, 4, "skipped") // checkout
+		r := withPosts.result()
+		checkCIUnverified(t, r, "linux-0", "required project steps")
+		checkCIUnverified(t, r, "macos-1", "required project steps")
+		for _, tail := range [][]string{{post(1), post(2)}, {post(2), post(2)}, {"Complete job", post(1)}} {
+			bad := rawCIFixture(t, f.ciDelivery, f.merge)
+			bad.appendSteps(1, tail...)
+			checkCIUnverified(t, bad.result(), "linux-0", "required project steps")
+		}
+	})
+	for _, n := range []int{0, 1, 2, 3, 6, 7} {
+		name := f.rows[n]["name"].(string)
+		reason := "required project steps"
+		if n == 0 || n == 3 {
+			reason = "Go aggregate step"
+		} else {
+			t.Run(name+" wrong command", func(t *testing.T) {
+				f := rawCIFixture(t, f.ciDelivery, f.merge)
+				for _, job := range f.jobCopies(n) {
+					steps := job["steps"].([]ciJSON)
+					steps[len(steps)-1]["name"] = "Run true"
+				}
+				checkCIUnverified(t, f.result(), name, reason)
+			})
+		}
+		t.Run(name+" extra command", func(t *testing.T) {
+			f := rawCIFixture(t, f.ciDelivery, f.merge)
+			f.appendSteps(n, "Post Run ./scripts/check-cli")
+			checkCIUnverified(t, f.result(), name, reason)
+		})
+	}
 	for name, change := range map[string]func(*ciFixture){
-		"stale":            func(f *ciFixture) { f.responses["actions/jobs/24"].(ciJSON)["head_sha"] = f.Base },
-		"missing shard":    func(f *ciFixture) { f.rows = append(f.rows[:2], f.rows[3:]...) },
-		"missing approved": func(f *ciFixture) { f.rows = f.rows[:5] },
-		"wrong attempt":    func(f *ciFixture) { f.responses["actions/jobs/22"].(ciJSON)["run_attempt"] = 1 },
-		"changing attempt": func(f *ciFixture) { f.flipAttempt = true },
+		"stale":                       func(f *ciFixture) { f.responses["actions/jobs/24"].(ciJSON)["head_sha"] = f.Base },
+		"missing macOS shard":         func(f *ciFixture) { f.rows = f.rows[:7] },
+		"failed macOS shard":          func(f *ciFixture) { f.fail(6); f.step(6, 5, "failure") },
+		"wrong macOS attempt":         func(f *ciFixture) { f.responses["actions/jobs/27"].(ciJSON)["run_attempt"] = 1 },
+		"missing macOS checkout":      func(f *ciFixture) { delete(f.logs, 26) },
+		"wrong macOS revision":        func(f *ciFixture) { f.logs[27] = strings.ReplaceAll(f.logs[27], f.merge, f.Head) },
+		"skipped macOS shard command": func(f *ciFixture) { f.step(7, 3, "skipped") },
+		"skipped macOS verification":  func(f *ciFixture) { f.step(3, 1, "skipped") },
+		"missing shard":               func(f *ciFixture) { f.rows = append(f.rows[:2], f.rows[3:]...) },
+		"missing approved":            func(f *ciFixture) { f.rows = append(f.rows[:5], f.rows[6:]...) },
+		"wrong attempt":               func(f *ciFixture) { f.responses["actions/jobs/22"].(ciJSON)["run_attempt"] = 1 },
+		"changing attempt":            func(f *ciFixture) { f.flipAttempt = true },
 		"wrong merge": func(f *ciFixture) {
 			for key := range f.responses {
 				if strings.HasPrefix(key, "git/commits/") {
@@ -210,19 +264,65 @@ func TestDraftCIObserverEvidence(t *testing.T) {
 			}
 		})
 	}
-	f = newCIFixture(t)
-	f.fail(0)
-	f.step(0, 1, "failure")
-	f.fail(1)
-	f.step(1, 5, "failure")
-	f.logs[21] += ciFailureLog
-	r := f.result()
-	for _, e := range r.Gates {
-		if e.Job == "linux-0" && e.Gate == linuxGate && e.Kind == "project step failed" && e.Tested == f.merge && e.Diagnostic == fmt.Sprintf("job 21 step 6 at %s: Go test failure", f.merge) && ciFind(t, r, linuxGate).Conclusion == "failure" && r.Disposition == "failed" {
-			return
-		}
+	for _, tc := range []struct {
+		gate, child    string
+		summary, shard int
+	}{
+		{linuxGate, "linux-0", 0, 1},
+		{macGate, "macos-0", 3, 6},
+	} {
+		t.Run(tc.child+" different Checks run", func(t *testing.T) {
+			f := rawCIFixture(t, f.ciDelivery, f.merge)
+			run := ciCopy(f.responses["actions/runs/12"].(ciJSON))
+			run["id"], run["check_suite_id"] = 42, 41
+			f.responses["actions/runs/42"] = run
+			f.responses["actions/runs/42/attempts/2"] = ciCopy(run)
+			suite := ciCopy(f.responses["check-suites/11"].(ciJSON))
+			suite["id"] = 41
+			f.responses["check-suites/41"] = suite
+
+			// Keep the child's job and check IDs, moving both memberships with it.
+			n := tc.shard
+			job := f.responses[fmt.Sprintf("actions/jobs/%d", 20+n)].(ciJSON)
+			check := f.responses[fmt.Sprintf("check-runs/%d", 120+n)].(ciJSON)
+			details := strings.Replace(job["html_url"].(string), "/runs/12/", "/runs/42/", 1)
+			f.rows[n]["detailsUrl"] = details
+			job["run_id"], job["html_url"] = 42, details
+			check["check_suite"], check["details_url"] = ciJSON{"id": 41}, details
+			move := func(page, dest, key string, row ciJSON) {
+				rows := f.list(key)
+				f.responses[page+"1"] = ciJSON{key: append(rows[:n], rows[n+1:]...), "total_count": len(rows) - 1}
+				f.responses[dest+"1"] = ciJSON{key: []ciJSON{ciCopy(row)}, "total_count": 1}
+			}
+			move(ciJobsPage, strings.Replace(ciJobsPage, "/12/", "/42/", 1), "jobs", job)
+			move(ciChecksPage, strings.Replace(ciChecksPage, "/11/", "/41/", 1), "check_runs", check)
+			r := f.result()
+			for _, name := range []string{tc.child, tc.gate} {
+				checkCIUnverified(t, r, name, "jobs disagree on workflow run or attempt")
+			}
+		})
+		t.Run(tc.child+" failure", func(t *testing.T) {
+			f := rawCIFixture(t, f.ciDelivery, f.merge)
+			f.fail(tc.summary)
+			f.step(tc.summary, 1, "failure")
+			f.fail(tc.shard)
+			steps := ciFixtureSteps(tc.child)
+			post := func(i int) string { return "Post " + steps[i]["name"].(string) }
+			f.appendSteps(tc.shard, post(3), post(2), post(1), "Complete job")
+			f.step(tc.shard, 5, "failure")
+			f.step(tc.shard, 6, "skipped")
+			f.step(tc.shard, 7, "skipped")
+			id := int64(20 + tc.shard)
+			f.logs[id] += ciFailureLog
+			r := f.result()
+			e := ciFind(t, r, tc.child)
+			want := fmt.Sprintf("job %d step 6 at %s: Go test failure", id, f.merge)
+			if e.Gate != tc.gate || e.ID != id || e.Kind != "project step failed" || e.Tested != f.merge || e.Diagnostic != want ||
+				ciFind(t, r, tc.gate).Conclusion != "failure" || r.Disposition != "failed" {
+				t.Fatal(r)
+			}
+		})
 	}
-	t.Fatal(r)
 }
 func TestDraftCIObserverWait(t *testing.T) {
 	t.Run("deadlines", ciDeadlines)
@@ -235,7 +335,7 @@ func TestDraftCIObserverWait(t *testing.T) {
 	f.Policy.Deadline = f.nowAt.Add(43 * time.Second)
 	f.pendingUntil = f.nowAt.Add(time.Minute)
 	r := f.result()
-	if r.Disposition != "deadline" || !f.nowAt.Equal(f.Policy.Deadline) || len(r.Gates) != 6 || r.Gates[0].Reason != "missing from PR rollup" || !strings.Contains(r.Next, "fresh binding") {
+	if r.Disposition != "deadline" || !f.nowAt.Equal(f.Policy.Deadline) || len(r.Gates) != 8 || r.Gates[0].Reason != "missing from PR rollup" || !strings.Contains(r.Next, "fresh binding") {
 		t.Fatal(r)
 	}
 	f.Policy.Deadline = time.Time{}

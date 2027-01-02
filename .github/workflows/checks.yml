@@ -9,27 +9,6 @@ permissions:
   contents: read
 
 jobs:
-  go:
-    name: go (macos-latest)
-    timeout-minutes: 25
-    runs-on: macos-latest
-    env:
-      GOTOOLCHAIN: local
-    steps:
-      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
-        with:
-          node-version: '26.13.1'
-          package-manager-cache: false
-      - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
-      - run: PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli
-
   linux-0:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -37,7 +16,7 @@ jobs:
       plan: ${{ steps.shard.outputs.plan }}
     env:
       GOTOOLCHAIN: local
-    steps:
+    steps: &shared-checks
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
           persist-credentials: false
@@ -51,7 +30,7 @@ jobs:
           package-manager-cache: false
       - run: npm --prefix scripts/plugin-check ci --ignore-scripts --no-audit --no-fund
       - id: shard
-        run: PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli --linux-shard-0
+        run: PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli --shard-0
 
   linux-1:
     runs-on: ubuntu-latest
@@ -60,7 +39,7 @@ jobs:
       plan: ${{ steps.shard.outputs.plan }}
     env:
       GOTOOLCHAIN: local
-    steps:
+    steps: &tests-only
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3 # v6.0.0
         with:
           persist-credentials: false
@@ -70,6 +49,24 @@ jobs:
           cache: false
       - id: shard
         run: go run ./scripts/goshard -index 1 -plan-output "$GITHUB_OUTPUT"
+
+  macos-0:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    outputs:
+      plan: ${{ steps.shard.outputs.plan }}
+    env:
+      GOTOOLCHAIN: local
+    steps: *shared-checks
+
+  macos-1:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    outputs:
+      plan: ${{ steps.shard.outputs.plan }}
+    env:
+      GOTOOLCHAIN: local
+    steps: *tests-only
 
   linux:
     name: go (ubuntu-latest)
@@ -85,9 +82,25 @@ jobs:
           SECOND: ${{ needs.linux-1.result }}
           PLAN_A: ${{ needs.linux-0.outputs.plan }}
           PLAN_B: ${{ needs.linux-1.outputs.plan }}
-        run: |
+        run: &verify-plans |
           test "$FIRST" = success && test "$SECOND" = success &&
           test -n "$PLAN_A" && test "$PLAN_A" = "$PLAN_B"
+
+  macos:
+    name: go (macos-latest)
+    needs: [macos-0, macos-1]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Require both shards and identical plans
+        if: ${{ always() }}
+        env:
+          FIRST: ${{ needs.macos-0.result }}
+          SECOND: ${{ needs.macos-1.result }}
+          PLAN_A: ${{ needs.macos-0.outputs.plan }}
+          PLAN_B: ${{ needs.macos-1.outputs.plan }}
+        run: *verify-plans
 
   plugin-check:
     runs-on: ubuntu-latest

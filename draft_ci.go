@@ -83,7 +83,7 @@ const (
 	linuxGate    = "go (ubuntu-latest)"
 	macGate      = "go (macos-latest)"
 	checksPath   = ".github/workflows/checks.yml"
-	checksDigest = "6f6f3f9d3adf3cb78b5f64de280b0693dd743bb8edc6ee262eeecb4b6b0b3653"
+	checksDigest = "639c72922761ada911e8ee7e745f9e5065ec6537c5015efd4ba0305a60f7a9be"
 	checkoutPin  = "1af3b93b6815bc44a9784bd300feb67ff0d1eeb3"
 )
 
@@ -109,7 +109,7 @@ func (o *ciObserver) configure(follow bool) bool {
 		if o.Policy.Checks <= 0 {
 			return false
 		}
-		for _, name := range []string{linuxGate, macGate, "plugin-check", "linux-0", "linux-1"} {
+		for _, name := range []string{linuxGate, macGate, "plugin-check", "linux-0", "linux-1", "macos-0", "macos-1"} {
 			o.gates[name] = checksGate(name, o.Policy.Checks)
 		}
 	case "generic":

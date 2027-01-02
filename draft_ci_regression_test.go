@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const ciFailureLog = `2027-01-01T00:00:05Z ##[group]Run PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli --linux-shard-0
+const ciFailureLog = `2027-01-01T00:00:05Z ##[group]Run PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli --shard-0
 2027-01-01T00:00:05Z ##[endgroup]
 2027-01-01T00:00:05Z --- FAIL: TestFixture
 `
@@ -27,14 +27,12 @@ func ciFixtureSteps(name string) []ciJSON {
 	)
 	names := []string{"Set up job", "Run actions/checkout@" + checkoutPin}
 	switch name {
-	case linuxGate:
+	case linuxGate, macGate:
 		names = []string{"Set up job", "Require both shards and identical plans"}
-	case "linux-0":
-		names = append(names, goAction, node, install, cliStep+" --linux-shard-0")
-	case "linux-1":
+	case "linux-0", "macos-0":
+		names = append(names, goAction, node, install, cliStep+" --shard-0")
+	case "linux-1", "macos-1":
 		names = append(names, goAction, `Run go run ./scripts/goshard -index 1 -plan-output "$GITHUB_OUTPUT"`)
-	case macGate:
-		names = append(names, goAction, node, install, cliStep)
 	case "plugin-check":
 		names = append(names, node, install, "Run npm --prefix scripts/plugin-check run check")
 	case "additional":
@@ -72,8 +70,23 @@ func (f *ciFixture) list(key string) []ciJSON {
 	}
 	return f.responses[path+"1"].(ciJSON)[key].([]ciJSON)
 }
+func (f *ciFixture) jobCopies(n int) []ciJSON {
+	return []ciJSON{f.responses[fmt.Sprintf("actions/jobs/%d", 20+n)].(ciJSON), f.list("jobs")[n]}
+}
+func (f *ciFixture) appendSteps(n int, names ...string) {
+	for _, job := range f.jobCopies(n) {
+		steps := job["steps"].([]ciJSON)
+		for _, name := range names {
+			extra := ciCopy(steps[len(steps)-1])
+			extra["number"], extra["name"] = len(steps)+1, name
+			extra["started_at"] = extra["completed_at"]
+			steps = append(steps, extra)
+		}
+		job["steps"] = steps
+	}
+}
 func (f *ciFixture) step(n, index int, c string) {
-	for _, j := range []ciJSON{f.responses[fmt.Sprintf("actions/jobs/%d", 20+n)].(ciJSON), f.list("jobs")[n]} {
+	for _, j := range f.jobCopies(n) {
 		j["steps"].([]ciJSON)[index]["conclusion"] = c
 	}
 }
@@ -393,10 +406,12 @@ func ciRawRegressions(t *testing.T) {
 		e := ciFind(t, r, name)
 		oid, kind, gate := f.merge, "merge", name
 		switch n {
-		case 0:
+		case 0, 3:
 			oid, kind = "", ""
 		case 1, 2:
 			gate = linuxGate
+		case 6, 7:
+			gate = macGate
 		case 5:
 			oid, kind = f.Head, "source"
 		}
@@ -471,7 +486,7 @@ func ciPagination(t *testing.T) {
 				for len(first) < 100 {
 					first = append(first, ciJSON{"name": fmt.Sprint("extra-", len(first)), "id": 1000 + len(first)})
 				}
-				last := []ciJSON{rows[5]}
+				last := rows[5:]
 				switch kind {
 				case "conflict":
 					last[0]["conclusion"] = "failure"
@@ -498,7 +513,7 @@ func ciHistory(t *testing.T) {
 	job["id"], job["run_attempt"], job["html_url"], job["check_run_url"] = 81, 1, url, "https://api.github.com/repos/example/project/check-runs/181"
 	f.responses["actions/jobs/81"] = job
 	f.responses["check-runs/181"] = ciCopy(old)
-	f.responses[ciChecksPage+"1"] = ciJSON{"check_runs": append(f.list("check_runs"), old), "total_count": 7}
+	f.responses[ciChecksPage+"1"] = ciJSON{"check_runs": append(f.list("check_runs"), old), "total_count": len(f.rows) + 1}
 	if f.result().Disposition == "green" {
 		t.Fatal("unresolved prior attempt")
 	}
@@ -523,7 +538,7 @@ func ciClasses(t *testing.T) {
 		{"failure", ciFailureLog, "project step failed"},
 		{"failure", strings.Replace(ciFailureLog, "--- FAIL: TestFixture", "##[error]Process completed with exit code 1.", 1), "infrastructure or unclassified failure"},
 		{"failure", strings.ReplaceAll(ciFailureLog, "00:00:05", "00:00:09"), "infrastructure or unclassified failure"},
-		{"failure", strings.Replace(ciFailureLog, "--linux-shard-0", "--other", 1), "infrastructure or unclassified failure"},
+		{"failure", strings.Replace(ciFailureLog, "--shard-0", "--other", 1), "infrastructure or unclassified failure"},
 		{"cancelled", "", "cancelled"}, {"skipped", "", "skipped"}, {"timed_out", "", "timed_out"}, {"neutral", "", "neutral"}, {"", "", "unverified"},
 	} {
 		f := newCIFixture(t)
@@ -607,7 +622,7 @@ func ciDeadlines(t *testing.T) {
 		t.Fatal(r)
 	}
 	f.rollup = roll
-	f.rows = f.rows[:6]
+	f.rows = f.rows[:len(f.rows)-1]
 	f.rows[4]["status"], f.rows[4]["conclusion"] = "COMPLETED", "SUCCESS"
 	f.responses["actions/jobs/22"] = ciCopy(f.list("jobs")[2])
 	f.Policy.Deadline = f.nowAt.Add(time.Second)

@@ -15,17 +15,19 @@ func checksGate(name string, workflow int64) ciGate {
 		check     = `Run PATH="$PWD/scripts/plugin-check/node_modules/.bin:$PATH" ./scripts/check-cli`
 	)
 	g := ciGate{builtInChecks: true, Workflow: workflow, Path: checksPath, Digest: checksDigest, Pin: checkoutPin}
+	parent := linuxGate
+	if strings.HasPrefix(name, "macos-") {
+		parent = macGate
+	}
 	switch name {
-	case linuxGate:
+	case linuxGate, macGate:
 		g.aggregate = true
 		g.steps = []string{"Require both shards and identical plans"}
-	case macGate:
-		g.steps = []string{goSetup, nodeSetup, npm, check}
-	case "linux-0":
-		g.parent = linuxGate
-		g.steps = []string{goSetup, nodeSetup, npm, check + " --linux-shard-0"}
-	case "linux-1":
-		g.parent = linuxGate
+	case "linux-0", "macos-0":
+		g.parent = parent
+		g.steps = []string{goSetup, nodeSetup, npm, check + " --shard-0"}
+	case "linux-1", "macos-1":
+		g.parent = parent
 		g.steps = []string{goSetup, `Run go run ./scripts/goshard -index 1 -plan-output "$GITHUB_OUTPUT"`}
 	case "plugin-check":
 		g.steps = []string{nodeSetup, npm, "Run npm --prefix scripts/plugin-check run check"}

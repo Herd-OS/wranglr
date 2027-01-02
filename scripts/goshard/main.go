@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -399,9 +400,6 @@ func run(p string, names []string, enabled bool) error {
 		io.Copy(os.Stderr, io.MultiReader(dec.Buffered(), stdout))
 	}
 	waitErr := <-waited
-	if *inventory {
-		fmt.Printf("benchmark package=%s exit=%d\n", p, cmd.ProcessState.ExitCode())
-	}
 	if checkErr == errFailure {
 		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
 			return errFailure
@@ -414,7 +412,6 @@ func run(p string, names []string, enabled bool) error {
 	return nil
 }
 
-var inventory = flag.Bool("inventory", false, "record native benchmark assignments and completion")
 var localResult = flag.String("local-result", "", "private offline completion file")
 
 // The first observation must create new private evidence. Never open a
@@ -444,7 +441,7 @@ func complete(result string) {
 
 func main() {
 	index := flag.Int("index", -1, "zero-based shard index")
-	costsPath := flag.String("costs", "scripts/goshard/costs.json", "package:name milliseconds")
+	costsPath := flag.String("costs", "", "package:name milliseconds")
 	planOutput := flag.String("plan-output", "", "GitHub Actions step output file")
 	enabled := flag.Bool("smoke", false, "run only the enabled plugin smoke")
 	suite := flag.String("local-suite", "", "offline serial or smoke validation")
@@ -474,26 +471,17 @@ func main() {
 	if err := os.Unsetenv("WRANGLR_PLUGIN_SMOKE"); err != nil {
 		log.Fatal(err)
 	}
-	data, err := os.ReadFile(*costsPath)
+	costs, sharedMS, err := schedulingCosts(runtime.GOOS, *costsPath)
 	if err != nil {
-		log.Fatal(err)
-	}
-	var costs map[string]int64
-	if err := json.Unmarshal(data, &costs); err != nil {
 		log.Fatal(err)
 	}
 	all, err := discover()
 	if err != nil {
 		log.Fatal(err)
 	}
-	plan := partition(all, costs)
+	plan := partition(all, costs, sharedMS)
 	if err := verify(all, plan); err != nil {
 		log.Fatal(err)
-	}
-	if *inventory {
-		if err := reportInventory(os.Stdout, all, plan); err != nil {
-			log.Fatal(err)
-		}
 	}
 	encoded, err := json.Marshal(plan)
 	if err != nil {
@@ -517,9 +505,6 @@ func main() {
 	for _, i := range plan[*index] {
 		assigned[i.Package] = append(assigned[i.Package], i.Name)
 	}
-	if len(assigned) == 0 {
-		fmt.Println("empty shard")
-	}
 	for _, p := range slices.Sorted(maps.Keys(assigned)) {
 		if err := run(p, assigned[p], false); err != nil {
 			if err == errFailure {
@@ -528,9 +513,6 @@ func main() {
 				complete("invalid")
 			}
 			log.Fatal(err)
-		}
-		if *inventory {
-			fmt.Printf("benchmark complete shard=%d package=%s assignments=%d\n", *index, p, len(assigned[p]))
 		}
 	}
 	complete("pass")
