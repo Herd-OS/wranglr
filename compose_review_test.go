@@ -238,6 +238,10 @@ func runManagedReviewFixture(args []string) int {
 	switch {
 	case pass == "correctness" && fault == "terminal-malformed-report":
 		fixtureOK(os.WriteFile(args[9], []byte("{"), 0600))
+	case pass == "correctness" && fault == "terminal-oversized-report":
+		raw := fixtureValue(json.Marshal(report))
+		raw = append(raw, strings.Repeat(" ", smallFileLimit+1-len(raw))...)
+		fixtureOK(os.WriteFile(args[9], raw, 0600))
 	case pass == "correctness" && fault == "terminal-missing-report":
 	default:
 		fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))

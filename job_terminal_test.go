@@ -99,7 +99,7 @@ exec %q "$@"
 	original := snapshot()
 	restore := f.seedManagedCases(t, t)
 	for _, scenario := range []string{"accept", "origin-receipt-swap", "nonblocking", "blocker", "retry", "retry-reused-incomplete-root", "uncertain", "cleanup", "failed-check",
-		"retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-canceled-root", "unauthenticated-review",
+		"retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root", "retry-reused-canceled-root", "unauthenticated-review",
 		"first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
@@ -578,12 +578,14 @@ exec %q "$@"
 			case "retry-reused-incomplete-root":
 				fault("terminal-incomplete-root")
 				expected = terminalFailed
-			case "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-canceled-root":
+			case "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root", "retry-reused-canceled-root":
 				switch scenario {
 				case "retry-reused-malformed-root":
 					fault("terminal-malformed-report")
 				case "retry-reused-missing-report-root":
 					fault("terminal-missing-report")
+				case "retry-reused-oversized-report-root":
+					fault("terminal-oversized-report")
 				}
 				expected = terminalFailed
 				reviewerCaptured = func(path string, cancel context.CancelFunc) {
@@ -771,6 +773,11 @@ exec %q "$@"
 					}
 				case "retry-reused-missing-report-root":
 					assertAbsent(t, filepath.Join(path, "result.json"))
+				case "retry-reused-oversized-report-root":
+					assertAbsent(t, filepath.Join(path, "result.json"))
+					if firstReview.ReportSHA256 != "" || firstReview.NativeStatus != "exit" || string(firstReview.NativeExit) != "0" {
+						t.Fatalf("oversized output did not preserve a receipt for the successful native exit without a report digest: %+v", firstReview)
+					}
 				case "retry-reused-canceled-root":
 					var failure string
 					fixtureOK(readImplementationJSON(a.evidence(root), "failure.json", &failure))

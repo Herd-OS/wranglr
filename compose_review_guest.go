@@ -240,8 +240,14 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	defer cancelPost()
 	auth := removeComposeNative(filepath.Join(p.home, composeNativeAuthName))
 	var preserved error
-	if _, err := os.Lstat(result); err == nil {
-		preserved = g.admitLastMessage(result)
+	if info, err := os.Lstat(result); err == nil {
+		// Leave an oversized terminal report out of the capture. The
+		// receipt can still authenticate the reviewer with no report digest.
+		oversized := req.Review.Terminal != nil && run.code() == nil &&
+			info.Mode().IsRegular() && info.Size() > smallFileLimit
+		if !oversized {
+			preserved = g.admitLastMessage(result)
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		preserved = err
 	}
