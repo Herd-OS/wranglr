@@ -66,6 +66,7 @@ type composeGuestRun struct {
 	reviewViewDir string
 	reviewMount   func(context.Context, composeDiscovery, jobRequest) error
 
+	readTerminalReport   func(string, string) ([]byte, error)
 	renameTerminalReport func(string, string) error
 }
 

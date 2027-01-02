@@ -306,6 +306,7 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 	}
 	var finalize context.Context
 	var stop context.CancelFunc
+	clearAttempted := false
 	defer func() {
 		if stop != nil {
 			stop()
@@ -332,6 +333,7 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 			}
 			clear, stopClear := context.WithTimeout(finalize, stopTimeout)
 			defer stopClear()
+			clearAttempted = true
 			clearErr := e.clearComposeReview(clear, env, stage)
 			if err := errors.Join(extractErr, clearErr, finalize.Err()); err != nil {
 				return err
@@ -341,14 +343,37 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 			}
 			return finalize.Err()
 		})
-	if finalize != nil && receiveErr != nil {
-		// Keep the raw archive and any extracted evidence behind the fence.
-		return receiveErr
-	}
+	retain := finalize != nil && receiveErr != nil
 	if finalize == nil {
-		clear, stop := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
-		defer stop()
+		// A failed attach can leave a complete archive. A footer justifies
+		// retaining custody, never accepting an unverified capture.
+		fallback, stopFallback := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+		defer stopFallback()
+		finalize = fallback
+		archive, err := os.Open(filepath.Join(capture, composeOutputArchive))
+		if err == nil {
+			info, footerErr := archive.Stat()
+			var complete bool
+			if footerErr == nil {
+				complete, footerErr = completeComposeArchive(archive, info.Size())
+			}
+			retain = complete || footerErr != nil
+			if retain {
+				receiveErr = errors.Join(receiveErr, footerErr, archive.Sync(), syncDirectory(capture))
+			}
+			receiveErr = errors.Join(receiveErr, archive.Close())
+		} else if !errors.Is(err, os.ErrNotExist) {
+			retain = true
+			receiveErr = errors.Join(receiveErr, err)
+		}
+	}
+	if !clearAttempted {
+		clear, stopClear := context.WithTimeout(finalize, stopTimeout)
+		defer stopClear()
 		receiveErr = errors.Join(receiveErr, e.clearComposeReview(clear, env, stage))
+	}
+	if retain {
+		return receiveErr
 	}
 	return errors.Join(receiveErr, os.RemoveAll(capture), syncDirectory(e.dir))
 }

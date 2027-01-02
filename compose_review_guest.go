@@ -296,9 +296,23 @@ var errComposeReviewReportSave = errors.New("guest could not save the captured n
 // A disqualified output has no digest. Once bounded bytes have been read,
 // a staging error leaves their digest and a separate custody failure marker.
 func (g composeGuestRun) admitTerminalReviewReport(path string) (string, error) {
-	report, err := readJobBytes(filepath.Dir(path), filepath.Base(path))
-	if err != nil {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
+	}
+	if err != nil {
+		return "", errors.Join(errComposeReviewReportSave, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > smallFileLimit {
+		return "", nil
+	}
+	read := g.readTerminalReport
+	if read == nil {
+		read = readJobBytes
+	}
+	report, err := read(filepath.Dir(path), filepath.Base(path))
+	if err != nil {
+		return "", errors.Join(errComposeReviewReportSave, err)
 	}
 	digest := digestBytes(report)
 	saveFailure := func(err error) (string, error) {

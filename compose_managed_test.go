@@ -1706,6 +1706,15 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 				return err
 			}
 		}
+		if obj.Action == composeReviewTurn && f.reviewFault() == "terminal-attach-loss" {
+			trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+			if err != nil {
+				return err
+			}
+			if bytes.Contains(trace, []byte("review fixture correctness ")) {
+				return errors.New("fixture lost attach acknowledgement after sending the complete review archive")
+			}
+		}
 		if obj.Action == composeReviewTurn && f.reviewFault() == "transport-loss" {
 			return errors.New("fixture lost review acknowledgement after native execution")
 		}
@@ -2113,6 +2122,18 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			}
 		}
 		return chown(path, uid)
+	}
+	if action == composeReviewTurn && f.reviewFault() == "terminal-report-read" {
+		g.readTerminalReport = func(dir, name string) ([]byte, error) {
+			var report reviewResult
+			if err := readImplementationJSON(dir, name, &report); err != nil {
+				return nil, err
+			}
+			if report.Pass == "correctness" && len(report.Findings) == 1 {
+				return nil, syscall.EIO
+			}
+			return readJobBytes(dir, name)
+		}
 	}
 	if action == composeReviewTurn && f.reviewFault() == "terminal-report-save" {
 		g.renameTerminalReport = func(source, destination string) error {

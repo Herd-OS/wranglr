@@ -102,7 +102,7 @@ exec %q "$@"
 	for _, scenario := range []string{"accept", "origin-receipt-swap", "nonblocking", "blocker", "retry", "retry-reused-incomplete-root", "uncertain", "cleanup", "failed-check",
 		"retry-reused-empty-report-root", "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root", "retry-reused-canceled-root", "unauthenticated-review",
 		"retry-reused-nonregular-report-root", "retry-canceled-clean-report", "retry-canceled-report-finding",
-		"cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save", "terminal-nonzero", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
+		"cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-nonzero", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
 			root := filepath.Join(p.directory(), "terminal-acceptance")
@@ -145,7 +145,7 @@ exec %q "$@"
 					paths = []string{p.SpecPath}
 				default:
 					write(t, filepath.Join(dir, "application.txt"), "final", 0600)
-					if slices.Contains([]string{"blocker", "cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save"}, kind) {
+					if slices.Contains([]string{"blocker", "cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save", "terminal-report-read", "terminal-attach-loss"}, kind) {
 						write(t, filepath.Join(dir, "debug.txt"), "debug", 0600)
 						paths = append(paths, "debug.txt")
 					}
@@ -700,7 +700,7 @@ exec %q "$@"
 					}
 					cancel()
 				}
-			case "terminal-report-save":
+			case "terminal-report-save", "terminal-report-read", "terminal-attach-loss":
 				fault(scenario)
 				expected = terminalRunning
 			case "terminal-nonzero":
@@ -738,33 +738,71 @@ exec %q "$@"
 			}
 			first := run(expected, args...)
 			reviewerCaptured, reviewReceived, reviewAttached, reviewSync = nil, nil, nil, nil
-			if scenario == "terminal-report-save" {
+			if scenario == "terminal-report-save" || scenario == "terminal-report-read" || scenario == "terminal-attach-loss" {
 				a := assertRunning(first, []terminalAttempt{})
 				before, initial := read(), trace(a)
 				capture := filepath.Join(a.ownerDir(root), terminalReviewCaptureDir)
 				path := filepath.Join(a.evidence(root), "review-correctness")
+				archive := filepath.Join(capture, composeOutputArchive)
+				raw := fixtureValue(os.ReadFile(archive))
+				var unsaved []byte
 				var receipt reviewReceipt
-				var report reviewResult
-				marker := fixtureValue(readComposeBoundaryFailure(capture))
-				fixtureOK(readImplementationJSON(capture, "review.json", &receipt))
-				fixtureOK(readImplementationJSON(capture, terminalUnsavedReviewReport, &report))
-				raw := fixtureValue(os.ReadFile(filepath.Join(capture, terminalUnsavedReviewReport)))
-				if !marker.ReviewReportSave || receipt.ReportSHA256 != digestBytes(raw) || report.Candidate != d.Candidate ||
-					len(report.Findings) != 1 || report.Findings[0].Location.Reference != "debug.txt" ||
-					!removedTerminalOwner(owner(a)) || owner(a).Claims["review-correctness-complete"] ||
-					strings.Count(initial, "review fixture ") != 2 || strings.Count(initial, "launch review-clear\n") != 2 {
-					t.Fatalf("guest save failure lost custody or qualified: %+v %+v", marker, receipt)
+				if scenario == "terminal-attach-loss" {
+					inspection := t.TempDir()
+					fixtureOK(readComposeArchive(context.Background(), bytes.NewReader(raw), inspection, composeTurnOutputs("review.json"), nil))
+					fixtureOK(readImplementationJSON(inspection, "review.json", &receipt))
+					var report reviewResult
+					fixtureOK(readImplementationJSON(inspection, "result.json", &report))
+					reportBytes := fixtureValue(os.ReadFile(filepath.Join(inspection, "result.json")))
+					if receipt.ReportSHA256 != digestBytes(reportBytes) || report.Candidate != d.Candidate ||
+						len(report.Findings) != 1 || report.Findings[0].Location.Reference != "debug.txt" {
+						t.Fatalf("failed attach lost the exact report: %+v", receipt)
+					}
+					var failure string
+					fixtureOK(readImplementationJSON(a.evidence(root), "failure.json", &failure))
+					if !strings.Contains(failure, "Compose transport failed") {
+						t.Fatalf("did not fail at attach: %s", failure)
+					}
+					assertAbsent(t, filepath.Join(capture, "review.json"))
+				} else {
+					marker := fixtureValue(readComposeBoundaryFailure(capture))
+					fixtureOK(readImplementationJSON(capture, "review.json", &receipt))
+					if !marker.ReviewReportSave {
+						t.Fatalf("guest custody failure lost its marker: %+v", marker)
+					}
+					if scenario == "terminal-report-read" {
+						if receipt.ReportSHA256 != "" {
+							t.Fatal("read failure claimed a report digest")
+						}
+						assertAbsent(t, filepath.Join(capture, terminalUnsavedReviewReport))
+					} else {
+						var report reviewResult
+						fixtureOK(readImplementationJSON(capture, terminalUnsavedReviewReport, &report))
+						unsaved = fixtureValue(os.ReadFile(filepath.Join(capture, terminalUnsavedReviewReport)))
+						if receipt.ReportSHA256 != digestBytes(unsaved) || report.Candidate != d.Candidate ||
+							len(report.Findings) != 1 || report.Findings[0].Location.Reference != "debug.txt" {
+							t.Fatalf("guest save failure lost custody: %+v", receipt)
+						}
+					}
 				}
+				if !removedTerminalOwner(owner(a)) || owner(a).Claims["review-correctness-complete"] ||
+					strings.Count(initial, "review fixture ") != 2 || strings.Count(initial, "launch review-clear\n") != 2 {
+					t.Fatalf("unresolved custody was not cleared or was qualified: %+v", owner(a))
+				}
+				assertAbsent(t, filepath.Join(path, "review.json"))
 				assertAbsent(t, filepath.Join(path, terminalReviewerIdentityFile))
 				assertAbsent(t, filepath.Join(a.evidence(root), "review-tests"))
 				assertAbsent(t, filepath.Join(a.evidence(root), "measurement.json"))
 				run(terminalRunning, append(args, "--retry")...)
 				run(terminalRunning, args...)
 				assertAbsent(t, filepath.Join(root, "accepted"))
+				if unsaved != nil && !bytes.Equal(unsaved, fixtureValue(os.ReadFile(filepath.Join(capture, terminalUnsavedReviewReport)))) {
+					t.Fatal("guest custody failure changed the retained report")
+				}
 				if !reflect.DeepEqual(before, read()) || trace(a) != initial ||
-					!bytes.Equal(raw, fixtureValue(os.ReadFile(filepath.Join(capture, terminalUnsavedReviewReport)))) ||
+					!bytes.Equal(raw, fixtureValue(os.ReadFile(archive))) ||
 					contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {
-					t.Fatal("guest save failure settled, lost evidence, or relaunched")
+					t.Fatal("custody failure settled, lost evidence, or relaunched")
 				}
 				return
 			}

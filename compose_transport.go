@@ -222,6 +222,15 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 
 const composeOutputArchive = "output.tar"
 
+func completeComposeArchive(archive *os.File, size int64) (bool, error) {
+	var footer, empty [1024]byte // Two terminating tar blocks.
+	if size < int64(len(footer)) {
+		return false, nil
+	}
+	_, err := archive.ReadAt(footer[:], size-int64(len(footer)))
+	return err == nil && bytes.Equal(footer[:], empty[:]), err
+}
+
 func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64, attachedArchive func(string) context.Context, receivedArchive func(*os.File, map[string]int64) error) error {
 	scratch, err := os.MkdirTemp(e.dir, "transfer-")
 	if err != nil {
@@ -277,11 +286,7 @@ func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req 
 		if err != nil {
 			return err
 		}
-		var footer, empty [1024]byte // Two terminating tar blocks.
-		if info.Size() < int64(len(footer)) {
-			return fmt.Errorf("managed guest returned no complete %s evidence archive", phase)
-		}
-		if _, err := out.ReadAt(footer[:], info.Size()-int64(len(footer))); err != nil || !bytes.Equal(footer[:], empty[:]) {
+		if complete, _ := completeComposeArchive(out, info.Size()); !complete {
 			return fmt.Errorf("managed guest returned no complete %s evidence archive", phase)
 		}
 	}
