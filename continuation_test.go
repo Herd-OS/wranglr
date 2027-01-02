@@ -271,6 +271,10 @@ func seedHistoricalDraftSeal(t *testing.T, p preparedPlan, approval planningAppr
 	fixtureOK(p.checkApproval(approval))
 	copyBytes := []byte(contents(t, p.proposalPath(approval.Binding.SHA256)))
 	sealed := fixtureValue(p.sealReviewed(approval, copyBytes))
+	if p.Version == 1 {
+		fixtureOK(os.Remove(filepath.Join(p.directory(), sealBindingFile)))
+		fixtureOK(saveJSON(p.directory(), draftPreparationFile, preparedDigest(p)))
+	}
 	if sealed.hasPreDraftGrant() {
 		t.Fatal("historical seal gained pre-draft authority")
 	}

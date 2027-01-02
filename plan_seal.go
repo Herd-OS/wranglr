@@ -320,9 +320,16 @@ func (p preparedPlan) requireUnsealed() error {
 			return fmt.Errorf("planning job has %s; preserve Git and job state for reconciliation or verify the exact existing approval", name)
 		}
 	}
-	if p.Version == boundDraftSealVersion {
+	if p.DraftIntent != nil {
 		if err := requireAbsent(p.directory(), sealBindingFile); err != nil {
 			return fmt.Errorf("unsealed job has private seal binding evidence; reconcile job state: %w", err)
+		}
+		sealed, err := p.draftPreparationSealed(p.directory())
+		if err != nil {
+			return err
+		}
+		if sealed {
+			return errors.New("unsealed job has a sealed draft preparation; reconcile job state")
 		}
 	}
 	return nil
@@ -491,7 +498,7 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 	dir := p.directory()
 	// Reserve the exact record size and preserve intent before creating objects.
 	result = approvedPlan{preparedPlan: p, Approval: approval, CommitID: strings.Repeat("0", len(p.BaseID))}
-	durable := p.Version == boundDraftSealVersion
+	durable := p.DraftIntent != nil
 	if err := replaceJSON(dir, pendingSeal, ".wranglr-", result, durable); err != nil {
 		return approvedPlan{}, err
 	}
@@ -539,6 +546,14 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 		}
 		if err := syncDirectory(dir); err != nil {
 			return approvedPlan{}, err
+		}
+		if p.Version == 1 {
+			// Keep the historical handoff format and record the transition
+			// in the required private preparation evidence.
+			marker := sealedDraftPreparationPrefix + preparedDigest(p)
+			if err := replaceJSON(dir, draftPreparationFile, ".draft-prepared-", marker, true); err != nil {
+				return approvedPlan{}, err
+			}
 		}
 	}
 	if err := os.Rename(filepath.Join(dir, pendingSeal), filepath.Join(dir, handoffFile)); err != nil {
@@ -673,7 +688,16 @@ func (p approvedPlan) sealBinding() []byte {
 
 func (p approvedPlan) verifySealBinding() error {
 	if p.Version != boundDraftSealVersion {
-		return nil
+		if p.DraftIntent == nil {
+			return nil
+		}
+		sealed, err := p.draftPreparationSealed(p.directory())
+		if err != nil {
+			return err
+		}
+		if !sealed {
+			return requireAbsent(p.directory(), sealBindingFile)
+		}
 	}
 	data, err := readBoundedJobFile(p.directory(), sealBindingFile, true)
 	if err != nil || !bytes.Equal(data, p.sealBinding()) {

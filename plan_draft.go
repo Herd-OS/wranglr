@@ -12,6 +12,7 @@ import (
 
 const draftPreparationFile = "draft-prepared.json"
 const draftReviewFile = "draft-reviewed.json"
+const sealedDraftPreparationPrefix = "sealed:"
 
 type reviewedDraft struct {
 	Binding proposalBinding `json:"binding"`
@@ -95,17 +96,26 @@ func (d draftIntent) validate(brief planningBrief) error {
 }
 
 func (p preparedPlan) checkDraftPreparation(dir string) error {
+	_, err := p.draftPreparationSealed(dir)
+	return err
+}
+
+func (p preparedPlan) draftPreparationSealed(dir string) (bool, error) {
 	if p.DraftIntent == nil {
-		return requireAbsent(dir, draftPreparationFile)
+		return false, requireAbsent(dir, draftPreparationFile)
 	}
 	var digest string
 	if err := readJSON(dir, draftPreparationFile, &digest); err != nil {
-		return fmt.Errorf("verify original draft preparation: %w", err)
+		return false, fmt.Errorf("verify original draft preparation: %w", err)
 	}
-	if digest != preparedDigest(p) {
-		return errors.New("draft preparation changed; prepare a fresh job for review")
+	want := preparedDigest(p)
+	if digest == want {
+		return false, nil
 	}
-	return nil
+	if p.Version == 1 && digest == sealedDraftPreparationPrefix+want {
+		return true, nil
+	}
+	return false, errors.New("draft preparation changed; prepare a fresh job for review")
 }
 
 // draftBaseRef inverts the named remote's local fetch mappings. A tracking
