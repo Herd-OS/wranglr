@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -21,12 +22,17 @@ func leadDraftReferences() string {
 
 func leadDraftExample(t *testing.T, planning string) string {
 	t.Helper()
-	_, example, opened := strings.Cut(planning, "\n```markdown\n")
-	example, _, closed := strings.Cut(example, "\n```\n")
-	if !opened || !closed {
+	example, ok := leadMarkdownExample(planning)
+	if !ok {
 		t.Fatal("missing fenced Markdown implementation menu")
 	}
 	return example
+}
+
+func leadMarkdownExample(section string) (string, bool) {
+	_, example, opened := strings.Cut(section, "\n```markdown\n")
+	example, _, closed := strings.Cut(example, "\n```\n")
+	return example, opened && closed
 }
 
 func assertImplementationMenu(t *testing.T, prompt string, draft bool) {
@@ -131,6 +137,272 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		"an older review, disclose its recorded effects and attempt limit",
 		"one private repair for one to three verified blockers",
 	})
+}
+
+// This driver reads only the shipped review table and its three example
+// forms. Live rendering and natural-language interpretation need Lead smoke.
+type leadReviewInput struct {
+	request, localBlocker, draftBlocker string
+}
+
+type leadReviewForm struct {
+	decision, prompt, source string
+}
+
+func selectLeadReview(planning string, in leadReviewInput) (leadReviewForm, error) {
+	var form leadReviewForm
+	var outcome string
+	switch in.request {
+	case "Work on this issue":
+		outcome = "Issue work"
+	case "Show me the implementation spec before you start", "Don't start until I approve the spec":
+		outcome = "Approval-gated work"
+	case "Save the spec only", "Seal the spec only":
+		outcome = "Save or seal only"
+	default:
+		return form, fmt.Errorf("unknown request %q", in.request)
+	}
+	local, draft := "Eligible", "Verified"
+	if in.localBlocker != "" {
+		local = "Blocked"
+	}
+	if in.draftBlocker != "" {
+		draft = "Unavailable"
+	}
+	_, review, _ := strings.Cut(planning, "## Review, revise and seal\n")
+	review, _, _ = strings.Cut(review, "### Response rules\n")
+	_, routing, found := strings.Cut(review, "### Spec review routing\n")
+	if !found || strings.Count(review, "### Spec review routing\n") != 1 {
+		return form, fmt.Errorf("missing or ambiguous routing table")
+	}
+	table, _, _ := strings.Cut(routing, "\n### ")
+	var blocker string
+	for _, line := range strings.Split(table, "\n") {
+		if !strings.HasPrefix(line, "| ") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(line, "| "), " | ")
+		if len(cells) != 6 {
+			return form, fmt.Errorf("invalid routing row %q", line)
+		}
+		if cells[0] != outcome || (cells[1] != local && cells[1] != "Any") || (cells[2] != draft && cells[2] != "Any") {
+			continue
+		}
+		if form.decision != "" {
+			return form, fmt.Errorf("ambiguous route for %q", in.request)
+		}
+		form.decision, form.source = cells[3], cells[5]
+		switch cells[4] {
+		case "Draft blocker":
+			blocker = in.draftBlocker
+		case "Local blocker":
+			blocker = in.localBlocker
+		case "None":
+		default:
+			return form, fmt.Errorf("unknown explanation %q", cells[4])
+		}
+	}
+
+	// Check the whole sequence before taking a fenced menu. Only the linked
+	// effects page may appear as a separate quote alongside the two menus.
+	menus, save, ok := strings.Cut(review, "### Save only\n")
+	quotes := leadQuotedMessages(menus)
+	if !ok || strings.Count(menus, "?") != 2 || strings.Count(menus, "\n```markdown\n") != 2 ||
+		len(quotes) != 1 || !strings.HasPrefix(quotes[0], "**Draft PR for ") {
+		return form, fmt.Errorf("unexpected implementation decision sequence")
+	}
+	var heading string
+	switch form.decision {
+	case "[Draft menu](#draft-menu)":
+		heading = "### Draft menu\n"
+	case "[Local menu](#local-menu)", "[Local menu](#local-menu) changes and cancel only":
+		heading = "### Local menu\n"
+	case "[Save only](#save-only)":
+		example, found := leadMarkdownExample(save)
+		questions := leadQuotedMessages(save)
+		if !found || len(questions) != 1 || strings.Count(save, "?") != 1 || !strings.HasPrefix(questions[0], "**Save the spec without starting implementation?**") {
+			return form, fmt.Errorf("expected one save decision")
+		}
+		form.prompt = strings.ReplaceAll(strings.TrimPrefix(example, "> "), "\n> ", "\n")
+		if form.prompt != questions[0] {
+			return form, fmt.Errorf("unexpected save prompt formatting")
+		}
+		return form, nil
+	default:
+		return form, fmt.Errorf("missing or unknown form %q", form.decision)
+	}
+	_, section, _ := strings.Cut(menus, heading)
+	section, _, _ = strings.Cut(section, "\n### ")
+	prompt, found := leadMarkdownExample(section)
+	if !found || strings.Count(prompt, "?") != 1 || strings.Count(menus, heading) != 1 {
+		return form, fmt.Errorf("missing or ambiguous menu %q", heading)
+	}
+	form.prompt = strings.ReplaceAll(prompt, "{Specific blocker}", blocker)
+	if strings.HasSuffix(form.decision, "changes and cancel only") {
+		before, choices, _ := strings.Cut(form.prompt, "1. **Start implementation without pushing**")
+		_, remaining, _ := strings.Cut(choices, "\n2. ")
+		items, repair, _ := strings.Cut(remaining, "\n\nImplementation includes")
+		_, summary, _ := strings.Cut(repair, "\n\n")
+		form.prompt = before + "1. " + strings.Replace(items, "\n3. ", "\n2. ", 1) + "\n\n" + summary
+	}
+	return form, nil
+}
+
+// The known forms put the link at column one, alone or beside the effects
+// link. Reject comments, code blocks and multiline code spans conservatively.
+func visibleLeadCopy(prompt string, review reviewProposal, spec string) bool {
+	if strings.Contains(prompt, "<!--") || strings.Contains(prompt, "``") || strings.Contains(prompt, "~~~") ||
+		strings.Count(prompt, "[Exact spec](") != 1 {
+		return false
+	}
+	for _, line := range strings.Split(prompt, "\n") {
+		if strings.Count(line, "`")%2 != 0 {
+			return false
+		}
+		target, ok := strings.CutPrefix(line, "[Exact spec](")
+		if !ok {
+			continue
+		}
+		target, _, closed := strings.Cut(target, ")")
+		link, err := url.Parse(target)
+		if !closed || err != nil || target != (&url.URL{Scheme: "file", Path: review.Copy}).String() {
+			return false
+		}
+		data, err := os.ReadFile(link.Path)
+		return err == nil && string(data) == spec && digestBytes(data) == review.Binding.SHA256
+	}
+	return false
+}
+
+func TestLeadSpecReviewRouting(t *testing.T) {
+	ref := leadDraftReferences()
+	skill := contents(t, filepath.Join(ref, "..", "SKILL.md"))
+	planning := contents(t, filepath.Join(ref, "planning.md"))
+	if !strings.Contains(skill, "[spec review routing table](references/planning.md#spec-review-routing)") {
+		t.Fatal("Lead does not point to the tested review table")
+	}
+	const (
+		ordinary = "Work on this issue"
+		gated    = "Show me the implementation spec before you start"
+		wait     = "Don't start until I approve the spec"
+		noDraft  = "The draft destination could not be verified."
+		noLocal  = "Implementation is disabled for this runner."
+		draft    = "[Draft menu](#draft-menu)"
+		local    = "[Local menu](#local-menu)"
+		blocked  = local + " changes and cancel only"
+		save     = "[Save only](#save-only)"
+	)
+	f, brief := managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
+	brief.Limits = planningLimits{new(int64(0)), new(int64(14400)), ""}
+	brief.DraftIntent = fixtureDraftIntent(brief)
+	var job preparedPlan
+	planSuccess(t, brief, &job, "prepare")
+	snapshot := func(spec string) reviewProposal {
+		writeDraft(t, job, spec)
+		var review reviewProposal
+		planSuccess(t, nil, &review, "review", job.JobID)
+		return review
+	}
+	const original = "# Search filters\nRestore saved filters.\n"
+	const revised = original + "Reset results on clear.\n"
+	first, second := snapshot(original), snapshot(revised)
+	live := filepath.Join(job.Checkout, job.SpecPath)
+	effects := filepath.Join(f.base, "draft-review.md")
+	write(t, effects, strings.ReplaceAll(leadEffectsExample(t, planning), "github.example.invalid/team/project", brief.DraftIntent.Repository), 0600)
+	if first.Copy == second.Copy || second.Copy == live || second.Copy == effects || contents(t, first.Copy) != original {
+		t.Fatal("expected distinct immutable snapshots, live proposal and effects page")
+	}
+	fileURL := func(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
+	render := func(form leadReviewForm, review reviewProposal) string {
+		sources := map[string]string{"`copy`": review.Copy, "proposal": live, "effects": effects}
+		return strings.NewReplacer("reviewed-spec.md", fileURL(sources[form.source]),
+			"draft-review.md", fileURL(effects), "github.example.invalid/team/project", brief.DraftIntent.Repository).Replace(form.prompt)
+	}
+	for _, tc := range []struct{ request, localBlocker, draftBlocker, want, reason string }{
+		{ordinary, "", "", draft, ""},
+		{gated, "", "", draft, ""},
+		{wait, "", "", draft, ""},
+		{ordinary, "", noDraft, local, noDraft},
+		{gated, "", noDraft, local, noDraft},
+		{wait, "", noDraft, local, noDraft},
+		{ordinary, noLocal, "", blocked, noLocal},
+		{gated, noLocal, noDraft, blocked, noLocal},
+		{wait, noLocal, "", blocked, noLocal},
+		{"Save the spec only", "", "", save, ""},
+		{"Seal the spec only", "", "", save, ""},
+	} {
+		t.Run(tc.request+"/"+tc.want, func(t *testing.T) {
+			form, err := selectLeadReview(planning, leadReviewInput{tc.request, tc.localBlocker, tc.draftBlocker})
+			if err != nil || form.decision != tc.want {
+				t.Fatalf("expected %s, got %s (%v)", tc.want, form.decision, err)
+			}
+			prompt := render(form, second)
+			if !visibleLeadCopy(render(form, first), first, original) || !visibleLeadCopy(prompt, second, revised) {
+				t.Fatal("missing visible link to the current reviewed bytes")
+			}
+			if !strings.Contains(prompt, tc.reason) || strings.Contains(prompt, "{Specific blocker}") {
+				t.Fatalf("missing reason %q in %s", tc.reason, prompt)
+			}
+			assertLeadPlanningContract(t, prompt, []string{"saved", "checks verify", "reopening results restores your filters", "clearing them resets the results"})
+			switch tc.want {
+			case draft, local:
+				assertImplementationMenu(t, prompt, tc.want == draft)
+			case blocked:
+				assertLeadChoices(t, prompt, []string{"Request changes to the spec"}, []string{"Cancel"})
+				if strings.Contains(prompt, "Start implementation") || strings.Contains(prompt, "Save the spec") {
+					t.Fatal("unavailable action offered")
+				}
+			case save:
+				if strings.Count(prompt, "?") != 1 || leadListMarker.MatchString(prompt) {
+					t.Fatal("expected one direct yes/no question")
+				}
+				assertLeadPlanningContract(t, prompt, []string{"seal this spec locally", "no job will start", "nothing will be pushed"})
+			}
+		})
+	}
+
+	input := leadReviewInput{request: gated}
+	row := "| Approval-gated work | Eligible | Verified | " + draft + " | None | `copy` |"
+	before, rest, _ := strings.Cut(planning, "### Spec review routing")
+	_, examples, _ := strings.Cut(rest, "### Draft menu\n")
+	for name, changed := range map[string]string{
+		"old guidance without policy": before + "### Draft menu\n" + examples,
+		"unmatched":                   strings.Replace(planning, row, "", 1),
+		"ambiguous":                   strings.Replace(planning, row, row+"\n"+row, 1),
+		"missing form":                strings.Replace(planning, "### Draft menu\n", "", 1),
+		"gated save":                  strings.Replace(planning, row, strings.Replace(row, draft, save, 1), 1),
+		"save before menu":            strings.Replace(planning, "```markdown\n", "> **Save the spec without starting implementation?**\n\n```markdown\n", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if form, err := selectLeadReview(changed, input); err == nil && form.decision == draft {
+				t.Fatal("accepted incorrect policy or decision sequence")
+			}
+		})
+	}
+	form, err := selectLeadReview(planning, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := render(form, second)
+	link := "[Exact spec](" + fileURL(second.Copy) + ")"
+	for name, replacement := range map[string]string{
+		"omitted":     "",
+		"unresolved":  "[Exact spec](reviewed-spec.md)",
+		"live":        "[Exact spec](" + fileURL(live) + ")",
+		"previous":    "[Exact spec](" + fileURL(first.Copy) + ")",
+		"effects":     "[Exact spec](" + fileURL(effects) + ")",
+		"comment":     "<!--\n" + link + "\n-->\n",
+		"inline code": "`" + link + "`",
+		"code block":  "```\n" + link + "\n```\n",
+		"indented":    "    " + link + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := strings.Replace(prompt, link, replacement, 1)
+			if !strings.Contains(changed, "[Reviewed effects and limits]("+fileURL(effects)+")") || visibleLeadCopy(changed, second, revised) {
+				t.Fatal("expected only the effects link to remain valid")
+			}
+		})
+	}
 }
 
 func TestLeadApprovalClarification(t *testing.T) {

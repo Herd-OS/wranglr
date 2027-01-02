@@ -233,9 +233,39 @@ copy. Keep routine runner version, readiness and settings, scripts and
 arguments, digests, job ID and Git endpoint, transport and ref metadata out
 of the prompt. Explain any material consequence the owner needs to decide.
 
+### Spec review routing
+
+After the checks above, match the requested outcome to one row on every
+review, including revisions. “Work on this issue” requests implementation.
+“Show me the implementation spec before you start” and “Don't start until I
+approve the spec” gate implementation on exact approval. Go directly to the
+applicable menu for either intent. Never ask for a separate save or seal first.
+Only an explicit request to save or seal alone selects the yes/no question,
+even if draft intent was already prepared.
+
+| Requested outcome | Local implementation | Reviewed draft | First decision | Explain | reviewed-spec.md source |
+| --- | --- | --- | --- | --- | --- |
+| Issue work | Eligible | Verified | [Draft menu](#draft-menu) | None | `copy` |
+| Approval-gated work | Eligible | Verified | [Draft menu](#draft-menu) | None | `copy` |
+| Issue work | Eligible | Unavailable | [Local menu](#local-menu) | Draft blocker | `copy` |
+| Approval-gated work | Eligible | Unavailable | [Local menu](#local-menu) | Draft blocker | `copy` |
+| Issue work | Blocked | Any | [Local menu](#local-menu) changes and cancel only | Local blocker | `copy` |
+| Approval-gated work | Blocked | Any | [Local menu](#local-menu) changes and cancel only | Local blocker | `copy` |
+| Save or seal only | Any | Any | [Save only](#save-only) | None | `copy` |
+
+Verified means prepared, reviewed and verified for the exact destination
+and base. Check each action's prerequisites before offering it. Replace
+`reviewed-spec.md` in the selected form with the immutable `copy` from
+this turn's `wranglr plan review`. Use the new copy after every revision.
+Block approval for a missing, stale or inaccessible required link. Bind the
+decision to this copy and perform only the selected action under the response
+rules below. Changes and cancellation authorize no seal or dispatch.
+
+### Draft menu
+
 Use the same numbered menu for initial and revised implementation reviews.
 Offer draft delivery only when the exact route is both prepared and reviewed.
-With reviewed draft intent, name the destination by GitHub host, owner and
+For the draft menu, name the destination by GitHub host, owner and
 repository and always name the base branch. Explain the scoped topic push,
 single draft and ordinary branch and description updates. Link the exact
 reviewed effects and limits. If review returns `pre_draft_repair`, show the
@@ -316,12 +346,20 @@ recorded effects and attempt limit. A seal that predates this policy keeps
 its original authority. If its automatic repair stops with a new review finding,
 disclose the original body-only summary authority when that effect is covered.
 
+### Local menu
+
 Without reviewed draft intent, offer no draft action. Renumber the
 remaining choices as shown. Replace the example link with a current,
 owner-accessible link to the returned snapshot before asking.
+Replace the blocker placeholder with the specific reason draft delivery
+or local implementation is unavailable. When local implementation is
+blocked, omit the implementation choice and its repair paragraph. Keep
+changes and cancellation as applicable and renumber from one.
 
 ```markdown
 **How should I proceed with the search filter fix?**
+
+{Specific blocker}
 
 1. **Start implementation without pushing** — Run the job locally without pushing.
 2. **Request changes to the spec** — Send feedback to the planner for a fresh review.
@@ -338,16 +376,20 @@ restores your filters and clearing them resets the results.
 [Exact spec](reviewed-spec.md)
 ```
 
+### Save only
+
 For a spec-only review, ask only for permission to seal. Render the link
 to the current reviewed copy as clickable Markdown, even when draft intent
 was prepared earlier.
 
+```markdown
 > **Save the spec without starting implementation?**
 > I’ll seal this spec locally. No job will start, nothing will be pushed and
 > no PR will be opened.
 > The spec covers restoring saved search filters. Its planned checks verify
 > that reopening results restores your filters and clearing them resets the results.
-> `[Exact spec](reviewed-spec.md)`
+> [Exact spec](reviewed-spec.md)
+```
 
 Only on this direct question, accept “yes” or clear consent such as
 “Yes, save the spec” bound to the current exact reviewed copy. Respect
@@ -355,6 +397,9 @@ refusal, “no” or “cancel”. Keep the actual owner message or decision
 reference with that review. Apply the same planner quiescence and drift
 checks below. Use the existing seal action without a new CLI token.
 Dispatch neither implementation nor repair.
+
+### Response rules
+
 Numbers apply only to the current reviewed menu and only where the workflow accepts them.
 
 A number or clear plain-language answer that selects one action on the
