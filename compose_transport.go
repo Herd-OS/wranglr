@@ -222,7 +222,7 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 
 const composeOutputArchive = "output.tar"
 
-var errTerminalArchiveWrite = errors.New("terminal review archive write was incomplete")
+var errTerminalAttachUnconfirmed = errors.New("terminal review attach started without a confirmed result")
 
 func completeComposeArchive(archive *os.File, size int64) (bool, error) {
 	var footer, empty [1024]byte // Two terminating tar blocks.
@@ -276,11 +276,7 @@ func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req 
 			return finalize, errors.Join(out.Sync(), syncDirectory(archiveDir), finalize.Err())
 		}
 	}
-	writer := &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}
-	if err := e.runWithAttach(ctx, action, input, writer, attached); err != nil {
-		if attachedArchive != nil && writer.failed {
-			return errors.Join(errTerminalArchiveWrite, err)
-		}
+	if err := e.runWithAttach(ctx, action, input, &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}, attached); err != nil {
 		return err
 	}
 	if composeOfflineOperation(action) || action == composeReviewTurn {

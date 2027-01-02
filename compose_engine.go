@@ -927,7 +927,13 @@ func (e *composeEngine) runWithAttach(ctx context.Context, action string, input 
 			defer cancel()
 			return errors.Join(failure, e.remove(stopCtx, "container", &e.owner.Container, false))
 		}
-		return fmt.Errorf("Compose transport failed before boundary results were confirmed: %w", attachErr)
+		failureErr := fmt.Errorf("Compose transport failed before boundary results were confirmed: %w", attachErr)
+		if attached != nil && cmd.Process != nil {
+			// The Docker start client ran. Even an empty archive can now
+			// represent failed guest custody, rather than a refused dispatch.
+			return errors.Join(failureErr, errTerminalAttachUnconfirmed)
+		}
+		return failureErr
 	}
 	if err != nil || post.State.Status != "exited" || post.State.Pid != 0 || post.State.ExitCode != 0 {
 		return errors.New("Compose operation did not exit successfully with observed PID zero")

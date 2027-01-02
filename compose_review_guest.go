@@ -240,11 +240,12 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	defer cancelPost()
 	auth := removeComposeNative(filepath.Join(p.home, composeNativeAuthName))
 	terminal := req.Review.Terminal != nil
+	var reportDigest string
 	var reportSaveErr error
-	if terminal && run.Status != "launch" && run.code() != nil {
-		// Keep failed-run diagnostics while the native directory still exists,
-		// even if postflight cannot attest the review.
-		_, reportSaveErr = g.admitTerminalReviewReport(result)
+	if terminal && run.Status != "launch" {
+		// Keep bounded output while the native directory still exists.
+		// Postflight and the native events determine whether it can qualify.
+		reportDigest, reportSaveErr = g.admitTerminalReviewReport(result)
 	}
 	if !terminal {
 		var preserved error
@@ -257,8 +258,8 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 			return errors.Join(runErr, auth, preserved)
 		}
 	}
-	if err := errors.Join(runErr, auth, reportSaveErr); err != nil {
-		return err
+	if runErr != nil || auth != nil {
+		return errors.Join(runErr, auth, reportSaveErr)
 	}
 	if run.Status == "launch" {
 		return g.refuseGuestComposeReview("process_start", "native reviewer could not start")
@@ -282,18 +283,20 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	if run.code() == nil {
 		receipt.Root, err = readNativeEvents(g.out, true)
 		if err != nil {
+			if reportSaveErr != nil {
+				return errors.Join(err, reportSaveErr)
+			}
 			return err
 		}
-		if !terminal {
+		if terminal {
+			receipt.ReportSHA256 = reportDigest
+		} else {
 			report, err := readJobBytes(g.out, "result.json")
 			if err != nil {
 				return err
 			}
 			receipt.ReportSHA256 = digestBytes(report)
 		}
-	}
-	if terminal && run.code() == nil {
-		receipt.ReportSHA256, reportSaveErr = g.admitTerminalReviewReport(result)
 	}
 	return errors.Join(reportSaveErr, saveJSON(g.out, "native-status.json", run), saveJSON(g.out, "review.json", receipt))
 }

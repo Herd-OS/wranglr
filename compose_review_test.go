@@ -34,6 +34,17 @@ func (f composeDockerFixture) captureReview(ctx context.Context, cmd *exec.Cmd, 
 		switch f.reviewFault() {
 		case "input-drift":
 			err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+		case "terminal-zero-postflight":
+			trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+			if err != nil {
+				return status, err
+			}
+			if status.Status == "exit" && status.Exit != nil && *status.Exit == 0 && bytes.Contains(trace, []byte("review fixture correctness ")) {
+				err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+				if err != nil {
+					return status, err
+				}
+			}
 		case "terminal-nonzero-postflight":
 			if status.Status == "exit" && status.Exit != nil && *status.Exit == 7 {
 				err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
@@ -159,7 +170,7 @@ func runManagedReviewFixture(args []string) int {
 		fixtureRoundReport(&report, fault, prompt, filepath.Dir(f.home))
 	}
 	switch fault {
-	case "terminal-blocker", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach", "terminal-clear-loss":
+	case "terminal-blocker", "terminal-report-save", "terminal-nonzero-report-save", "terminal-empty-attach", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach", "terminal-clear-loss":
 		if pass == "correctness" {
 			if _, err := os.Stat(filepath.Join(view, "checkout", "debug.txt")); err == nil {
 				report.Findings = []reviewFinding{{reviewLocation{"source", &candidate, "debug.txt", new("1")}, "The correction includes debug.txt.", "This violates the explicit exclusion in the fixture spec.", "Remove the debug file."}}
@@ -271,6 +282,12 @@ func runManagedReviewFixture(args []string) int {
 	case pass == "correctness" && fault == "terminal-signal":
 		fixtureOK(os.Mkdir(args[9], 0700))
 	case pass == "correctness" && fault == "terminal-nonzero":
+		fmt.Fprintln(os.Stderr, "fixture native failure")
+		return 7
+	case pass == "correctness" && fault == "terminal-zero-postflight":
+		fixtureOK(os.WriteFile(args[9], []byte(terminalPostflightDiagnostic), 0600))
+	case pass == "correctness" && fault == "terminal-nonzero-report-save":
+		fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
 		fmt.Fprintln(os.Stderr, "fixture native failure")
 		return 7
 	case pass == "correctness" && fault == "terminal-nonzero-postflight":

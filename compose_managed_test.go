@@ -2150,13 +2150,20 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			return readJobBytes(dir, name)
 		}
 	}
-	if action == composeReviewTurn && f.reviewFault() == "terminal-report-save" {
+	if fault := f.reviewFault(); action == composeReviewTurn && (fault == "terminal-report-save" || fault == "terminal-nonzero-report-save" || fault == "terminal-empty-attach") {
 		g.renameTerminalReport = func(source, destination string) error {
 			var report reviewResult
 			if err := readImplementationJSON(filepath.Dir(source), filepath.Base(source), &report); err != nil {
 				return err
 			}
 			if report.Pass == "correctness" && len(report.Findings) == 1 && report.Findings[0].Location.Reference == "debug.txt" {
+				if fault == "terminal-empty-attach" {
+					// A directory at the marker name makes the guest's atomic
+					// boundary-marker save fail before it can write an archive.
+					if err := os.Mkdir(filepath.Join(filepath.Dir(destination), composeBoundaryErrorFile), 0700); err != nil {
+						return err
+					}
+				}
 				return errors.New("fixture refused report rename")
 			}
 			return os.Rename(source, destination)

@@ -346,12 +346,12 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 		})
 	retain := finalize != nil && receiveErr != nil
 	if finalize == nil {
-		// Keep partial bytes after an uncertain attach. A write failure
-		// also fences settlement when storage accepted no bytes.
+		// An unconfirmed dispatch fences custody even when the guest could
+		// send neither a report nor a boundary marker.
 		fallback, stopFallback := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 		defer stopFallback()
 		finalize = fallback
-		retain = errors.Is(receiveErr, errTerminalArchiveWrite)
+		retain = errors.Is(receiveErr, errTerminalAttachUnconfirmed)
 		archive, err := os.Open(filepath.Join(capture, composeOutputArchive))
 		if err == nil {
 			info, statErr := archive.Stat()
