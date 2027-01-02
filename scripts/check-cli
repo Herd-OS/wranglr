@@ -1,19 +1,58 @@
 #!/bin/sh
 set -eu
 
-unformatted=$(gofmt -l .)
-if [ -n "$unformatted" ]; then
-  printf 'Run gofmt on these files:\n%s\n' "$unformatted" >&2
+lane=serial
+case ${1-} in
+  --native-shard-0|--native-shard-1) lane=${1##*-} ;;
+  --linux-shard-0) lane=linux ;;
+esac
+
+measure=false
+if [ "$lane" != linux ] && [ "${GITHUB_EVENT_NAME-}" = pull_request ]; then
+  if node scripts/macos-benchmark.mjs "$lane"; then
+    measure=true
+  else
+    status=$?
+    [ "$status" -eq 3 ] || exit "$status"
+  fi
+fi
+if [ "$lane" != serial ] && [ "$lane" != linux ] && ! "$measure"; then
+  echo 'Native shard requires benchmark admission' >&2
   exit 1
 fi
-go vet ./...
+
+if [ "$lane" != 1 ]; then
+  unformatted=$(gofmt -l .)
+  if [ -n "$unformatted" ]; then
+    printf 'Run gofmt on these files:\n%s\n' "$unformatted" >&2
+    exit 1
+  fi
+  go vet ./...
+fi
+
 # The subprocess-heavy suite can exceed Go's default timeout on hosted macOS.
 unset WRANGLR_PLUGIN_SMOKE
-if [ "${1-}" = --linux-shard-0 ]; then
+if [ "$lane" = linux ]; then
   go run ./scripts/goshard -index 0 -plan-output "$GITHUB_OUTPUT"
   go run ./scripts/goshard -smoke
 else
-  go test -timeout 20m ./...
+  if "$measure"; then
+    go clean -testcache
+    start=$(date +%s)
+    echo "benchmark suite lane=$lane testcache=cleared start=$start"
+  fi
+  status=0
+  if [ "$lane" = serial ]; then
+    go test -timeout 20m ./... || status=$?
+  else
+    go run ./scripts/goshard -index "$lane" -inventory -plan-output "$GITHUB_OUTPUT" || status=$?
+  fi
+  if "$measure"; then
+    end=$(date +%s)
+    echo "benchmark suite lane=$lane elapsed=$((end-start)) exit=$status"
+  fi
+  [ "$status" -eq 0 ] || exit "$status"
+  [ "$lane" != 1 ] || exit 0
   WRANGLR_PLUGIN_SMOKE=1 go test -count=1 -run '^TestPluginInstallSmoke$' .
 fi
 out=$(mktemp -d /tmp/wranglr-cli.XXXXXXXX)

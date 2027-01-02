@@ -399,6 +399,9 @@ func run(p string, names []string, enabled bool) error {
 		io.Copy(os.Stderr, io.MultiReader(dec.Buffered(), stdout))
 	}
 	waitErr := <-waited
+	if *inventory {
+		fmt.Printf("benchmark package=%s exit=%d\n", p, cmd.ProcessState.ExitCode())
+	}
 	if checkErr == errFailure {
 		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 {
 			return errFailure
@@ -411,6 +414,7 @@ func run(p string, names []string, enabled bool) error {
 	return nil
 }
 
+var inventory = flag.Bool("inventory", false, "record native benchmark assignments and completion")
 var localResult = flag.String("local-result", "", "private offline completion file")
 
 // The first observation must create new private evidence. Never open a
@@ -486,6 +490,11 @@ func main() {
 	if err := verify(all, plan); err != nil {
 		log.Fatal(err)
 	}
+	if *inventory {
+		if err := reportInventory(os.Stdout, all, plan); err != nil {
+			log.Fatal(err)
+		}
+	}
 	encoded, err := json.Marshal(plan)
 	if err != nil {
 		log.Fatal(err)
@@ -519,6 +528,9 @@ func main() {
 				complete("invalid")
 			}
 			log.Fatal(err)
+		}
+		if *inventory {
+			fmt.Printf("benchmark complete shard=%d package=%s assignments=%d\n", *index, p, len(assigned[p]))
 		}
 	}
 	complete("pass")

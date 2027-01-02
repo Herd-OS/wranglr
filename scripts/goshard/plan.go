@@ -237,3 +237,31 @@ func pattern(names []string) string {
 	}
 	return "^(" + strings.Join(quoted, "|") + ")$"
 }
+
+// After verify, the disjoint assignments are also an exact inventory. Keep
+// each on its own log line, including the empty-name package build sentinel.
+func reportInventory(w io.Writer, all []item, plan [][]item) error {
+	if len(plan) != shardCount || len(plan[0]) == 0 || len(plan[1]) == 0 {
+		return fmt.Errorf("expected two nonempty benchmark shards")
+	}
+	packages := map[string]bool{}
+	builds := 0
+	for _, entry := range all {
+		packages[entry.Package] = true
+		if entry.Name == "" {
+			builds++
+		}
+	}
+	if _, err := fmt.Fprintf(w, "benchmark inventory packages=%d entries=%d builds=%d shard0=%d shard1=%d\n",
+		len(packages), len(all)-builds, builds, len(plan[0]), len(plan[1])); err != nil {
+		return err
+	}
+	for shard, entries := range plan {
+		for _, entry := range entries {
+			if _, err := fmt.Fprintf(w, "benchmark assignment shard=%d %s\n", shard, entry.key()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

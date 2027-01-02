@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -361,3 +362,63 @@ rejectChange('recovery control conflicting Go toolchain', ({ second }) => {
   execution.env = { ...execution.env, GOTOOLCHAIN: 'auto' };
 }, /linux-1\.steps\[\d+\] effective GOTOOLCHAIN must be local/);
 // END RECOVERY NEGATIVE CONTROLS
+
+const companion = readFileSync(new URL('../../.github/workflows/macos-benchmark.yml', import.meta.url), 'utf8');
+const admissionGuard = "${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && " +
+  'github.event.pull_request.head.repo.full_name == github.repository && ' +
+  'github.event.pull_request.base.repo.full_name == github.repository && ' +
+  "github.head_ref == 'fix/issue-126-native-macos-ci' && github.base_ref == 'main' }}";
+
+function checkBenchmark(text, checks = source) {
+  assert.equal(createHash('sha256').update(checks).digest('hex'),
+    '6f6f3f9d3adf3cb78b5f64de280b0693dd743bb8edc6ee262eeecb4b6b0b3653', 'pinned Checks');
+  const baseline = decode(checks).jobs;
+  const workflow = decode(text);
+  const { admission } = workflow.jobs;
+  assert.equal(admission.if.replace(/\s+/g, ' '), admissionGuard);
+  // Only the checkout-free event comparison may run before case-sensitive admission.
+  assert.equal(createHash('sha256').update(admission.steps[0].run).digest('hex'),
+    '552fa2d122af8465ead988c8de45015a7ac38d7f6e8c80ec19abba6ee17a880d', 'admission script');
+  const expected = {
+    admission: {
+      name: 'Native benchmark admission', if: admission.if, 'runs-on': 'ubuntu-latest', 'timeout-minutes': 25,
+      outputs: { admitted: '${{ steps.scope.outputs.admitted }}' },
+      steps: [{ id: 'scope', run: admission.steps[0].run }],
+    },
+  };
+  for (const index of [0, 1]) {
+    expected[`native-${index}`] = {
+      ...baseline.go, name: `Native benchmark shard ${index}`, needs: 'admission',
+      if: "${{ needs.admission.outputs.admitted == 'true' }}",
+      outputs: baseline['linux-0'].outputs,
+      steps: [...baseline.go.steps.slice(0, -1), { id: 'shard', run: cli + ` --native-shard-${index}` }],
+    };
+  }
+  const gate = baseline.linux;
+  expected.verify = {
+    ...gate, name: 'Native benchmark verification', needs: ['admission', 'native-0', 'native-1'],
+    if: "${{ always() && needs.admission.result == 'success' && needs.admission.outputs.admitted == 'true' }}",
+    steps: [{ ...gate.steps[0], env: Object.fromEntries(Object.entries(inputs)
+      .map(([key, value]) => [key, value.replace('linux-', 'native-')])) }],
+  };
+  assert.deepEqual(workflow, {
+    name: 'Native macOS benchmark', on: { pull_request: null }, permissions: { contents: 'read' }, jobs: expected,
+  });
+}
+
+test('native benchmark is isolated and uses the checked Linux predicate', () => {
+  checkBenchmark(companion);
+  assert.throws(() => checkBenchmark(companion, source + '\n'), /pinned Checks/);
+  for (const change of [
+    w => { w.on.push = null; },
+    w => { w.jobs.admission.steps[0].run += 'echo unscoped\n'; },
+    w => { w.jobs.extra = { 'runs-on': 'macos-latest', steps: [{ run: 'true' }] }; },
+    w => { w.jobs.verify.name = gateNames.go; },
+    w => { w.jobs['native-0'].name = gateNames.linux; },
+    ...Object.keys(decode(companion).jobs).map(id => w => { w.jobs[id].if = always; }),
+  ]) {
+    const workflow = decode(companion);
+    change(workflow);
+    assert.throws(() => checkBenchmark(JSON.stringify(workflow)), assert.AssertionError);
+  }
+});
