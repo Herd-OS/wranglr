@@ -24,6 +24,13 @@ import (
 
 const composeFixtureAuth = `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"synthetic-id","access_token":"synthetic-access","refresh_token":"synthetic-refresh"}}`
 
+// Each argv entry ends in NUL, which cannot occur in an argument.
+// The final field is Git's HEAD line from the check checkout.
+const simulatedImageCheck = `test -x scripts/check-cli-offline
+test -z "${CODEX_HOME-}${OPENAI_API_KEY-}"
+printf '%s\000' "$0" "$@"
+git rev-parse HEAD`
+
 const doctorComposeHelperSentinel = "fixture-doctor-helper-call"
 
 func TestDoctorManagedComposeHelperIdentity(t *testing.T) {
@@ -2123,9 +2130,7 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			// Simulate the image programs in the independent check checkout.
 			// Record the literal input and the revision each program actually saw.
 			cmd.Path = "/bin/sh"
-			cmd.Args = append([]string{"/bin/sh", "-ec", `test -x scripts/check-cli-offline
- test -z "${CODEX_HOME-}${OPENAI_API_KEY-}"
- printf '%s %s %s\n' "$0" "${1-}" "$(git rev-parse HEAD)"`}, cmd.Args...)
+			cmd.Args = append([]string{"/bin/sh", "-ec", simulatedImageCheck}, cmd.Args...)
 		}
 		if action == "proof-validate" || action == "check" {
 			if !slices.Contains(cmd.Env, "TMPDIR=/tmp") || slices.ContainsFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, defaultScratchEnv+"=") }) {
