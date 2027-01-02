@@ -55,18 +55,20 @@ Verify that `--version` prints `wranglr X.Y.Z` for the selected tag.
 
 ### Codex plugin
 
-With Codex CLI 0.172.0 or newer on PATH, run `wranglr plugin install`.
-For a clean first install it downloads the matching release archive and
-checksums, verifies the package,
-and registers a persistent private directory under your Codex home. Keep
-that directory. Installation needs no login, GitHub CLI, or root access.
+Put Codex CLI 0.172.0 or newer on PATH. Run plugin commands from the target
+project using the same Codex home throughout. Leave `CODEX_HOME` unset for
+the default, or export an absolute path to the intended existing directory.
+If the home is missing, run Codex once to initialize it.
+
+The verified archive remains the default while Git rollback and offline
+discovery await verification. On a clean installation, run
+`wranglr plugin install`. It downloads the matching release archive and
+checksums, verifies the package and registers a persistent private directory
+under your Codex home. Keep that directory. Installation needs no login, GitHub CLI, or root access.
 An enabled compatible installation needs no archive download. The command
 reports the release loaded from the installed cache. Bare interactive startup
 can also offer this step for an already verified project.
 
-Use the same Codex home throughout. Leave `CODEX_HOME` unset for the default,
-or export an absolute path to the intended existing directory. If the home is
-missing, run Codex once to initialize it, then retry `wranglr plugin install`.
 If installation stops, verify the original home before inspecting
 `codex plugin marketplace list --json` and
 `codex plugin list --marketplace wranglr-local --json` there.
@@ -87,7 +89,9 @@ even when versions match. For invalid metadata, check the intended home and
 reinstall from a verified source.
 
 Later binary and plugin releases can upgrade independently when their
-contracts match. The CLI embeds the same
+contracts match. To upgrade just the binary, repeat the
+[checksum-verified binary installation](#wranglr-binary) for the new release
+and run `wranglr doctor`. The CLI embeds the same
 [plugin-root metadata](plugins/wranglr/wranglr-compatibility.json) shipped
 in both sources. It reads the installed copy separately. This UTF-8 JSON
 object has one string field, `contract`, in the form `wranglr-cli-skills-vN`.
@@ -100,40 +104,59 @@ and exact package and executable requirements across host upgrades.
 
 #### Optional Git marketplace
 
-The verified archive remains the default pending live qualification. In a
-clean, disposable Codex home with a contract-capable binary and an eligible
-published release, run these commands from your target project.
+For a clean Git install, first install the [verified release binary](#wranglr-binary)
+with a compatible contract. In the target project and intended Codex home,
+run these commands. If Wranglr is already registered, follow the
+[switch procedure](#switch-from-the-archive-or-roll-back-to-a-git-pin) instead.
 
 ```sh
 codex plugin marketplace add Herd-OS/wranglr --ref plugin-stable
 codex plugin add wranglr@wranglr-local
-wranglr plugin install
 ```
 
-For a deliberate pin, replace `plugin-stable` with an eligible immutable
-`plugin-vX.Y.Z` tag. Confirm the source and effective enablement, compare the
-reported installed version with the actual skill paths, then start a new
-session. The marketplace can advertise a newer version during refresh.
-For ordinary upgrades keep the registration. Check startup and sign-in
-first. If needed, run `codex plugin marketplace upgrade wranglr-local` and
-verify again. Native offline discovery with a real Git installation is
-still unqualified. Interactive sessions may need authentication and network
-access.
+To pin a clean installation, replace `plugin-stable` with the immutable
+`plugin-vX.Y.Z` tag for the chosen release. Verify the pin as in step 6 below.
 
-For a one-time switch from the archive, verify the original registration
-and effective settings in the selected home. Retain the verified archive,
-binary and source for recovery. Remove only that registration with
-`codex plugin marketplace remove wranglr-local`. Confirm it is gone with
-`codex plugin marketplace list --json` before adding the Git source above.
-Codex 0.172.0 may retain the installed copy. If its provenance or enablement
-is unclear, inspect the scoped listing. Run
-`codex plugin remove wranglr@wranglr-local` to remove only that plugin,
-then add it again.
-Recheck the source, installed release, contract and enabled skills. Stop if
-managed settings prevent the switch, a command refuses it or the result is
-partial. Preserve unrelated plugins, credentials, configuration and job
-evidence. Use the same targeted switch to change pins or return to the
-matching verified binary and archive below.
+To update the Git plugin, keep the existing registration. A refresh follows
+its ref, so a pin stays pinned. Run each command after the previous one
+succeeds. The last command starts a fresh Lead.
+
+```sh
+codex plugin marketplace upgrade wranglr-local
+wranglr doctor
+wranglr
+```
+
+Interactive sessions may require network access and authentication.
+
+#### Switch from the archive or roll back to a Git pin
+
+Use the same target project and Codex home for every step. Inspect the
+effective project and user configuration first. **Stop** if any command
+fails, the state is ambiguous, the switch is partial or a managed setting
+prevents the change. Preserve unrelated entries, credentials, job evidence,
+the verified archive, its extracted source and its matching binary. Keep
+the fallback binary separate when installing a new one.
+
+1. Run `codex plugin list --marketplace wranglr-local --json` and
+   `codex plugin marketplace list --json`. Confirm the intended existing
+   `wranglr@wranglr-local` installation and its `wranglr-local` registration.
+2. Remove the plugin first with `codex plugin remove wranglr@wranglr-local`.
+3. Run `codex plugin marketplace remove wranglr-local`. Repeat
+   `codex plugin marketplace list --json` and confirm the registration is gone.
+4. Choose one source. For migration, run
+   `codex plugin marketplace add Herd-OS/wranglr --ref plugin-stable`.
+   For rollback, replace `X.Y.Z` with the known-good release number and run
+   `codex plugin marketplace add Herd-OS/wranglr --ref plugin-vX.Y.Z`.
+5. Reinstall with `codex plugin add wranglr@wranglr-local`.
+6. Repeat both listings from step 1. Confirm the official Herd-OS/wranglr
+   Git source, selected ref and installed, enabled plugin before running
+   `wranglr plugin install`. If the installation is missing, that command
+   can bootstrap an archive. On an existing installation it checks contract
+   compatibility and reports the actual installed release. The catalog may
+   show a different version. For rollback, check the marketplace snapshot
+   release separately and require both the snapshot and installed release
+   to match `X.Y.Z`.
 
 #### Manual install and upgrade
 
@@ -166,19 +189,29 @@ native installation during packaging.
   mkdir -p "$root"
   mkdir "$root/$tag"
   tar -xzf "$archive" -C "$root/$tag"
+)
+```
+
+From the target project, set the same release tag below, register the
+extracted source and install the plugin.
+
+```sh
+(
+  set -eu
+  tag=vX.Y.Z
+  root="${XDG_DATA_HOME:-$HOME/.local/share}/wranglr/marketplaces"
   codex plugin marketplace add --json "$root/$tag"
   codex plugin add --json wranglr@wranglr-local
 )
 ```
 
-To upgrade or roll back, reinstall the matching binary and switch the plugin
-source. First run
-`codex plugin marketplace list --json` and confirm that `wranglr-local` is
-the intended Wranglr marketplace. Remove it with
-`codex plugin marketplace remove --json wranglr-local`, then use the block
-above for the selected release after confirming removal. Verify the installed
-copy with `wranglr plugin install`. If you previously verified and extracted that
-release, reuse its directory for the two `codex plugin` commands instead.
+To switch back to an archive or change archive releases, use the same
+precautions and steps 1–3 of the [switch procedure](#switch-from-the-archive-or-roll-back-to-a-git-pin).
+Install the matching verified binary and use the blocks above. If you already
+verified and extracted that release, reuse its directory for the two
+`codex plugin` commands instead. Run those commands from the target project
+with the same Codex home. Confirm the retained source and enabled installation
+with both listings before running `wranglr plugin install` to verify the pair.
 For releases without a plugin archive, use the installation instructions in
 that release's tagged README. Preserve other Codex config, caches and
 credentials, project settings, and job evidence.
