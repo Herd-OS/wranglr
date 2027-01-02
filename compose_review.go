@@ -304,17 +304,26 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 	if err := syncDirectory(e.dir); err != nil {
 		return err
 	}
-	acknowledged := false
-	receiveErr := e.exchangeArchive(ctx, composeReviewTurn, env, nil, capture, composeTurnOutputs("review.json"),
-		func(archive *os.File, inventory map[string]int64) error {
-			acknowledged = true
-			finalize, stop := context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
-			defer stop()
-			extractErr := errors.Join(archive.Sync(), syncDirectory(capture), finalize.Err())
-			if extractErr == nil {
-				onReceived(archive.Name())
-				extractErr = finalize.Err()
+	var finalize context.Context
+	var stop context.CancelFunc
+	defer func() {
+		if stop != nil {
+			stop()
+		}
+	}()
+	outputs := composeTurnOutputs("review.json")
+	outputs[terminalUnsavedReviewReport] = smallFileLimit
+	receiveErr := e.exchangeArchive(ctx, composeReviewTurn, env, nil, capture, outputs,
+		func(archive string) context.Context {
+			finalize, stop = context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
+			if e.terminalReviewAttached != nil {
+				e.terminalReviewAttached(archive)
 			}
+			return finalize
+		},
+		func(archive *os.File, inventory map[string]int64) error {
+			onReceived(archive.Name())
+			extractErr := finalize.Err()
 			if extractErr == nil {
 				extractErr = readComposeArchive(finalize, archive, capture, inventory, nil)
 			}
@@ -332,11 +341,11 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 			}
 			return finalize.Err()
 		})
-	if acknowledged && receiveErr != nil {
+	if finalize != nil && receiveErr != nil {
 		// Keep the raw archive and any extracted evidence behind the fence.
 		return receiveErr
 	}
-	if !acknowledged {
+	if finalize == nil {
 		clear, stop := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 		defer stop()
 		receiveErr = errors.Join(receiveErr, e.clearComposeReview(clear, env, stage))

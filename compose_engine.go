@@ -86,6 +86,8 @@ type composeEngine struct {
 	terminalVolume      bool
 	beforeVolumeCreate  func()
 	volumeClaimSync     func(string) error
+
+	terminalReviewAttached func(string)
 }
 
 func newComposeEngine(dir string, s composeSettings) (composeEngine, error) {
@@ -832,7 +834,11 @@ func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	return json.Marshal(model)
 }
 
-func (e *composeEngine) run(ctx context.Context, action string, input *os.File, output io.Writer) (runErr error) {
+func (e *composeEngine) run(ctx context.Context, action string, input *os.File, output io.Writer) error {
+	return e.runWithAttach(ctx, action, input, output, nil)
+}
+
+func (e *composeEngine) runWithAttach(ctx context.Context, action string, input *os.File, output io.Writer, attached func() (context.Context, error)) (runErr error) {
 	if e.owner.Container.Name != "" || e.owner.Permanent {
 		return errors.New("managed Compose has a closed or pending container claim")
 	}
@@ -902,6 +908,14 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 	}
 	cmd := e.dockerCommand(ctx, "container", "start", "--attach", "--interactive", r.ID)
 	attachErr := runComposeAttach(cmd, input, output)
+	stopParent := context.Background()
+	if attachErr == nil && attached != nil {
+		ctx, err = attached()
+		if err != nil {
+			return err
+		}
+		stopParent = ctx
+	}
 	post, err := e.inspectResource(ctx, "container", e.owner.Container)
 	if attachErr != nil {
 		failure := composeOfflineFailure(post.State.ExitCode)
@@ -918,7 +932,7 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 	if err != nil || post.State.Status != "exited" || post.State.Pid != 0 || post.State.ExitCode != 0 {
 		return errors.New("Compose operation did not exit successfully with observed PID zero")
 	}
-	stopCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	stopCtx, cancel := context.WithTimeout(stopParent, stopTimeout)
 	defer cancel()
 	return e.remove(stopCtx, "container", &e.owner.Container, false)
 }

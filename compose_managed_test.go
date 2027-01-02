@@ -2114,6 +2114,18 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 		}
 		return chown(path, uid)
 	}
+	if action == composeReviewTurn && f.reviewFault() == "terminal-report-save" {
+		g.renameTerminalReport = func(source, destination string) error {
+			var report reviewResult
+			if err := readImplementationJSON(filepath.Dir(source), filepath.Base(source), &report); err != nil {
+				return err
+			}
+			if report.Pass == "correctness" && len(report.Findings) == 1 && report.Findings[0].Location.Reference == "debug.txt" {
+				return errors.New("fixture refused report rename")
+			}
+			return os.Rename(source, destination)
+		}
+	}
 	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
 		if !realCredentials {
 			cmd.SysProcAttr.Credential = nil

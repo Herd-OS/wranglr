@@ -575,6 +575,9 @@ func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string,
 	e.authOwner = c.setupAuthOwner
 	e.terminalVolume = true
 	e.volumeClaimSync = c.terminalVolumeClaimSync
+	if c.terminalReviewAttached != nil {
+		e.terminalReviewAttached = func(path string) { c.terminalReviewAttached(path, cancel) }
+	}
 	if c.terminalBeforeVolumeCreate != nil {
 		e.beforeVolumeCreate = func() { c.terminalBeforeVolumeCreate(cancel) }
 	}

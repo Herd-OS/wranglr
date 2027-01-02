@@ -65,6 +65,8 @@ type composeGuestRun struct {
 	authOwner     composeAuthOwner
 	reviewViewDir string
 	reviewMount   func(context.Context, composeDiscovery, jobRequest) error
+
+	renameTerminalReport func(string, string) error
 }
 
 func (c cli) composeGuest(action string) error {
@@ -202,7 +204,8 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		phase = composeGuestTransfer
 		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyMount: errors.Is(err, errComposeReadOnlyMount),
 			AuthRefresh: errors.Is(err, errComposeAuthRefresh), RoleConflict: errors.Is(err, errComposeRoleConflict),
-			ModelTools: errors.Is(err, errComposeModelTools), Offline: offline}); err != nil {
+			ModelTools: errors.Is(err, errComposeModelTools), Offline: offline,
+			ReviewReportSave: errors.Is(err, errComposeReviewReportSave)}); err != nil {
 			return err
 		}
 	}

@@ -24,6 +24,7 @@ var errComposeModelTools = errors.New("job image is missing verified Codex model
 type composeBoundaryFailure struct {
 	ReadOnlyMount, RoleConflict, AuthRefresh, ModelTools bool
 	Offline                                              composeOfflineFailure
+	ReviewReportSave                                     bool `json:",omitempty"`
 }
 
 // Offline guest diagnostics carry only a fixed phase code. Early failures can
@@ -210,12 +211,12 @@ func composeLocalFile(path string) composeTransferFile {
 }
 
 func (e *composeEngine) exchange(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64) error {
-	return e.exchangeArchive(ctx, action, req, files, output, allowed, nil)
+	return e.exchangeArchive(ctx, action, req, files, output, allowed, nil, nil)
 }
 
 const composeOutputArchive = "output.tar"
 
-func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64, receivedArchive func(*os.File, map[string]int64) error) error {
+func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64, attachedArchive func(string) context.Context, receivedArchive func(*os.File, map[string]int64) error) error {
 	scratch, err := os.MkdirTemp(e.dir, "transfer-")
 	if err != nil {
 		return err
@@ -251,7 +252,14 @@ func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req 
 		return err
 	}
 	defer out.Close()
-	if err := e.run(ctx, action, input, &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}); err != nil {
+	var attached func() (context.Context, error)
+	if attachedArchive != nil {
+		attached = func() (context.Context, error) {
+			finalize := attachedArchive(out.Name())
+			return finalize, errors.Join(out.Sync(), syncDirectory(archiveDir), finalize.Err())
+		}
+	}
+	if err := e.runWithAttach(ctx, action, input, &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}, attached); err != nil {
 		return err
 	}
 	if composeOfflineOperation(action) || action == composeReviewTurn {

@@ -129,7 +129,7 @@ func runManagedReviewFixture(args []string) int {
 		fixtureRoundReport(&report, fault, prompt, filepath.Dir(f.home))
 	}
 	switch fault {
-	case "terminal-blocker":
+	case "terminal-blocker", "terminal-report-save":
 		if pass == "correctness" {
 			if _, err := os.Stat(filepath.Join(view, "checkout", "debug.txt")); err == nil {
 				report.Findings = []reviewFinding{{reviewLocation{"source", &candidate, "debug.txt", new("1")}, "The correction includes debug.txt.", "This violates the explicit exclusion in the fixture spec.", "Remove the debug file."}}

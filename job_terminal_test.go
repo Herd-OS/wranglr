@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -101,7 +102,7 @@ exec %q "$@"
 	for _, scenario := range []string{"accept", "origin-receipt-swap", "nonblocking", "blocker", "retry", "retry-reused-incomplete-root", "uncertain", "cleanup", "failed-check",
 		"retry-reused-empty-report-root", "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root", "retry-reused-canceled-root", "unauthenticated-review",
 		"retry-reused-nonregular-report-root", "retry-canceled-clean-report", "retry-canceled-report-finding",
-		"cancel-completed-capture", "completed-capture-sync", "completed-capture-extract", "terminal-nonzero", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
+		"cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save", "terminal-nonzero", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
 			root := filepath.Join(p.directory(), "terminal-acceptance")
@@ -110,12 +111,12 @@ exec %q "$@"
 			args := []string{"job", "accept-terminal-candidate", p.JobID, "--correction-bundle", bundle, "--decision", file}
 			var terminalSync, ledgerSync, volumeClaimSync, reviewSync func(string) error
 			var beforeVolumeCreate func(context.CancelFunc)
-			var reviewerCaptured, reviewReceived func(string, context.CancelFunc)
+			var reviewerCaptured, reviewReceived, reviewAttached func(string, context.CancelFunc)
 			var beforeOriginSnapshot func(string)
 			run := func(want string, argv ...string) terminalResult {
 				t.Helper()
 				var stdout, stderr strings.Builder
-				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner(), terminalSync: terminalSync, terminalLedgerSync: ledgerSync, terminalVolumeClaimSync: volumeClaimSync, terminalBeforeVolumeCreate: beforeVolumeCreate, terminalBeforeOriginSnapshot: beforeOriginSnapshot, terminalReviewerCaptured: reviewerCaptured, terminalReviewReceived: reviewReceived, terminalReviewSync: reviewSync}).run(argv)
+				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner(), terminalSync: terminalSync, terminalLedgerSync: ledgerSync, terminalVolumeClaimSync: volumeClaimSync, terminalBeforeVolumeCreate: beforeVolumeCreate, terminalBeforeOriginSnapshot: beforeOriginSnapshot, terminalReviewerCaptured: reviewerCaptured, terminalReviewReceived: reviewReceived, terminalReviewAttached: reviewAttached, terminalReviewSync: reviewSync}).run(argv)
 				var got terminalResult
 				if json.Unmarshal([]byte(stdout.String()), &got) != nil || got.Outcome != want || (code == 0) != (want == terminalAccepted) {
 					t.Fatalf("wanted %s, got %d %s %s", want, code, stdout.String(), stderr.String())
@@ -144,7 +145,7 @@ exec %q "$@"
 					paths = []string{p.SpecPath}
 				default:
 					write(t, filepath.Join(dir, "application.txt"), "final", 0600)
-					if kind == "blocker" || kind == "cancel-completed-capture" || kind == "completed-capture-sync" || kind == "completed-capture-extract" {
+					if slices.Contains([]string{"blocker", "cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save"}, kind) {
 						write(t, filepath.Join(dir, "debug.txt"), "debug", 0600)
 						paths = append(paths, "debug.txt")
 					}
@@ -621,7 +622,7 @@ exec %q "$@"
 						fixtureOK(os.Mkdir(filepath.Join(filepath.Dir(path), "failure.json"), 0700))
 					}
 				}
-			case "cancel-completed-capture", "completed-capture-sync", "completed-capture-extract":
+			case "cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract":
 				fault("terminal-blocker")
 				expected = terminalFailed
 				if scenario == "completed-capture-extract" {
@@ -649,6 +650,16 @@ exec %q "$@"
 						return syncDirectory(path)
 					}
 				}
+				if scenario == "cancel-completed-attach" {
+					attaches := 0
+					reviewAttached = func(archive string, cancel context.CancelFunc) {
+						attaches++
+						if attaches == 2 {
+							archiveDigest = digestBytes(fixtureValue(os.ReadFile(archive)))
+							cancel()
+						}
+					}
+				}
 				reviewReceived = func(archive string, cancel context.CancelFunc) {
 					assertAbsent(t, filepath.Join(filepath.Dir(archive), "review.json"))
 					// Inspect a separate copy of the acknowledged bytes. The production
@@ -674,6 +685,12 @@ exec %q "$@"
 						report.Coverage != "complete" || len(report.Findings) != 1 || report.Findings[0].Location.Reference != "debug.txt" {
 						t.Fatalf("received capture lacks the exact material finding: %+v", report)
 					}
+					if scenario == "cancel-completed-attach" {
+						if archiveDigest == "" || archiveDigest != digestBytes(fixtureValue(os.ReadFile(archive))) {
+							t.Fatal("the archive received before exit inspection did not survive")
+						}
+						return
+					}
 					if scenario == "completed-capture-extract" {
 						archiveDigest = digestBytes(fixtureValue(os.ReadFile(archive)))
 						// Force the exclusive receipt extraction to fail without
@@ -683,6 +700,9 @@ exec %q "$@"
 					}
 					cancel()
 				}
+			case "terminal-report-save":
+				fault(scenario)
+				expected = terminalRunning
 			case "terminal-nonzero":
 				fault(scenario)
 				expected = terminalFailed
@@ -717,7 +737,38 @@ exec %q "$@"
 				}
 			}
 			first := run(expected, args...)
-			reviewerCaptured, reviewReceived, reviewSync = nil, nil, nil
+			reviewerCaptured, reviewReceived, reviewAttached, reviewSync = nil, nil, nil, nil
+			if scenario == "terminal-report-save" {
+				a := assertRunning(first, []terminalAttempt{})
+				before, initial := read(), trace(a)
+				capture := filepath.Join(a.ownerDir(root), terminalReviewCaptureDir)
+				path := filepath.Join(a.evidence(root), "review-correctness")
+				var marker composeBoundaryFailure
+				var receipt reviewReceipt
+				var report reviewResult
+				fixtureOK(readImplementationJSON(capture, composeBoundaryErrorFile, &marker))
+				fixtureOK(readImplementationJSON(capture, "review.json", &receipt))
+				fixtureOK(readImplementationJSON(capture, terminalUnsavedReviewReport, &report))
+				raw := fixtureValue(os.ReadFile(filepath.Join(capture, terminalUnsavedReviewReport)))
+				if !marker.ReviewReportSave || receipt.ReportSHA256 != digestBytes(raw) || report.Candidate != d.Candidate ||
+					len(report.Findings) != 1 || report.Findings[0].Location.Reference != "debug.txt" ||
+					!removedTerminalOwner(owner(a)) || owner(a).Claims["review-correctness-complete"] ||
+					strings.Count(initial, "review fixture ") != 2 || strings.Count(initial, "launch review-clear\n") != 2 {
+					t.Fatalf("guest save failure lost custody or qualified: %+v %+v", marker, receipt)
+				}
+				assertAbsent(t, filepath.Join(path, terminalReviewerIdentityFile))
+				assertAbsent(t, filepath.Join(a.evidence(root), "review-tests"))
+				assertAbsent(t, filepath.Join(a.evidence(root), "measurement.json"))
+				run(terminalRunning, append(args, "--retry")...)
+				run(terminalRunning, args...)
+				assertAbsent(t, filepath.Join(root, "accepted"))
+				if !reflect.DeepEqual(before, read()) || trace(a) != initial ||
+					!bytes.Equal(raw, fixtureValue(os.ReadFile(filepath.Join(capture, terminalUnsavedReviewReport)))) ||
+					contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {
+					t.Fatal("guest save failure settled, lost evidence, or relaunched")
+				}
+				return
+			}
 			if scenario == "completed-capture-extract" {
 				a := assertRunning(first, []terminalAttempt{})
 				before, initial := read(), trace(a)
@@ -915,8 +966,8 @@ exec %q "$@"
 					submit(triage, refused)
 					d = replacement
 				}
-			} else if scenario == "retry-canceled-report-finding" || scenario == "cancel-completed-capture" {
-				if scenario == "cancel-completed-capture" {
+			} else if scenario == "retry-canceled-report-finding" || scenario == "cancel-completed-capture" || scenario == "cancel-completed-attach" {
+				if scenario == "cancel-completed-capture" || scenario == "cancel-completed-attach" {
 					path := filepath.Join(a.evidence(root), "review-correctness")
 					var receipt reviewReceipt
 					var status jobProcessStatus

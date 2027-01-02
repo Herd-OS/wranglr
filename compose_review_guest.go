@@ -270,13 +270,14 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 		Pre: pre, Post: post, Context: jobContext{g.req.Owner, pre.View.Checkout, p.home, composeReviewView, composeReviewPolicy},
 		ApprovalPolicy: "never", FreshHome: true, IsolatedInputs: true, Route: composeDirectReviewRoute}
 	receipt.NativeExit, _ = json.Marshal(run.Exit)
+	var reportSaveErr error
 	if run.code() == nil {
 		receipt.Root, err = readNativeEvents(g.out, true)
 		if err != nil {
 			return err
 		}
 		if terminalSuccess {
-			receipt.ReportSHA256 = g.admitTerminalReviewReport(result)
+			receipt.ReportSHA256, reportSaveErr = g.admitTerminalReviewReport(result)
 		} else {
 			report, err := readJobBytes(g.out, "result.json")
 			if err != nil {
@@ -285,29 +286,43 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 			receipt.ReportSHA256 = digestBytes(report)
 		}
 	}
-	return errors.Join(saveJSON(g.out, "native-status.json", run), saveJSON(g.out, "review.json", receipt))
+	return errors.Join(reportSaveErr, saveJSON(g.out, "native-status.json", run), saveJSON(g.out, "review.json", receipt))
 }
 
-// Publish only a complete bounded report. Any admission error leaves the
-// terminal receipt without a report digest and the transfer without a report.
-func (g composeGuestRun) admitTerminalReviewReport(path string) string {
+const terminalUnsavedReviewReport = "unsaved-review-report.json"
+
+var errComposeReviewReportSave = errors.New("guest could not save the captured native review report")
+
+// A disqualified output has no digest. Once bounded bytes have been read,
+// a staging error leaves their digest and a separate custody failure marker.
+func (g composeGuestRun) admitTerminalReviewReport(path string) (string, error) {
 	report, err := readJobBytes(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
-		return ""
+		return "", nil
+	}
+	digest := digestBytes(report)
+	saveFailure := func(err error) (string, error) {
+		// Preserve the read bytes if the diagnostic output can still be written.
+		retained := writeSyncedFile(filepath.Join(g.out, terminalUnsavedReviewReport), report)
+		return digest, errors.Join(errComposeReviewReportSave, err, retained)
 	}
 	staged, err := os.CreateTemp(filepath.Dir(g.out), ".review-report-")
 	if err != nil {
-		return ""
+		return saveFailure(err)
 	}
 	defer os.Remove(staged.Name())
 	_, err = staged.Write(report)
-	if errors.Join(err, staged.Close()) != nil {
-		return ""
+	if err := errors.Join(err, staged.Close()); err != nil {
+		return saveFailure(err)
 	}
-	if err := os.Rename(staged.Name(), filepath.Join(g.out, "result.json")); err != nil {
-		return ""
+	rename := g.renameTerminalReport
+	if rename == nil {
+		rename = os.Rename
 	}
-	return digestBytes(report)
+	if err := rename(staged.Name(), filepath.Join(g.out, "result.json")); err != nil {
+		return saveFailure(err)
+	}
+	return digest, nil
 }
 
 func composeReviewArgs(schema, result string) []string {
