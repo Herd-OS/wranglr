@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -479,10 +480,7 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 	if req.Job.Review != nil {
 		receipt = "review.json"
 	}
-	exchangeErr := e.exchange(ctx, composeTurnAction(req), req, files, scratch, map[string]int64{
-		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
-		"blocked.json": smallFileLimit, receipt: smallFileLimit, "native-status.json": smallFileLimit,
-	})
+	exchangeErr := e.receiveComposeTurn(ctx, req, files, scratch, receipt)
 	if exchangeErr != nil && !errors.Is(exchangeErr, errComposeBoundary) {
 		return exchangeErr
 	}
@@ -522,6 +520,17 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 		return err
 	}
 	return status.code()
+}
+
+func (e *composeEngine) receiveComposeTurn(ctx context.Context, req composeGuestRequest, files map[string]composeTransferFile, dir, receipt string) error {
+	return e.exchange(ctx, composeTurnAction(req), req, files, dir, composeTurnOutputs(receipt))
+}
+
+func composeTurnOutputs(receipt string) map[string]int64 {
+	return map[string]int64{
+		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
+		"blocked.json": smallFileLimit, receipt: smallFileLimit, "native-status.json": smallFileLimit,
+	}
 }
 
 func copyComposeOutput(ctx context.Context, path string, out io.Writer) error {
@@ -620,6 +629,33 @@ func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, 
 		return result.Receipt, 0, exchangeErr
 	}
 
+	if wire.Terminal != "" {
+		// Boundary failures can carry diagnostic streams without a receipt.
+		// Keep those transfers out of the terminal check evidence slots.
+		if exchangeErr != nil {
+			return result.Receipt, 0, exchangeErr
+		}
+		if err := readJSON(dir, "check.json", &result); err != nil {
+			return result.Receipt, 0, err
+		}
+		head := wire.Job.Implementation.Head
+		if result.Receipt.Revision != head || result.Receipt.TerminalDispatch != terminalCheckDispatch(wire.Terminal, e.owner.Name, wire.Position, head) {
+			return result.Receipt, 0, errors.New("terminal check transfer belongs to a different dispatch")
+		}
+		if result.Receipt.Name != wire.Check.Name || !slices.Equal(result.Receipt.Argv, wire.Check.Argv) ||
+			!result.Receipt.InputsVerified || result.Elapsed <= 0 || result.Elapsed > wire.BudgetMS {
+			return result.Receipt, 0, errors.New("terminal check receipt differs from the dispatched command or budget")
+		}
+		files, err := os.OpenRoot(dir)
+		if err != nil {
+			return result.Receipt, 0, err
+		}
+		_, verifyErr := verifyImplementationCheck(ctx, files, wire.Position, wire.Check, result.Receipt)
+		if err := errors.Join(verifyErr, files.Close()); err != nil {
+			return result.Receipt, 0, err
+		}
+	}
+
 	for _, name := range []string{out, diagnostic} {
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if exchangeErr != nil && errors.Is(err, os.ErrNotExist) {
@@ -643,8 +679,10 @@ func (e *composeEngine) runCheck(ctx context.Context, wire composeGuestRequest, 
 	if exchangeErr != nil {
 		return result.Receipt, 0, exchangeErr
 	}
-	if err := readJSON(dir, "check.json", &result); err != nil {
-		return result.Receipt, 0, err
+	if wire.Terminal == "" {
+		if err := readJSON(dir, "check.json", &result); err != nil {
+			return result.Receipt, 0, err
+		}
 	}
 	return result.Receipt, result.Elapsed, nil
 }

@@ -14,7 +14,18 @@ import (
 
 func (g composeGuestRun) prepareComposeReview(ctx context.Context) error {
 	req := g.req.Job
-	if !validComposeReviewRequest(req) || (req.Attempt == 2) != (g.state.ValidationProof != "") || g.state.Implementation == nil || g.state.Identity == nil ||
+	if !validComposeReviewRequest(req) {
+		return errors.New("invalid review assignment")
+	}
+	if t := req.Review.Terminal; t != nil {
+		if g.state.Terminal == "" || g.state.Terminal != t.Intent || g.state.Identity == nil || g.state.Implementation != nil || g.state.Session != "" || g.state.Candidate != req.Review.Candidate || req.Checkout != composeWork+"/checkout" || req.Codex != composeDiscoveryVersion {
+			return errors.New("review differs from the terminal verification seed")
+		}
+		parent, err := composeGitOutput(ctx, g.checkout(), "rev-list", "--parents", "-1", g.state.Candidate)
+		if err != nil || parent != g.state.Candidate+" "+t.Parent+"\n" {
+			return errors.New("terminal review has a different retained parent")
+		}
+	} else if (req.Attempt == 2) != (g.state.ValidationProof != "") || g.state.Implementation == nil || g.state.Identity == nil ||
 		g.state.Candidate != req.Review.Candidate || g.state.Prepared.Checkout != req.Checkout ||
 		g.state.Prepared.Codex != req.Codex || !sessionPattern.MatchString(g.state.Session) {
 		return errors.New("review differs from the fenced managed writer collection")
@@ -88,7 +99,10 @@ func (g composeGuestRun) prepareComposeReview(ctx context.Context) error {
 	if err := g.stageComposeReviewChecks(ctx, view); err != nil {
 		return err
 	}
-	authority := g.state.Implementation.Context
+	authority := implementationContext{jobContext: jobContext{Checkout: digestBytes([]byte(g.req.Owner + "/checkout")), Workdir: req.Checkout}}
+	if d.Terminal == nil {
+		authority = g.state.Implementation.Context
+	}
 	return saveJSON(g.out, "review-prepared.json", composePreparedReview{
 		SpecEntry: observer.state.SpecEntry, GitConfig: observer.state.GitConfig,
 		Authority: composeReviewGit(req, authority.Checkout, authority.Workdir),
@@ -225,23 +239,39 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	postCtx, cancelPost := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancelPost()
 	auth := removeComposeNative(filepath.Join(p.home, composeNativeAuthName))
-	var preserved error
-	if _, err := os.Lstat(result); err == nil {
-		preserved = g.admitLastMessage(result)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		preserved = err
+	terminal := req.Review.Terminal != nil
+	var reportDigest string
+	var reportSaveErr error
+	if terminal && run.Status != "launch" {
+		// Keep bounded output while the native directory still exists.
+		// Postflight and the native events determine whether it can qualify.
+		reportDigest, reportSaveErr = g.admitTerminalReviewReport(result)
 	}
-	if err := errors.Join(runErr, auth, preserved); err != nil {
-		return err
+	if !terminal {
+		var preserved error
+		if _, err := os.Lstat(result); err == nil {
+			preserved = g.admitLastMessage(result)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			preserved = err
+		}
+		if preserved != nil {
+			return errors.Join(runErr, auth, preserved)
+		}
+	}
+	if runErr != nil || auth != nil {
+		return errors.Join(runErr, auth, reportSaveErr)
 	}
 	if run.Status == "launch" {
 		return g.refuseGuestComposeReview("process_start", "native reviewer could not start")
 	}
 	post, err := g.reviewView(postCtx, p.checkout, pre.View.Checkout)
 	if err != nil || post != pre {
-		return errors.Join(err, errors.New("managed review view changed after native exit"))
+		return errors.Join(err, errors.New("managed review view changed after native exit"), reportSaveErr)
 	}
 	if err := p.checkFiles(postCtx); err != nil {
+		if reportSaveErr != nil {
+			return errors.Join(err, reportSaveErr)
+		}
 		return err
 	}
 	receipt := reviewReceipt{jobBinding: req.jobBinding, reviewIdentity: req.Review.reviewIdentity, Protocol: req.Review.Protocol,
@@ -253,15 +283,72 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	if run.code() == nil {
 		receipt.Root, err = readNativeEvents(g.out, true)
 		if err != nil {
+			if reportSaveErr != nil {
+				return errors.Join(err, reportSaveErr)
+			}
 			return err
 		}
-		report, err := readJobBytes(g.out, "result.json")
-		if err != nil {
-			return err
+		if terminal {
+			receipt.ReportSHA256 = reportDigest
+		} else {
+			report, err := readJobBytes(g.out, "result.json")
+			if err != nil {
+				return err
+			}
+			receipt.ReportSHA256 = digestBytes(report)
 		}
-		receipt.ReportSHA256 = digestBytes(report)
 	}
-	return errors.Join(saveJSON(g.out, "native-status.json", run), saveJSON(g.out, "review.json", receipt))
+	return errors.Join(reportSaveErr, saveJSON(g.out, "native-status.json", run), saveJSON(g.out, "review.json", receipt))
+}
+
+const terminalUnsavedReviewReport = "unsaved-review-report.json"
+
+var errComposeReviewReportSave = errors.New("guest could not save the captured native review report")
+
+// A disqualified output has no digest. Once bounded bytes have been read,
+// a staging error leaves their digest and a separate custody failure marker.
+func (g composeGuestRun) admitTerminalReviewReport(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", errors.Join(errComposeReviewReportSave, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > smallFileLimit {
+		return "", nil
+	}
+	read := g.readTerminalReport
+	if read == nil {
+		read = readJobBytes
+	}
+	report, err := read(filepath.Dir(path), filepath.Base(path))
+	if err != nil {
+		return "", errors.Join(errComposeReviewReportSave, err)
+	}
+	digest := digestBytes(report)
+	saveFailure := func(err error) (string, error) {
+		// Preserve the read bytes if the diagnostic output can still be written.
+		retained := writeSyncedFile(filepath.Join(g.out, terminalUnsavedReviewReport), report)
+		return digest, errors.Join(errComposeReviewReportSave, err, retained)
+	}
+	staged, err := os.CreateTemp(filepath.Dir(g.out), ".review-report-")
+	if err != nil {
+		return saveFailure(err)
+	}
+	defer os.Remove(staged.Name())
+	_, err = staged.Write(report)
+	if err := errors.Join(err, staged.Close()); err != nil {
+		return saveFailure(err)
+	}
+	rename := g.renameTerminalReport
+	if rename == nil {
+		rename = os.Rename
+	}
+	if err := rename(staged.Name(), filepath.Join(g.out, "result.json")); err != nil {
+		return saveFailure(err)
+	}
+	return digest, nil
 }
 
 func composeReviewArgs(schema, result string) []string {

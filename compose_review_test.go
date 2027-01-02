@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,12 +17,51 @@ import (
 	"time"
 )
 
+const terminalPostflightDiagnostic = "{\"diagnostic\":\"fixture nonzero last message\"}\n"
+
 func (f composeDockerFixture) captureReview(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
+	if f.reviewFault() == "terminal-launch-refusal" {
+		trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+		if err != nil {
+			return composeNativeStatus{}, err
+		}
+		if bytes.Contains(trace, []byte("review fixture complexity ")) {
+			return composeNativeStatus{Status: "launch"}, nil
+		}
+	}
 	status, err := captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
 	if err == nil {
 		switch f.reviewFault() {
 		case "input-drift":
 			err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+		case "terminal-zero-postflight":
+			trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+			if err != nil {
+				return status, err
+			}
+			if status.Status == "exit" && status.Exit != nil && *status.Exit == 0 && bytes.Contains(trace, []byte("review fixture correctness ")) {
+				err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+				if err != nil {
+					return status, err
+				}
+			}
+		case "terminal-nonzero-postflight":
+			if status.Status == "exit" && status.Exit != nil && *status.Exit == 7 {
+				err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+			}
+		case "terminal-signal", "terminal-timeout":
+			trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+			if err != nil {
+				return status, err
+			}
+			if bytes.Contains(trace, []byte("review fixture correctness ")) {
+				status.Status, status.Exit = "signal", nil
+				if f.reviewFault() == "terminal-timeout" {
+					// Inject the supervisor outcome with its measured process
+					// elapsed time, without waiting out the host reservation.
+					status.Status = "timeout"
+				}
+			}
 		case "native-interrupted":
 			status.Status, status.Exit = "canceled", nil
 		}
@@ -29,7 +70,11 @@ func (f composeDockerFixture) captureReview(ctx context.Context, cmd *exec.Cmd, 
 }
 
 func (f composeDockerFixture) reviewFault() string {
-	fault, _ := os.ReadFile(filepath.Join(filepath.Dir(f.home), "fixture-review-fault"))
+	base := filepath.Dir(f.home)
+	if filepath.Base(filepath.Dir(filepath.Dir(base))) == "terminal-acceptance" {
+		base = filepath.Dir(filepath.Dir(filepath.Dir(base)))
+	}
+	fault, _ := os.ReadFile(filepath.Join(base, "fixture-review-fault"))
 	return string(fault)
 }
 
@@ -131,9 +176,15 @@ func runManagedReviewFixture(args []string) int {
 		fixtureRoundReport(&report, fault, prompt, filepath.Dir(f.home))
 	}
 	switch fault {
+	case "terminal-blocker", "terminal-report-save", "terminal-nonzero-report-save", "terminal-empty-attach", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach", "terminal-clear-loss":
+		if pass == "correctness" {
+			if _, err := os.Stat(filepath.Join(view, "checkout", "debug.txt")); err == nil {
+				report.Findings = []reviewFinding{{reviewLocation{"source", &candidate, "debug.txt", new("1")}, "The correction includes debug.txt.", "This violates the explicit exclusion in the fixture spec.", "Remove the debug file."}}
+			}
+		}
 	case "timeout":
 		time.Sleep(30 * time.Second)
-	case "coverage-gap":
+	case "coverage-gap", "terminal-save-check", "terminal-incomplete-root":
 		if pass == "correctness" {
 			report.Coverage, report.Gaps = "incomplete", []reviewGap{{Scope: "unseen branch", Reason: "fixture gap"}}
 		}
@@ -231,8 +282,50 @@ func runManagedReviewFixture(args []string) int {
 				"The fixture copies stdout twice and omits stderr.", "The stderr path can regress without detection.", "Exercise each stream independently."}}
 		}
 	}
-	fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
+	switch {
+	case pass == "correctness" && fault == "terminal-timeout":
+		fixtureOK(os.WriteFile(args[9], bytes.Repeat([]byte{'x'}, smallFileLimit+1), 0600))
+	case pass == "correctness" && fault == "terminal-signal":
+		fixtureOK(os.Mkdir(args[9], 0700))
+	case pass == "correctness" && fault == "terminal-nonzero":
+		fmt.Fprintln(os.Stderr, "fixture native failure")
+		return 7
+	case pass == "correctness" && fault == "terminal-zero-postflight":
+		fixtureOK(os.WriteFile(args[9], []byte(terminalPostflightDiagnostic), 0600))
+	case pass == "correctness" && fault == "terminal-nonzero-report-save":
+		fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
+		fmt.Fprintln(os.Stderr, "fixture native failure")
+		return 7
+	case pass == "correctness" && fault == "terminal-nonzero-postflight":
+		fixtureOK(os.WriteFile(args[9], []byte(terminalPostflightDiagnostic), 0600))
+		fmt.Fprintln(os.Stderr, "fixture native failure")
+		return 7
+	case pass == "correctness" && fault == "terminal-empty-report":
+		fixtureOK(os.WriteFile(args[9], nil, 0600))
+	case pass == "correctness" && fault == "terminal-malformed-report":
+		fixtureOK(os.WriteFile(args[9], []byte("{"), 0600))
+	case pass == "correctness" && fault == "terminal-oversized-report":
+		raw := fixtureValue(json.Marshal(report))
+		raw = append(raw, strings.Repeat(" ", smallFileLimit+1-len(raw))...)
+		fixtureOK(os.WriteFile(args[9], raw, 0600))
+	case pass == "correctness" && fault == "terminal-missing-report":
+	case pass == "correctness" && fault == "terminal-nonregular-report":
+		fixtureOK(os.Mkdir(args[9], 0700))
+	default:
+		fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
+	}
 	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", strings.Count(previous, "review fixture ")+7)
+	if strings.Contains(f.home, "/terminal-acceptance/") {
+		root = digestBytes([]byte(f.home + pass))[:8] + root[8:]
+	}
+	if fault == "terminal-first-reused-root" && pass == "correctness" {
+		var prior terminalReviewerIdentity
+		fixtureOK(readImplementationJSON(filepath.Join(filepath.Dir(f.home), "evidence", "review-complexity"), terminalReviewerIdentityFile, &prior))
+		root = prior.Root
+	}
+	if reuse, ok := strings.CutPrefix(fault, "terminal-reuse-root:"); ok && pass == "correctness" {
+		root = reuse
+	}
 	if fault == "stale-root" {
 
 		root = fixtureID
@@ -681,14 +774,25 @@ env_key = "WRANGLR_INTENTIONALLY_ABSENT"
 func (f composeDockerFixture) reviewCaptureFault() error {
 	fault := f.reviewFault()
 	switch fault {
+	case "terminal-clear-loss":
+		var receipt reviewReceipt
+		if err := readImplementationJSON(filepath.Join(f.home, terminalReviewCaptureDir), "review.json", &receipt); err != nil {
+			return err
+		}
+		if receipt.Pass == "correctness" {
+			return errors.New("fixture lost terminal review clear acknowledgement")
+		}
 	case "cleanup-uncertain":
 		return fmt.Errorf("fixture lost review clear acknowledgement")
-	case "missing-capture", "tampered-capture", "tampered-receipt":
-		stages, err := filepath.Glob(filepath.Join(f.home, "review-receipt-*"))
-		if err != nil || len(stages) != 1 {
-			return fmt.Errorf("fixture could not identify the single pending review capture: %v", err)
+	case "missing-capture", "tampered-capture", "tampered-receipt", "terminal-unauthenticated-review":
+		dir := filepath.Join(f.home, terminalReviewCaptureDir)
+		if fault != "terminal-unauthenticated-review" {
+			stages, err := filepath.Glob(filepath.Join(f.home, "review-receipt-*"))
+			if err != nil || len(stages) != 1 {
+				return fmt.Errorf("fixture could not identify the single pending review capture: %v", err)
+			}
+			dir = stages[0]
 		}
-		dir := stages[0]
 		switch fault {
 		case "missing-capture":
 			return os.Remove(filepath.Join(dir, "result.json"))
@@ -699,7 +803,14 @@ func (f composeDockerFixture) reviewCaptureFault() error {
 			if err := readImplementationJSON(dir, "review.json", &receipt); err != nil {
 				return err
 			}
-			receipt.Protocol.Ordinal++
+			if fault == "terminal-unauthenticated-review" {
+				if receipt.Pass != "correctness" {
+					return nil
+				}
+				receipt.Root = fixtureID
+			} else {
+				receipt.Protocol.Ordinal++
+			}
 			return saveJSON(dir, "review.json", receipt)
 		}
 	}

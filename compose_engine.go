@@ -83,6 +83,11 @@ type composeEngine struct {
 	owner               composeOwner
 	authOwner           composeAuthOwner
 	reviewOperation     string
+	terminalVolume      bool
+	beforeVolumeCreate  func()
+	volumeClaimSync     func(string) error
+
+	terminalReviewAttached func(string)
 }
 
 func newComposeEngine(dir string, s composeSettings) (composeEngine, error) {
@@ -129,6 +134,9 @@ func (e composeEngine) dockerOutput(ctx context.Context, args ...string) (string
 		cmd.Stderr = &stderr
 	}
 	if err := cmd.Run(); err != nil || out.truncated {
+		if e.terminalVolume && len(args) >= 2 && args[0] == "volume" && args[1] == "create" && cmd.Process == nil {
+			return "", errors.Join(errDockerVolumeCreateNotStarted, err)
+		}
 		if networkCreate {
 			return "", &networkCreateError{
 				status: networkCreateStatus(cmd, err), stdoutOverflow: out.truncated,
@@ -248,8 +256,7 @@ func lockComposeOwner(evidence, id string, s composeSettings, strict bool) (comp
 			err = readJSON(dir, composeJournal, &e.owner)
 		}
 		if mkdir == nil && errors.Is(err, os.ErrNotExist) {
-			nonce := rand.Text()
-			e.owner = composeOwner{Binding: id, Nonce: nonce, Name: composeOwnerName(evidence, nonce), Image: s.Image, Claims: map[string]bool{}}
+			e.owner = newComposeOwner(evidence, id, s.Image)
 			err = e.save()
 		}
 		if err == nil && (e.owner.Binding != id || e.owner.Image != s.Image || e.owner.Nonce == "" ||
@@ -264,14 +271,26 @@ func lockComposeOwner(evidence, id string, s composeSettings, strict bool) (comp
 	return e, closeOwner, nil
 }
 
+func newComposeOwner(evidence, id, image string) composeOwner {
+	nonce := rand.Text()
+	return composeOwner{Binding: id, Nonce: nonce, Name: composeOwnerName(evidence, nonce), Image: image, Claims: map[string]bool{}}
+}
+
 func composeOwnerName(evidence, nonce string) string {
 	return "wranglr-" + digestBytes([]byte(evidence + "\x00" + nonce))[:32]
 }
 
 func (e *composeEngine) bindDaemon(ctx context.Context) error {
+	return e.bindExpectedDaemon(ctx, "")
+}
+
+func (e *composeEngine) bindExpectedDaemon(ctx context.Context, expected string) error {
 	daemon, err := e.dockerOutput(ctx, "info", "--format", "{{.ID}}")
 	if err != nil || daemon == "" || strings.ContainsAny(daemon, " \r\n\t") {
 		return errors.New("local Docker daemon identity is unavailable")
+	}
+	if expected != "" && expected != daemon {
+		return errors.New("local Docker daemon differs from the approved boundary")
 	}
 	if e.owner.Daemon == daemon {
 		return nil
@@ -502,6 +521,24 @@ func (e composeEngine) verifyContainerMounts(r composeResource, action string, r
 	return nil
 }
 
+var errDockerVolumeCreateNotStarted = errors.New("terminal Docker volume creation process did not start")
+
+func (e *composeEngine) saveTerminalVolumeClaim() error {
+	if err := replaceJSONFile(e.dir, composeJournal, ".owner-", e.owner, true); err != nil {
+		return err
+	}
+	if e.volumeClaimSync != nil {
+		return e.volumeClaimSync(e.dir)
+	}
+	return syncDirectory(e.dir)
+}
+
+func (e *composeEngine) rollbackUnstartedClaim(claim *composeClaim, cause error) error {
+	// If rollback is interrupted, a visible claim still fences replay.
+	*claim = composeClaim{}
+	return errors.Join(cause, e.save())
+}
+
 func (e *composeEngine) allocate(ctx context.Context, kind string, claim *composeClaim) error {
 	if claim.Name != "" {
 		if claim.ID == "" {
@@ -516,14 +553,24 @@ func (e *composeEngine) allocate(ctx context.Context, kind string, claim *compos
 		return errors.New("managed Compose resource name is occupied or cannot be checked")
 	}
 	claim.Name = name
-	if err := e.save(); err != nil {
+	if e.terminalVolume && kind == "volume" {
+		if err := e.saveTerminalVolumeClaim(); err != nil {
+			return e.rollbackUnstartedClaim(claim, err)
+		}
+	} else if err := e.save(); err != nil {
 		return err
 	}
 	args := []string{kind, "create", "--label", composeOwnerLabel + "=" + e.owner.Name}
 	if kind == "network" {
 		args = append(args, "--driver", "bridge")
 	}
+	if kind == "volume" && e.beforeVolumeCreate != nil {
+		e.beforeVolumeCreate()
+	}
 	if _, err := e.dockerOutput(ctx, append(args, name)...); err != nil {
+		if errors.Is(err, errDockerVolumeCreateNotStarted) {
+			return e.rollbackUnstartedClaim(claim, err)
+		}
 		return err
 	}
 	r, err := e.inspectResource(ctx, kind, *claim)
@@ -787,7 +834,11 @@ func (e composeEngine) composeFile(action, name string) ([]byte, error) {
 	return json.Marshal(model)
 }
 
-func (e *composeEngine) run(ctx context.Context, action string, input *os.File, output io.Writer) (runErr error) {
+func (e *composeEngine) run(ctx context.Context, action string, input *os.File, output io.Writer) error {
+	return e.runWithAttach(ctx, action, input, output, nil)
+}
+
+func (e *composeEngine) runWithAttach(ctx context.Context, action string, input *os.File, output io.Writer, attached func() (context.Context, error)) (runErr error) {
 	if e.owner.Container.Name != "" || e.owner.Permanent {
 		return errors.New("managed Compose has a closed or pending container claim")
 	}
@@ -857,6 +908,14 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 	}
 	cmd := e.dockerCommand(ctx, "container", "start", "--attach", "--interactive", r.ID)
 	attachErr := runComposeAttach(cmd, input, output)
+	stopParent := context.Background()
+	if attachErr == nil && attached != nil {
+		ctx, err = attached()
+		if err != nil {
+			return err
+		}
+		stopParent = ctx
+	}
 	post, err := e.inspectResource(ctx, "container", e.owner.Container)
 	if attachErr != nil {
 		failure := composeOfflineFailure(post.State.ExitCode)
@@ -868,12 +927,18 @@ func (e *composeEngine) run(ctx context.Context, action string, input *os.File, 
 			defer cancel()
 			return errors.Join(failure, e.remove(stopCtx, "container", &e.owner.Container, false))
 		}
-		return fmt.Errorf("Compose transport failed before boundary results were confirmed: %w", attachErr)
+		failureErr := fmt.Errorf("Compose transport failed before boundary results were confirmed: %w", attachErr)
+		if attached != nil && cmd.Process != nil {
+			// The Docker start client ran. Even an empty archive can now
+			// represent failed guest custody, rather than a refused dispatch.
+			return errors.Join(failureErr, errTerminalAttachUnconfirmed)
+		}
+		return failureErr
 	}
 	if err != nil || post.State.Status != "exited" || post.State.Pid != 0 || post.State.ExitCode != 0 {
 		return errors.New("Compose operation did not exit successfully with observed PID zero")
 	}
-	stopCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	stopCtx, cancel := context.WithTimeout(stopParent, stopTimeout)
 	defer cancel()
 	return e.remove(stopCtx, "container", &e.owner.Container, false)
 }

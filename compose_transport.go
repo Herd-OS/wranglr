@@ -24,6 +24,13 @@ var errComposeModelTools = errors.New("job image is missing verified Codex model
 type composeBoundaryFailure struct {
 	ReadOnlyMount, RoleConflict, AuthRefresh, ModelTools bool
 	Offline                                              composeOfflineFailure
+	ReviewReportSave                                     bool `json:",omitempty"`
+}
+
+func readComposeBoundaryFailure(dir string) (composeBoundaryFailure, error) {
+	var marker composeBoundaryFailure
+	err := readJSON(dir, composeBoundaryErrorFile, &marker)
+	return marker, err
 }
 
 // Offline guest diagnostics carry only a fixed phase code. Early failures can
@@ -84,14 +91,16 @@ func composeOfflineOperation(action string) bool {
 }
 
 type composeGuestRequest struct {
-	Version  int
-	Proof    recipeRequest
-	Job      jobRequest
-	Owner    string
-	Check    implementationCheck
-	Position int
-	BudgetMS int64
-	Review   *composePreparedReview `json:",omitempty"`
+	Terminal     string                `json:",omitempty"`
+	TerminalPlan []implementationCheck `json:",omitempty"`
+	Version      int
+	Proof        recipeRequest
+	Job          jobRequest
+	Owner        string
+	Check        implementationCheck
+	Position     int
+	BudgetMS     int64
+	Review       *composePreparedReview `json:",omitempty"`
 }
 
 type composeTransferFile struct {
@@ -208,6 +217,23 @@ func composeLocalFile(path string) composeTransferFile {
 }
 
 func (e *composeEngine) exchange(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64) error {
+	return e.exchangeArchive(ctx, action, req, files, output, allowed, nil, nil)
+}
+
+const composeOutputArchive = "output.tar"
+
+var errTerminalAttachUnconfirmed = errors.New("terminal review attach started without a confirmed result")
+
+func completeComposeArchive(archive *os.File, size int64) (bool, error) {
+	var footer, empty [1024]byte // Two terminating tar blocks.
+	if size < int64(len(footer)) {
+		return false, nil
+	}
+	_, err := archive.ReadAt(footer[:], size-int64(len(footer)))
+	return err == nil && bytes.Equal(footer[:], empty[:]), err
+}
+
+func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64, attachedArchive func(string) context.Context, receivedArchive func(*os.File, map[string]int64) error) error {
 	scratch, err := os.MkdirTemp(e.dir, "transfer-")
 	if err != nil {
 		return err
@@ -232,12 +258,25 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 	if _, err := input.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(filepath.Join(scratch, "output.tar"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	archiveDir := scratch
+	if receivedArchive != nil {
+		// The terminal caller owns the archive through extraction and durable
+		// binding. Transfer scratch cleanup must leave that copy intact.
+		archiveDir = output
+	}
+	out, err := os.OpenFile(filepath.Join(archiveDir, composeOutputArchive), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
-	if err := e.run(ctx, action, input, &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}); err != nil {
+	var attached func() (context.Context, error)
+	if attachedArchive != nil {
+		attached = func() (context.Context, error) {
+			finalize := attachedArchive(out.Name())
+			return finalize, errors.Join(out.Sync(), syncDirectory(archiveDir), finalize.Err())
+		}
+	}
+	if err := e.runWithAttach(ctx, action, input, &composeLimitedWriter{w: out, left: composeTransferLimit + (1 << 20)}, attached); err != nil {
 		return err
 	}
 	if composeOfflineOperation(action) || action == composeReviewTurn {
@@ -249,23 +288,22 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 		if err != nil {
 			return err
 		}
-		var footer, empty [1024]byte // Two terminating tar blocks.
-		if info.Size() < int64(len(footer)) {
-			return fmt.Errorf("managed guest returned no complete %s evidence archive", phase)
-		}
-		if _, err := out.ReadAt(footer[:], info.Size()-int64(len(footer))); err != nil || !bytes.Equal(footer[:], empty[:]) {
+		if complete, _ := completeComposeArchive(out, info.Size()); !complete {
 			return fmt.Errorf("managed guest returned no complete %s evidence archive", phase)
 		}
 	}
 	if _, err := out.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
+	inventory := map[string]int64{composeBoundaryErrorFile: smallFileLimit}
+	maps.Copy(inventory, allowed)
+	if receivedArchive != nil {
+		return receivedArchive(out, inventory)
+	}
 	received := filepath.Join(scratch, "received")
 	if err := os.Mkdir(received, 0700); err != nil {
 		return err
 	}
-	inventory := map[string]int64{composeBoundaryErrorFile: smallFileLimit}
-	maps.Copy(inventory, allowed)
 	var metrics *composeTaskEvidence
 	if action == "check" || action == "proof-validate" {
 		metrics = new(composeTaskEvidence)
@@ -282,8 +320,8 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 		name := entry.Name()
 		if name == composeBoundaryErrorFile {
 			boundaryFailure = errComposeBoundary
-			var marker composeBoundaryFailure
-			if err := readJSON(received, name, &marker); err != nil {
+			marker, err := readComposeBoundaryFailure(received)
+			if err != nil {
 				return err
 			}
 			if marker.ReadOnlyMount {

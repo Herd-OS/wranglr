@@ -146,14 +146,15 @@ type implementationResult struct {
 }
 
 type implementationCheckReceipt struct {
-	Name           string               `json:"name"`
-	Argv           []string             `json:"argv"`
-	Revision       string               `json:"revision"`
-	Status         string               `json:"status"`
-	Exit           json.RawMessage      `json:"exit"`
-	Stdout         implementationStream `json:"stdout"`
-	Stderr         implementationStream `json:"stderr"`
-	InputsVerified bool                 `json:"tracked_inputs_verified"`
+	TerminalDispatch string               `json:"terminal_dispatch_sha256,omitempty"`
+	Name             string               `json:"name"`
+	Argv             []string             `json:"argv"`
+	Revision         string               `json:"revision"`
+	Status           string               `json:"status"`
+	Exit             json.RawMessage      `json:"exit"`
+	Stdout           implementationStream `json:"stdout"`
+	Stderr           implementationStream `json:"stderr"`
+	InputsVerified   bool                 `json:"tracked_inputs_verified"`
 }
 
 type implementationStream struct {
@@ -334,6 +335,9 @@ func syncImplementationInventory(dir, operation string, req jobRequest, saved bo
 		allowed["blocked.json"] = smallFileLimit
 		if req.Review != nil {
 			allowed["review.json"] = smallFileLimit
+			if req.Review.Terminal != nil {
+				allowed[terminalReviewerIdentityFile] = smallFileLimit
+			}
 			if req.Review.Protocol.Version == managedReviewVersion {
 				allowed[managedReviewCleanupFile] = smallFileLimit
 			}

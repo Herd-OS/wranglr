@@ -25,8 +25,11 @@ const (
 )
 
 type composeGuestState struct {
-	FinalRepair     string `json:",omitempty"`
-	StagesSHA256    string `json:",omitempty"`
+	Terminal        string                `json:",omitempty"`
+	TerminalPlan    []implementationCheck `json:",omitempty"`
+	TerminalNext    int                   `json:",omitempty"`
+	FinalRepair     string                `json:",omitempty"`
+	StagesSHA256    string                `json:",omitempty"`
 	ValidationGrant string
 	ValidationProof string
 	Owner           string
@@ -62,6 +65,9 @@ type composeGuestRun struct {
 	authOwner     composeAuthOwner
 	reviewViewDir string
 	reviewMount   func(context.Context, composeDiscovery, jobRequest) error
+
+	readTerminalReport   func(string, string) ([]byte, error)
+	renameTerminalReport func(string, string) error
 }
 
 func (c cli) composeGuest(action string) error {
@@ -199,7 +205,8 @@ func (c cli) runComposeGuest(g composeGuestRun) (err error) {
 		phase = composeGuestTransfer
 		if err := saveJSON(g.out, composeBoundaryErrorFile, composeBoundaryFailure{ReadOnlyMount: errors.Is(err, errComposeReadOnlyMount),
 			AuthRefresh: errors.Is(err, errComposeAuthRefresh), RoleConflict: errors.Is(err, errComposeRoleConflict),
-			ModelTools: errors.Is(err, errComposeModelTools), Offline: offline}); err != nil {
+			ModelTools: errors.Is(err, errComposeModelTools), Offline: offline,
+			ReviewReportSave: errors.Is(err, errComposeReviewReportSave)}); err != nil {
 			return err
 		}
 	}

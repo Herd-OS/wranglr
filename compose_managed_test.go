@@ -1552,8 +1552,15 @@ func runManagedDockerFixture(args []string) error {
 	args = args[4:]
 	switch args[0] {
 	case "info":
+		if f.reviewFault() == "terminal-wrong-daemon" {
+			fmt.Println("fixture-other-daemon")
+			return nil
+		}
 		fmt.Println("fixture-daemon")
 	case "version":
+		if f.reviewFault() == "terminal-readiness" {
+			return errors.New("fixture interrupted before terminal resource dispatch")
+		}
 		fmt.Println("29.0.0")
 	case "image":
 		if len(args) != 5 || args[1] != "inspect" || args[2] != "--format" {
@@ -1709,6 +1716,27 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 				return err
 			}
 		}
+		if fault := f.reviewFault(); obj.Action == composeReviewTurn && (fault == "terminal-attach-loss" || fault == "terminal-partial-attach") {
+			trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+			if err != nil {
+				return err
+			}
+			if bytes.Contains(trace, []byte("review fixture correctness ")) {
+				if fault == "terminal-partial-attach" {
+					obj.State.Status, obj.State.Pid, obj.State.ExitCode = "exited", 0, 0
+					if err := saveJSON(f.home, path, obj); err != nil {
+						return err
+					}
+					log, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
+					if err != nil {
+						return err
+					}
+					_, err = fmt.Fprintln(log, "fixture persisted guest exited with status 0 before attach failure")
+					return errors.Join(err, log.Close(), errors.New("fixture lost attach after sending review entries without a footer"))
+				}
+				return errors.New("fixture lost attach acknowledgement after sending the complete review archive")
+			}
+		}
 		if obj.Action == composeReviewTurn && f.reviewFault() == "transport-loss" {
 			return errors.New("fixture lost review acknowledgement after native execution")
 		}
@@ -1734,6 +1762,9 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 		obj.State.Status, obj.State.Pid = "exited", 0
 		return saveJSON(f.home, path, obj)
 	case "rm":
+		if kind == "volume" && f.reviewFault() == "terminal-lost-removal" {
+			return errors.New("fixture refuses terminal volume removal")
+		}
 		if read != nil || (kind == "volume" && obj.Name != last || kind != "volume" && obj.ID != last) {
 			return errors.New("wrong resource removal target")
 		}
@@ -2015,6 +2046,9 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	g := composeGuestRun{dir: dir, action: action, codex: exe, nativeDir: filepath.Join(f.home, "fake-tmpfs"),
 		reviewViewDir: filepath.Join(dir, filepath.Base(composeReviewView)),
 		reviewMount: func(ctx context.Context, p composeDiscovery, req jobRequest) error {
+			if f.reviewFault() == "terminal-preparation-refusal" {
+				return errComposeReadOnlyMount
+			}
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-review-mount-refusal")); err == nil {
 				return errComposeReadOnlyMount
 			}
@@ -2113,6 +2147,37 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 			}
 		}
 		return chown(path, uid)
+	}
+	if action == composeReviewTurn && f.reviewFault() == "terminal-report-read" {
+		g.readTerminalReport = func(dir, name string) ([]byte, error) {
+			var report reviewResult
+			if err := readImplementationJSON(dir, name, &report); err != nil {
+				return nil, err
+			}
+			if report.Pass == "correctness" && len(report.Findings) == 1 {
+				return nil, syscall.EIO
+			}
+			return readJobBytes(dir, name)
+		}
+	}
+	if fault := f.reviewFault(); action == composeReviewTurn && (fault == "terminal-report-save" || fault == "terminal-nonzero-report-save" || fault == "terminal-empty-attach") {
+		g.renameTerminalReport = func(source, destination string) error {
+			var report reviewResult
+			if err := readImplementationJSON(filepath.Dir(source), filepath.Base(source), &report); err != nil {
+				return err
+			}
+			if report.Pass == "correctness" && len(report.Findings) == 1 && report.Findings[0].Location.Reference == "debug.txt" {
+				if fault == "terminal-empty-attach" {
+					// A directory at the marker name makes the guest's atomic
+					// boundary-marker save fail before it can write an archive.
+					if err := os.Mkdir(filepath.Join(filepath.Dir(destination), composeBoundaryErrorFile), 0700); err != nil {
+						return err
+					}
+				}
+				return errors.New("fixture refused report rename")
+			}
+			return os.Rename(source, destination)
+		}
 	}
 	g.process = func(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
 		if !realCredentials {
@@ -2217,10 +2282,22 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	}
 	var truncated bytes.Buffer
 	truncate := action == composeReviewTurn && f.reviewFault() == "truncated-transfer"
+	if action == composeReviewTurn && f.reviewFault() == "terminal-partial-attach" {
+		trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+		if err != nil {
+			return err
+		}
+		truncate = bytes.Contains(trace, []byte("review fixture complexity "))
+	}
 	if truncate {
 		output = &truncated
 	}
-	err = (cli{in: os.Stdin, out: output, err: os.Stderr}).runComposeGuest(g)
+	switch fault := f.reviewFault(); {
+	case action == "check" && (fault == "terminal-save-check" || fault == "terminal-stale-check" || fault == "terminal-wrong-position" || fault == "terminal-wrong-intent" || fault == "terminal-failed-transfer" || fault == "terminal-wrong-check-metadata"):
+		err = f.terminalCheckTransfer(g, output)
+	default:
+		err = (cli{in: os.Stdin, out: output, err: os.Stderr}).runComposeGuest(g)
+	}
 	if truncate && err == nil {
 		if truncated.Len() < 1024 {
 			return errors.New("fixture did not capture a complete review transfer")

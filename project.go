@@ -466,6 +466,17 @@ func saveJSON(dir, name string, value any) error {
 }
 
 func replaceJSON(dir, name, prefix string, value any, durable bool) error {
+	if err := replaceJSONFile(dir, name, prefix, value, durable); err != nil {
+		return err
+	}
+	if durable {
+		return syncDirectory(dir)
+	}
+	return nil
+}
+
+// replaceJSONFile syncs the file when requested. The caller owns the directory sync.
+func replaceJSONFile(dir, name, prefix string, value any, durable bool) error {
 	file, err := os.CreateTemp(dir, prefix)
 	if err != nil {
 		return err
@@ -488,11 +499,5 @@ func replaceJSON(dir, name, prefix string, value any, durable bool) error {
 	if err := errors.Join(syncErr, file.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), filepath.Join(dir, name)); err != nil {
-		return err
-	}
-	if durable {
-		return syncDirectory(dir)
-	}
-	return nil
+	return os.Rename(file.Name(), filepath.Join(dir, name))
 }

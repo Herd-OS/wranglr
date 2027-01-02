@@ -90,9 +90,10 @@ func (v reviewVerdict) accepted() bool {
 }
 
 type reviewDispatch struct {
-	Protocol    reviewProtocol `json:"managed_review,omitzero"`
-	CheckNames  []string       `json:"approved_check_names,omitempty"`
-	SaveContext bool           `json:"save_context,omitempty"`
+	Terminal    *terminalReviewSource `json:"terminal_source,omitempty"`
+	Protocol    reviewProtocol        `json:"managed_review,omitzero"`
+	CheckNames  []string              `json:"approved_check_names,omitempty"`
+	SaveContext bool                  `json:"save_context,omitempty"`
 	reviewIdentity
 	RoleFile        string     `json:"role_file"`
 	SkillFile       string     `json:"skill_file"`
