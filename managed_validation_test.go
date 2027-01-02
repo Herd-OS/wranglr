@@ -190,14 +190,46 @@ func sealValidationFixture(t *testing.T, b planningBrief, scenario string) appro
 	return sealed
 }
 
+func matchesSimulatedCheck(output string, argv []string, candidate string) bool {
+	fields := strings.Split(output, "\x00")
+	return slices.Equal(fields[:len(fields)-1], argv) && fields[len(fields)-1] == candidate+"\n"
+}
+
+func TestSimulatedImageCheckArguments(t *testing.T) {
+	dir := t.TempDir()
+	git(t, dir, "init", "-q", "-b", "topic")
+	mkdir(t, filepath.Join(dir, "scripts"))
+	write(t, filepath.Join(dir, "scripts", "check-cli-offline"), "#!/bin/sh\n", 0700)
+	commitPlanningFixture(t, dir, "candidate", ".")
+	head := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+	for _, tc := range []struct {
+		name  string
+		check implementationCheck
+		extra []string
+	}{
+		{"extra after probe", repairCheckPlan[0], []string{"extra"}},
+		{"empty after probe", repairCheckPlan[0], []string{""}},
+		{"empty instead of absent", repairCheckPlan[2], []string{""}},
+		{"ordered arguments", repairCheckPlan[1], []string{"two words", "", "last\nline"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			argv := slices.Concat(tc.check.Argv, tc.extra)
+			cmd := exec.Command("/bin/sh", append([]string{"-ec", simulatedImageCheck}, argv...)...)
+			cmd.Dir = dir
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+			output := string(fixtureValue(cmd.Output()))
+			if !matchesSimulatedCheck(output, argv, head) || matchesSimulatedCheck(output, tc.check.Argv, head) {
+				t.Fatalf("observed %q, want argv %q distinct from %q at HEAD %s", output, argv, tc.check.Argv, head)
+			}
+		})
+	}
+}
+
 func assertSimulatedCheckInputs(t *testing.T, collect, candidate string) {
 	t.Helper()
 	for j, check := range repairCheckPlan[:3] {
 		output := contents(t, filepath.Join(collect, implementationLog(j, "stdout")))
-		// The simulated image prints the executable, optional argument and Git HEAD.
-		var argv [2]string
-		copy(argv[:], check.Argv)
-		if len(check.Argv) > len(argv) || output != fmt.Sprintf("%s %s %s\n", argv[0], argv[1], candidate) {
+		if !matchesSimulatedCheck(output, check.Argv, candidate) {
 			t.Fatalf("%s observed %q, want argv %q and HEAD %s", check.Name, output, check.Argv, candidate)
 		}
 	}
