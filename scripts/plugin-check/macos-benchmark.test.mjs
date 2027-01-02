@@ -34,7 +34,16 @@ function fixture(t) {
   const commands = {
     git: 'test "$*" = "rev-parse --verify HEAD"\necho "$ACTUAL"',
     npm: 'test "$*" = --version\necho 11.20.0',
-    date: 'test "$*" = +%s\necho clock >> "$TRACE"\nif test -e "$TRACE.start"; then echo 109; else touch "$TRACE.start"; echo 100; fi',
+    date: `test "$*" = +%s
+if test -e "$TRACE.start"; then
+  phase=end; value=109
+else
+  touch "$TRACE.start"
+  phase=start; value=100
+fi
+echo "clock $phase" >> "$TRACE"
+if test "$FAIL_CLOCK" = "$phase"; then exit 33; fi
+echo "$value"`,
     gofmt: 'echo "gofmt $*" >> "$TRACE"',
     mktemp: 'mkdir "$TRACE.out"\necho "$TRACE.out"',
     go: `case "$1" in
@@ -83,8 +92,9 @@ fi`,
     assert.equal(result.signal, null);
     return result;
   }
-  function check(lane = 'serial', fail = '', status = 0) {
+  function check(lane = 'serial', fail = '', status = 0, failClock = '') {
     env.FAIL = fail;
+    env.FAIL_CLOCK = failClock;
     writeFileSync(join(dir, 'fail'), fail + '\n');
     writeFileSync(env.TRACE, '');
     rmSync(env.TRACE + '.start', { force: true });
@@ -146,7 +156,7 @@ for (const lane of ['serial', '0', '1']) {
         assert.match(stderr, /invalid benchmark measurement .*reason=cache/);
         if (lane === 'serial') expected.push(ordinary, ...smoke);
       } else {
-        expected.push('clock', suite, 'clock');
+        expected.push('clock start', suite, 'clock end');
       }
       if (lane !== '1' && !fail) expected.push(...smoke);
       if (fail === 'build') expected.push(...smoke.slice(0, 2));
@@ -162,6 +172,21 @@ for (const lane of ['serial', '0', '1']) {
         `benchmark suite lane=${lane} testcache=cleared start=100`,
         `benchmark suite lane=${lane} elapsed=9 exit=${fail === 'suite' ? 42 : 0}`,
       ]);
+    }
+    for (const phase of ['start', 'end']) {
+      for (const [fail, suiteStatus] of [['', 0], ['suite', 42]]) {
+        if (phase === 'start' && lane !== 'serial' && fail) continue;
+        const { stdout, stderr, trace } = check(lane, fail, lane === 'serial' ? suiteStatus : 33, phase);
+        const expected = [...before, 'go clean -testcache', 'clock start'];
+        if (phase === 'end') expected.push(suite, 'clock end');
+        else if (lane === 'serial') expected.push(ordinary);
+        if (lane === 'serial' && !fail) expected.push(...smoke);
+        assert.deepEqual(trace, expected);
+        assert.match(stderr, new RegExp(`invalid benchmark measurement lane=${lane} reason=clock`));
+        assert.deepEqual(stdout.match(/^benchmark suite .*$/gm) ?? [], phase === 'start' ? [] : [
+          `benchmark suite lane=${lane} testcache=cleared start=100`,
+        ]);
+      }
     }
     if (lane === 'serial') {
       const failed = check(lane, 'clean-suite', 42);
