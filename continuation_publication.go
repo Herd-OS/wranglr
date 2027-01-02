@@ -45,12 +45,16 @@ type continuationObservation struct {
 }
 
 func (o continuationObservation) check(draft continuationDraft, dest draftIntent, base, head string) error {
+	return o.checkOpenPR(draft, dest, base, head, true)
+}
+
+func (o continuationObservation) checkOpenPR(draft continuationDraft, dest draftIntent, base, head string, wantDraft bool) error {
 	if draft.RepositoryID <= 0 || draft.Number <= 0 || !nonblank(draft.NodeID) ||
 		draft.URL != fmt.Sprintf("https://%s/pull/%d", dest.Repository, draft.Number) ||
 		o.Draft != draft || o.Repository != dest.Repository || o.BaseRepositoryID != draft.RepositoryID ||
 		o.TopicRepositoryID != draft.RepositoryID || o.BaseRef != dest.BaseRef || o.TopicRef != dest.TopicRef ||
 		!strings.HasPrefix(o.DefaultRef, "refs/heads/") || o.DefaultRef == "refs/heads/" ||
-		o.DefaultRef == dest.TopicRef || dest.BaseRef == dest.TopicRef || o.State != "open" || !o.IsDraft ||
+		o.DefaultRef == dest.TopicRef || dest.BaseRef == dest.TopicRef || o.State != "open" || o.IsDraft != wantDraft ||
 		o.Base != base || o.GitBase != base || o.Topic != head || o.GitTopic != head {
 		return errors.New("Git and GitHub must agree on the pinned open draft, repository, exact base and topic")
 	}
@@ -111,6 +115,14 @@ func observePublicationDraft(ctx context.Context, dest draftIntent, draft contin
 type publicationRead func(context.Context, string, string, any) error
 
 func readPublicationDraft(ctx context.Context, dest draftIntent, draft continuationDraft, read publicationRead, retainRepository bool) (continuationObservation, publicationPull, error) {
+	o, pr, err := readPublicationIdentity(ctx, dest, draft, read, retainRepository)
+	if err == nil {
+		err = observeContinuationGit(ctx, dest, &o)
+	}
+	return o, pr, err
+}
+
+func readPublicationIdentity(ctx context.Context, dest draftIntent, draft continuationDraft, read publicationRead, retainRepository bool) (continuationObservation, publicationPull, error) {
 	var o continuationObservation
 	var pr publicationPull
 	host, repo, _ := strings.Cut(dest.Repository, "/")
@@ -145,8 +157,7 @@ func readPublicationDraft(ctx context.Context, dest draftIntent, draft continuat
 	if pr.Base.Repo.FullName != repo || pr.Head.Repo.FullName != repo || repository.FullName != repo {
 		return o, pr, errors.New("GitHub base and head must belong to the pinned repository")
 	}
-	err := observeContinuationGit(ctx, dest, &o)
-	return o, pr, err
+	return o, pr, nil
 }
 
 func observeContinuationGit(ctx context.Context, dest draftIntent, o *continuationObservation) error {
@@ -160,6 +171,10 @@ func observeContinuationGit(ctx context.Context, dest draftIntent, o *continuati
 	if err != nil {
 		return err
 	}
+	return parseContinuationRefs(data, dest, o)
+}
+
+func parseContinuationRefs(data []byte, dest draftIntent, o *continuationObservation) error {
 	for row := range strings.SplitSeq(strings.TrimSuffix(string(data), "\n"), "\n") {
 		oid, ref, ok := strings.Cut(row, "\t")
 		if !ok || !revisionPattern.MatchString(oid) {

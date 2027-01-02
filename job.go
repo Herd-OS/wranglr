@@ -26,6 +26,7 @@ const jobUsage = `Usage: wranglr job run JOB_ID [--checkpoint | --implement]
        wranglr job repair-before-draft ORIGINAL_JOB < decision.json
        wranglr job open-managed-draft JOB_ID < draft.json
        wranglr job finalize-managed-draft ORIGINAL_JOB
+       wranglr job observe-draft-ci (draft | follow-up) < ci.json
        wranglr job verify-managed-draft-handoff ORIGINAL_JOB < handoff.json
        wranglr job close-reviewed-continuation JOB_ID [--inspect]
        wranglr job update-reviewed-draft < inspection.json
@@ -57,6 +58,8 @@ func (c cli) job(args []string) int {
 			run = executeJobMode
 		}
 		return c.repairBeforeDraft(args[1], run)
+	case len(args) == 2 && args[0] == "observe-draft-ci" && (args[1] == "draft" || args[1] == "follow-up"):
+		return c.observeDraftCI(args[1])
 	case len(args) == 2 && args[0] == "verify-managed-draft-handoff":
 		return c.verifyManagedDraftHandoff(args[1])
 	case len(args) == 2 && args[0] == "finalize-managed-draft":

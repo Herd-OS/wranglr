@@ -452,13 +452,39 @@ func testForwardCleanup(t *testing.T, f fixture, p approvedPlan, out jobOutcome,
 				t.Fatal("wrong cleanup receipt")
 			}
 			snap := history()
-			handoff := func(base, disposition string) bool {
+			runHandoff := func(base, disposition string, failed bool) bool {
+				g := planningGit{dir: r.endpoint, bare: true}
+				merge := strings.TrimSpace(fixtureValue(g.input("CI checkout", p.GitIdentity.environment(), "commit-tree", result.Final+"^{tree}", "-p", base, "-p", result.Final)))
+				sim := rawCIFixture(t, ciDelivery{
+					Destination: *p.DraftIntent, Store: store, PR: result.Draft, Draft: new(true),
+					Original: p.BaseID, Base: base, Head: result.Final,
+				}, merge)
+				if failed {
+					sim.fail(4)
+				}
 				o := result.Effect.After
 				o.Refs.Base, o.Refs.GitBase, o.Proof = base, base, nil
-				h := draftHandoff{Initial: result, Observation: o, Appendix: result.Appendix, Source: result.Final, Disposition: disposition}
+				h := draftHandoff{Policy: sim.Policy, Initial: result, Observation: o, Appendix: result.Appendix, Source: result.Final, Disposition: disposition}
 				var output, diag strings.Builder
-				command := cli{in: strings.NewReader(string(fixtureValue(json.Marshal(h)))), out: &output, err: &diag, finalRemote: r}
-				return command.run([]string{"job", "verify-managed-draft-handoff", p.JobID}) == 0
+				command := cli{ciReads: &sim.ciReads, in: strings.NewReader(string(fixtureValue(json.Marshal(h)))), out: &output, err: &diag, finalRemote: r}
+				code := command.run([]string{"job", "verify-managed-draft-handoff", p.JobID})
+				var decision struct{ Eligible bool }
+				fixtureOK(json.Unmarshal([]byte(output.String()), &decision))
+				if decision.Eligible != (code == 0) {
+					t.Fatal("handoff result differs from exit status")
+				}
+				if decision.Eligible || failed {
+					var ci ciResult
+					fixtureOK(json.NewDecoder(strings.NewReader(diag.String())).Decode(&ci))
+					if ci.OriginalBase != p.BaseID || ci.AcceptedBase != base || ci.Source != result.Final ||
+						(failed && ci.Disposition != "failed") || (!failed && ci.Disposition != "green") {
+						t.Fatalf("unexpected observer binding or outcome: %s %s %s", ci.OriginalBase, ci.AcceptedBase, ci.Disposition)
+					}
+				}
+				return decision.Eligible
+			}
+			handoff := func(base, disposition string) bool {
+				return runHandoff(base, disposition, false)
 			}
 			if scenario == "clean" {
 				pr := leadTranscriptPR{Number: int(result.Draft.Number), BaseRef: p.DraftIntent.BaseRef, HeadRef: p.branchRef()}
@@ -467,7 +493,13 @@ func testForwardCleanup(t *testing.T, f fixture, p approvedPlan, out jobOutcome,
 				t.Fatal("confirmed base rejected")
 			}
 			live := next()
-			if handoff(confirmed, "passed") || handoff(live, "pending") || !handoff(live, "passed") {
+			if live == confirmed || confirmed == p.BaseID || live == p.BaseID {
+				t.Fatal("expected distinct original, cleanup and live bases")
+			}
+			if runHandoff(live, "passed", true) {
+				t.Fatal("legacy disposition overrode failed CI")
+			}
+			if handoff(confirmed, "passed") || handoff(live, "pending") || !handoff(live, "") {
 				t.Fatal("handoff ignored current base or pending status")
 			}
 			if got := fixtureValue(finalizeManagedDraft(ctx, p.JobID, r)); continuationDigest(got) != continuationDigest(result) {

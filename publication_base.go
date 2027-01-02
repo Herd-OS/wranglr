@@ -85,6 +85,9 @@ func withBaseObjects(ctx context.Context, store planningGit, remote baseReader, 
 		return err
 	}
 	if _, err := implementationGitOutput(ctx, dir, "cat-file", "-t", live); err != nil {
+		if remote == nil {
+			return errors.New("missing verified base objects")
+		}
 		if err := remote.fetchBase(ctx, planningGit{dir: dir, bare: true}, d); err != nil {
 			return fmt.Errorf("acquire approved base: %w", err)
 		}

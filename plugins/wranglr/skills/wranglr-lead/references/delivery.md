@@ -924,29 +924,33 @@ repair and the general procedure below. Follow [recovery](recovery.md#publicatio
 on a hold and lead with the blocker and available next action.
 
 After the command releases the lock, `ci_pending` means delivery remains
-unfinished. Follow only [Bind the check evidence](final-head.md#bind-the-check-evidence)
-on this numbered open draft at live base `L` and `F`. The confirmed cleanup
-receipt pins the actual base `T` at confirmation. Start `L` there and preserve
-`T` on replay. Require the approved Checks workflow,
-current attempt, `go (ubuntu-latest)`, `go (macos-latest)`, `plugin-check` and
-all additional required gates. Verify each direct checkout or actual merge with ordered
-parents `L, F` under that policy. Retain source and tested revisions separately. Run
+unfinished. Use the shared observer for the
+[CI evidence joins](final-head.md#bind-the-check-evidence) on the numbered open
+draft at live base `L` and head `F`. Keep the cleanup receipt's confirmed base
+`T` immutable. Start `L` at `T` and carry forward only a base confirmed by
+[the forward-base procedure](#verify-the-base-during-first-delivery).
+Require the approved Checks workflow, its current attempt, both Go gates,
+`plugin-check`, and every other required gate. The observer verifies the
+actual direct checkout or merge with ordered parents `L, F`. Retain source
+and tested revisions separately. Run
 `wranglr job verify-managed-draft-handoff ORIGINAL_JOB < handoff.json`.
-Construct that private JSON object from the Lead's verified results.
+Construct the private JSON input from the confirmed cleanup, verified live
+observation and approved policy.
 
 - Keep the command's complete JSON as `initial`. Record the independent
   draft observation at verified `L` in `observation` using the same fields as
   `initial.cleanup_push.after` with both base OIDs updated and the host's
   internal `base_proof` omitted, plus the verbatim historical link in
   `appendix`. Include exact creation metadata and raw appendix digest.
-- Supply the full `source` OID and the Lead's `disposition`. Only `passed`
-  can qualify. Keep the complete per-gate and checkout evidence in the
-  private Lead observation described in the policy. The command checks
-  the binding and repeats the draft reads. It cannot qualify CI itself.
+- Supply the full `source` OID and [observer policy](final-head.md#run-the-observer)
+  as `policy`. Omit `disposition`. The command runs the shared observer
+  against the sealed destination after releasing the lock. Only its green
+  result qualifies CI. Retain the JSON evidence on stderr privately.
 
-The adapter replays confirmed finalization and records any verified live
-advance separately after CI reads and
-immediately at handoff. Require exit zero and `{"eligible":true}`. Keep pending results
+The adapter replays confirmed finalization before polling and immediately
+at handoff. Keep a verified live base advance separate from the immutable
+cleanup receipt. The same live binding must hold for the CI result and
+handoff. Require exit zero and `{"eligible":true}`. Keep pending results
 pending. Missing, ambiguous, stale or failed evidence or drift blocks completion.
 Report completion only when all gates succeed. Report the open draft URL,
 accepted `C`, appendix at `P` and digest, `F` without the tracked spec, and
@@ -1030,8 +1034,12 @@ cleanup and Lead acceptance result, downstream changes or stale specs, and the
 draft URL or publication decision/blocker. Check the final Git boundaries and
 run any required, available affected non-CI checks in the approved environment.
 Report checks at `C` and `F` separately. On the unpublished path, record
-PR CI as not observed. For the authorized draft, follow
-[final-head CI and bounded repair](final-head.md) before handoff.
+PR CI as not observed. For the authorized draft, release effect locks after
+the confirmed final update and verification above. Run
+`wranglr job observe-draft-ci draft < ci.json` using the
+[recorded delivery and policy](final-head.md#run-the-observer).
+Require exit zero and `Disposition` equal to `green` before handoff.
+Follow [final-head CI and bounded repair](final-head.md) for failures.
 Leave readiness, review requests and merging to the owner.
 
 ### Completed local delivery
