@@ -853,11 +853,15 @@ exec %q "$@"
 				assertAbsent(t, filepath.Join(path, terminalReviewerIdentityFile))
 				assertAbsent(t, filepath.Join(a.evidence(root), "measurement.json"))
 				assertAbsent(t, filepath.Join(a.evidence(root), "review-tests"))
+				wantFailure := "review.json: file exists"
+				if scenario == "terminal-clear-loss" {
+					wantFailure = "Compose transport failed before boundary results were confirmed: exit status 1"
+				}
 				o := owner(a)
-				if !strings.Contains(failure, "review.json: file exists") || !removedTerminalOwner(o) ||
+				if !strings.Contains(failure, wantFailure) || !removedTerminalOwner(o) ||
 					o.Claims["review-correctness-complete"] || strings.Count(initial, "review fixture ") != 2 ||
 					strings.Count(initial, "launch review-clear\n") != 2 {
-					t.Fatalf("extraction failure did not leave the cleared capture unresolved: %s %+v", failure, o)
+					t.Fatalf("%s did not leave the cleared capture unresolved (want %q): %s %+v", scenario, wantFailure, failure, o)
 				}
 				run(terminalRunning, append(args, "--retry")...)
 				run(terminalRunning, args...)
