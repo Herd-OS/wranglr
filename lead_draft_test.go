@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -139,7 +140,7 @@ func TestLeadApprovalPrompt(t *testing.T) {
 	})
 }
 
-// This driver reads only the shipped review table and its three example
+// This driver reads the shipped outcome examples, review table and three
 // forms. Live rendering and natural-language interpretation need Lead smoke.
 type leadReviewInput struct {
 	request, localBlocker, draftBlocker string
@@ -151,17 +152,6 @@ type leadReviewForm struct {
 
 func selectLeadReview(planning string, in leadReviewInput) (leadReviewForm, error) {
 	var form leadReviewForm
-	var outcome string
-	switch in.request {
-	case "Work on this issue":
-		outcome = "Issue work"
-	case "Show me the implementation spec before you start", "Don't start until I approve the spec":
-		outcome = "Approval-gated work"
-	case "Save the spec only", "Seal the spec only":
-		outcome = "Save or seal only"
-	default:
-		return form, fmt.Errorf("unknown request %q", in.request)
-	}
 	local, draft := "Eligible", "Verified"
 	if in.localBlocker != "" {
 		local = "Blocked"
@@ -176,19 +166,32 @@ func selectLeadReview(planning string, in leadReviewInput) (leadReviewForm, erro
 		return form, fmt.Errorf("missing or ambiguous routing table")
 	}
 	table, _, _ := strings.Cut(routing, "\n### ")
+	var outcomes []string
+	for _, line := range strings.Split(table, "\n") {
+		if outcome, ok := strings.CutPrefix(strings.TrimSpace(line), "- “"+in.request+"” → "); ok {
+			outcomes = append(outcomes, strings.TrimSpace(outcome))
+		}
+	}
+	if len(outcomes) != 1 || outcomes[0] == "" {
+		return form, fmt.Errorf("missing or ambiguous outcome for %q", in.request)
+	}
 	var blocker string
 	for _, line := range strings.Split(table, "\n") {
-		if !strings.HasPrefix(line, "| ") {
+		if !strings.Contains(line, "|") {
 			continue
 		}
-		cells := strings.Split(strings.Trim(line, "| "), " | ")
+		line = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(line), "|"), "|")
+		cells := strings.Split(line, "|")
+		for i := range cells {
+			cells[i] = strings.TrimSpace(cells[i])
+		}
 		if len(cells) != 6 {
 			return form, fmt.Errorf("invalid routing row %q", line)
 		}
-		if cells[0] != outcome || (cells[1] != local && cells[1] != "Any") || (cells[2] != draft && cells[2] != "Any") {
+		if cells[0] != outcomes[0] || (cells[1] != local && cells[1] != "Any") || (cells[2] != draft && cells[2] != "Any") {
 			continue
 		}
-		if form.decision != "" {
+		if form.decision != "" || cells[3] == "" {
 			return form, fmt.Errorf("ambiguous route for %q", in.request)
 		}
 		form.decision, form.source = cells[3], cells[5]
@@ -233,6 +236,16 @@ func selectLeadReview(planning string, in leadReviewInput) (leadReviewForm, erro
 	}
 	_, section, _ := strings.Cut(menus, heading)
 	section, _, _ = strings.Cut(section, "\n### ")
+	// A directive need not be a question or a blockquote. Include shared
+	// instructions following the table as well as the selected section.
+	// Exclude the existing non-decision references to sealing.
+	shared := table[strings.LastIndex(table, "|")+1:]
+	sequence := strings.NewReplacer("authorize no seal or dispatch", "",
+		"without sealing or running the job", "",
+		"A seal that predates this policy", "").Replace(shared + "\n" + section)
+	if regexp.MustCompile(`(?i)\b(save|saving|seal|sealing)\b`).MatchString(sequence) {
+		return form, fmt.Errorf("unexpected save or seal instruction in %s", heading)
+	}
 	prompt, found := leadMarkdownExample(section)
 	if !found || strings.Count(prompt, "?") != 1 || strings.Count(menus, heading) != 1 {
 		return form, fmt.Errorf("missing or ambiguous menu %q", heading)
@@ -251,7 +264,8 @@ func selectLeadReview(planning string, in leadReviewInput) (leadReviewForm, erro
 // The known forms put the link at column one, alone or beside the effects
 // link. Reject comments, code blocks and multiline code spans conservatively.
 func visibleLeadCopy(prompt string, review reviewProposal, spec string) bool {
-	if strings.Contains(prompt, "<!--") || strings.Contains(prompt, "``") || strings.Contains(prompt, "~~~") ||
+	if regexp.MustCompile(`(?i)<(?:pre|code)\b`).MatchString(prompt) ||
+		strings.Contains(prompt, "<!--") || strings.Contains(prompt, "``") || strings.Contains(prompt, "~~~") ||
 		strings.Count(prompt, "[Exact spec](") != 1 {
 		return false
 	}
@@ -326,10 +340,19 @@ func TestLeadSpecReviewRouting(t *testing.T) {
 		{gated, "", noDraft, local, noDraft},
 		{wait, "", noDraft, local, noDraft},
 		{ordinary, noLocal, "", blocked, noLocal},
-		{gated, noLocal, noDraft, blocked, noLocal},
+		{gated, noLocal, "", blocked, noLocal},
 		{wait, noLocal, "", blocked, noLocal},
+		{ordinary, noLocal, noDraft, blocked, noLocal},
+		{gated, noLocal, noDraft, blocked, noLocal},
+		{wait, noLocal, noDraft, blocked, noLocal},
 		{"Save the spec only", "", "", save, ""},
+		{"Save the spec only", "", noDraft, save, ""},
+		{"Save the spec only", noLocal, "", save, ""},
+		{"Save the spec only", noLocal, noDraft, save, ""},
 		{"Seal the spec only", "", "", save, ""},
+		{"Seal the spec only", "", noDraft, save, ""},
+		{"Seal the spec only", noLocal, "", save, ""},
+		{"Seal the spec only", noLocal, noDraft, save, ""},
 	} {
 		t.Run(tc.request+"/"+tc.want, func(t *testing.T) {
 			form, err := selectLeadReview(planning, leadReviewInput{tc.request, tc.localBlocker, tc.draftBlocker})
@@ -363,14 +386,23 @@ func TestLeadSpecReviewRouting(t *testing.T) {
 
 	input := leadReviewInput{request: gated}
 	row := "| Approval-gated work | Eligible | Verified | " + draft + " | None | `copy` |"
+	compact := "|Approval-gated work|Eligible|Verified|" + draft + "|None|`copy`|"
+	if form, err := selectLeadReview(strings.Replace(planning, row, compact, 1), input); err != nil || form.decision != draft {
+		t.Fatalf("compact row failed to select draft menu: %v", err)
+	}
 	before, rest, _ := strings.Cut(planning, "### Spec review routing")
 	_, examples, _ := strings.Cut(rest, "### Draft menu\n")
 	for name, changed := range map[string]string{
 		"old guidance without policy": before + "### Draft menu\n" + examples,
 		"unmatched":                   strings.Replace(planning, row, "", 1),
 		"ambiguous":                   strings.Replace(planning, row, row+"\n"+row, 1),
+		"compact conflict":            strings.Replace(planning, row, row+"\n"+strings.Replace(compact, draft, save, 1), 1),
+		"gated guidance selects save": strings.Replace(planning, "“"+gated+"” → Approval-gated work", "“"+gated+"” → Save or seal only", 1),
 		"missing form":                strings.Replace(planning, "### Draft menu\n", "", 1),
 		"gated save":                  strings.Replace(planning, row, strings.Replace(row, draft, save, 1), 1),
+		"save before menu heading":    strings.Replace(planning, "### Draft menu", "First ask for save-only approval.\n\n### Draft menu", 1),
+		"unquoted save before menu":   strings.Replace(planning, "In the owner-facing prompt,", "First ask the owner to save the spec.\nIn the owner-facing prompt,", 1),
+		"quoted save directive":       strings.Replace(planning, "In the owner-facing prompt,", "> First save the spec.\n\nIn the owner-facing prompt,", 1),
 		"save before menu":            strings.Replace(planning, "```markdown\n", "> **Save the spec without starting implementation?**\n\n```markdown\n", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -378,6 +410,10 @@ func TestLeadSpecReviewRouting(t *testing.T) {
 				t.Fatal("accepted incorrect policy or decision sequence")
 			}
 		})
+	}
+	localFirst := strings.Replace(planning, "### Local menu\n", "### Local menu\nFirst request save-only approval.\n", 1)
+	if _, err := selectLeadReview(localFirst, leadReviewInput{request: gated, draftBlocker: noDraft}); err == nil {
+		t.Fatal("accepted a save instruction before the local menu")
 	}
 	form, err := selectLeadReview(planning, input)
 	if err != nil {
@@ -392,6 +428,8 @@ func TestLeadSpecReviewRouting(t *testing.T) {
 		"previous":    "[Exact spec](" + fileURL(first.Copy) + ")",
 		"effects":     "[Exact spec](" + fileURL(effects) + ")",
 		"comment":     "<!--\n" + link + "\n-->\n",
+		"HTML pre":    "<pre>\n" + link + "\n</pre>\n\n",
+		"HTML code":   "<code>\n" + link + "\n</code>\n\n",
 		"inline code": "`" + link + "`",
 		"code block":  "```\n" + link + "\n```\n",
 		"indented":    "    " + link + "\n",

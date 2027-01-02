@@ -236,12 +236,19 @@ of the prompt. Explain any material consequence the owner needs to decide.
 ### Spec review routing
 
 After the checks above, match the requested outcome to one row on every
-review, including revisions. “Work on this issue” requests implementation.
-“Show me the implementation spec before you start” and “Don't start until I
-approve the spec” gate implementation on exact approval. Go directly to the
-applicable menu for either intent. Never ask for a separate save or seal first.
-Only an explicit request to save or seal alone selects the yes/no question,
-even if draft intent was already prepared.
+review, including revisions. Use these examples to identify the outcome.
+
+- “Work on this issue” → Issue work
+- “Show me the implementation spec before you start” → Approval-gated work
+- “Don't start until I approve the spec” → Approval-gated work
+- “Save the spec only” → Save or seal only
+- “Seal the spec only” → Save or seal only
+
+Issue work requests implementation. Approval-gated work requires exact spec
+approval before implementation. Go directly to the applicable menu for either
+intent. Never ask for a separate save or seal first. Only an explicit request
+to save or seal alone selects the yes/no question, even if draft intent was
+already prepared.
 
 | Requested outcome | Local implementation | Reviewed draft | First decision | Explain | reviewed-spec.md source |
 | --- | --- | --- | --- | --- | --- |
