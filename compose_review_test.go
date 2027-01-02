@@ -17,6 +17,8 @@ import (
 	"time"
 )
 
+const terminalPostflightDiagnostic = "{\"diagnostic\":\"fixture nonzero last message\"}\n"
+
 func (f composeDockerFixture) captureReview(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
 	if f.reviewFault() == "terminal-launch-refusal" {
 		trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
@@ -32,6 +34,10 @@ func (f composeDockerFixture) captureReview(ctx context.Context, cmd *exec.Cmd, 
 		switch f.reviewFault() {
 		case "input-drift":
 			err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+		case "terminal-nonzero-postflight":
+			if status.Status == "exit" && status.Exit != nil && *status.Exit == 7 {
+				err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+			}
 		case "terminal-signal", "terminal-timeout":
 			trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
 			if err != nil {
@@ -265,6 +271,10 @@ func runManagedReviewFixture(args []string) int {
 	case pass == "correctness" && fault == "terminal-signal":
 		fixtureOK(os.Mkdir(args[9], 0700))
 	case pass == "correctness" && fault == "terminal-nonzero":
+		fmt.Fprintln(os.Stderr, "fixture native failure")
+		return 7
+	case pass == "correctness" && fault == "terminal-nonzero-postflight":
+		fixtureOK(os.WriteFile(args[9], []byte(terminalPostflightDiagnostic), 0600))
 		fmt.Fprintln(os.Stderr, "fixture native failure")
 		return 7
 	case pass == "correctness" && fault == "terminal-empty-report":

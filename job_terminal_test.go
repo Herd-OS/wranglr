@@ -102,7 +102,7 @@ exec %q "$@"
 	for _, scenario := range []string{"accept", "origin-receipt-swap", "nonblocking", "blocker", "retry", "retry-reused-incomplete-root", "uncertain", "cleanup", "failed-check",
 		"retry-reused-empty-report-root", "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root", "retry-reused-canceled-root", "unauthenticated-review",
 		"retry-reused-nonregular-report-root", "retry-canceled-clean-report", "retry-canceled-report-finding",
-		"cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-clear-loss", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach", "terminal-nonzero", "terminal-signal", "terminal-timeout", "terminal-launch-refusal", "terminal-preparation-refusal", "terminal-first-reused-root", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
+		"cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-clear-loss", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach", "terminal-nonzero-postflight", "terminal-nonzero", "terminal-signal", "terminal-timeout", "terminal-launch-refusal", "terminal-preparation-refusal", "terminal-first-reused-root", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
 			root := filepath.Join(p.directory(), "terminal-acceptance")
@@ -730,7 +730,7 @@ exec %q "$@"
 					}
 					cancel()
 				}
-			case "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach":
+			case "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach", "terminal-nonzero-postflight":
 				fault(scenario)
 				expected = terminalRunning
 			case "terminal-nonzero", "terminal-signal", "terminal-timeout", "terminal-launch-refusal", "terminal-preparation-refusal", "terminal-first-reused-root":
@@ -768,7 +768,7 @@ exec %q "$@"
 			}
 			first := run(expected, args...)
 			reviewerCaptured, reviewReceived, reviewAttached, reviewSync = nil, nil, nil, nil
-			if slices.Contains([]string{"terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach"}, scenario) {
+			if slices.Contains([]string{"terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach", "terminal-nonzero-postflight"}, scenario) {
 				a := assertRunning(first, []terminalAttempt{})
 				before, initial := read(), trace(a)
 				capture := filepath.Join(a.ownerDir(root), terminalReviewCaptureDir)
@@ -801,6 +801,18 @@ exec %q "$@"
 						t.Fatalf("did not fail at attach: %s", failure)
 					}
 					assertAbsent(t, filepath.Join(capture, "review.json"))
+				} else if scenario == "terminal-nonzero-postflight" {
+					inspection := t.TempDir()
+					outputs := composeTurnOutputs("review.json")
+					outputs[composeBoundaryErrorFile] = smallFileLimit
+					fixtureOK(readComposeArchive(context.Background(), bytes.NewReader(raw), inspection, outputs, nil))
+					fixtureValue(readComposeBoundaryFailure(inspection))
+					if contents(t, filepath.Join(inspection, "result.json")) != terminalPostflightDiagnostic ||
+						contents(t, filepath.Join(inspection, "stderr")) != "fixture native failure\n" {
+						t.Fatal("postflight refusal lost the exact failed-native diagnostics")
+					}
+					assertAbsent(t, filepath.Join(inspection, "review.json"))
+					assertAbsent(t, filepath.Join(inspection, "native-status.json"))
 				} else {
 					marker := fixtureValue(readComposeBoundaryFailure(capture))
 					fixtureOK(readImplementationJSON(capture, "review.json", &receipt))

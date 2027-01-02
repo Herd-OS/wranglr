@@ -240,6 +240,12 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	defer cancelPost()
 	auth := removeComposeNative(filepath.Join(p.home, composeNativeAuthName))
 	terminal := req.Review.Terminal != nil
+	var reportSaveErr error
+	if terminal && run.Status != "launch" && run.code() != nil {
+		// Keep failed-run diagnostics while the native directory still exists,
+		// even if postflight cannot attest the review.
+		_, reportSaveErr = g.admitTerminalReviewReport(result)
+	}
 	if !terminal {
 		var preserved error
 		if _, err := os.Lstat(result); err == nil {
@@ -251,7 +257,7 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 			return errors.Join(runErr, auth, preserved)
 		}
 	}
-	if err := errors.Join(runErr, auth); err != nil {
+	if err := errors.Join(runErr, auth, reportSaveErr); err != nil {
 		return err
 	}
 	if run.Status == "launch" {
@@ -259,9 +265,12 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	}
 	post, err := g.reviewView(postCtx, p.checkout, pre.View.Checkout)
 	if err != nil || post != pre {
-		return errors.Join(err, errors.New("managed review view changed after native exit"))
+		return errors.Join(err, errors.New("managed review view changed after native exit"), reportSaveErr)
 	}
 	if err := p.checkFiles(postCtx); err != nil {
+		if reportSaveErr != nil {
+			return errors.Join(err, reportSaveErr)
+		}
 		return err
 	}
 	receipt := reviewReceipt{jobBinding: req.jobBinding, reviewIdentity: req.Review.reviewIdentity, Protocol: req.Review.Protocol,
@@ -270,7 +279,6 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 		Pre: pre, Post: post, Context: jobContext{g.req.Owner, pre.View.Checkout, p.home, composeReviewView, composeReviewPolicy},
 		ApprovalPolicy: "never", FreshHome: true, IsolatedInputs: true, Route: composeDirectReviewRoute}
 	receipt.NativeExit, _ = json.Marshal(run.Exit)
-	var reportSaveErr error
 	if run.code() == nil {
 		receipt.Root, err = readNativeEvents(g.out, true)
 		if err != nil {
@@ -284,12 +292,8 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 			receipt.ReportSHA256 = digestBytes(report)
 		}
 	}
-	if terminal {
-		var digest string
-		digest, reportSaveErr = g.admitTerminalReviewReport(result)
-		if run.code() == nil {
-			receipt.ReportSHA256 = digest
-		}
+	if terminal && run.code() == nil {
+		receipt.ReportSHA256, reportSaveErr = g.admitTerminalReviewReport(result)
 	}
 	return errors.Join(reportSaveErr, saveJSON(g.out, "native-status.json", run), saveJSON(g.out, "review.json", receipt))
 }
