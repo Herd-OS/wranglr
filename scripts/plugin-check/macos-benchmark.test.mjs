@@ -34,7 +34,7 @@ function fixture(t) {
   const commands = {
     git: 'test "$*" = "rev-parse --verify HEAD"\necho "$ACTUAL"',
     npm: 'test "$*" = --version\necho 11.20.0',
-    date: 'test "$*" = +%s\nif test -e "$TRACE.start"; then echo 109; else touch "$TRACE.start"; echo 100; fi',
+    date: 'test "$*" = +%s\necho clock >> "$TRACE"\nif test -e "$TRACE.start"; then echo 109; else touch "$TRACE.start"; echo 100; fi',
     gofmt: 'echo "gofmt $*" >> "$TRACE"',
     mktemp: 'mkdir "$TRACE.out"\necho "$TRACE.out"',
     go: `case "$1" in
@@ -43,23 +43,36 @@ function fixture(t) {
   build)
     test "$*" = "build -o $TRACE.out/wranglr ."
     echo build >> "$TRACE"
-    if test "$FAIL" = build; then exit 31; fi
     cat > "$3" <<'CLI'
 #!/bin/sh
 echo "cli $# $*" >> ../trace
+read -r fail < ../fail
 case "$*" in
-  --version) echo 'wranglr 0.0.0-dev' ;;
-  '--help extra') echo 'wranglr --help' >&2; exit 2 ;;
-  'compose-v2 inventory') echo wranglr.toml >&2; exit 1 ;;
+  --version) name=version; message='wranglr 0.0.0-dev'; status=0 ;;
+  '--help extra') name=help; message='wranglr --help'; status=2 ;;
+  'compose-v2 inventory') name=inventory; message=wranglr.toml; status=1 ;;
   *) exit 99 ;;
 esac
+if test "$fail" = "$name-output"; then message=wrong; fi
+if test "$name" = version; then
+  echo "$message"
+  if test "$fail" = "$name-noise"; then echo noise >&2; fi
+else
+  echo "$message" >&2
+  if test "$fail" = "$name-noise"; then echo noise; fi
+fi
+if test "$fail" = "$name-status"; then exit 9; fi
+exit "$status"
 CLI
     chmod +x "$3"
+    if test "$FAIL" = build; then exit 31; fi
     exit 0 ;;
 esac
 echo "\${WRANGLR_PLUGIN_SMOKE:+plugin=$WRANGLR_PLUGIN_SMOKE }go $*" >> "$TRACE"
-if test "$FAIL" = clean && test "$1" = clean; then exit 32; fi
-if test "$FAIL" = suite && { test "$1" = run || test "$2" = -timeout; }; then exit 42; fi`,
+if test "$1" = clean && { test "$FAIL" = clean || test "$FAIL" = clean-suite; }; then exit 32; fi
+if test "$1" = run || test "$2" = -timeout; then
+  if test "$FAIL" = suite || test "$FAIL" = clean-suite; then exit 42; fi
+fi`,
   };
   for (const [name, body] of Object.entries(commands)) {
     writeFileSync(join(dir, name), '#!/bin/sh\nset -eu\n' + body + '\n', { mode: 0o700 });
@@ -72,6 +85,7 @@ if test "$FAIL" = suite && { test "$1" = run || test "$2" = -timeout; }; then ex
   }
   function check(lane = 'serial', fail = '', status = 0) {
     env.FAIL = fail;
+    writeFileSync(join(dir, 'fail'), fail + '\n');
     writeFileSync(env.TRACE, '');
     rmSync(env.TRACE + '.start', { force: true });
     const args = lane === 'serial' ? [] : ['--native-shard-' + lane];
@@ -124,11 +138,16 @@ for (const lane of ['serial', '0', '1']) {
     const before = lane === '1' ? [] : shared;
     const suite = lane === 'serial' ? ordinary :
       `go run ./scripts/goshard -index ${lane} -inventory -plan-output ${env.GITHUB_OUTPUT}`;
-    for (const [fail, status] of [['', 0], ['suite', 42], ['clean', 32], ['build', 31]]) {
+    for (const [fail, status] of [['', 0], ['suite', 42], ['clean', lane === 'serial' ? 0 : 32], ['build', 31]]) {
       if (lane === '1' && fail === 'build') continue;
-      const { stdout, trace } = check(lane, fail, status);
+      const { stdout, stderr, trace } = check(lane, fail, status);
       const expected = [...before, 'go clean -testcache'];
-      if (fail !== 'clean') expected.push(suite);
+      if (fail === 'clean') {
+        assert.match(stderr, /invalid benchmark measurement .*reason=cache/);
+        if (lane === 'serial') expected.push(ordinary, ...smoke);
+      } else {
+        expected.push('clock', suite, 'clock');
+      }
       if (lane !== '1' && !fail) expected.push(...smoke);
       if (fail === 'build') expected.push(...smoke.slice(0, 2));
       assert.deepEqual(trace, expected);
@@ -144,14 +163,42 @@ for (const lane of ['serial', '0', '1']) {
         `benchmark suite lane=${lane} elapsed=9 exit=${fail === 'suite' ? 42 : 0}`,
       ]);
     }
+    if (lane === 'serial') {
+      const failed = check(lane, 'clean-suite', 42);
+      assert.deepEqual(failed.trace, [...shared, 'go clean -testcache', ordinary]);
+      assert.doesNotMatch(failed.stdout, /benchmark suite/);
+    }
     env.ACTUAL = 'b'.repeat(40);
-    const wrong = check(lane, '', 2);
-    assert.deepEqual(wrong.trace, []);
+    const invalidStatus = lane === 'serial' ? 0 : 2;
+    const invalidTrace = lane === 'serial' ? [...shared, ordinary, ...smoke] : [];
+    const wrong = check(lane, '', invalidStatus);
+    assert.deepEqual(wrong.trace, invalidTrace);
+    assert.match(wrong.stderr, /invalid benchmark measurement .*reason=inputs/);
     const pair = JSON.parse(wrong.stdout.replace(/^benchmark inputs /, ''));
     assert.equal(pair.checkout, env.ACTUAL);
     assert.equal(pair.expected, revision);
     env.ACTUAL = revision;
     delete env.ImageVersion;
-    assert.deepEqual(check(lane, '', 2).trace, []);
+    const missing = check(lane, '', invalidStatus);
+    assert.deepEqual(missing.trace, invalidTrace);
+    assert.match(missing.stderr, /invalid benchmark measurement .*reason=inputs/);
+    assert.doesNotMatch(missing.stdout, /benchmark suite/);
+    if (lane === 'serial') {
+      const failed = check(lane, 'suite', 42);
+      assert.deepEqual(failed.trace, [...shared, ordinary]);
+      assert.doesNotMatch(failed.stdout, /benchmark suite/);
+    }
+  });
+
+  if (lane === '1') continue;
+  test(`CLI smoke rejects incorrect status and output on ${lane}`, t => {
+    const { check } = fixture(t);
+    for (const [index, name] of ['version', 'help', 'inventory'].entries()) {
+      for (const fault of ['status', 'output', 'noise']) {
+        const status = name === 'version' && fault === 'status' ? 9 : 1;
+        const { trace } = check(lane, `${name}-${fault}`, status);
+        assert.deepEqual(trace.slice(trace.indexOf('build')), smoke.slice(1, 3 + index));
+      }
+    }
   });
 }

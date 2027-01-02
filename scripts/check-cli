@@ -7,13 +7,20 @@ case ${1-} in
   --linux-shard-0) lane=linux ;;
 esac
 
+# Benchmark preparation must never replace the required serial workload.
+invalidate_measurement() {
+  echo "invalid benchmark measurement lane=$lane reason=$2" >&2
+  [ "$lane" = serial ] || exit "$1"
+  measure=false
+}
+
 measure=false
 if [ "$lane" != linux ] && [ "${GITHUB_EVENT_NAME-}" = pull_request ]; then
   if node scripts/macos-benchmark.mjs "$lane"; then
     measure=true
   else
     status=$?
-    [ "$status" -eq 3 ] || exit "$status"
+    [ "$status" -eq 3 ] || invalidate_measurement "$status" inputs
   fi
 fi
 if [ "$lane" != serial ] && [ "$lane" != linux ] && ! "$measure"; then
@@ -37,8 +44,12 @@ if [ "$lane" = linux ]; then
   go run ./scripts/goshard -smoke
 else
   if "$measure"; then
-    go clean -testcache
-    start=$(date +%s)
+    go clean -testcache || invalidate_measurement "$?" cache
+  fi
+  if "$measure"; then
+    start=$(date +%s) || invalidate_measurement "$?" clock
+  fi
+  if "$measure"; then
     echo "benchmark suite lane=$lane testcache=cleared start=$start"
   fi
   status=0
@@ -48,7 +59,9 @@ else
     go run ./scripts/goshard -index "$lane" -inventory -plan-output "$GITHUB_OUTPUT" || status=$?
   fi
   if "$measure"; then
-    end=$(date +%s)
+    end=$(date +%s) || invalidate_measurement "$?" clock
+  fi
+  if "$measure"; then
     echo "benchmark suite lane=$lane elapsed=$((end-start)) exit=$status"
   fi
   [ "$status" -eq 0 ] || exit "$status"

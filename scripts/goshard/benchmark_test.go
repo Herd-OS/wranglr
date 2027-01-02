@@ -87,6 +87,15 @@ esac
 				exit = "17"
 			}
 			success := outcome == "success"
+			if success {
+				const want = "benchmark inventory packages=2 entries=1 builds=1 shard0=1 shard1=1\n" +
+					"benchmark assignment shard=0 empty:\n" +
+					"benchmark assignment shard=1 github.com/herd-os/wranglr:TestPluginInstallSmoke\n"
+				report, _, found := strings.Cut(string(out), "plan=")
+				if !found || report != want {
+					t.Fatalf("unexpected inventory: %s", out)
+				}
+			}
 			if (err == nil) != success || !strings.Contains(string(out), "benchmark package=empty exit="+exit+"\n") ||
 				strings.Contains(string(out), "benchmark complete shard=0 package=empty assignments=1") != success ||
 				(outcome == "truncated" && !strings.Contains(string(out), "incomplete empty")) {
