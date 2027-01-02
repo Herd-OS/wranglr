@@ -426,6 +426,11 @@ func preparePrivateContinuation(ctx context.Context, d localContinuationDecision
 	if err != nil {
 		return preparedPlan{}, err
 	}
+	if expected != nil {
+		if err := p.checkPreDraftLogin(origin.book); err != nil {
+			return preparedPlan{}, err
+		}
+	}
 	var entropy [32]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
 		return preparedPlan{}, err

@@ -248,17 +248,24 @@ func (p preparedPlan) review() (reviewProposal, error) {
 	}
 	if p.DraftIntent != nil {
 		proposal.DraftReviewSHA256 = p.draftReviewDigest(proposal.Binding)
-		if err := p.preDraftEligibility(); err != nil {
+		policy := p.preDraftPolicy()
+		if err := p.preDraftEligibility(policy); err != nil {
 			proposal.PreDraftLimitation = err.Error()
+			// Post-open rounds have their own requirements, independent of the
+			// host and live login prerequisites for private repair.
+			if p.canReviewDraftRounds() {
+				proposal.RoundPolicy = new(p.roundPolicy())
+				proposal.DraftReviewSHA256 = p.legacyRoundsDigest(proposal.Binding)
+			}
 		} else {
 			proposal.DraftReviewSHA256 = p.roundsDraftReviewDigest(proposal.Binding)
 			proposal.RoundPolicy = new(p.roundPolicy())
-			proposal.PreDraft = new(p.preDraftPolicy())
+			proposal.PreDraft = &policy
 		}
-		// Once this job emits the pre-draft policy, pin every subsequent
+		// Once this job emits a round policy, pin every subsequent
 		// review, including a review after eligibility changes.
 		dir := p.directory()
-		if proposal.PreDraft != nil || requireAbsent(dir, draftReviewFile) != nil {
+		if proposal.RoundPolicy != nil || requireAbsent(dir, draftReviewFile) != nil {
 			review := reviewedDraft{proposal.Binding, proposal.DraftReviewSHA256}
 			if err := replaceJSON(dir, draftReviewFile, ".draft-reviewed-", review, true); err != nil {
 				return reviewProposal{}, err
@@ -384,14 +391,6 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 	if err := p.checkApproval(approval); err != nil {
 		return approvedPlan{}, err
 	}
-	if p.reviewedPreDraftPolicy(approval) != nil {
-		if err := p.preDraftEligibility(); err != nil {
-			return approvedPlan{}, err
-		}
-		if *approval.Consumption.ActiveSeconds >= *p.Limits.ActiveSeconds {
-			return approvedPlan{}, errors.New("draft implementation requires remaining active time")
-		}
-	}
 	if (approvedPlan{preparedPlan: p, Approval: approval}).hasDraftRounds() && !draftRounds {
 		return approvedPlan{}, errors.New("review no longer supports the automatic draft repair policy")
 	}
@@ -411,6 +410,14 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 	}
 	if err := p.checkFreshDraftReview(approval, draftRounds); err != nil {
 		return approvedPlan{}, err
+	}
+	if policy := p.reviewedPreDraftPolicy(approval); policy != nil {
+		if err := p.preDraftEligibility(*policy); err != nil {
+			return approvedPlan{}, err
+		}
+		if *approval.Consumption.ActiveSeconds >= *p.Limits.ActiveSeconds {
+			return approvedPlan{}, errors.New("draft implementation requires remaining active time")
+		}
 	}
 	digest := approval.Binding.SHA256
 	copyBytes, _, err := readPlanningFile(dir, filepath.Base(p.proposalPath(digest)))
@@ -597,6 +604,11 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 	}
 	if p.isLocalReviewRepair() {
 		if err := result.verifyLocalContinuation(localSealReplay); err != nil {
+			return approvedPlan{}, err
+		}
+	}
+	if result.hasPreDraftGrant() {
+		if err := p.checkFreshDraftReview(approval, true); err != nil {
 			return approvedPlan{}, err
 		}
 	}

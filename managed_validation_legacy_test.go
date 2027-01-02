@@ -48,11 +48,25 @@ func TestHistoricalValidationFirstSeal(t *testing.T) {
 				f, b := managedPlanningFixtureWithReviews(t, true, repairCheckNames)
 				p, render := stageHistoricalValidation(t, f, b, capture[kind], false)
 				fixtureOK(requireAbsent(p.directory(), draftReviewFile))
-				if got := historicalValidationPlan(t, p, "review", nil); got != render("review.json") {
+				// A fresh review of an unreviewed preparation must issue
+				// today's eligibility terms. Compare every other field to the
+				// capture, including the unchanged scope and round policy.
+				want := render("review.json")
+				if kind == "draft" {
+					var old reviewProposal
+					fixtureOK(json.Unmarshal([]byte(want), &old))
+					if *old.PreDraft != p.legacyPreDraftPolicy() || old.DraftReviewSHA256 != p.preDraftReviewDigest(old.Binding, *old.PreDraft) {
+						t.Fatal("cannot reconstruct captured historical review")
+					}
+					current := p.roundsDraftReviewDigest(old.Binding)
+					want = strings.NewReplacer(old.PreDraft.Eligibility, p.preDraftPolicy().Eligibility, old.DraftReviewSHA256, current).Replace(want)
+					pin := strings.Replace(render(draftReviewFile), old.DraftReviewSHA256, current, 1)
+					if got := historicalValidationPlan(t, p, "review", nil); got != want ||
+						contents(t, filepath.Join(p.directory(), draftReviewFile)) != pin+"\n" {
+						t.Fatalf("wrong fresh draft review or pin: %s", got)
+					}
+				} else if got := historicalValidationPlan(t, p, "review", nil); got != want {
 					t.Fatalf("review of historical preparation changed the captured proposal: %s", got)
-				}
-				if kind == "draft" && contents(t, filepath.Join(p.directory(), draftReviewFile)) != render(draftReviewFile)+"\n" {
-					t.Fatal("review of historical preparation changed the captured draft pin")
 				}
 			})
 		})

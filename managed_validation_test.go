@@ -958,8 +958,11 @@ func TestValidationRepairApproval(t *testing.T) {
 				}
 				if review.Binding.ValidationRepairs != grant || !strings.HasPrefix(review.ValidationRepairScope, scope) ||
 					draft && (review.RoundPolicy == nil || review.RoundPolicy.ValidationRepairs != grant ||
-						review.DraftReviewSHA256 != p.roundsDraftReviewDigest(review.Binding)) {
+						review.DraftReviewSHA256 != expectedHostDraftDigest(p, review.Binding)) {
 					t.Fatal("review did not disclose the exact grant")
+				}
+				if draft {
+					assertHostDraftPolicy(t, p, review)
 				}
 				if grant == "" && strings.Contains(string(fixtureValue(json.Marshal(review.Binding))), "validation_repairs") {
 					t.Fatal("legacy binding changed")

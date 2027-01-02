@@ -82,3 +82,46 @@ func (p preparedPlan) preDraftChecks(c cookbookConfig, focused []implementationC
 	}
 	return checkImplementationPlan(c, p.RequiredChecks, focused)
 }
+
+var historicalPreDraftPlan = []implementationCheck{
+	{"offline-go", []string{"/usr/local/bin/wranglr-go-check", "probe"}, []int{}},
+	{"status-collection", []string{"/usr/local/bin/wranglr-go-check", "status-collection"}, []int{}},
+	{"plugin-check", []string{"/usr/local/bin/wranglr-plugin-check"}, []int{1}},
+	{"check-cli", []string{"./scripts/check-cli-offline"}, []int{1}},
+}
+
+// Historical reviews described passing checks but only admitted Wranglr's
+// four commands. Keep that restriction separate from ordinary draft authority.
+func (p preparedPlan) checkReviewedPlan(policy preDraftPolicy, focused []implementationCheck) error {
+	if policy == p.preDraftPolicy() {
+		return nil
+	}
+	if policy != p.cappedPreDraftPolicy() && policy != p.legacyPreDraftPolicy() {
+		return errors.New("unrecognized private repair policy")
+	}
+	if p.Stages == nil {
+		if !reflect.DeepEqual(focused, historicalPreDraftPlan) {
+			return errors.New("historical private repair requires the four frozen checks")
+		}
+		return nil
+	}
+	// Stage order is sealed independently. Only the legacy plan requires
+	// the historical order across all four commands.
+	union := slices.Concat(focused, p.Stages.Final)
+	for _, required := range historicalPreDraftPlan {
+		if !slices.ContainsFunc(union, func(check implementationCheck) bool {
+			return reflect.DeepEqual(check, required)
+		}) {
+			return errors.New("missing or changed required pre-draft check")
+		}
+	}
+	for _, check := range p.Stages.Final {
+		if !slices.ContainsFunc(historicalPreDraftPlan, func(base implementationCheck) bool { return base.Name == check.Name }) {
+			return errors.New("additional pre-draft checks must be focused")
+		}
+	}
+	if !slices.Contains(p.FinalChecks, "check-cli") {
+		return errors.New("pre-draft full suite must run at final inspection")
+	}
+	return nil
+}

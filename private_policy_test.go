@@ -43,3 +43,35 @@ func TestHistoricalPrivatePolicies(t *testing.T) {
 		})
 	}
 }
+
+// Captured before changing eligibility, with historicalPolicyInput and an
+// explicit [] selection using the all-blocker serializer at 6c46357d.
+func TestHistoricalEmptyPrivatePolicy(t *testing.T) {
+	p := historicalPolicyInput()
+	p.RequiredChecks = []string{}
+	const digest = "5660e4b623bf235a0f998a961dad6ecb72c6de3cdcff8827b1069e13d0e9fbd4"
+	const decision = `{"handoff_sha256":"b065b500d53350340a86aa2038301d12e885a58492d97b34c543d10102be8bb8","decision":"draft approved","reviewed_sha256":"5660e4b623bf235a0f998a961dad6ecb72c6de3cdcff8827b1069e13d0e9fbd4","binding":{"job_id":"fixture","spec_path":"spec.md","base_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","validation_repairs":1},"destination":{"repository":"github.example.invalid/team/project","push_endpoint":"https://github.example.invalid/team/project.git","transport":"https","base_ref":"refs/heads/main","topic_ref":"refs/heads/topic"},"response":"1","effects":["initial_topic_push","draft_create","ordinary_in_scope_topic_fast_forward","managed_draft_stop_summary_body_only"],"pre_draft_repair":{"slots":1,"eligibility":"First personal Linux amd64 Managed Compose v2 candidate with passing ordered checks, three complete independent reviews, no resolution or generic corrections, confirmed removal and no publication","scope":"One private writer for all verified in-scope blockers regardless of count, within existing assignment, time and evidence limits, then rerun all checks and focused reviews. Require Lead acceptance before initial push and draft. No further writer or publication of blockers.","cumulative_active_seconds":14400},"automatic_repair_policy":{"version":2,"total_attempts":3,"private_in_scope_repair":true,"same_draft_fast_forwards":1,"stop_body_updates":1,"validation_repairs":1}}`
+	p.Approval.DraftReviewSHA256 = digest
+	policy := p.reviewedPreDraftPolicy(p.Approval)
+	if policy == nil || *policy != p.legacyPreDraftPolicy() || !p.hasDraftRounds() ||
+		string(fixtureValue(json.Marshal(p.draftDecisionEvidence()))) != decision {
+		t.Fatal("historical empty review, effects or decision scope changed")
+	}
+	for _, checks := range [][]implementationCheck{{}, readmeRunnerChecks} {
+		p.RequiredChecks = []string{}
+		for _, c := range checks {
+			p.RequiredChecks = append(p.RequiredChecks, c.Name)
+		}
+		for _, old := range []preDraftPolicy{p.cappedPreDraftPolicy(), p.legacyPreDraftPolicy()} {
+			if p.roundsDraftReviewDigest(p.Approval.Binding) == p.preDraftReviewDigest(p.Approval.Binding, old) ||
+				p.checkReviewedPlan(old, checks) == nil {
+				t.Fatal("historical authority expanded to project plans")
+			}
+		}
+		fixtureOK(p.checkReviewedPlan(p.preDraftPolicy(), checks))
+		p.Approval.DraftReviewSHA256 = draftReviewHash(p.legacyRoundsDigest(p.Approval.Binding))
+		if !p.hasDraftRounds() || p.hasPreDraftGrant() || p.draftDecisionEvidence().PreDraft != nil {
+			t.Fatal("historical rounds-only seal gained a private repair")
+		}
+	}
+}

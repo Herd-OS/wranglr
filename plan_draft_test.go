@@ -223,10 +223,11 @@ func TestPlanDraftMenuSeal(t *testing.T) {
 			assertAbsent(t, filepath.Join(job.directory(), handoffFile))
 			continue
 		}
-		approval.DraftReviewSHA256 = draftReviewHash(job.roundsDraftReviewDigest(binding))
+		approval.DraftReviewSHA256 = draftReviewHash(expectedHostDraftDigest(job, binding))
 		planFails(t, approval, "exact recorded draft review", "seal", job.JobID)
 		var review reviewProposal
 		planSuccess(t, nil, &review, "review", job.JobID)
+		assertHostDraftPolicy(t, job, review)
 		if review.Binding != binding || review.DraftReviewSHA256 != string(approval.DraftReviewSHA256) {
 			t.Fatal("review changed the expected binding or effects")
 		}
@@ -248,5 +249,27 @@ func TestPlanDraftMenuSeal(t *testing.T) {
 			t.Fatal("draft seal or decision evidence changed the reply or reviewed route")
 		}
 		fixtureOK(handoff.verifyDraftDecisionEvidence(job.directory(), draftInitialPush, draftCreate, draftFastForward, draftStopSummary))
+	}
+}
+
+func expectedHostDraftDigest(p preparedPlan, binding proposalBinding) string {
+	if !ownerFixtureSupported() {
+		return p.legacyRoundsDigest(binding)
+	}
+	return p.roundsDraftReviewDigest(binding)
+}
+
+func assertHostDraftPolicy(t *testing.T, p preparedPlan, review reviewProposal) {
+	t.Helper()
+	if review.RoundPolicy == nil || *review.RoundPolicy != p.roundPolicy() ||
+		review.DraftReviewSHA256 != expectedHostDraftDigest(p, review.Binding) {
+		t.Fatal("lost supported post-draft rounds")
+	}
+	if ownerFixtureSupported() {
+		if review.PreDraft == nil || *review.PreDraft != p.preDraftPolicy() || review.PreDraftLimitation != "" {
+			t.Fatal("missing supported private repair")
+		}
+	} else if review.PreDraft != nil || !strings.Contains(review.PreDraftLimitation, "Linux amd64") {
+		t.Fatal("unsupported host must explain the absent private repair")
 	}
 }

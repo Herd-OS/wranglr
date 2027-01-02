@@ -63,7 +63,20 @@ func (p preparedPlan) checkPreDraftRunner(book cookbook, checks []implementation
 	return p.preDraftChecks(book.Config, checks)
 }
 
-func (p preparedPlan) preDraftEligibility() error {
+// The production check uses the actual file owner. Compose fixtures model
+// the distinct host and guest UIDs for their pinned synthetic login only.
+var preDraftAuthOwner composeAuthOwner
+
+// Live admission only. Frozen evidence must remain replayable after logout.
+func (p preparedPlan) checkPreDraftLogin(book cookbook) error {
+	settings, err := book.boundComposeSettings()
+	if err != nil {
+		return err
+	}
+	return checkComposeAuthWithOwner(settings.AuthFile, p.Source, preDraftAuthOwner)
+}
+
+func (p preparedPlan) preDraftEligibility(policy preDraftPolicy) error {
 	if p.Setup.Runner != composeRunner {
 		return errors.New("private pre-draft repair requires personal Managed Compose v2")
 	}
@@ -75,7 +88,13 @@ func (p preparedPlan) preDraftEligibility() error {
 	if err != nil {
 		return err
 	}
-	return p.checkPreDraftRunner(book, checks)
+	if err := p.checkPreDraftRunner(book, checks); err != nil {
+		return err
+	}
+	if err := p.checkReviewedPlan(policy, checks); err != nil {
+		return err
+	}
+	return p.checkPreDraftLogin(book)
 }
 
 func (p preparedPlan) successfulValidation() string {
@@ -222,6 +241,9 @@ func (b preDraftBinding) verify(dir string, p approvedPlan, d localContinuationD
 		return err
 	}
 	if err := p.checkPreDraftRunner(book, checks); err != nil {
+		return err
+	}
+	if err := p.checkReviewedPlan(*p.reviewedPreDraftPolicy(p.Approval), checks); err != nil {
 		return err
 	}
 	for _, r := range out.Reviews {

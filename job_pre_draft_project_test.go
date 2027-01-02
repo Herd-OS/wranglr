@@ -83,9 +83,9 @@ func assertReadmePlan(t *testing.T, p approvedPlan, out jobOutcome, want []imple
 func TestManagedPreDraftProjectChecks(t *testing.T) {
 	requireOwnerFixtureHost(t)
 	for _, tc := range []struct {
-		name          string
-		empty, failed bool
-	}{{"empty", true, false}, {"ordered", false, false}, {"failed", false, true}} {
+		name                      string
+		empty, failed, historical bool
+	}{{name: "empty", empty: true}, {name: "ordered"}, {name: "failed", failed: true}, {name: "historical empty", empty: true, historical: true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			gitPath := fixtureValue(exec.LookPath("git"))
@@ -111,18 +111,55 @@ func TestManagedPreDraftProjectChecks(t *testing.T) {
 				Consumption:        planningConsumption{new(int64(0)), new(int64(2))},
 				DraftOwnerResponse: "1", DraftReviewSHA256: draftReviewHash(review.DraftReviewSHA256),
 			}
+			if tc.historical {
+				// Reproduce an already sealed all-blocker review. It remains
+				// verifiable, but could never execute an empty private plan.
+				old := prepared.preDraftReviewDigest(review.Binding, prepared.legacyPreDraftPolicy())
+				approval.DraftReviewSHA256 = draftReviewHash(old)
+				fixtureOK(replaceJSON(prepared.directory(), draftReviewFile, ".draft-reviewed-", reviewedDraft{review.Binding, old}, true))
+				planFails(t, approval, "historical private repair requires the four frozen checks", "seal", prepared.JobID)
+				fixtureValue(prepared.sealReviewed(approval, []byte(contents(t, review.Copy))))
+			}
 			var p approvedPlan
 			planSuccess(t, approval, &p, "seal", prepared.JobID)
 			dir := p.directory()
 			write(t, filepath.Join(dir, "fixture-candidate"), readmeBefore, 0600)
 			write(t, filepath.Join(dir, "fixture-review-fault"), "rounds-readme-original", 0600)
+			if !tc.failed && !tc.historical {
+				testPreDraftPrerequisites(t, p, func(t *testing.T, diagnostic string) {
+					out, err := executeJobMode(ctx, "run", p.JobID, "--implement")
+					if err == nil || !strings.Contains(err.Error(), diagnostic) || out.Outcome != "refused" {
+						t.Fatalf("expected refusal %q, got %+v, %v", diagnostic, out, err)
+					}
+					for _, name := range []string{jobAttemptDir, jobRecordFile, "compose-owner"} {
+						assertAbsent(t, filepath.Join(dir, name))
+					}
+					fixtureOK(unusedPrivateSlot(dir))
+					assertNoReadmeDelivery(t, dir, log)
+				})
+			}
 			requireJobState(t, f, p.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
 			prior := requireJobState(t, f, p.JobID, "status", 0, ownerFindingsOutcome, "removed")
 			assertReadmePlan(t, p, prior, want)
 			d := readmeDecision(t, p, prior)
+			if tc.historical {
+				fixtureOK(p.verifyRoundGrant(dir))
+				refusedPrivateWriter(t, p, d, "historical private repair requires the four frozen checks")
+				assertNoReadmeDelivery(t, dir, log)
+				return
+			}
+			requireDraftCollectRefusal(t, f, p, "the pre-draft grant forbids unresolved findings and alternate repair collection modes")
+			assertNoReadmeDelivery(t, dir, log)
 			blocked := new(fixtureContinuationRemote)
 			if _, err := openManagedDraft(ctx, p.JobID, draftPublicationInput{Candidate: prior.Candidate, Title: "Guide", Body: "README update", Creator: "fixture"}, blocked); err == nil || blocked.probes+blocked.pushes+blocked.creationCount != 0 {
 				t.Fatal("blocked original reached publication")
+			}
+			assertNoReadmeDelivery(t, dir, log)
+			if !tc.failed {
+				testPreDraftPrerequisites(t, p, func(t *testing.T, diagnostic string) {
+					refusedPrivateWriter(t, p, d, diagnostic)
+					assertNoReadmeDelivery(t, dir, log)
+				})
 			}
 			settings := filepath.Join(p.Setup.Cookbook, composeSettingsFile)
 			raw := contents(t, settings)
@@ -161,12 +198,37 @@ func TestManagedPreDraftProjectChecks(t *testing.T) {
 				if code == 0 || terminal.Validation != "check_failed" || terminal.LastAttempt != 1 || localFixtureCLI(f, nil, nil, "collect", p.JobID) == nil {
 					t.Fatalf("failed correction escaped gate: %+v %s", terminal, stderr.String())
 				}
-				checkLocalRemoteTripwire(t, "failed correction", log)
+				var closed continuationClosure
+				fixtureOK(localFixtureCLI(f, nil, &closed, "close-reviewed-continuation", child.JobID))
+				claim := fixtureValue(child.readOneOffClaim(dir))
+				assertPrivateClaim(t, child, claim, d.localContinuationDecision)
+				request := roundInspection{Ordinal: 1, Claim: claim.Claim, Closure: closed.Local.Closure,
+					Predecessor: prior.Candidate, Candidate: terminal.Candidate, PlanningSeconds: new(int64(1)), Decision: roundAccept}
+				if err := localFixtureCLI(f, request, nil, "close-reviewed-continuation", child.JobID, "--inspect"); err == nil ||
+					!strings.Contains(err.Error(), "ineligible local terminal requires a bound stop") {
+					t.Fatalf("failed check did not refuse acceptance at inspection: %v", err)
+				}
+				assertAbsent(t, filepath.Join(dir, localInspectionPin))
+				assertNoReadmeDelivery(t, dir, log)
+				request.Decision, request.Reason = roundStop, "ineligible_terminal"
+				fixtureOK(localFixtureCLI(f, request, &closed, "close-reviewed-continuation", child.JobID, "--inspect"))
+				if closed.Local.Disposition != roundStop || closed.Local.Reason != request.Reason ||
+					localFixtureCLI(f, nil, nil, "collect", p.JobID) == nil {
+					t.Fatal("failed correction did not remain stopped")
+				}
+				assertNoReadmeDelivery(t, dir, log)
+				assertNoReadmeDelivery(t, child.directory(), log)
 				return
 			}
 			if code != 0 {
 				t.Fatal(stderr.String())
 			}
+			assertNoReadmeDelivery(t, dir, log)
+			// Replay the frozen terminal, inspection and publication after logout.
+			auth := fixtureValue(fixtureValue(p.currentCookbook()).boundComposeSettings()).AuthFile
+			fixtureOK(os.Rename(auth, auth+".held"))
+			defer func() { fixtureOK(os.Rename(auth+".held", auth)) }()
+			requireJobState(t, f, p.JobID, "status", 0, ownerFindingsOutcome, "removed")
 			var result preDraftResult
 			fixtureOK(json.Unmarshal(stdout.Bytes(), &result))
 			out, view := result.Terminal, result.Closure.Local
@@ -220,6 +282,9 @@ func TestManagedPreDraftProjectChecks(t *testing.T) {
 			if closed.Local.Disposition != roundAccept {
 				t.Fatal("not accepted")
 			}
+			assertAbsent(t, filepath.Join(dir, publicationFile))
+			assertAbsent(t, filepath.Join(dir, publicationBlockerFile))
+			checkLocalRemoteTripwire(t, "inspection", log)
 			var delivery deliveryResult
 			fixtureOK(localFixtureCLI(f, nil, &delivery, "collect", p.JobID))
 			if delivery.Candidate != out.Candidate || delivery.Validation != out.Validation || delivery.JobID != p.JobID {
@@ -278,6 +343,25 @@ func TestPreDraftReviewEligibility(t *testing.T) {
 	}
 	approval := reviewDraft(t, p)
 	approval.DraftOwnerResponse = "1"
+	forEachInvalidLogin(t, book, func(t *testing.T, diagnostic string) {
+		planFails(t, approval, diagnostic, "seal", p.JobID)
+		assertAbsent(t, filepath.Join(p.directory(), handoffFile))
+		fixtureOK(unusedPrivateSlot(p.directory()))
+		var review reviewProposal
+		planSuccess(t, nil, &review, "review", p.JobID)
+		if review.PreDraft != nil || !strings.Contains(review.PreDraftLimitation, diagnostic) ||
+			review.RoundPolicy == nil || review.DraftReviewSHA256 != p.legacyRoundsDigest(review.Binding) {
+			t.Fatalf("login limitation or post-draft authority changed: %+v", review)
+		}
+		planFails(t, approval, "exact recorded draft review", "seal", p.JobID)
+		// The fixture restores the login before cleanup. Only a fresh
+		// production review may restore the original offer.
+		t.Cleanup(func() {
+			if reviewDraft(t, p).DraftReviewSHA256 != approval.DraftReviewSHA256 {
+				t.Fatal("restored login did not restore the reviewed offer")
+			}
+		})
+	})
 	settings := filepath.Join(p.Setup.Cookbook, composeSettingsFile)
 	raw := contents(t, settings)
 	fixtureOK(os.Remove(settings))
@@ -291,6 +375,20 @@ func TestPreDraftReviewEligibility(t *testing.T) {
 	planFails(t, approval, "exact recorded draft review", "seal", p.JobID)
 	assertAbsent(t, filepath.Join(p.directory(), handoffFile))
 	fixtureOK(unusedPrivateSlot(p.directory()))
+
+	// An unavailable private writer leaves the separately reviewed
+	// ordinary draft and post-publication rounds intact.
+	auth := fixtureValue(book.boundComposeSettings()).AuthFile
+	fixtureOK(os.Rename(auth, auth+".held"))
+	defer func() { fixtureOK(os.Rename(auth+".held", auth)) }()
+	ordinary := reviewDraft(t, p)
+	ordinary.DraftOwnerResponse = "1"
+	var sealed approvedPlan
+	planSuccess(t, ordinary, &sealed, "seal", p.JobID)
+	fixtureOK(sealed.verifyRoundGrant(p.directory()))
+	if sealed.hasPreDraftGrant() || sealed.draftDecisionEvidence().PreDraft != nil {
+		t.Fatal("rounds-only review gained a private slot")
+	}
 }
 
 func testReadmePlanDrift(t *testing.T, p approvedPlan, d preDraftDecision) {
@@ -309,6 +407,62 @@ func testReadmePlanDrift(t *testing.T, p approvedPlan, d preDraftDecision) {
 			edit(r.Implementation.Checks)
 			write(t, path, string(fixtureValue(json.Marshal(r))), 0600)
 			refusedPrivateWriter(t, p, d, "frozen validation plan")
+		})
+	}
+}
+
+func assertNoReadmeDelivery(t *testing.T, dir, log string) {
+	t.Helper()
+	for _, name := range []string{"delivery.git", preDraftCollectionPin, publicationFile, publicationBlockerFile, managedDraftStopSummaryFile} {
+		assertAbsent(t, filepath.Join(dir, name))
+	}
+	checkLocalRemoteTripwire(t, "refused or private operation", log)
+}
+
+func forEachInvalidLogin(t *testing.T, book cookbook, check func(*testing.T, string)) {
+	t.Helper()
+	auth := fixtureValue(book.boundComposeSettings()).AuthFile
+	t.Run("missing login", func(t *testing.T) {
+		fixtureOK(os.Rename(auth, auth+".held"))
+		defer func() { fixtureOK(os.Rename(auth+".held", auth)) }()
+		check(t, "isolated native login file is missing")
+	})
+	t.Run("unsafe login", func(t *testing.T) {
+		fixtureOK(os.Chmod(auth, 0644))
+		defer func() { fixtureOK(os.Chmod(auth, 0600)) }()
+		check(t, "isolated native login file is unsafe")
+	})
+}
+
+func testPreDraftPrerequisites(t *testing.T, p approvedPlan, refuse func(*testing.T, string)) {
+	t.Helper()
+	forEachInvalidLogin(t, fixtureValue(p.currentCookbook()), refuse)
+	for _, tc := range []struct {
+		name, file, diagnostic string
+		change                 func(string) string
+	}{
+		{"missing decision", draftDecisionFile, "read sealed draft decision evidence", nil},
+		{"changed decision", draftDecisionFile, "sealed draft decision evidence differs", func(raw string) string {
+			return strings.Replace(raw, p.Approval.Decision, "a different owner decision", 1)
+		}},
+		{"missing review", draftReviewFile, "exact recorded draft review", nil},
+		{"changed review binding", draftReviewFile, "exact recorded draft review", func(raw string) string {
+			return strings.Replace(raw, p.Approval.Binding.SHA256, digestBytes([]byte("different spec")), 1)
+		}},
+		{"changed review digest", draftReviewFile, "exact recorded draft review", func(raw string) string {
+			return strings.Replace(raw, string(p.Approval.DraftReviewSHA256), p.legacyRoundsDigest(p.Approval.Binding), 1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(p.directory(), tc.file)
+			raw := contents(t, path)
+			defer write(t, path, raw, 0600)
+			if tc.change == nil {
+				fixtureOK(os.Remove(path))
+			} else {
+				write(t, path, tc.change(raw), 0600)
+			}
+			refuse(t, tc.diagnostic)
 		})
 	}
 }
