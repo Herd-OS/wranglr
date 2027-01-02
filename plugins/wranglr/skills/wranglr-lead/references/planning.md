@@ -112,11 +112,11 @@ Adopt the registry through the reviewed setup workflow in the cookbook.
 
 For personal Managed Compose (`Runner: "compose-v2"`), include the runner
 version and set `limits.corrections_per_category: 0` explicitly in the
-preparation brief. On CLI releases with default bounded validation repair,
-omitting `limits.validation_repairs` on a new eligible initial plan selects
-`1`, even without focused reviews. Set integer `0` to opt out. On older
-supported CLIs, omission means zero and requesting repair requires explicit
-integer `1`. Existing plans keep their recorded allowance.
+preparation brief. This limit is separate from validation repair. For a new
+eligible initial plan, omit `limits.validation_repairs` so prepare selects
+the default of one, even without focused reviews. Set integer `0` on the
+outer brief only when the owner explicitly opts that implementation job out.
+Existing plans keep their recorded allowance.
 
 For every job, use the actual plan review. Show the owner the effective
 allowance and `validation_repair_scope` for both local and draft implementation
@@ -164,6 +164,34 @@ the structure for local delivery with Managed Compose limits.
   "publication_authorized": false
 }
 ```
+
+#### Worked example for a simulated readiness interruption
+
+Build the outer brief from the owner's decisions and the verified route.
+Keep fixture limits in test data even when the implementation spec describes
+them. Never copy the fixture's zero into the outer brief.
+
+The assignment fixes the interruption marker path and preserves the assertion
+that interrupted readiness prevents installation. The simulated fixture must
+stop on the original failing check. Report its zero allowance and stopped
+outcome as properties of the fixture.
+
+**Simulated fixture preparation**
+
+```json
+{"limits":{"corrections_per_category":0,"active_seconds":622,"validation_repairs":0}}
+```
+
+**Eligible outer preparation**
+
+```json
+{"limits":{"corrections_per_category":0,"active_seconds":622}}
+```
+
+For an explicit simulated owner opt-out, add `"validation_repairs": 0` to
+the outer `limits` only. The simulated fixture stays at zero in either case.
+
+#### Complete the brief
 
 Use full local branch refs for the PR base. A local remote-tracking branch
 (`refs/remotes/REMOTE/BRANCH`) is also supported. Identify the default with a
@@ -233,6 +261,14 @@ copy. Keep routine runner version, readiness and settings, scripts and
 arguments, digests, job ID and Git endpoint, transport and ref metadata out
 of the prompt. Explain any material consequence the owner needs to decide.
 
+Show the actual outer allowance and scope from `wranglr plan review` for
+each implementation choice. Include them in the reviewed draft effects when
+offered, using the returned automatic repair policy. Explain any limitation
+on this route. An unsupported runner cannot dispatch a validation repair.
+On older CLIs where omission gives no writer, say so and explain that a
+repair requires explicit integer `1`. Preserve the returned binding through
+`wranglr plan seal`, including the allowance's field presence and value.
+
 Use the same numbered menu for initial and revised implementation reviews.
 Offer draft delivery only when the exact route is both prepared and reviewed.
 With reviewed draft intent, name the destination by GitHub host, owner and
@@ -286,22 +322,23 @@ For the linked **Reviewed effects and limits** page in this example, use
 the same destination and policy as the prompt. Keep its exact bytes bound
 privately to the reviewed spec, draft review and actual owner reply.
 
-> **Draft PR for the search filter fix**
+> **Draft PR for search filters**
 >
 > I’ll push the topic branch to `github.example.invalid/team/project` and
 > open one draft against `release`. I may update the branch and PR description.
-> If the first version passes checks and completes three reviews, I can make one private repair
-> for all verified blockers within scope, regardless of count, within assignment
+> For the first verified deterministic required-check failure, one fresh writer may fix
+> the cause within scope and rerun all checks.
+> After passing checks and three reviews, one private repair may address
+> all verified blockers within scope, regardless of count, within assignment
 > and evidence limits. Checks and reviews must pass again within four hours
-> total. I’ll stop privately on remaining blockers. I’ll stop if sharing risks exposure.
+> total. I’ll stop privately on remaining blockers and stop if sharing risks exposure.
 >
-> After publication I can try up to 3 automatic repairs in total, privately and within scope.
-> Each covers at most three selections. I can fast-forward the same draft once.
-> On an eligible safe stop,
-> I can update only the draft description once.
+> After publication I may try up to 3 automatic repairs in total, privately and within scope,
+> each covering at most three selections. I may fast-forward the same draft once
+> and update only the draft description once on an eligible safe stop.
 >
-> Marking the PR ready, requesting reviews, merging, expanding the repair
-> scope and using extra permissions all need separate approval.
+> Marking the PR ready, requesting reviews, merging, expanding
+> scope and extra permissions require separate approval.
 
 Use the all-blockers wording in both examples only when the exact
 `pre_draft_repair.scope` covers all counts. For a historical review with

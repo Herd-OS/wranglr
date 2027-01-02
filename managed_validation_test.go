@@ -85,7 +85,11 @@ func fixtureValidationWriter(dir, job, prompt string, repair bool) implementatio
 			}
 			fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), []byte("final"), 0600))
 		} else {
-			if git("show", approvalRevision+":"+spec) != validationFixtureSpec ||
+			wantSpec := validationFixtureSpec
+			if string(scenario) == "lead-outer" {
+				wantSpec = leadOuterValidationSpec
+			}
+			if git("show", approvalRevision+":"+spec) != wantSpec ||
 				!strings.Contains(prompt, "Scope is the exact approved spec") || !strings.Contains(prompt, `"check-cli" exited 1`) {
 				panic("missing approved readiness spec scope or check identity")
 			}
