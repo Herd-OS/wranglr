@@ -282,46 +282,80 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 		if err := readJSON(stage, "native-status.json", &native); err != nil {
 			return err
 		}
-		if err := native.code(); err != nil {
-			return err
-		}
-		var receipt reviewReceipt
-		if err := readImplementationJSON(stage, "review.json", &receipt); err != nil {
-			return err
-		}
-		if receipt.NativeStatus != native.Status || receipt.ElapsedMS == nil || *receipt.ElapsedMS != native.Elapsed ||
-			string(receipt.NativeExit) != "0" {
-			return errors.New("native review status differs from its receipt")
-		}
-		if err := requireAbsent(stage, "blocked.json"); err != nil {
-			return err
-		}
-		if receipt.ReportSHA256 == "" {
-			if err := requireAbsent(stage, "result.json"); err != nil {
+		launchRefused := native.Status == "launch" && native.Exit == nil && native.Elapsed == 0
+		status := jobProcessStatus{Started: true, Exit: native.Exit, WallMilliseconds: time.Since(start).Milliseconds(), Interrupted: ctx.Err() != nil}
+		names := []string{"stdout", "stderr"}
+		if launchRefused {
+			status.Exit = new(1)
+			for _, name := range []string{"review.json", "result.json"} {
+				if err := requireAbsent(stage, name); err != nil {
+					return err
+				}
+			}
+			names = append(names, "blocked.json")
+		} else {
+			if native.Status != "exit" || native.Exit == nil {
+				return errors.New("native review exit is unresolved")
+			}
+			if err := requireAbsent(stage, "blocked.json"); err != nil {
 				return err
 			}
-		} else {
-			raw, err := readJobBytes(stage, "result.json")
-			if err != nil || len(raw) == 0 || digestBytes(raw) != receipt.ReportSHA256 {
-				return errors.Join(err, errors.New("captured report differs from its receipt"))
+			var receipt reviewReceipt
+			if err := readImplementationJSON(stage, "review.json", &receipt); err != nil {
+				return err
+			}
+			exit, err := implementationExit(receipt.NativeExit)
+			if err != nil || exit == nil || *exit != *native.Exit || receipt.NativeStatus != native.Status ||
+				receipt.ElapsedMS == nil || *receipt.ElapsedMS != native.Elapsed {
+				return errors.New("native review status differs from its receipt")
+			}
+			names = append(names, "review.json")
+			if receipt.ReportSHA256 != "" {
+				raw, err := readJobBytes(stage, "result.json")
+				if err != nil || *exit != 0 || digestBytes(raw) != receipt.ReportSHA256 {
+					return errors.Join(err, errors.New("captured report differs from its receipt"))
+				}
+				names = append(names, "result.json")
+			} else if err := requireAbsent(stage, "result.json"); err != nil {
+				if *exit == 0 {
+					return err
+				}
+				names = append(names, "result.json")
 			}
 		}
-		for _, name := range []string{"stdout", "stderr", "review.json", "result.json"} {
-			if name == "result.json" && receipt.ReportSHA256 == "" {
-				continue
-			}
+		for _, name := range names {
 			if err := publishComposeOutput(finalize, filepath.Join(stage, name), filepath.Join(dir, name)); err != nil {
 				return err
 			}
 		}
-		status := jobProcessStatus{Started: true, Exit: new(0), WallMilliseconds: time.Since(start).Milliseconds(), Interrupted: ctx.Err() != nil}
+		if err := finalize.Err(); err != nil {
+			return err
+		}
 		if err := replaceJSON(dir, "exit.json", ".pending-", status, true); err != nil {
 			return err
+		}
+		if err := finalize.Err(); err != nil {
+			return err
+		}
+		if launchRefused {
+			status.Interrupted = false // Classify the acknowledged native refusal, retaining the wrapper status on disk.
+			outcome, _, refusal := readImplementationRefusal(finalize, dir, req, status)
+			if outcome != "blocked" {
+				return refusal
+			}
+			verdictErr = refusal
+			return syncEvidence(dir)
 		}
 		if err := writeManagedReviewCleanup(req, e.owner, e.reviewOperation); err != nil {
 			return err
 		}
+		if err := finalize.Err(); err != nil {
+			return err
+		}
 		if err := syncEvidence(dir); err != nil {
+			return err
+		}
+		if err := finalize.Err(); err != nil {
 			return err
 		}
 		if err := e.claim(e.reviewOperation + "-complete"); err != nil {
@@ -339,6 +373,9 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 		reportCtx, stopReport := context.WithDeadline(ctx, deadline)
 		defer stopReport()
 		summary, verdictErr = s.verifiedReview(finalize, req, owner, ids, func(identity terminalReviewerIdentity) error {
+			if err := finalize.Err(); err != nil {
+				return err
+			}
 			if err := c.saveTerminalReviewerIdentity(dir, identity); err != nil {
 				return err
 			}
@@ -351,6 +388,9 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 			}
 			return nil
 		}, reportCtx, false)
+		if errors.Is(verdictErr, errTerminalReviewRootReused) || errors.Is(verdictErr, errTerminalReviewNonzero) {
+			return nil
+		}
 		if !authenticated {
 			return errors.Join(verdictErr, errors.New("unverified terminal reviewer identity"))
 		}

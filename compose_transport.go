@@ -149,19 +149,12 @@ func packComposeFile(ctx context.Context, tw *tar.Writer, name string, root *os.
 }
 
 func readComposeArchive(ctx context.Context, r io.Reader, dir string, allowed map[string]int64, metrics *composeTaskEvidence) error {
-	if err := unpackComposeArchive(ctx, r, dir, allowed, metrics); err != nil {
-		return err
-	}
-	return ctx.Err()
-}
-
-func unpackComposeArchive(ctx context.Context, r io.Reader, dir string, allowed map[string]int64, metrics *composeTaskEvidence) error {
 	tr := tar.NewReader(r)
 	var total int64
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return ctx.Err()
 		}
 		if err != nil {
 			return err
@@ -217,6 +210,10 @@ func composeLocalFile(path string) composeTransferFile {
 }
 
 func (e *composeEngine) exchange(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64) error {
+	return e.exchangeArchive(ctx, action, req, files, output, allowed, nil)
+}
+
+func (e *composeEngine) exchangeArchive(ctx context.Context, action string, req composeGuestRequest, files map[string]composeTransferFile, output string, allowed map[string]int64, receivedArchive func(*os.File, map[string]int64) error) error {
 	scratch, err := os.MkdirTemp(e.dir, "transfer-")
 	if err != nil {
 		return err
@@ -269,23 +266,18 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 	if _, err := out.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	received := filepath.Join(scratch, "received")
-	terminalReview := action == composeReviewTurn && req.Job.Review.Terminal != nil
-	if terminalReview {
-		// The terminal caller owns the receive directory and retains it until
-		// the completed capture is durable. Avoid a second cancellable copy.
-		received = output
-	} else if err := os.Mkdir(received, 0700); err != nil {
-		return err
-	}
 	inventory := map[string]int64{composeBoundaryErrorFile: smallFileLimit}
 	maps.Copy(inventory, allowed)
+	if receivedArchive != nil {
+		return receivedArchive(out, inventory)
+	}
+	received := filepath.Join(scratch, "received")
+	if err := os.Mkdir(received, 0700); err != nil {
+		return err
+	}
 	var metrics *composeTaskEvidence
 	if action == "check" || action == "proof-validate" {
 		metrics = new(composeTaskEvidence)
-	}
-	if terminalReview {
-		return unpackComposeArchive(ctx, out, received, inventory, nil)
 	}
 	if err := readComposeArchive(ctx, out, received, inventory, metrics); err != nil {
 		return err

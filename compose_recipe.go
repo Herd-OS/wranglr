@@ -523,10 +523,14 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 }
 
 func (e *composeEngine) receiveComposeTurn(ctx context.Context, req composeGuestRequest, files map[string]composeTransferFile, dir, receipt string) error {
-	return e.exchange(ctx, composeTurnAction(req), req, files, dir, map[string]int64{
+	return e.exchange(ctx, composeTurnAction(req), req, files, dir, composeTurnOutputs(receipt))
+}
+
+func composeTurnOutputs(receipt string) map[string]int64 {
+	return map[string]int64{
 		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
 		"blocked.json": smallFileLimit, receipt: smallFileLimit, "native-status.json": smallFileLimit,
-	})
+	}
 }
 
 func copyComposeOutput(ctx context.Context, path string, out io.Writer) error {

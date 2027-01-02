@@ -304,30 +304,39 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 	if err := syncDirectory(e.dir); err != nil {
 		return err
 	}
-	receiveErr := e.receiveComposeTurn(ctx, env, nil, capture, "review.json")
-	finalize, stop := context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
-	defer stop()
-	// Keep the original receive directory until cleanup, publication and
-	// authentication have all succeeded. Reconciliation checks this path.
-	var syncErr error
-	if receiveErr == nil {
-		onReceived(capture)
-		syncErr = syncEvidence(capture)
+	acknowledged := false
+	receiveErr := e.exchangeArchive(ctx, composeReviewTurn, env, nil, "", composeTurnOutputs("review.json"),
+		func(archive *os.File, inventory map[string]int64) error {
+			acknowledged = true
+			finalize, stop := context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
+			defer stop()
+			onReceived(archive.Name())
+			extractErr := readComposeArchive(finalize, archive, capture, inventory, nil)
+			if extractErr == nil {
+				extractErr = syncEvidence(capture)
+			}
+			clear, stopClear := context.WithTimeout(finalize, stopTimeout)
+			defer stopClear()
+			clearErr := e.clearComposeReview(clear, env, stage)
+			if err := errors.Join(extractErr, clearErr, finalize.Err()); err != nil {
+				return err
+			}
+			if err := finish(finalize, capture); err != nil {
+				return err
+			}
+			return finalize.Err()
+		})
+	if acknowledged && receiveErr != nil {
+		// This durable, owner-scoped directory fences settlement even if
+		// extraction failed before any individual entry could be retained.
+		return receiveErr
 	}
-	clear, stopClear := context.WithTimeout(finalize, stopTimeout)
-	clearErr := e.clearComposeReview(clear, env, stage)
-	stopClear()
-	if receiveErr != nil {
-		// The existing launch claim blocks unsafe retry after a lost transfer.
-		return errors.Join(receiveErr, clearErr, os.RemoveAll(capture), syncDirectory(e.dir))
+	if !acknowledged {
+		clear, stop := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+		defer stop()
+		receiveErr = errors.Join(receiveErr, e.clearComposeReview(clear, env, stage))
 	}
-	if err := errors.Join(syncErr, clearErr); err != nil {
-		return err
-	}
-	if err := finish(finalize, capture); err != nil {
-		return err
-	}
-	return errors.Join(os.RemoveAll(capture), syncDirectory(e.dir))
+	return errors.Join(receiveErr, os.RemoveAll(capture), syncDirectory(e.dir))
 }
 
 func (e composeEngine) verifyReviewProbe(stage string, env composeGuestRequest) error {

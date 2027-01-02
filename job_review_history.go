@@ -15,6 +15,11 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 	return r.readBoundReview(ctx, dir, store, req, status, identities, r.Implementation.Prepared.Context.jobContext, nil)
 }
 
+var (
+	errTerminalReviewRootReused = errors.New("native events do not establish a distinct review root: root reused")
+	errTerminalReviewNonzero    = errors.New("completed native review exited unsuccessfully")
+)
+
 type terminalReviewBinding struct {
 	owner           composeOwner
 	invocation      []byte
@@ -114,7 +119,7 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 		}
 		id, parsed, eventErr := implementationNativeEvents(ctx, root)
 		stdout = parsed
-		if err := errors.Join(eventErr, root.Close()); err != nil || id != receipt.Root || (!original && identities.roots[id]) {
+		if err := errors.Join(eventErr, root.Close()); err != nil || id != receipt.Root || (terminal == nil && !original && identities.roots[id]) {
 			return run, fmt.Errorf("native events do not establish a distinct review root: %v", err)
 		}
 		if terminal == nil {
@@ -124,7 +129,16 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 			}
 		}
 		run.Root = id
-	case terminal == nil && *status.Exit != 0:
+	case terminal != nil && receipt.NativeStatus == "exit" && exit != nil && *exit != 0,
+		terminal == nil && *status.Exit != 0:
+		if terminal != nil {
+			if err := readImplementationJSON(dir, "exit.json", &status); err != nil {
+				return run, err
+			}
+			if !status.Started || status.Exit == nil || status.TimedOut || *receipt.ElapsedMS > status.WallMilliseconds {
+				return run, errors.New("review timing or wrapper status could not be verified")
+			}
+		}
 		switch {
 		case receipt.NativeStatus == "exit" && exit != nil && *exit == *status.Exit:
 			run.Outcome, run.Summary.Reason = "blocked", fmt.Sprintf("native review exited with status %d", *exit)
@@ -160,6 +174,12 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 			if err := checkManagedReviewPhase(dir, owner, operation, want); err != nil {
 				return run, err
 			}
+			if run.Outcome == "blocked" {
+				return run, fmt.Errorf("%w: %s", errTerminalReviewNonzero, run.Summary.Reason)
+			}
+			if identities.roots[run.Root] {
+				return run, errTerminalReviewRootReused
+			}
 			if err := terminal.capture(terminalReviewerIdentity{want, run.Root, context.Checkout, context.Private, stdout.SHA256}); err != nil {
 				return run, err
 			}
@@ -190,8 +210,11 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 				return run, requireAbsent(dir, "result.json")
 			}
 			raw, err = readJobBytes(dir, "result.json")
-			if err != nil || len(raw) == 0 || digestBytes(raw) != receipt.ReportSHA256 {
+			if err != nil || digestBytes(raw) != receipt.ReportSHA256 {
 				return run, errors.Join(err, errors.New("review report missing or inconsistent with receipt"))
+			}
+			if len(raw) == 0 {
+				raw = []byte{} // A digest-bound empty payload still needs syntax qualification.
 			}
 		} else if err := verifyManagedReviewCleanup(dir, req, receipt); err != nil {
 			return run, err

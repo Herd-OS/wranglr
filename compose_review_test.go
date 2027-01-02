@@ -236,6 +236,11 @@ func runManagedReviewFixture(args []string) int {
 		}
 	}
 	switch {
+	case pass == "correctness" && fault == "terminal-nonzero":
+		fmt.Fprintln(os.Stderr, "fixture native failure")
+		return 7
+	case pass == "correctness" && fault == "terminal-empty-report":
+		fixtureOK(os.WriteFile(args[9], nil, 0600))
 	case pass == "correctness" && fault == "terminal-malformed-report":
 		fixtureOK(os.WriteFile(args[9], []byte("{"), 0600))
 	case pass == "correctness" && fault == "terminal-oversized-report":
