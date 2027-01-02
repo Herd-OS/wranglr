@@ -9,7 +9,7 @@ fi
 go vet ./...
 # The subprocess-heavy suite can exceed Go's default timeout on hosted macOS.
 unset WRANGLR_PLUGIN_SMOKE
-if [ "${1-}" = --linux-shard-0 ]; then
+if [ "${1-}" = --shard-0 ]; then
   go run ./scripts/goshard -index 0 -plan-output "$GITHUB_OUTPUT"
   go run ./scripts/goshard -smoke
 else

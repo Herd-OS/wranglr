@@ -436,7 +436,7 @@ func (o *ciObserver) batch(previous []ciEvidence) []ciEvidence {
 		}
 		if g.aggregate {
 			if !aggregateStep(x.Job, g) {
-				e.Reason = "missing or contradictory Linux aggregate step"
+				e.Reason = "missing or contradictory Go aggregate step"
 				continue
 			}
 		} else {
@@ -527,13 +527,34 @@ func aggregateStep(j ciJob, g ciGate) bool {
 	if len(j.Steps) < 2 || j.Steps[0].Name != "Set up job" || j.Steps[0].Number != 1 || j.Steps[0].Status != "completed" || j.Steps[0].Conclusion != "success" {
 		return false
 	}
-	for i, step := range j.Steps {
-		if strings.Contains(step.Name, "actions/checkout@") || (i != 1 && step.Name == g.Project) {
+	step := j.Steps[1]
+	return step.Number == 2 && step.Name == g.Project && step.Status == "completed" &&
+		step.Conclusion == j.Conclusion && goRunnerSteps(j, g, 2)
+}
+
+// GitHub may omit runner steps. Post actions unwind the pinned actions in
+// reverse order, with gaps possible in the runner's step numbers.
+func goRunnerSteps(j ciJob, g ciGate, start int) bool {
+	var allowed []string
+	if !g.aggregate {
+		for _, name := range slices.Backward(g.steps) {
+			if strings.HasPrefix(name, "Run actions/") {
+				allowed = append(allowed, "Post "+name)
+			}
+		}
+		allowed = append(allowed, "Post Run actions/checkout@"+g.Pin)
+	}
+	allowed = append(allowed, "Complete job")
+	for i, step := range j.Steps[start:] {
+		pos := slices.Index(allowed, step.Name)
+		if pos < 0 || step.Number <= j.Steps[start+i-1].Number || step.Status != "completed" {
 			return false
 		}
-		if i == 1 && (step.Number != 2 || step.Name != g.Project || step.Status != "completed" || step.Conclusion != j.Conclusion) {
+		// Setup actions can skip their cache post step after a project failure.
+		if step.Conclusion != "success" && !(j.Conclusion == "failure" && step.Conclusion == "skipped" && strings.HasPrefix(step.Name, "Post Run actions/setup-")) {
 			return false
 		}
+		allowed = allowed[pos+1:]
 	}
 	return true
 }

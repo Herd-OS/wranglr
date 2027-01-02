@@ -173,7 +173,30 @@ func discover() ([]item, error) {
 
 const shardCount = 2
 
-func partition(all []item, costs map[string]int64) [][]item {
+func schedulingCosts(platform, path string) (map[string]int64, int64, error) {
+	useDarwin := platform == "darwin" && path == ""
+	if useDarwin {
+		path = "scripts/goshard/darwin-test-ms.json"
+	} else if path == "" {
+		path = "scripts/goshard/costs.json"
+	}
+	data, err := os.ReadFile(path)
+	var costs map[string]int64
+	if err == nil {
+		err = json.Unmarshal(data, &costs)
+	}
+	if useDarwin {
+		if err != nil || len(costs) == 0 {
+			// Without native estimates, use uniform weights and no offset.
+			return nil, 0, nil
+		}
+		// Approximate the extra setup and shared checks on shard zero.
+		return costs, 50_000, nil
+	}
+	return costs, 0, err
+}
+
+func partition(all []item, costs map[string]int64, sharedMS int64) [][]item {
 	cost := func(i item) int64 {
 		if ms := costs[i.key()]; ms > 0 {
 			return ms
@@ -193,10 +216,14 @@ func partition(all []item, costs map[string]int64) [][]item {
 		}
 		return strings.Compare(a.Name, b.Name)
 	})
-	loads := make([]int64, shardCount)
+	loads := []int64{sharedMS, 0}
 	plan := make([][]item, shardCount)
-	for _, i := range ordered {
+	for n, i := range ordered {
 		k := slices.Index(loads, slices.Min(loads))
+		// A large allowance must never leave shard zero empty.
+		if n == len(ordered)-1 && len(plan[0]) == 0 {
+			k = 0
+		}
 		plan[k] = append(plan[k], i)
 		loads[k] += cost(i)
 	}
@@ -204,6 +231,9 @@ func partition(all []item, costs map[string]int64) [][]item {
 }
 
 func verify(all []item, plan [][]item) error {
+	if len(plan) != shardCount || len(plan[0]) == 0 || len(plan[1]) == 0 {
+		return fmt.Errorf("expected two nonempty shards")
+	}
 	left := map[item]bool{}
 	for _, i := range all {
 		if left[i] {

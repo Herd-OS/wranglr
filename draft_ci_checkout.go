@@ -406,6 +406,9 @@ func ciProjectSteps(j ciJob, g ciGate) (ciStep, bool) {
 	if len(g.steps) == 0 || len(j.Steps) < 2+len(g.steps) {
 		return failed, false
 	}
+	if g.parent != "" && !goRunnerSteps(j, g, 2+len(g.steps)) {
+		return failed, false
+	}
 	prev := j.Steps[1].Completed
 	for i, s := range j.Steps[2:] {
 		if s.Number <= j.Steps[i+1].Number || s.Status != "completed" {

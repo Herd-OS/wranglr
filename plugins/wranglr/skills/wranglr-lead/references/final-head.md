@@ -53,9 +53,9 @@ Use `generic` for other projects, omit that ID and specify all approved
 gates in `additional`. Both profiles require the approved Actions
 `app_id`, exact approved signed-log HTTPS hostnames in `log_hosts`, and any
 earlier job or user wall `deadline` in RFC 3339. The built-in Checks policy
-pins the workflow bytes, checkout inputs, Linux dependencies, macOS and
-plugin jobs. Include every additional approved brief/config gate in
-`additional`, keyed by exact job name. Each entry pins `workflow_id`, `path`,
+pins the workflow bytes, checkout inputs, both native Go shard pairs and
+their aggregates, and the plugin job. Include every additional approved
+brief/config gate in `additional`, keyed by exact job name. Each entry pins `workflow_id`, `path`,
 `sha256` of approved workflow bytes, `checkout_pin` (full action OID),
 `direct_head` (true for explicit source checkout, false for PR merge), and
 the exact approved `project_step` name for independent workflows. The
@@ -142,8 +142,15 @@ For later owner or repair updates use their separately approved exact base
    cannot establish the join. Discard checks from `C`, older heads, pushes or
    another PR. Compare every nonempty run/suite association against the recorded
    PR, repository, refs and OIDs. Contradictory association metadata blocks.
-4. For every named and required gate, including each bound `Checks` job, locate the pinned checkout step
-   in the exact job's attempt data and log. Verify the checkout pin and inputs
+4. The checkout-free summaries `go (ubuntu-latest)` and `go (macos-latest)`
+   each require the bound `Require both shards and identical plans` step.
+   Bind `linux-0` and `linux-1` to the first summary and `macos-0` and
+   `macos-1` to the second. Repeat the job and current-attempt checks above
+   for each producer. Prove each producer's own pinned checkout of the exact
+   merge with parents `L, F` and verify the approved workflow at both source
+   `F` and the tested merge. A summary cannot supply producer evidence.
+   For each producer and every other checkout-bearing gate, locate the pinned
+   checkout step in that job's attempt data and log. Verify the pin and inputs
    against the approved workflow and revision in use. Use the checkout action's
    own Git revision output within that step, before project steps, as evidence
    of the tested OID. An arbitrary log match, later project output or current

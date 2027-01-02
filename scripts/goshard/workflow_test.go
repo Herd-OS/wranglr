@@ -27,7 +27,7 @@ if [ "$1" = build ]; then exit 99; fi`,
 		}
 	}
 	for _, lane := range []struct{ args, commands []string }{
-		{[]string{"--linux-shard-0"}, []string{"vet ./...", "run ./scripts/goshard -index 0 -plan-output plan", "run ./scripts/goshard -smoke"}},
+		{[]string{"--shard-0"}, []string{"vet ./...", "run ./scripts/goshard -index 0 -plan-output plan", "run ./scripts/goshard -smoke"}},
 		{nil, []string{"vet ./...", "test -timeout 20m ./...", "test -count=1 -run ^TestPluginInstallSmoke$ ."}},
 	} {
 		for i, fail := range lane.commands {

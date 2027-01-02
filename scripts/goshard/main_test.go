@@ -20,7 +20,7 @@ func TestPartition(t *testing.T) {
 	a, b, newName := item{"a", "TestSame"}, item{"b", "TestSame"}, item{"a", "TestAdded"}
 	all := []item{b, newName, a}
 	costs := map[string]int64{a.key(): 100, b.key(): 100}
-	plan := partition(all, costs)
+	plan := partition(all, costs, 0)
 	if !reflect.DeepEqual(plan, [][]item{{a, newName}, {b}}) {
 		t.Fatal(plan)
 	}
@@ -28,7 +28,7 @@ func TestPartition(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range [][][]item{
-		{{a}, {b}}, {{a, newName}, {b, a}}, {{a}, {b, {"a", "TestOther"}}},
+		{all}, {all, nil}, {nil, all}, {{a}, {b}}, {{a, newName}, {b, a}}, {{a}, {b, {"a", "TestOther"}}},
 	} {
 		if verify(all, bad) == nil {
 			t.Fatalf("accepted %v", bad)
@@ -37,6 +37,34 @@ func TestPartition(t *testing.T) {
 	if verify(nil, nil) == nil || verify(append(all, a), plan) == nil {
 		t.Fatal("invalid discovery")
 	}
+	slices.Reverse(all)
+	if !reflect.DeepEqual(plan, partition(all, costs, 0)) {
+		t.Fatal("assignment depends on inventory order")
+	}
+	for _, allowance := range []int64{50, 50_000} {
+		shifted := partition(all, costs, allowance)
+		if err := verify(all, shifted); err != nil || shifted[1][0] != a {
+			t.Fatalf("shared allowance %d: %v, %v", allowance, shifted, err)
+		}
+	}
+	t.Run("native weights", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		if weights, offset, err := schedulingCosts("darwin", ""); err != nil || offset != 0 || len(weights) != 0 {
+			t.Fatalf("missing optional weights: %v, %d, %v", weights, offset, err)
+		}
+		if err := os.MkdirAll("scripts/goshard", 0700); err != nil {
+			t.Fatal(err)
+		}
+		for platform, file := range map[string]string{"linux": "costs.json", "darwin": "darwin-test-ms.json"} {
+			if err := os.WriteFile("scripts/goshard/"+file, []byte(`{"`+platform+`":10}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			weights, offset, err := schedulingCosts(platform, "")
+			if err != nil || weights[platform] != 10 || (offset > 0) != (platform == "darwin") {
+				t.Fatalf("%s: %v, offset %d, %v", platform, weights, offset, err)
+			}
+		}
+	})
 	if pattern(nil) != "^$" || pattern([]string{"TestA", "TestB+"}) != `^(TestA|TestB\+)$` {
 		t.Fatal("unsafe pattern")
 	}
@@ -113,7 +141,8 @@ func Example() { fmt.Println("ok")
 }
 func BenchmarkOnly(b *testing.B) {}
 `,
-		"linux_linux_test.go": "package fixture\nimport \"testing\"\nfunc TestLinux(t *testing.T) {}\n",
+		"native_darwin_test.go": "package fixture\nimport \"testing\"\nfunc TestDarwin(t *testing.T) {}\n",
+		"linux_linux_test.go":   "package fixture\nimport \"testing\"\nfunc TestLinux(t *testing.T) {}\n",
 	} {
 		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
 			t.Fatal(err)
@@ -127,6 +156,8 @@ func BenchmarkOnly(b *testing.B) {}
 		{root + "/other", "TestA"}, {root + "/other", "TestB"}, {root + "/bench", ""}, {root + "/setup", ""}}
 	if runtime.GOOS == "linux" {
 		want = append(want, item{root, "TestLinux"})
+	} else if runtime.GOOS == "darwin" {
+		want = append(want, item{root, "TestDarwin"})
 	}
 	if len(all) != len(want) {
 		t.Fatal(all)
@@ -136,7 +167,7 @@ func BenchmarkOnly(b *testing.B) {}
 			t.Fatal(i)
 		}
 	}
-	plan := partition(all, nil)
+	plan := partition(all, nil, 0)
 	if err := verify(all, plan); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +208,24 @@ func BenchmarkOnly(b *testing.B) {}
 		out, err := exec.Command(binary, "-index", "1", "-costs", "costs.json").CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "unexpected test event") {
 			t.Fatalf("%v: %s", err, out)
+		}
+	})
+	t.Run("build-only completion", func(t *testing.T) {
+		const fake = `#!/bin/sh
+[ "$*" = 'test -count=1 -json -timeout 20m -run ^$ empty' ] || exit 99
+echo '{"Action":"start","Package":"empty"}'
+if [ "$OUTCOME" != truncated ]; then echo '{"Action":"skip","Package":"empty"}'; fi
+if [ "$OUTCOME" = nonzero ]; then exit 17; fi
+`
+		if err := os.WriteFile("go", []byte(fake), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		for _, outcome := range []string{"success", "truncated", "nonzero"} {
+			t.Setenv("OUTCOME", outcome)
+			if err := run("empty", []string{""}, false); (err == nil) != (outcome == "success") {
+				t.Fatalf("%s: %v", outcome, err)
+			}
 		}
 	})
 	runFakeSmoke := func(t *testing.T, fakeGo string) ([]byte, error) {

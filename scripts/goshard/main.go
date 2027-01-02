@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -440,7 +441,7 @@ func complete(result string) {
 
 func main() {
 	index := flag.Int("index", -1, "zero-based shard index")
-	costsPath := flag.String("costs", "scripts/goshard/costs.json", "package:name milliseconds")
+	costsPath := flag.String("costs", "", "package:name milliseconds")
 	planOutput := flag.String("plan-output", "", "GitHub Actions step output file")
 	enabled := flag.Bool("smoke", false, "run only the enabled plugin smoke")
 	suite := flag.String("local-suite", "", "offline serial or smoke validation")
@@ -470,19 +471,15 @@ func main() {
 	if err := os.Unsetenv("WRANGLR_PLUGIN_SMOKE"); err != nil {
 		log.Fatal(err)
 	}
-	data, err := os.ReadFile(*costsPath)
+	costs, sharedMS, err := schedulingCosts(runtime.GOOS, *costsPath)
 	if err != nil {
-		log.Fatal(err)
-	}
-	var costs map[string]int64
-	if err := json.Unmarshal(data, &costs); err != nil {
 		log.Fatal(err)
 	}
 	all, err := discover()
 	if err != nil {
 		log.Fatal(err)
 	}
-	plan := partition(all, costs)
+	plan := partition(all, costs, sharedMS)
 	if err := verify(all, plan); err != nil {
 		log.Fatal(err)
 	}
@@ -507,9 +504,6 @@ func main() {
 	assigned := map[string][]string{}
 	for _, i := range plan[*index] {
 		assigned[i.Package] = append(assigned[i.Package], i.Name)
-	}
-	if len(assigned) == 0 {
-		fmt.Println("empty shard")
 	}
 	for _, p := range slices.Sorted(maps.Keys(assigned)) {
 		if err := run(p, assigned[p], false); err != nil {
