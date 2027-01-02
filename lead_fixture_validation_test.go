@@ -24,6 +24,11 @@ func TestLeadFixtureValidationRepairIsolation(t *testing.T) {
 		"include them in the reviewed draft effects when offered",
 	})
 
+	assertLeadPlanningContract(t, leadEffectsExample(t, planning), []string{
+		"one fresh writer may fix the first verified deterministic required-check failure within scope and rerun all checks",
+		"if the first version passes checks and completes three reviews, one private repair may address all verified blockers within scope",
+	})
+
 	// Preserve the raw limits object, including absent keys, through plan prepare.
 	fragment := func(label string) map[string]json.RawMessage {
 		t.Helper()
@@ -147,6 +152,7 @@ func runLeadValidationFixture(t *testing.T, f fixture, a approvedPlan, want vali
 			contents(t, filepath.Join(collect, implementationLog(last, "stdout"))) != attempt.Candidate+"\n" {
 			t.Fatalf("incomplete collection on attempt %d", i+1)
 		}
+		assertSimulatedCheckInputs(t, collect, attempt.Candidate)
 		for j, check := range receipt.Checks {
 			expected := repairCheckPlan[j]
 			code := fixtureValue(check.normalExit())

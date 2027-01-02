@@ -326,10 +326,10 @@ privately to the reviewed spec, draft review and actual owner reply.
 >
 > I’ll push the topic branch to `github.example.invalid/team/project` and
 > open one draft against `release`. I may update the branch and PR description.
-> For the first verified deterministic required-check failure, one fresh writer may fix
-> the cause within scope and rerun all checks.
-> After passing checks and three reviews, one private repair may address
-> all verified blockers within scope, regardless of count, within assignment
+> One fresh writer may fix the first verified deterministic required-check failure
+> within scope and rerun all checks.
+> If the first version passes checks and completes three reviews, one private repair
+> may address all verified blockers within scope, regardless of count, within assignment
 > and evidence limits. Checks and reviews must pass again within four hours
 > total. I’ll stop privately on remaining blockers and stop if sharing risks exposure.
 >

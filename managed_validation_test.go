@@ -190,6 +190,19 @@ func sealValidationFixture(t *testing.T, b planningBrief, scenario string) appro
 	return sealed
 }
 
+func assertSimulatedCheckInputs(t *testing.T, collect, candidate string) {
+	t.Helper()
+	for j, check := range repairCheckPlan[:3] {
+		output := contents(t, filepath.Join(collect, implementationLog(j, "stdout")))
+		// The simulated image prints the executable, optional argument and Git HEAD.
+		var argv [2]string
+		copy(argv[:], check.Argv)
+		if len(check.Argv) > len(argv) || output != fmt.Sprintf("%s %s %s\n", argv[0], argv[1], candidate) {
+			t.Fatalf("%s observed %q, want argv %q and HEAD %s", check.Name, output, check.Argv, candidate)
+		}
+	}
+}
+
 func TestManagedValidationRepair(t *testing.T) {
 	requireOwnerFixtureHost(t)
 	full := contents(t, "scripts/check-cli-full")
@@ -275,13 +288,8 @@ func TestManagedValidationRepair(t *testing.T) {
 				if observed.Candidate != attempt.Candidate || len(observed.Checks) != len(repairCheckPlan) {
 					t.Fatal("incomplete check rerun")
 				}
+				assertSimulatedCheckInputs(t, dir, attempt.Candidate)
 				for j, check := range observed.Checks {
-					if j < 3 {
-						observedOutput := contents(t, filepath.Join(dir, implementationLog(j, "stdout")))
-						if !strings.Contains(observedOutput, strings.Join(repairCheckPlan[j].Argv, " ")) || !strings.Contains(observedOutput, attempt.Candidate) {
-							t.Fatal("simulated image program saw a different input")
-						}
-					}
 					if check.Name != repairCheckNames[j] || check.Revision != attempt.Candidate || !reflect.DeepEqual(check.Argv, repairCheckPlan[j].Argv) {
 						t.Fatal("check order, arguments or revision changed")
 					}
