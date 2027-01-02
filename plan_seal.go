@@ -15,8 +15,11 @@ import (
 )
 
 const (
-	pendingSeal = "seal-pending.json"
-	handoffFile = "approved.json"
+	pendingSeal     = "seal-pending.json"
+	handoffFile     = "approved.json"
+	sealBindingFile = "seal-binding"
+
+	boundDraftSealVersion = 2
 )
 
 var proposalDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -248,15 +251,24 @@ func (p preparedPlan) review() (reviewProposal, error) {
 	}
 	if p.DraftIntent != nil {
 		proposal.DraftReviewSHA256 = p.draftReviewDigest(proposal.Binding)
-		if p.canReviewDraftRounds() {
+		policy := p.preDraftPolicy()
+		if err := p.preDraftEligibility(policy); err != nil {
+			proposal.PreDraftLimitation = err.Error()
+			// Post-open rounds have their own requirements, independent of the
+			// host and live login prerequisites for private repair.
+			if p.canReviewDraftRounds() {
+				proposal.RoundPolicy = new(p.roundPolicy())
+				proposal.DraftReviewSHA256 = p.fallbackDraftReviewDigest(proposal.Binding)
+			}
+		} else {
 			proposal.DraftReviewSHA256 = p.roundsDraftReviewDigest(proposal.Binding)
 			proposal.RoundPolicy = new(p.roundPolicy())
-			proposal.PreDraft = new(p.preDraftPolicy())
+			proposal.PreDraft = &policy
 		}
-		// Once this job emits the pre-draft policy, pin every subsequent
+		// Once this job emits a round policy, pin every subsequent
 		// review, including a review after eligibility changes.
 		dir := p.directory()
-		if proposal.PreDraft != nil || requireAbsent(dir, draftReviewFile) != nil {
+		if proposal.RoundPolicy != nil || requireAbsent(dir, draftReviewFile) != nil {
 			review := reviewedDraft{proposal.Binding, proposal.DraftReviewSHA256}
 			if err := replaceJSON(dir, draftReviewFile, ".draft-reviewed-", review, true); err != nil {
 				return reviewProposal{}, err
@@ -308,6 +320,18 @@ func (p preparedPlan) requireUnsealed() error {
 			return fmt.Errorf("planning job has %s; preserve Git and job state for reconciliation or verify the exact existing approval", name)
 		}
 	}
+	if p.DraftIntent != nil {
+		if err := requireAbsent(p.directory(), sealBindingFile); err != nil {
+			return fmt.Errorf("unsealed job has private seal binding evidence; reconcile job state: %w", err)
+		}
+		sealed, err := p.draftPreparationSealed(p.directory())
+		if err != nil {
+			return err
+		}
+		if sealed {
+			return errors.New("unsealed job has a sealed draft preparation; reconcile job state")
+		}
+	}
 	return nil
 }
 
@@ -320,13 +344,14 @@ func (p preparedPlan) checkApproval(approval planningApproval) error {
 		return errors.New("explicit owner approval requires a decision reference")
 	}
 	preDraft := p.reviewedPreDraftPolicy(approval)
+	fallback := p.reviewedDraftFallback(approval)
 	if digest := approval.DraftReviewSHA256; digest != "" {
 		if p.DraftIntent == nil || (string(digest) != p.draftReviewDigest(binding) &&
-			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.legacyRoundsDigest(binding) && preDraft == nil) {
+			string(digest) != p.legacyDraftReviewDigest(binding) && string(digest) != p.legacyRoundsDigest(binding) && preDraft == nil && !fallback) {
 			return errors.New("draft_review_sha256 does not match an eligible prepared draft intent and the approved binding")
 		}
 	}
-	if (approval.DraftOwnerResponse != "" || preDraft != nil) &&
+	if (approval.DraftOwnerResponse != "" || preDraft != nil || fallback) &&
 		(p.DraftIntent == nil || approval.DraftReviewSHA256 == "" || !p.Setup.hasBoundManagedRunner() ||
 			!exactDraftSelection(approval.DraftOwnerResponse, p.DraftIntent.Repository)) {
 		return errors.New("draft_owner_response must be the exact unrestricted standard draft choice")
@@ -399,8 +424,21 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 	if err := p.requireUnsealed(); err != nil {
 		return approvedPlan{}, err
 	}
+	if p.DraftIntent != nil {
+		if err := requireAbsent(dir, draftDecisionFile); err != nil {
+			return approvedPlan{}, fmt.Errorf("unsealed job has draft decision evidence; reconcile job state: %w", err)
+		}
+	}
 	if err := p.checkFreshDraftReview(approval, draftRounds); err != nil {
 		return approvedPlan{}, err
+	}
+	if policy := p.reviewedPreDraftPolicy(approval); policy != nil {
+		if err := p.preDraftEligibility(*policy); err != nil {
+			return approvedPlan{}, err
+		}
+		if *approval.Consumption.ActiveSeconds >= *p.Limits.ActiveSeconds {
+			return approvedPlan{}, errors.New("draft implementation requires remaining active time")
+		}
 	}
 	digest := approval.Binding.SHA256
 	copyBytes, _, err := readPlanningFile(dir, filepath.Base(p.proposalPath(digest)))
@@ -460,7 +498,8 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 	dir := p.directory()
 	// Reserve the exact record size and preserve intent before creating objects.
 	result = approvedPlan{preparedPlan: p, Approval: approval, CommitID: strings.Repeat("0", len(p.BaseID))}
-	if err := saveJSON(dir, pendingSeal, result); err != nil {
+	durable := p.DraftIntent != nil
+	if err := replaceJSON(dir, pendingSeal, ".wranglr-", result, durable); err != nil {
 		return approvedPlan{}, err
 	}
 	defer func() {
@@ -475,7 +514,7 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 	if err := p.verifySpecCommit(result.CommitID, approval.Binding.SHA256); err != nil {
 		return approvedPlan{}, err
 	}
-	if err := saveJSON(dir, pendingSeal, result); err != nil {
+	if err := replaceJSON(dir, pendingSeal, ".wranglr-", result, durable); err != nil {
 		return approvedPlan{}, err
 	}
 	// Install the prepared index under Git's existing lock before advancing the
@@ -499,8 +538,31 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 			return approvedPlan{}, err
 		}
 	}
+	if durable {
+		// Install the private binding while the pending seal still fences
+		// admission. A partial write leaves an unresolved seal.
+		if err := writeSyncedFile(filepath.Join(dir, sealBindingFile), result.sealBinding()); err != nil {
+			return approvedPlan{}, err
+		}
+		if err := syncDirectory(dir); err != nil {
+			return approvedPlan{}, err
+		}
+		if p.Version == 1 {
+			// Keep the historical handoff format and record the transition
+			// in the required private preparation evidence.
+			marker := sealedDraftPreparationPrefix + preparedDigest(p)
+			if err := replaceJSON(dir, draftPreparationFile, ".draft-prepared-", marker, true); err != nil {
+				return approvedPlan{}, err
+			}
+		}
+	}
 	if err := os.Rename(filepath.Join(dir, pendingSeal), filepath.Join(dir, handoffFile)); err != nil {
 		return approvedPlan{}, err
+	}
+	if durable {
+		if err := syncDirectory(dir); err != nil {
+			return approvedPlan{}, err
+		}
 	}
 	return result, nil
 }
@@ -582,6 +644,9 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 	if !reflect.DeepEqual(result.preparedPlan, p) || !reflect.DeepEqual(result.Approval, approval) {
 		return approvedPlan{}, errors.New("existing handoff is inconsistent with the preparation or supplied approval")
 	}
+	if err := result.verifySealBinding(); err != nil {
+		return approvedPlan{}, err
+	}
 	if err := result.checkSealedCheckout(); err != nil {
 		return approvedPlan{}, err
 	}
@@ -590,10 +655,8 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 			return approvedPlan{}, err
 		}
 	}
-	if approval.DraftOwnerResponse != "" {
-		if err := result.verifyDraftDecisionEvidence(dir, draftInitialPush, draftCreate, draftFastForward); err != nil {
-			return approvedPlan{}, err
-		}
+	if err := result.verifySealedDraftApproval(); err != nil {
+		return approvedPlan{}, err
 	}
 	return result, nil
 }
@@ -615,6 +678,30 @@ func (p approvedPlan) checkSealedCheckout() error {
 			return err
 		}
 		return verifyContinuationSpecHistory(g.output, p.CommitID, p.RepairProof.Start, p.SpecPath, entry)
+	}
+	return nil
+}
+
+func (p approvedPlan) sealBinding() []byte {
+	return []byte(handoffDigest(p) + "\n")
+}
+
+func (p approvedPlan) verifySealBinding() error {
+	if p.Version != boundDraftSealVersion {
+		if p.DraftIntent == nil {
+			return requireAbsent(p.directory(), sealBindingFile)
+		}
+		sealed, err := p.draftPreparationSealed(p.directory())
+		if err != nil {
+			return err
+		}
+		if !sealed {
+			return requireAbsent(p.directory(), sealBindingFile)
+		}
+	}
+	data, err := readBoundedJobFile(p.directory(), sealBindingFile, true)
+	if err != nil || !bytes.Equal(data, p.sealBinding()) {
+		return errors.Join(err, errors.New("private seal binding does not match the exact sealed approval"))
 	}
 	return nil
 }

@@ -71,19 +71,44 @@ func (p preparedPlan) checkStageRecord() error {
 }
 
 func (p preparedPlan) preDraftChecks(c cookbookConfig, focused []implementationCheck) error {
-	if p.Stages == nil && p.FinalChecks == nil {
-		return requirePreDraftPlan(c, focused)
+	if p.RequiredChecks == nil {
+		return errors.New("private repair requires explicit required_checks")
+	}
+	if err := validateImplementationChecks(c.ImplementationChecks); err != nil {
+		return err
 	}
 	if err := p.checkStages(c); err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(focused, p.Stages.Focused) {
-		return errors.New("pre-draft focused checks changed")
+	return checkImplementationPlan(c, p.RequiredChecks, focused)
+}
+
+var historicalPreDraftPlan = []implementationCheck{
+	{"offline-go", []string{"/usr/local/bin/wranglr-go-check", "probe"}, []int{}},
+	{"status-collection", []string{"/usr/local/bin/wranglr-go-check", "status-collection"}, []int{}},
+	{"plugin-check", []string{"/usr/local/bin/wranglr-plugin-check"}, []int{1}},
+	{"check-cli", []string{"./scripts/check-cli-offline"}, []int{1}},
+}
+
+// Historical reviews described passing checks but only admitted Wranglr's
+// four commands. Keep that restriction separate from ordinary draft authority.
+func (p preparedPlan) checkReviewedPlan(policy preDraftPolicy, focused []implementationCheck) error {
+	if policy == p.preDraftPolicy() {
+		return nil
+	}
+	if policy != p.cappedPreDraftPolicy() && policy != p.legacyPreDraftPolicy() {
+		return errors.New("unrecognized private repair policy")
+	}
+	if p.Stages == nil {
+		if !reflect.DeepEqual(focused, historicalPreDraftPlan) {
+			return errors.New("historical private repair requires the four frozen checks")
+		}
+		return nil
 	}
 	// Stage order is sealed independently. Only the legacy plan requires
 	// the historical order across all four commands.
 	union := slices.Concat(focused, p.Stages.Final)
-	for _, required := range preDraftPlan {
+	for _, required := range historicalPreDraftPlan {
 		if !slices.ContainsFunc(union, func(check implementationCheck) bool {
 			return reflect.DeepEqual(check, required)
 		}) {
@@ -91,7 +116,7 @@ func (p preparedPlan) preDraftChecks(c cookbookConfig, focused []implementationC
 		}
 	}
 	for _, check := range p.Stages.Final {
-		if !slices.ContainsFunc(preDraftPlan, func(base implementationCheck) bool { return base.Name == check.Name }) {
+		if !slices.ContainsFunc(historicalPreDraftPlan, func(base implementationCheck) bool { return base.Name == check.Name }) {
 			return errors.New("additional pre-draft checks must be focused")
 		}
 	}

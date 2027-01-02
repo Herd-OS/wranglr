@@ -437,6 +437,11 @@ func (r jobExecution) recordedImplementationInputsWithClaim(dir string, identify
 		inputs.Book.Config.ImplementationReviewResolution != r.Implementation.ResolutionEnabled {
 		return approved, inputs, errors.New("frozen review selection differs from the implementation record")
 	}
+	if approved.usesPreDraftChecks() {
+		if err := approved.checkPreDraftRunner(inputs.Book, r.Implementation.Checks); err != nil {
+			return approved, inputs, err
+		}
+	}
 	inputs.Bundle, inputs.BundleHash = filepath.Join(r.EvidenceDir, "approved.bundle"), r.BundleSHA256
 	inputs.SkillDir, inputs.Skill = filepath.Join(r.EvidenceDir, "codex", "skills", executionSkillName), r.Skill
 	if err := validateStagedSkill(r.Skill); err != nil {

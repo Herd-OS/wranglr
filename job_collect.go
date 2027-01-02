@@ -164,6 +164,16 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 	if err != nil {
 		return deliveryResult{}, err
 	}
+	if approved.successor {
+		// Final repair inherits the original job's draft decision.
+		if err := approved.verifySealedDraftApproval(); err != nil {
+			return deliveryResult{}, err
+		}
+	} else if approved.reviewedDraftFallback(approved.Approval) {
+		if err := modernDraftGrant(approved.directory(), approved, draftInitialPush, draftCreate); err != nil {
+			return deliveryResult{}, err
+		}
+	}
 	if approved.successor && record.Outcome != "reviews_complete_no_findings" {
 		return deliveryResult{}, errors.New("a corrected candidate requires finding-free reviews")
 	}

@@ -923,7 +923,10 @@ func managedPlanningFixtureWithOwner(t, owner *testing.T, reviews bool, checks [
 		t.Fatal(err)
 	}
 	settings := managedTestSettings(filepath.Join(f.base, "isolated-native-login.json"))
-	if slices.Equal(checks, stagedFixtureChecks) {
+	if slices.Equal(checks, readmeCheckNames) {
+		settings.Checks = readmeRunnerChecks
+		settings.SetupCheck = "readme-title"
+	} else if slices.Equal(checks, stagedFixtureChecks) {
 		settings.Checks = slices.Concat(repairCheckPlan[:3], []implementationCheck{{Name: "check-cli-focused", Argv: []string{"./scripts/check-cli-offline", "--focused"}, FailureExits: []int{1}}}, repairCheckPlan[3:])
 		settings.SetupCheck = "offline-go"
 	} else if slices.Equal(checks, repairCheckNames) {
@@ -2498,7 +2501,12 @@ func runManagedNativeFixture() int {
 			break
 		}
 		value := fixtureValue(os.ReadFile(filepath.Join(filepath.Dir(home), "fixture-candidate")))
-		fixtureOK(os.WriteFile(filepath.Join(dir, "application.txt"), value, 0600))
+		reviewFault := (composeDockerFixture{home: home}).reviewFault()
+		path := "application.txt"
+		if strings.HasPrefix(reviewFault, "rounds-readme-") {
+			path = "README.md"
+		}
+		fixtureOK(os.WriteFile(filepath.Join(dir, path), value, 0600))
 		git := func(args ...string) string {
 			return fixtureValue(composeGitOutput(context.Background(), dir, args...))
 		}
@@ -2506,9 +2514,8 @@ func runManagedNativeFixture() int {
 			fixtureOK(os.Rename(filepath.Join(dir, "application.txt"), filepath.Join(dir, "guide.md")))
 			git("add", "--", "guide.md")
 		} else {
-			git("add", "--", "application.txt")
+			git("add", "--", path)
 		}
-		reviewFault := (composeDockerFixture{home: home}).reviewFault()
 		if reviewFault == "automatic-draft-findings" {
 			fixtureOK(os.WriteFile(filepath.Join(dir, "fixture-behavior.sh"),
 				[]byte("case \"$1\" in final|alternate) echo accepted;; *) echo rejected;; esac\n"), 0600))

@@ -114,7 +114,18 @@ If publication is authorized and repository access is genuinely missing:
 When the exact original **Draft PR** choice includes `pre_draft_repair`,
 apply this section before any publication probe or collection with findings.
 Reviews without that policy, local choices, reports and publication records
-grant no pre-draft slot.
+grant no pre-draft slot. Honor any reviewed `pre_draft_repair_limitation`.
+Verify the exact project check names, order, literal arguments and failure
+exits against the approved runner. Keep staged final checks at their final gate.
+
+For an approved explicit `required_checks: []`, require `no_checks_required`
+at both revisions. Verify an authenticated `collected.json` at each exact
+head with `checks: []`, `unrun: []`, its bundle and ledger, and all three
+fresh reviews. If the collection is missing, stop privately for missing
+candidate evidence even when no checker ran. Use `required_additional_checks: []`
+and `additional_checks: []` when no further requirements apply. Unsatisfied
+requirements block opening. Required hosted PR CI still applies.
+
 Keep finding-free delivery and [verified nonblocking initial collection](#ordinary-collection-with-verified-nonblocking-findings)
 on their ordinary paths. Never use `--for-draft`, local acceptance or a
 different mode to publish blockers under this grant.
@@ -136,7 +147,7 @@ two verified gaps in test coverage.
 1. Verify `wranglr job status ORIGINAL_JOB`, the original decision, handoff,
    destination, spec and pinned base. Require the first candidate of a personal
    Managed Compose v2 implementation on Linux amd64, zero generic corrections,
-   resolution off, passing ordered checks, complete independent complexity,
+   resolution off, verified validation for the exact plan, complete independent complexity,
    correctness and test coverage with findings, reconciled usage and confirmed
    removal. Check locally for an unused slot and no prior or pending publication.
    Do not query GitHub, credentials, remote refs or PRs. A failed initial
@@ -195,7 +206,7 @@ two verified gaps in test coverage.
    Include time spent reconciling evidence in the cumulative inspection charge.
    Submit `wranglr job close-reviewed-continuation CHILD_JOB --inspect < inspection.json`.
    Verify the returned disposition before proceeding. Only accept complete
-   finding-free follow-ups with passing checks and confirmed removal. Use
+   finding-free follow-ups with verified validation and confirmed removal. Use
    `ineligible_terminal` for a verified terminal without patches, including
    a corrected ordered-check failure. The one-attempt nonblocking initial
    gate applies to the original candidate.

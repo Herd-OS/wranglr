@@ -42,17 +42,57 @@ func TestHistoricalValidationFirstSeal(t *testing.T) {
 			t.Run("first-seal", func(t *testing.T) {
 				f, b := managedPlanningFixtureWithReviews(t, true, repairCheckNames)
 				p, render := stageHistoricalValidation(t, f, b, capture[kind], true)
-				sealHistoricalValidation(t, p, render, kind == "draft", false)
+				a := sealHistoricalValidation(t, p, render, kind == "draft", false)
+				if kind == "draft" {
+					path := filepath.Join(p.directory(), sealBindingFile)
+					saved := contents(t, path)
+					for _, tc := range []struct{ name, binding string }{
+						{"missing", ""},
+						{"torn", strings.TrimSuffix(saved, "\n")},
+						{"altered", historicalValidationSHA256("other approval") + "\n"},
+					} {
+						t.Run(tc.name, func(t *testing.T) {
+							defer write(t, path, saved, 0600)
+							if tc.binding == "" {
+								fixtureOK(os.Remove(path))
+							} else {
+								write(t, path, tc.binding, 0600)
+							}
+							const diagnostic = "private seal binding does not match the exact sealed approval"
+							planFails(t, a.Approval, diagnostic, "seal", p.JobID)
+							out, err := executeJobMode(t.Context(), "run", p.JobID, "--implement")
+							if err == nil || !strings.Contains(err.Error(), diagnostic) || out.Outcome != "refused" {
+								t.Fatalf("expected prelaunch refusal, got %+v, %v", out, err)
+							}
+							assertAbsent(t, filepath.Join(p.directory(), jobAttemptDir))
+						})
+					}
+					planSuccess(t, a.Approval, nil, "seal", p.JobID)
+				}
 			})
 			t.Run("review-old-preparation", func(t *testing.T) {
 				f, b := managedPlanningFixtureWithReviews(t, true, repairCheckNames)
 				p, render := stageHistoricalValidation(t, f, b, capture[kind], false)
 				fixtureOK(requireAbsent(p.directory(), draftReviewFile))
-				if got := historicalValidationPlan(t, p, "review", nil); got != render("review.json") {
+				// A fresh review of an unreviewed preparation must issue
+				// today's eligibility terms. Compare every other field to the
+				// capture, including the unchanged scope and round policy.
+				want := render("review.json")
+				if kind == "draft" {
+					var old reviewProposal
+					fixtureOK(json.Unmarshal([]byte(want), &old))
+					if *old.PreDraft != p.legacyPreDraftPolicy() || old.DraftReviewSHA256 != p.preDraftReviewDigest(old.Binding, *old.PreDraft) {
+						t.Fatal("cannot reconstruct captured historical review")
+					}
+					current := p.roundsDraftReviewDigest(old.Binding)
+					want = strings.NewReplacer(old.PreDraft.Eligibility, p.preDraftPolicy().Eligibility, old.DraftReviewSHA256, current).Replace(want)
+					pin := strings.Replace(render(draftReviewFile), old.DraftReviewSHA256, current, 1)
+					if got := historicalValidationPlan(t, p, "review", nil); got != want ||
+						contents(t, filepath.Join(p.directory(), draftReviewFile)) != pin+"\n" {
+						t.Fatalf("wrong fresh draft review or pin: %s", got)
+					}
+				} else if got := historicalValidationPlan(t, p, "review", nil); got != want {
 					t.Fatalf("review of historical preparation changed the captured proposal: %s", got)
-				}
-				if kind == "draft" && contents(t, filepath.Join(p.directory(), draftReviewFile)) != render(draftReviewFile)+"\n" {
-					t.Fatal("review of historical preparation changed the captured draft pin")
 				}
 			})
 		})
@@ -252,7 +292,15 @@ func sealHistoricalValidation(t *testing.T, p preparedPlan, render func(string) 
 	}
 	unchanged := []string{"prepared.json"}
 	if draft {
-		unchanged = append(unchanged, draftPreparationFile, draftReviewFile)
+		unchanged = append(unchanged, draftReviewFile)
+		if replay {
+			unchanged = append(unchanged, draftPreparationFile)
+			assertAbsent(t, filepath.Join(dir, sealBindingFile))
+		} else {
+			if !fixtureValue(p.draftPreparationSealed(dir)) || contents(t, filepath.Join(dir, sealBindingFile)) != string(a.sealBinding()) {
+				t.Fatal("first seal did not durably bind the original approval")
+			}
+		}
 	}
 	for _, name := range unchanged {
 		if contents(t, filepath.Join(dir, name)) != render(name)+"\n" {

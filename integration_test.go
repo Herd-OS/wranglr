@@ -24,6 +24,12 @@ const fixtureID = "11111111-2222-3333-4444-555555555555"
 const autoReviewOverride = `approvals_reviewer="auto_review"`
 
 func TestMain(m *testing.M) {
+	preDraftAuthOwner = func(path string, stat syscall.Stat_t) uint32 {
+		if owner := fixtureSetupAuthOwner(); owner != nil {
+			return owner(path, stat)
+		}
+		return stat.Uid
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "exec":

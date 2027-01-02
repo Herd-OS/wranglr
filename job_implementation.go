@@ -63,8 +63,11 @@ func startImplementation(ctx context.Context, dir string, outcome jobOutcome, ap
 	if err != nil {
 		return outcome, err
 	}
-	if approved.isLocalReviewRepair() && approved.RepairProof.PreDraft {
-		if err := approved.preDraftChecks(book.Config, checks); err != nil {
+	if approved.usesPreDraftChecks() {
+		if err := approved.checkPreDraftLogin(book); err != nil {
+			return outcome, err
+		}
+		if err := approved.checkPreDraftRunner(book, checks); err != nil {
 			return outcome, err
 		}
 	}

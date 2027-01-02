@@ -89,23 +89,25 @@ func TestPrivateCandidateChecks(t *testing.T) {
 
 func TestPrivateCandidatePlan(t *testing.T) {
 	cfg := cookbookConfig{Version: jobAgreement, Implementation: new(true), ImplementationReviews: true, Runner: composeRunner}
-	fixtureOK(requirePreDraftPlan(cfg, repairCheckPlan))
-	if requirePreDraftPlan(cfg, repairCheckPlan[3:]) == nil {
+	cfg.ImplementationChecks = repairCheckPlan
+	p := preparedPlan{planningBrief: planningBrief{RequiredChecks: repairCheckNames}}
+	fixtureOK(p.preDraftChecks(cfg, repairCheckPlan))
+	if p.preDraftChecks(cfg, repairCheckPlan[3:]) == nil {
 		t.Fatal("accepted partial plan")
 	}
 	changed := append([]implementationCheck(nil), repairCheckPlan...)
 	changed[0], changed[1] = changed[1], changed[0]
-	if requirePreDraftPlan(cfg, changed) == nil {
+	if p.preDraftChecks(cfg, changed) == nil {
 		t.Fatal("accepted reordered checks")
 	}
 	copy(changed, repairCheckPlan)
 	changed[0].FailureExits = []int{1}
-	if requirePreDraftPlan(cfg, changed) == nil {
+	if p.preDraftChecks(cfg, changed) == nil {
 		t.Fatal("accepted changed failure exits")
 	}
 	changed[0] = repairCheckPlan[0]
 	changed[0].Argv = []string{"changed"}
-	if requirePreDraftPlan(cfg, changed) == nil {
+	if p.preDraftChecks(cfg, changed) == nil {
 		t.Fatal("accepted changed argv")
 	}
 }

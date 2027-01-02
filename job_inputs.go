@@ -74,6 +74,9 @@ func admitJob(dir string) (approvedPlan, cookbook, error) {
 	if err := approved.checkSealedCheckout(); err != nil {
 		return approved, cookbook{}, err
 	}
+	if err := approved.verifySealedDraftApproval(); err != nil {
+		return approved, cookbook{}, err
+	}
 	book, err := approved.currentCookbook()
 	return approved, book, err
 }
@@ -143,7 +146,7 @@ func readSealedJob(dir string) (approvedPlan, error) {
 	if filepath.Base(approved.SpecPath) != approved.SpecFilename {
 		return approved, errors.New("approved spec path does not match the prepared filename")
 	}
-	return approved, nil
+	return approved, approved.verifySealBinding()
 }
 
 func (p approvedPlan) remainingSeconds() int64 {

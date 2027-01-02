@@ -12,23 +12,43 @@ import (
 
 const draftPreparationFile = "draft-prepared.json"
 const draftReviewFile = "draft-reviewed.json"
+const sealedDraftPreparationPrefix = "sealed:"
 
 type reviewedDraft struct {
 	Binding proposalBinding `json:"binding"`
 	Digest  string          `json:"draft_review_sha256"`
 }
 
-func (p preparedPlan) checkFreshDraftReview(approval planningApproval, draftRounds bool) error {
+func (p preparedPlan) checkFreshDraftReview(approval planningApproval, requirePin bool) error {
 	if approval.DraftReviewSHA256 == "" {
 		return nil // The local-only choice conveys no draft authority.
 	}
 	var review reviewedDraft
 	err := readJobJSON(p.directory(), draftReviewFile, &review)
-	if errors.Is(err, os.ErrNotExist) && !draftRounds {
-		return nil // This preparation does not support a pre-draft policy.
+	if errors.Is(err, os.ErrNotExist) && !requirePin {
+		return nil // Some approvals predate the review pin.
 	}
 	if err != nil || review != (reviewedDraft{approval.Binding, string(approval.DraftReviewSHA256)}) {
 		return errors.New("draft_review_sha256 must match the exact recorded draft review")
+	}
+	return nil
+}
+
+// A retained pin or decision still applies if the handoff claims an older
+// approval. A local selection may leave a review pin without a decision.
+func (p approvedPlan) verifySealedDraftApproval() error {
+	if p.DraftIntent == nil {
+		return nil
+	}
+	dir := p.directory()
+	if p.requiresDraftReviewPin() {
+		return modernDraftGrant(dir, p, draftInitialPush, draftCreate, draftFastForward)
+	}
+	if err := p.checkFreshDraftReview(p.Approval, false); err != nil {
+		return err
+	}
+	if p.Approval.DraftOwnerResponse != "" || requireAbsent(dir, draftDecisionFile) != nil {
+		return modernDraftGrant(dir, p, draftInitialPush, draftCreate, draftFastForward)
 	}
 	return nil
 }
@@ -76,17 +96,26 @@ func (d draftIntent) validate(brief planningBrief) error {
 }
 
 func (p preparedPlan) checkDraftPreparation(dir string) error {
+	_, err := p.draftPreparationSealed(dir)
+	return err
+}
+
+func (p preparedPlan) draftPreparationSealed(dir string) (bool, error) {
 	if p.DraftIntent == nil {
-		return requireAbsent(dir, draftPreparationFile)
+		return false, requireAbsent(dir, draftPreparationFile)
 	}
 	var digest string
 	if err := readJSON(dir, draftPreparationFile, &digest); err != nil {
-		return fmt.Errorf("verify original draft preparation: %w", err)
+		return false, fmt.Errorf("verify original draft preparation: %w", err)
 	}
-	if digest != preparedDigest(p) {
-		return errors.New("draft preparation changed; prepare a fresh job for review")
+	want := preparedDigest(p)
+	if digest == want {
+		return false, nil
 	}
-	return nil
+	if p.Version == 1 && digest == sealedDraftPreparationPrefix+want {
+		return true, nil
+	}
+	return false, errors.New("draft preparation changed; prepare a fresh job for review")
 }
 
 // draftBaseRef inverts the named remote's local fetch mappings. A tracking
@@ -180,6 +209,17 @@ func (p preparedPlan) legacyRoundsDigest(binding proposalBinding) string {
 	}{p.draftReviewDigest(binding), p.roundPolicy()})
 }
 
+// A fresh rounds-only review requires the retained pin and owner response.
+func (p preparedPlan) fallbackDraftReviewDigest(binding proposalBinding) string {
+	return continuationDigest(struct {
+		Rounds string `json:"rounds_only_draft_review_sha256"`
+	}{p.legacyRoundsDigest(binding)})
+}
+
+func (p preparedPlan) reviewedDraftFallback(a planningApproval) bool {
+	return string(a.DraftReviewSHA256) == p.fallbackDraftReviewDigest(a.Binding)
+}
+
 type preDraftPolicy struct {
 	Slots         int    `json:"slots"`
 	Eligibility   string `json:"eligibility"`
@@ -197,10 +237,25 @@ func (p preparedPlan) cappedPreDraftPolicy() preDraftPolicy {
 	}
 }
 
+const allBlockerRepairScope = "One private writer for all verified in-scope blockers regardless of count, within existing assignment, time and evidence limits, then rerun all checks and focused reviews. " +
+	"Require Lead acceptance before initial push and draft. No further writer or publication of blockers."
+
 func (p preparedPlan) preDraftPolicy() preDraftPolicy {
+	validation := "passing results for the exact ordered project checks from the verified runner"
+	if len(p.RequiredChecks) == 0 {
+		validation = "an authenticated no_checks_required collection for the explicit empty project plan"
+	}
+	return preDraftPolicy{
+		Slots: 1, ActiveSeconds: *p.Limits.ActiveSeconds,
+		Eligibility: "First personal Linux amd64 Managed Compose v2 candidate with " + validation +
+			", three complete independent reviews, no resolution or generic corrections, confirmed removal and no publication",
+		Scope: allBlockerRepairScope,
+	}
+}
+
+func (p preparedPlan) legacyPreDraftPolicy() preDraftPolicy {
 	policy := p.cappedPreDraftPolicy()
-	policy.Scope = "One private writer for all verified in-scope blockers regardless of count, within existing assignment, time and evidence limits, then rerun all checks and focused reviews. " +
-		"Require Lead acceptance before initial push and draft. No further writer or publication of blockers."
+	policy.Scope = allBlockerRepairScope
 	return policy
 }
 
@@ -221,7 +276,7 @@ func (p preparedPlan) reviewedPreDraftPolicy(a planningApproval) *preDraftPolicy
 	if a.DraftReviewSHA256 == "" {
 		return nil
 	}
-	for _, policy := range []preDraftPolicy{p.preDraftPolicy(), p.cappedPreDraftPolicy()} {
+	for _, policy := range []preDraftPolicy{p.preDraftPolicy(), p.legacyPreDraftPolicy(), p.cappedPreDraftPolicy()} {
 		if string(a.DraftReviewSHA256) == p.preDraftReviewDigest(a.Binding, policy) {
 			return &policy
 		}
@@ -252,7 +307,11 @@ func (p preparedPlan) canReviewDraftRounds() bool {
 }
 
 func (p approvedPlan) hasDraftRounds() bool {
-	return p.hasPreDraftGrant() || string(p.Approval.DraftReviewSHA256) == p.legacyRoundsDigest(p.Approval.Binding)
+	return p.requiresDraftReviewPin() || string(p.Approval.DraftReviewSHA256) == p.legacyRoundsDigest(p.Approval.Binding)
+}
+
+func (p approvedPlan) requiresDraftReviewPin() bool {
+	return p.hasPreDraftGrant() || p.reviewedDraftFallback(p.Approval)
 }
 
 func (p approvedPlan) verifyRoundGrant(dir string) error {

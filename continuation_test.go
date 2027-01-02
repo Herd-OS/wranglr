@@ -271,6 +271,10 @@ func seedHistoricalDraftSeal(t *testing.T, p preparedPlan, approval planningAppr
 	fixtureOK(p.checkApproval(approval))
 	copyBytes := []byte(contents(t, p.proposalPath(approval.Binding.SHA256)))
 	sealed := fixtureValue(p.sealReviewed(approval, copyBytes))
+	if p.Version == 1 {
+		fixtureOK(os.Remove(filepath.Join(p.directory(), sealBindingFile)))
+		fixtureOK(saveJSON(p.directory(), draftPreparationFile, preparedDigest(p)))
+	}
 	if sealed.hasPreDraftGrant() {
 		t.Fatal("historical seal gained pre-draft authority")
 	}
@@ -614,6 +618,8 @@ func TestManagedComposeReviewedContinuationJournalCannotAuthorizeLocalSeal(t *te
 	original.Approval.DraftOwnerResponse = ""
 	original.Approval.Decision = "Run locally without pushing"
 	fixtureOK(replaceJSON(dir, handoffFile, ".fixture-", original, true))
+	// Seed a valid local seal so the journal itself is tested as authority.
+	write(t, filepath.Join(dir, sealBindingFile), string(original.sealBinding()), 0600)
 	local := fixtureValue(readSealedJob(dir))
 	if _, authorized := local.draftAuthority(); authorized {
 		t.Fatal("test needs a valid seal for local implementation only")

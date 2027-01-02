@@ -282,10 +282,7 @@ func verifiedContinuationTerminal(ctx context.Context, dir string, p approvedPla
 }
 
 func checkContinuationTerminal(p approvedPlan, out jobOutcome, candidate string) error {
-	wantValidation := "passed"
-	if len(p.RequiredChecks) == 0 {
-		wantValidation = "no_checks_required"
-	}
+	wantValidation := p.successfulValidation()
 	if out.Candidate != candidate || out.BoundaryState != "removed" ||
 		out.Validation != wantValidation || (out.Outcome != ownerFindingsOutcome && out.Outcome != "reviews_complete_no_findings") ||
 		*out.ValidationCorrections != 0 || out.Resolution != nil || len(out.Reviews) != len(reviewPasses) {

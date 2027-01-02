@@ -34,6 +34,11 @@ func TestStagedSelections(t *testing.T) {
 
 func stagedDraft(t *testing.T, candidate string, allow validationAllowance) (fixture, approvedPlan, jobOutcome) {
 	t.Helper()
+	return stagedDraftWithReview(t, candidate, allow, reviewDraft)
+}
+
+func stagedDraftWithReview(t *testing.T, candidate string, allow validationAllowance, review func(*testing.T, preparedPlan) planningApproval) (fixture, approvedPlan, jobOutcome) {
+	t.Helper()
 	requireOwnerFixtureHost(t)
 	f, b := managedPlanningFixtureWithOwner(t, t, true, []string{"literal"})
 	b.DraftIntent = fixtureDraftIntent(b)
@@ -42,7 +47,7 @@ func stagedDraft(t *testing.T, candidate string, allow validationAllowance) (fix
 	var prepared preparedPlan
 	planSuccess(t, b, &prepared, "prepare")
 	writeDraft(t, prepared, fixtureSpec)
-	approval := reviewDraft(t, prepared)
+	approval := review(t, prepared)
 	approval.DraftOwnerResponse = "1"
 	if approval.Binding.StagesSHA256 == "" || !reflect.DeepEqual(prepared.Stages.Final, managedTestSettings("").Checks[:1]) {
 		t.Fatal("unbound plan")
@@ -103,6 +108,9 @@ func readPassForTest(t *testing.T, p approvedPlan) (string, error) {
 
 func TestStagedRepair(t *testing.T) {
 	f, p, out := stagedDraft(t, "intermediate", grantRepair)
+	if !p.hasPreDraftGrant() {
+		t.Fatal("expected a staged approval with a private pre-draft slot")
+	}
 	delivery := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
 	remote, input := initialDraftFixture(t, f, p, out, delivery.DeliveryGitDir)
 	_, err := openManagedDraft(t.Context(), p.JobID, input, remote)
@@ -126,6 +134,13 @@ func TestStagedRepair(t *testing.T) {
 	assertCommands(t, p.finalDir(false), out.Candidate, "", p.Stages.Final)
 	assertCommands(t, successor.executionDir(), next.Candidate, p.CommitID, p.Stages.Focused)
 	remote.beforePush = assertFinalPush(t, successor, next.Candidate)
+	testDraftEvidencePrerequisites(t, p, func(t *testing.T, diagnostic string) {
+		got, err := collectJob(t.Context(), p.JobID, collectOptions{})
+		if err == nil || !strings.Contains(err.Error(), diagnostic) || got != (deliveryResult{}) {
+			t.Fatalf("expected successor collection refusal %q, got %+v, %v", diagnostic, got, err)
+		}
+		assertAbsent(t, filepath.Join(successor.executionDir(), "delivery.git"))
+	})
 	corrected := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
 	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil {
 		t.Fatal("old outgoing inspection reused")
@@ -158,6 +173,101 @@ func TestStagedRepair(t *testing.T) {
 	if remote.pushes != 1 || remote.oldValues[len(remote.oldValues)-1] != next.Candidate {
 		t.Fatal("update did not lease the corrected head")
 	}
+}
+
+func TestStagedFallbackSuccessorCollection(t *testing.T) {
+	f, p, out := stagedDraftWithReview(t, "intermediate", grantRepair, func(t *testing.T, prepared preparedPlan) planningApproval {
+		book := fixtureValue((approvedPlan{preparedPlan: prepared}).currentCookbook())
+		auth := fixtureValue(book.boundComposeSettings()).AuthFile
+		fixtureOK(os.Rename(auth, auth+".held"))
+		defer func() { fixtureOK(os.Rename(auth+".held", auth)) }()
+		approval := reviewDraft(t, prepared)
+		if !prepared.reviewedDraftFallback(approval) {
+			t.Fatal("expected a pinned fallback draft review")
+		}
+		return approval
+	})
+	dir := p.directory()
+	log := installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), fixtureValue(exec.LookPath("git")))
+	defer checkLocalRemoteTripwire(t, "fallback successor collection", log)
+	successor, next := stagedDraftSuccessor(t, f, p, out)
+	execution := successor.executionDir()
+	// Matching copies in the execution directory cannot stand in for the
+	// original approval. The successful collection runs without any copies.
+	files := []string{draftPreparationFile, draftReviewFile, draftDecisionFile, filepath.Base(p.proposalPath(p.Approval.Binding.SHA256))}
+	for _, name := range files {
+		write(t, filepath.Join(execution, name), contents(t, filepath.Join(dir, name)), 0600)
+	}
+	testDraftEvidencePrerequisites(t, p, func(t *testing.T, diagnostic string) {
+		got, err := collectJob(t.Context(), p.JobID, collectOptions{})
+		if err == nil || !strings.Contains(err.Error(), diagnostic) || got != (deliveryResult{}) {
+			t.Fatalf("expected collection refusal %q, got %+v, %v", diagnostic, got, err)
+		}
+		assertAbsent(t, filepath.Join(execution, "delivery.git"))
+	})
+	for _, name := range files {
+		fixtureOK(os.Remove(filepath.Join(execution, name)))
+	}
+	got := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
+	if got.Candidate != next.Candidate || got.DeliveryGitDir != filepath.Join(execution, "delivery.git") || got.Focused != "passed" || got.Final != "pending" {
+		t.Fatalf("unexpected successor collection: %+v", got)
+	}
+	assertAbsent(t, filepath.Join(dir, publicationFile))
+}
+
+func TestStagedHistoricalRoundsSuccessorCollection(t *testing.T) {
+	f, p, out := stagedDraftWithReview(t, "intermediate", grantRepair, func(t *testing.T, prepared preparedPlan) planningApproval {
+		prepared.Version = 1
+		dir := prepared.directory()
+		fixtureOK(saveJSON(dir, "prepared.json", prepared))
+		fixtureOK(saveJSON(dir, draftPreparationFile, preparedDigest(prepared)))
+		approval := reviewDraft(t, prepared)
+		approval.DraftReviewSHA256 = draftReviewHash(prepared.legacyRoundsDigest(approval.Binding))
+		approval.DraftOwnerResponse = "1"
+		seedHistoricalDraftSeal(t, prepared, approval)
+		return approval
+	})
+	successor, next := stagedDraftSuccessor(t, f, p, out)
+	path := filepath.Join(p.directory(), draftDecisionFile)
+	saved := contents(t, path)
+	for _, tc := range []struct{ name, diagnostic string }{
+		{"missing original decision", "read sealed draft decision evidence"},
+		{"altered original decision", "sealed draft decision evidence differs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer write(t, path, saved, 0600)
+			if tc.name == "missing original decision" {
+				fixtureOK(os.Remove(path))
+			} else {
+				write(t, path, strings.Replace(saved, p.Approval.Decision, "a different owner decision", 1), 0600)
+			}
+			got, err := collectJob(t.Context(), p.JobID, collectOptions{})
+			if err == nil || !strings.Contains(err.Error(), tc.diagnostic) || got != (deliveryResult{}) {
+				t.Fatalf("expected collection refusal %q, got %+v, %v", tc.diagnostic, got, err)
+			}
+			assertAbsent(t, filepath.Join(successor.executionDir(), "delivery.git"))
+		})
+	}
+	got := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
+	if got.Candidate != next.Candidate || got.DeliveryGitDir != filepath.Join(successor.executionDir(), "delivery.git") {
+		t.Fatalf("unexpected historical successor collection: %+v", got)
+	}
+}
+
+func stagedDraftSuccessor(t *testing.T, f fixture, p approvedPlan, out jobOutcome) (approvedPlan, jobOutcome) {
+	t.Helper()
+	delivery := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
+	var collection continuationCollection
+	fixtureOK(readJobJSON(delivery.DeliveryGitDir, continuationCollectionFile, &collection))
+	if _, err := deliveryFinal(t.Context(), p, out, collection); err == nil || !strings.Contains(err.Error(), "fresh collection") {
+		t.Fatalf("expected final failure to launch a successor: %v", err)
+	}
+	next := requireJobState(t, f, p.JobID, "status", 0, "reviews_complete_no_findings", "removed")
+	successor := fixtureValue(selectedPlan(p))
+	if !successor.successor || !next.ValidationRepairAttempted || next.Candidate == out.Candidate {
+		t.Fatal("expected a reviewed successor at a new candidate")
+	}
+	return successor, next
 }
 
 func TestStagedReviewedUpdates(t *testing.T) {

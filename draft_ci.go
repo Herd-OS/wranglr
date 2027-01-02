@@ -405,7 +405,7 @@ func (d ciDelivery) observationGrant(dir string, p approvedPlan) error {
 			return errors.New("missing original pre-seal publication grant")
 		}
 	}
-	if p.Approval.DraftOwnerResponse != "" {
+	if p.Approval.DraftOwnerResponse != "" || p.requiresDraftReviewPin() {
 		return modernDraftGrant(dir, p, draftInitialPush, draftCreate, draftFastForward)
 	}
 	// Older digest-bound approvals did not persist a separate owner response.

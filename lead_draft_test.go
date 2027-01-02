@@ -29,7 +29,22 @@ func leadDraftExample(t *testing.T, planning string) string {
 	return example
 }
 
-func assertImplementationMenu(t *testing.T, prompt string, draft bool) {
+// Both example documents describe the eligible Linux host. Replace only
+// the pre-draft paragraph when the host reports a limitation.
+func hostDraftExample(t *testing.T, example string, review reviewProposal) string {
+	t.Helper()
+	if review.PreDraft != nil {
+		return example
+	}
+	before, rest, start := strings.Cut(example, "If the first version passes checks")
+	_, after, end := strings.Cut(rest, "After publication")
+	if !start || !end || review.PreDraftLimitation == "" {
+		t.Fatal("missing conditional repair disclosure or host limitation")
+	}
+	return before + review.PreDraftLimitation + ".\n   After publication" + after
+}
+
+func assertImplementationMenu(t *testing.T, prompt string, draft bool, limitation string) {
 	t.Helper()
 	question, _, _ := strings.Cut(prompt, "\n")
 	if !strings.Contains(question, "search filter") {
@@ -41,10 +56,17 @@ func assertImplementationMenu(t *testing.T, prompt string, draft bool) {
 		{"Cancel", "without sealing or running the job"},
 	}
 	if draft {
+		private := "one private repair before the first draft"
+		if limitation != "" {
+			private = limitation
+			if strings.Contains(prompt, "one private repair") {
+				t.Fatal("offered an unavailable repair")
+			}
+		}
 		choices = append([][]string{{"Start implementation and open a draft PR",
 			"Run the job", "push the scoped topic branch", "open one draft against `release`",
 			"ordinary branch and PR description updates", "up to 3 total private automatic repair attempts",
-			"within scope", "one private repair before the first draft", "one final fast-forward of the same draft",
+			"within scope", private, "one final fast-forward of the same draft",
 			"one body-only summary", "eligible safe stop",
 		}}, choices...)
 	}
@@ -64,7 +86,7 @@ func assertImplementationMenu(t *testing.T, prompt string, draft bool) {
 func TestLeadApprovalPrompt(t *testing.T) {
 	planning := contents(t, filepath.Join(leadDraftReferences(), "planning.md"))
 	example := leadDraftExample(t, planning)
-	assertImplementationMenu(t, example, true)
+	assertImplementationMenu(t, example, true, "")
 	assertLeadPlanningContract(t, example, []string{
 		"`github.example.invalid/team/project`", "[exact spec](reviewed-spec.md)", "[reviewed effects and limits](draft-review.md)",
 	})
@@ -83,7 +105,7 @@ func TestLeadApprovalPrompt(t *testing.T) {
 		t.Fatal("expected a local-only approval section with no draft PR choice")
 	}
 	local := leadDraftExample(t, localGuidance)
-	assertImplementationMenu(t, local, false)
+	assertImplementationMenu(t, local, false, "")
 	assertLeadPlanningContract(t, local, []string{"[exact spec](reviewed-spec.md)"})
 	specOnly := leadQuotedMessages(localGuidance)
 	if len(specOnly) != 1 || !strings.HasPrefix(specOnly[0], "**Save the spec without starting implementation?**") ||
@@ -318,12 +340,13 @@ done`)
 			if tc.omitDestination {
 				repository = ""
 			}
-			if review.PreDraft == nil || *review.PreDraft != job.preDraftPolicy() || review.RoundPolicy == nil || *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, grantRepair}) || review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
+			assertHostDraftPolicy(t, job, review)
+			if *review.RoundPolicy != (draftRoundPolicy{2, 3, true, 1, 1, grantRepair}) {
 				t.Fatal("example requires the exact reviewed policy v2")
 			}
 			// Simulate private links using disposable files for this exact review.
 			effectsPath := filepath.Join(f.base, "draft-review.md")
-			disclosure := strings.ReplaceAll(effectsExample, "github.example.invalid/team/project", repository)
+			disclosure := strings.ReplaceAll(hostDraftExample(t, effectsExample, review), "github.example.invalid/team/project", repository)
 			write(t, effectsPath, disclosure, 0600)
 			// The private decision reference binds the two documents and reply.
 			binding := struct {
@@ -348,7 +371,7 @@ done`)
 			prompt := strings.NewReplacer(
 				"reviewed-spec.md", specURL, "draft-review.md", effectsURL,
 				"github.example.invalid/team/project", repository,
-			).Replace(example)
+			).Replace(hostDraftExample(t, example, review))
 			if tc.specOnly {
 				prompt = strings.ReplaceAll(strings.ReplaceAll(questions[0], "`", ""), "reviewed-spec.md", specURL)
 				if !strings.Contains(prompt, "[Exact spec]("+specURL+")") || strings.Contains(prompt, effectsURL) {
@@ -458,7 +481,7 @@ done`)
 					for _, file := range []string{jobRecordFile, jobAttemptDir, publicationFile} {
 						assertAbsent(t, filepath.Join(job.directory(), file))
 					}
-				} else if response == "1" || response == "2" || response == paraphrase {
+				} else if ownerFixtureSupported() && (response == "1" || response == "2" || response == paraphrase) {
 					exerciseLeadDelivery(t, f, handoff, tc.draft, deliveryGuide)
 				}
 			} else {
@@ -682,11 +705,10 @@ func TestLeadSpecReviewRevision(t *testing.T) {
 				link := (&url.URL{Scheme: "file", Path: review.Copy}).String()
 				prompt := strings.ReplaceAll(example, "reviewed-spec.md", link)
 				if tc.draft {
-					if review.DraftReviewSHA256 != job.roundsDraftReviewDigest(review.Binding) {
-						t.Fatal("draft menu requires a current reviewed route")
-					}
+					assertHostDraftPolicy(t, job, review)
+					prompt = hostDraftExample(t, prompt, review)
 					path := filepath.Join(f.base, review.DraftReviewSHA256+".md")
-					effects := strings.ReplaceAll(leadEffectsExample(t, planning), "github.example.invalid/team/project", job.DraftIntent.Repository)
+					effects := strings.ReplaceAll(hostDraftExample(t, leadEffectsExample(t, planning), review), "github.example.invalid/team/project", job.DraftIntent.Repository)
 					write(t, path, effects, 0600)
 					effectsLink := (&url.URL{Scheme: "file", Path: path}).String()
 					prompt = strings.NewReplacer("draft-review.md", effectsLink, "github.example.invalid/team/project", job.DraftIntent.Repository).Replace(prompt)
@@ -696,7 +718,7 @@ func TestLeadSpecReviewRevision(t *testing.T) {
 				} else if review.DraftReviewSHA256 != "" || strings.Contains(prompt, "draft PR") {
 					t.Fatal("local menu offered draft delivery")
 				}
-				assertImplementationMenu(t, prompt, tc.draft)
+				assertImplementationMenu(t, prompt, tc.draft, review.PreDraftLimitation)
 				if !strings.Contains(prompt, "[Exact spec]("+link+")") || contents(t, review.Copy) != spec ||
 					review.Binding.SHA256 != digestBytes([]byte(spec)) || !strings.Contains(prompt, "\n"+reply+". **"+action+"**") {
 					t.Fatal("simulated owner selection does not match this menu and snapshot")
