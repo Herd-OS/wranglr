@@ -480,10 +480,7 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 	if req.Job.Review != nil {
 		receipt = "review.json"
 	}
-	exchangeErr := e.exchange(ctx, composeTurnAction(req), req, files, scratch, map[string]int64{
-		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
-		"blocked.json": smallFileLimit, receipt: smallFileLimit, "native-status.json": smallFileLimit,
-	})
+	exchangeErr := e.receiveComposeTurn(ctx, req, files, scratch, receipt)
 	if exchangeErr != nil && !errors.Is(exchangeErr, errComposeBoundary) {
 		return exchangeErr
 	}
@@ -523,6 +520,13 @@ func (c cli) composeTurnExchange(ctx context.Context, e *composeEngine, req comp
 		return err
 	}
 	return status.code()
+}
+
+func (e *composeEngine) receiveComposeTurn(ctx context.Context, req composeGuestRequest, files map[string]composeTransferFile, dir, receipt string) error {
+	return e.exchange(ctx, composeTurnAction(req), req, files, dir, map[string]int64{
+		"stdout": implementationByteLimit, "stderr": implementationByteLimit, "result.json": smallFileLimit,
+		"blocked.json": smallFileLimit, receipt: smallFileLimit, "native-status.json": smallFileLimit,
+	})
 }
 
 func copyComposeOutput(ctx context.Context, path string, out io.Writer) error {

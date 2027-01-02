@@ -706,11 +706,14 @@ func (f composeDockerFixture) reviewCaptureFault() error {
 	case "cleanup-uncertain":
 		return fmt.Errorf("fixture lost review clear acknowledgement")
 	case "missing-capture", "tampered-capture", "tampered-receipt", "terminal-unauthenticated-review":
-		stages, err := filepath.Glob(filepath.Join(f.home, "review-receipt-*"))
-		if err != nil || len(stages) != 1 {
-			return fmt.Errorf("fixture could not identify the single pending review capture: %v", err)
+		dir := filepath.Join(f.home, terminalReviewCaptureDir)
+		if fault != "terminal-unauthenticated-review" {
+			stages, err := filepath.Glob(filepath.Join(f.home, "review-receipt-*"))
+			if err != nil || len(stages) != 1 {
+				return fmt.Errorf("fixture could not identify the single pending review capture: %v", err)
+			}
+			dir = stages[0]
 		}
-		dir := stages[0]
 		switch fault {
 		case "missing-capture":
 			return os.Remove(filepath.Join(dir, "result.json"))

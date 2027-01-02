@@ -149,12 +149,19 @@ func packComposeFile(ctx context.Context, tw *tar.Writer, name string, root *os.
 }
 
 func readComposeArchive(ctx context.Context, r io.Reader, dir string, allowed map[string]int64, metrics *composeTaskEvidence) error {
+	if err := unpackComposeArchive(ctx, r, dir, allowed, metrics); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+func unpackComposeArchive(ctx context.Context, r io.Reader, dir string, allowed map[string]int64, metrics *composeTaskEvidence) error {
 	tr := tar.NewReader(r)
 	var total int64
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return ctx.Err()
+			return nil
 		}
 		if err != nil {
 			return err
@@ -263,7 +270,12 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 		return err
 	}
 	received := filepath.Join(scratch, "received")
-	if err := os.Mkdir(received, 0700); err != nil {
+	terminalReview := action == composeReviewTurn && req.Job.Review.Terminal != nil
+	if terminalReview {
+		// The terminal caller owns the receive directory and retains it until
+		// the completed capture is durable. Avoid a second cancellable copy.
+		received = output
+	} else if err := os.Mkdir(received, 0700); err != nil {
 		return err
 	}
 	inventory := map[string]int64{composeBoundaryErrorFile: smallFileLimit}
@@ -271,6 +283,9 @@ func (e *composeEngine) exchange(ctx context.Context, action string, req compose
 	var metrics *composeTaskEvidence
 	if action == "check" || action == "proof-validate" {
 		metrics = new(composeTaskEvidence)
+	}
+	if terminalReview {
+		return unpackComposeArchive(ctx, out, received, inventory, nil)
 	}
 	if err := readComposeArchive(ctx, out, received, inventory, metrics); err != nil {
 		return err

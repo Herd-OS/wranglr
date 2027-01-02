@@ -242,48 +242,131 @@ func (s terminalSource) reviewRequest(ctx context.Context, root string, a termin
 	return req, nil
 }
 
-func captureTerminalReview(ctx context.Context, e *composeEngine, req jobRequest) error {
+func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *composeEngine, req jobRequest, ids reviewNativeIdentities, cancel context.CancelFunc) (reviewSummary, error) {
 	dir := req.ArtifactDir
+	var summary reviewSummary
 	if err := os.Mkdir(dir, 0700); err != nil {
-		return err
+		return summary, err
 	}
 	if err := writeSyncedFile(req.Schema, []byte(reviewResultSchema)); err != nil {
-		return err
+		return summary, err
 	}
 	if err := replaceJSON(dir, "invocation.json", ".pending-", req, true); err != nil {
-		return err
+		return summary, err
 	}
 	if err := syncDirectory(req.EvidenceDir); err != nil {
-		return err
+		return summary, err
 	}
-	out, err := os.OpenFile(filepath.Join(dir, "stdout"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	diag, err := os.OpenFile(filepath.Join(dir, "stderr"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		out.Close()
-		return err
-	}
-	defer out.Close()
-	defer diag.Close()
 	if err := e.verifyNoProjectResources(ctx, "container"); err != nil {
-		return err
+		return summary, err
+	}
+	if err := ctx.Err(); err != nil {
+		return summary, err
 	}
 	e.reviewOperation = reviewOperation(req.Review.Pass)
 	if err := e.claim(e.reviewOperation); err != nil {
-		return err
+		return summary, err
 	}
 	start := time.Now()
-	err = (cli{out: out, err: diag}).exchangeComposeReview(ctx, e, req)
-	status := jobProcessStatus{Started: true, WallMilliseconds: time.Since(start).Milliseconds(), Interrupted: ctx.Err() != nil}
-	if err == nil {
-		status.Exit = new(0)
+	var verdictErr error
+	onReceived := func(stage string) {
+		if c.terminalReviewReceived != nil {
+			c.terminalReviewReceived(stage, cancel)
+		}
 	}
-	return errors.Join(err, out.Sync(), diag.Sync(), replaceJSON(dir, "exit.json", ".pending-", status, true))
+	finish := func(finalize context.Context, stage string) error {
+		if err := requireAbsent(stage, composeBoundaryErrorFile); err != nil {
+			return err
+		}
+		var native composeNativeStatus
+		if err := readJSON(stage, "native-status.json", &native); err != nil {
+			return err
+		}
+		if err := native.code(); err != nil {
+			return err
+		}
+		var receipt reviewReceipt
+		if err := readImplementationJSON(stage, "review.json", &receipt); err != nil {
+			return err
+		}
+		if receipt.NativeStatus != native.Status || receipt.ElapsedMS == nil || *receipt.ElapsedMS != native.Elapsed ||
+			string(receipt.NativeExit) != "0" {
+			return errors.New("native review status differs from its receipt")
+		}
+		if err := requireAbsent(stage, "blocked.json"); err != nil {
+			return err
+		}
+		if receipt.ReportSHA256 == "" {
+			if err := requireAbsent(stage, "result.json"); err != nil {
+				return err
+			}
+		} else {
+			raw, err := readJobBytes(stage, "result.json")
+			if err != nil || len(raw) == 0 || digestBytes(raw) != receipt.ReportSHA256 {
+				return errors.Join(err, errors.New("captured report differs from its receipt"))
+			}
+		}
+		for _, name := range []string{"stdout", "stderr", "review.json", "result.json"} {
+			if name == "result.json" && receipt.ReportSHA256 == "" {
+				continue
+			}
+			if err := publishComposeOutput(finalize, filepath.Join(stage, name), filepath.Join(dir, name)); err != nil {
+				return err
+			}
+		}
+		status := jobProcessStatus{Started: true, Exit: new(0), WallMilliseconds: time.Since(start).Milliseconds(), Interrupted: ctx.Err() != nil}
+		if err := replaceJSON(dir, "exit.json", ".pending-", status, true); err != nil {
+			return err
+		}
+		if err := writeManagedReviewCleanup(req, e.owner, e.reviewOperation); err != nil {
+			return err
+		}
+		if err := syncEvidence(dir); err != nil {
+			return err
+		}
+		if err := e.claim(e.reviewOperation + "-complete"); err != nil {
+			return err
+		}
+		var owner composeOwner
+		if err := readReviewRetentionOwner(e.dir, &owner); err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(owner, e.owner) {
+			return errors.New("completed review owner changed")
+		}
+		authenticated := false
+		deadline, _ := finalize.Deadline()
+		reportCtx, stopReport := context.WithDeadline(ctx, deadline)
+		defer stopReport()
+		summary, verdictErr = s.verifiedReview(finalize, req, owner, ids, func(identity terminalReviewerIdentity) error {
+			if err := c.saveTerminalReviewerIdentity(dir, identity); err != nil {
+				return err
+			}
+			if err := finalize.Err(); err != nil {
+				return err
+			}
+			authenticated = true
+			if c.terminalReviewerCaptured != nil {
+				c.terminalReviewerCaptured(dir, cancel)
+			}
+			return nil
+		}, reportCtx, false)
+		if !authenticated {
+			return errors.Join(verdictErr, errors.New("unverified terminal reviewer identity"))
+		}
+		return nil
+	}
+	err := c.exchangeComposeReview(ctx, e, req, onReceived, finish)
+	if err != nil {
+		return summary, err
+	}
+	if verdictErr != nil {
+		return summary, verdictErr
+	}
+	return summary, ctx.Err()
 }
 
-func saveTerminalReviewerIdentity(dir string, identity terminalReviewerIdentity) error {
+func (c cli) saveTerminalReviewerIdentity(dir string, identity terminalReviewerIdentity) error {
 	if err := requireAbsent(dir, terminalReviewerIdentityFile); err != nil {
 		return err
 	}
@@ -303,10 +386,16 @@ func saveTerminalReviewerIdentity(dir string, identity terminalReviewerIdentity)
 			return err
 		}
 	}
-	return replaceJSON(dir, terminalReviewerIdentityFile, ".identity-", identity, true)
+	if err := replaceJSONFile(dir, terminalReviewerIdentityFile, ".identity-", identity, true); err != nil {
+		return err
+	}
+	if c.terminalReviewSync != nil {
+		return c.terminalReviewSync(dir)
+	}
+	return syncDirectory(dir)
 }
 
-func (s terminalSource) verifiedReview(ctx context.Context, req jobRequest, owner composeOwner, ids reviewNativeIdentities, capture func(terminalReviewerIdentity) error, reportCtx context.Context) (reviewSummary, error) {
+func (s terminalSource) verifiedReview(ctx context.Context, req jobRequest, owner composeOwner, ids reviewNativeIdentities, capture func(terminalReviewerIdentity) error, reportCtx context.Context, inspectFindings bool) (reviewSummary, error) {
 	var saved jobRequest
 	dir := req.ArtifactDir
 	invocation, err := readJobBytes(dir, "invocation.json")
@@ -320,7 +409,7 @@ func (s terminalSource) verifiedReview(ctx context.Context, req jobRequest, owne
 		return reviewSummary{}, errors.New("review invocation mismatch")
 	}
 	authority := jobContext{Boundary: owner.Name, Checkout: digestBytes([]byte(owner.Name + "/checkout")), Workdir: req.Checkout}
-	binding := terminalReviewBinding{owner, invocation, capture, reportCtx}
+	binding := terminalReviewBinding{owner, invocation, capture, reportCtx, inspectFindings}
 	run, err := s.record.readBoundReview(ctx, dir, s.store, req, jobProcessStatus{}, ids, authority, &binding)
 	return run.Summary, err
 }
@@ -367,7 +456,7 @@ func (s terminalSource) replayReview(ctx context.Context, root string, a termina
 	}
 	summary, err := s.verifiedReview(ctx, req, owner, ids, func(identity terminalReviewerIdentity) error {
 		return verifyTerminalReviewerIdentity(req.ArtifactDir, identity, a.ReviewerIdentities)
-	}, ctx)
+	}, ctx, false)
 	if err != nil {
 		return reviewSummary{}, err
 	}
@@ -377,13 +466,21 @@ func (s terminalSource) replayReview(ctx context.Context, root string, a termina
 	return summary, nil
 }
 
-func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a terminalAttempt, owner composeOwner, ids reviewNativeIdentities) error {
+func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a terminalAttempt, owner composeOwner, ids reviewNativeIdentities, inspectFindings bool) error {
 	next := len(a.Reviews)
 	if a.ElapsedMS <= 0 {
 		// Unmeasured attempts spend the full reservation and cannot retry.
 		return nil
 	}
 	mayRetry := a.Ordinal == 1 && a.Balance > 0 && !a.Findings
+	var reportCtx context.Context
+	if mayRetry && inspectFindings {
+		// Inspect the exact uncredited capture under one deadline, including
+		// native events and any Git lookups needed to verify findings.
+		bounded, stop := context.WithTimeout(ctx, operationTimeout)
+		defer stop()
+		ctx, reportCtx = bounded, bounded
+	}
 	allowed := map[string]bool{a.intent(s): true, "terminal-checks": true}
 	for i, pass := range reviewPasses {
 		operation := reviewOperation(pass)
@@ -437,12 +534,6 @@ func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a
 	if err != nil {
 		return err
 	}
-	var reportCtx context.Context
-	if mayRetry {
-		// An interruption can leave an intact report outside the completed
-		// prefix. Recheck it for findings without crediting a passing review.
-		reportCtx = ctx
-	}
 	authenticated := false
 	summary, err := s.verifiedReview(ctx, req, owner, ids, func(identity terminalReviewerIdentity) error {
 		if err := verifyTerminalReviewerIdentity(dir, identity, a.ReviewerIdentities); err != nil {
@@ -450,9 +541,12 @@ func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a
 		}
 		authenticated = true
 		return nil
-	}, reportCtx)
+	}, reportCtx, reportCtx != nil)
 	if !authenticated {
 		return errors.Join(err, errors.New("unverified terminal reviewer identity"))
+	}
+	if err != nil {
+		return err
 	}
 	if summary.Report != nil && len(summary.Report.Findings) > 0 {
 		return errors.New("failed attempt has a verified review finding")
@@ -466,43 +560,19 @@ func (c cli) verifyCandidate(ctx context.Context, s terminalSource, root string,
 	}
 	deadline, _ := ctx.Deadline()
 	for _, pass := range reviewPasses {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		seconds := int64(time.Until(deadline) / time.Second)
 		req, err := s.reviewRequest(ctx, root, *a, e.owner, pass, seconds)
 		if err != nil {
 			return err
 		}
-		captureErr := captureTerminalReview(ctx, e, req)
-		var owner composeOwner
-		if err := readReviewRetentionOwner(e.dir, &owner); err != nil {
-			return errors.Join(captureErr, err)
-		}
-		if !owner.Claims[reviewOperation(pass)+"-complete"] {
-			return errors.Join(captureErr, errors.New("review lacks a completed cleanup phase"))
-		}
-		if err := syncDirectory(e.dir); err != nil {
-			return errors.Join(captureErr, err)
-		}
-		// Once the native capture is available, finish authentication even
-		// if the verification deadline or caller has canceled report work.
-		auth, stop := context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
-		var reportCtx context.Context
-		if captureErr == nil {
-			reportCtx = ctx
-		}
-		summary, err := s.verifiedReview(auth, req, owner, ids, func(identity terminalReviewerIdentity) error {
-			if err := saveTerminalReviewerIdentity(req.ArtifactDir, identity); err != nil {
-				return err
-			}
-			if c.terminalReviewerCaptured != nil {
-				c.terminalReviewerCaptured(req.ArtifactDir, cancel)
-			}
-			return nil
-		}, reportCtx)
-		stop()
+		summary, err := c.captureTerminalReview(ctx, s, e, req, ids, cancel)
 		if summary.Report != nil && len(summary.Report.Findings) > 0 {
 			a.Findings = true
 		}
-		if err := errors.Join(captureErr, err); err != nil {
+		if err != nil {
 			return err
 		}
 		verified := terminalPass{pass, summary.EvidenceSHA256, summary.rawSHA256, seconds}

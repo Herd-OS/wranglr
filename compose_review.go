@@ -191,10 +191,10 @@ func (c composeRecipe) managedComposeReview(ctx context.Context, op string, sett
 	if err := e.claimManagedReview(ctx, req); err != nil {
 		return err
 	}
-	return c.exchangeComposeReview(ctx, &e, req)
+	return c.exchangeComposeReview(ctx, &e, req, nil, nil)
 }
 
-func (c cli) exchangeComposeReview(ctx context.Context, e *composeEngine, req jobRequest) error {
+func (c cli) exchangeComposeReview(ctx context.Context, e *composeEngine, req jobRequest, receivedTerminal func(string), finishTerminal func(context.Context, string) error) error {
 	d := req.Review
 	for _, path := range []string{d.CheckDir, d.ApprovedBundle.Path, d.CandidateBundle.Path, req.Schema} {
 		if err := checkComposeArtifactDir(req.EvidenceDir, path); err != nil {
@@ -245,9 +245,14 @@ func (c cli) exchangeComposeReview(ctx context.Context, e *composeEngine, req jo
 	}
 	var turnErr error
 	if prepareErr == nil {
+		if finishTerminal != nil {
+			return e.finalizeComposeTerminalReview(ctx, env, stage, receivedTerminal, finishTerminal)
+		}
 		turnErr = c.composeTurnExchange(ctx, e, env, nil, stage)
 	}
-	if err := e.clearComposeReview(env, stage); err != nil {
+	clear, stop := context.WithTimeout(context.Background(), stopTimeout)
+	defer stop()
+	if err := e.clearComposeReview(clear, env, stage); err != nil {
 		// Keep any original streams already emitted, but deny a receipt whose view/container removal is unconfirmed.
 		return errors.Join(prepareErr, turnErr, err)
 	}
@@ -289,6 +294,42 @@ func (c cli) exchangeComposeReview(ctx context.Context, e *composeEngine, req jo
 	return errors.Join(turnErr, e.claim(name+"-complete"))
 }
 
+const terminalReviewCaptureDir = "terminal-review-capture"
+
+func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env composeGuestRequest, stage string, onReceived func(string), finish func(context.Context, string) error) error {
+	capture := filepath.Join(e.dir, terminalReviewCaptureDir)
+	if err := os.Mkdir(capture, 0700); err != nil {
+		return err
+	}
+	if err := syncDirectory(e.dir); err != nil {
+		return err
+	}
+	receiveErr := e.receiveComposeTurn(ctx, env, nil, capture, "review.json")
+	finalize, stop := context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
+	defer stop()
+	// Keep the original receive directory until cleanup, publication and
+	// authentication have all succeeded. Reconciliation checks this path.
+	var syncErr error
+	if receiveErr == nil {
+		onReceived(capture)
+		syncErr = syncEvidence(capture)
+	}
+	clear, stopClear := context.WithTimeout(finalize, stopTimeout)
+	clearErr := e.clearComposeReview(clear, env, stage)
+	stopClear()
+	if receiveErr != nil {
+		// The existing launch claim blocks unsafe retry after a lost transfer.
+		return errors.Join(receiveErr, clearErr, os.RemoveAll(capture), syncDirectory(e.dir))
+	}
+	if err := errors.Join(syncErr, clearErr); err != nil {
+		return err
+	}
+	if err := finish(finalize, capture); err != nil {
+		return err
+	}
+	return errors.Join(os.RemoveAll(capture), syncDirectory(e.dir))
+}
+
 func (e composeEngine) verifyReviewProbe(stage string, env composeGuestRequest) error {
 	var proof reviewObservation
 	if err := readJSON(stage, "review-probe.json", &proof); err != nil {
@@ -305,9 +346,7 @@ func (e composeEngine) verifyReviewProbe(stage string, env composeGuestRequest) 
 	return nil
 }
 
-func (e *composeEngine) clearComposeReview(env composeGuestRequest, stage string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
-	defer cancel()
+func (e *composeEngine) clearComposeReview(ctx context.Context, env composeGuestRequest, stage string) error {
 	if err := e.remove(ctx, "container", &e.owner.Container, true); err != nil {
 		return err
 	}

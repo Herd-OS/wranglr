@@ -16,10 +16,11 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 }
 
 type terminalReviewBinding struct {
-	owner      composeOwner
-	invocation []byte
-	capture    func(terminalReviewerIdentity) error
-	reportCtx  context.Context
+	owner           composeOwner
+	invocation      []byte
+	capture         func(terminalReviewerIdentity) error
+	reportCtx       context.Context
+	inspectFindings bool
 }
 
 func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, req jobRequest, status jobProcessStatus, identities reviewNativeIdentities, authority jobContext, terminal *terminalReviewBinding) (reviewRun, error) {
@@ -172,14 +173,21 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 			if err := ctx.Err(); err != nil {
 				return run, err
 			}
-			if err := readImplementationJSON(dir, "exit.json", &status); err != nil {
-				return run, err
-			}
-			if !status.successful() || *receipt.ElapsedMS > status.WallMilliseconds {
-				return run, errors.New("review invocation did not complete successfully")
+			// A passing review requires wrapper success. Findings inspection
+			// relies on the independently authenticated native capture.
+			if !terminal.inspectFindings {
+				if err := readImplementationJSON(dir, "exit.json", &status); err != nil {
+					return run, err
+				}
+				if !status.successful() || *receipt.ElapsedMS > status.WallMilliseconds {
+					return run, errors.New("review invocation did not complete successfully")
+				}
 			}
 			if err := syncImplementationInventory(dir, "turn", req, true); err != nil {
 				return run, err
+			}
+			if terminal.inspectFindings && receipt.ReportSHA256 == "" {
+				return run, requireAbsent(dir, "result.json")
 			}
 			raw, err = readJobBytes(dir, "result.json")
 			if err != nil || len(raw) == 0 || digestBytes(raw) != receipt.ReportSHA256 {

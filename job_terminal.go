@@ -259,7 +259,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		}
 	}
 	ids := s.record.reviewIdentities()
-	selected, reviews, err := c.replayTerminalRecord(ctx, s, root, scratch, record, ids)
+	selected, reviews, err := c.replayTerminalRecord(ctx, s, root, scratch, record, ids, opt.retry)
 	if errors.Is(err, errTerminalRemoval) {
 		return record.result(root), nil
 	}
@@ -377,7 +377,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 			return out, err
 		}
 		if last.State == terminalPending {
-			if _, _, err := c.replayTerminalRecord(ctx, s, root, scratch, record, s.record.reviewIdentities()); err != nil {
+			if _, _, err := c.replayTerminalRecord(ctx, s, root, scratch, record, s.record.reviewIdentities(), false); err != nil {
 				return out, err
 			}
 		}
@@ -391,7 +391,7 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 		if err := readImplementationJSON(root, terminalState, &saved); err != nil || !reflect.DeepEqual(saved, record) {
 			return out, errors.New("verification record changed before promotion")
 		}
-		selected, _, err = c.replayTerminalRecord(ctx, s, root, scratch, record, s.record.reviewIdentities())
+		selected, _, err = c.replayTerminalRecord(ctx, s, root, scratch, record, s.record.reviewIdentities(), false)
 		if err != nil {
 			return out, err
 		}
@@ -609,6 +609,9 @@ func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string,
 	if err := terminalRemoval(clean, &e); err != nil {
 		return nil, err
 	}
+	if err := requireAbsent(e.dir, terminalReviewCaptureDir); err != nil {
+		return nil, err
+	}
 	measured := terminalMeasurement{
 		Intent: a.intent(s), Milliseconds: int64((elapsed + time.Millisecond - 1) / time.Millisecond),
 		Findings: a.Findings, Complete: verifyErr == nil, Checks: a.Checks, Manifest: a.Manifest,
@@ -772,6 +775,9 @@ func (s terminalSource) reconcile(root string, a *terminalAttempt, sync func(str
 	if err := terminalRemoval(clean, &e); err != nil {
 		return false, err
 	}
+	if err := requireAbsent(dir, terminalReviewCaptureDir); err != nil {
+		return false, err
+	}
 	var measured terminalMeasurement
 	if err := readImplementationJSON(evidence, "measurement.json", &measured); err != nil || measured.Intent != intent || measured.Milliseconds <= 0 || measured.Milliseconds > a.Reserved*1000 {
 		measured = terminalMeasurement{}
@@ -779,14 +785,14 @@ func (s terminalSource) reconcile(root string, a *terminalAttempt, sync func(str
 	return true, a.finishSettlement(clean, root, e.owner, measured, sync)
 }
 
-func (s terminalSource) replay(ctx context.Context, root string, a terminalAttempt, ids reviewNativeIdentities) ([]reviewSummary, error) {
+func (s terminalSource) replay(ctx context.Context, root string, a terminalAttempt, ids reviewNativeIdentities, inspectFindings bool) ([]reviewSummary, error) {
 	evidence := a.evidence(root)
 	dir := a.ownerDir(root)
 	var owner composeOwner
 	if err := checkComposeArtifactDir(root, dir); err != nil {
 		return nil, err
 	}
-	if err := errors.Join(checkComposeOwnerReplacement(dir), readReviewRetentionOwner(dir, &owner)); err != nil {
+	if err := errors.Join(requireAbsent(dir, terminalReviewCaptureDir), checkComposeOwnerReplacement(dir), readReviewRetentionOwner(dir, &owner)); err != nil {
 		return nil, err
 	}
 	if (a.Resumable && a.Owner != owner.Name) || !removedTerminalOwner(owner) || owner.Daemon != s.daemon || owner.Name != composeOwnerName(evidence, owner.Nonce) || owner.Binding != s.Job.JobID || owner.Image != s.settings.Image || !owner.Claims[a.intent(s)] || owner.Claims["turn"] || owner.Claims["prepare"] {
@@ -819,7 +825,7 @@ func (s terminalSource) replay(ctx context.Context, root string, a terminalAttem
 				return nil, err
 			}
 		}
-		return nil, s.replayFailedReviewer(ctx, root, a, owner, ids)
+		return nil, s.replayFailedReviewer(ctx, root, a, owner, ids, inspectFindings)
 	}
 	if a.IncompleteReview != nil || a.ElapsedMS <= 0 || a.ElapsedMS > a.Reserved*1000 || len(a.Reviews) != len(reviewPasses) || !owner.Claims["terminal-checks"] || len(owner.Claims) != 2+2*len(reviewPasses) {
 		return nil, errors.New("incomplete verification")
@@ -916,7 +922,7 @@ var errTerminalRemoval = errors.New("terminal removal remains unresolved")
 
 // Replay in order. A replacement is never admitted or promoted from just the
 // digest of a previous blocker, even when its own fresh reviews are clean.
-func (c cli) replayTerminalRecord(ctx context.Context, s terminalSource, root, scratch string, record terminalRecord, ids reviewNativeIdentities) (terminalSource, []reviewSummary, error) {
+func (c cli) replayTerminalRecord(ctx context.Context, s terminalSource, root, scratch string, record terminalRecord, ids reviewNativeIdentities, retry bool) (terminalSource, []reviewSummary, error) {
 	var err error
 	dir := filepath.Dir(root)
 	var reviews []reviewSummary
@@ -980,7 +986,7 @@ func (c cli) replayTerminalRecord(ctx context.Context, s terminalSource, root, s
 				return selected, nil, err
 			}
 		}
-		reviews, err = selected.replay(ctx, root, *a, ids)
+		reviews, err = selected.replay(ctx, root, *a, ids, retry || i < len(record.Attempts)-1)
 		if err != nil {
 			return selected, nil, err
 		}
