@@ -5,11 +5,76 @@ job, bound owner decision, accepted candidate `C`, pinned base `B`,
 spec commit `S`, appendix parent `P`, deletion commit `F` and raw spec digest.
 Keep these records immutable. Before publication-side reads, reconciliation or
 writes, match [sealed authority and the owner decision](delivery.md#verify-publication-authority)
-to the scope, exact transport, destination and refs. The accepted current PR
-base `T` starts at `B`.
+to the scope, exact transport, destination and refs. For first delivery keep cleanup's confirmed
+base `T` immutable. The live base `L` starts at `T` and advances only through
+[verified observations](delivery.md#verify-the-base-during-first-delivery)
+against exact `F`. Resume from the latest private checkpoint, including
+description and CI observations. Preserve each predecessor, admitted base
+and Git proof with the cleanup receipt, repository, refs and draft identity.
 For a local-only handoff, report PR CI as not observed. With authorized access
 unavailable, preserve the accepted delivery and report the publication or CI
 blocker.
+
+## Run the observer
+
+Use the read-only observer only after verifying the existing authority and
+confirmed delivery. No additional approval is needed for covered reads.
+Build private `ci.json` from those records. Copy the original `job` and
+`decision` identifiers, `destination` (the approved draft intent),
+`delivery_git_dir`, `pr` (repository_id, number, node_id, url), boolean
+`draft`, `original_base` B, independently accepted `accepted_base` T and
+`source` H. Never fill a pin from a new live observation.
+
+For the ordinary and owner follow-up commands include `route` matching the
+command argument and `confirmation` copied from the confirmed final push
+disposition. Preserve this receipt after a description edit and use the
+latest verified base for `accepted_base`. At push confirmation, the
+receipt's `outcome` must be `confirmed` and its `after.refs` must record
+the same PR, repositories, refs, Git and GitHub OIDs, open state and draft
+flag. The adapter checks the original sealed decision and destination. For
+`follow-up` it also checks the closed assignment in the original repair record.
+Keep the existing delivery verification and independent appendix checks.
+
+For ordinary first delivery, replay live checkpoints in journal order.
+Start with the cleanup disposition digest. Each checkpoint uses the cleanup
+intent's `live` proof against `F` and binds its observation with `liveBinding`.
+Require the original body digest before the edit and the confirmed new digest
+afterward. For the first checkpoint after the edit, the predecessor for
+`liveBinding` is `continuationDigest([]any{previousBinding, edit.Disposition})`.
+Here `previousBinding` is the last pre-edit checkpoint binding or the cleanup
+disposition digest if none exists. The proof starts at the confirmed edit
+base. Subsequent links use the preceding checkpoint binding and base.
+The live tip always identifies the last checkpoint and stays empty if there
+are none.
+
+In `policy` set `profile` from the approved project configuration. Use
+`wranglr` for Wranglr with the approved numeric `checks_workflow_id`.
+Use `generic` for other projects, omit that ID and specify all approved
+gates in `additional`. Both profiles require the approved Actions
+`app_id`, exact approved signed-log HTTPS hostnames in `log_hosts`, and any
+earlier job or user wall `deadline` in RFC 3339. The built-in Checks policy
+pins the workflow bytes, checkout inputs, Linux dependencies, macOS and
+plugin jobs. Include every additional approved brief/config gate in
+`additional`, keyed by exact job name. Each entry pins `workflow_id`, `path`,
+`sha256` of approved workflow bytes, `checkout_pin` (full action OID),
+`direct_head` (true for explicit source checkout, false for PR merge), and
+the exact approved `project_step` name for independent workflows. The
+observer supports simple block-style `on: pull_request` workflows with
+literal job IDs as names, `runs-on`, `steps`, the pinned checkout and
+single-line run steps. Unsupported layouts remain unverifiable.
+Require the first action
+to be that checkout with credentials persistence disabled. Use the Checks
+pins and direct head for required release-candidate matrix jobs. Unknown
+required gates block until their approved policy is available.
+
+The observer reads the numbered PR rollup and per-context required flags
+together. Keep its JSON private alongside the input. Wait in the foreground
+for up to two hours per verified head, clipped to the earlier deadline.
+Passive waits spend no repair allowance or active repair time. Resume by
+rechecking the binding and running the same command with fresh evidence.
+After any authorized update start over with the new confirmed head.
+Publication alone leaves CI incomplete. Report the PR, source and each
+tested revision separately from local results.
 
 ## Bind the check evidence
 
@@ -21,9 +86,23 @@ verification gaps. The automatic repair path below applies only to the
 ordinary draft workflow. Apply [publication recovery](recovery.md) first
 whenever a pending effect would affect the observed binding.
 
+During first delivery bracket the gate reads with verified observations
+and recheck immediately before handoff. Require the same open draft, title,
+body, creation metadata and raw appendix at each observation. A verified
+advance during collection or at the final recheck invalidates earlier merge
+evidence. Record the new checkpoint and repeat the reads within the existing
+bound. A correctly attributed older run on this PR and `F` with a previous
+verified base is stale. Keep CI pending when no current matching merge run
+is available. Contradictory association or unavailable provenance blocks.
+A permitted direct checkout can still qualify after fresh verification.
+Never push, edit, rerun Actions or repeat validation solely for a clean
+advance or a pending gate. Opening and merge probes confer no CI result.
+For later owner or repair updates use their separately approved exact base
+`T` in place of `L` throughout these checks.
+
 1. In the hardened delivery environment, read the exact base and topic refs
    from the approved endpoint using `git ls-remote --refs`. Require one exact
-   row per full ref and the expected `T` and `F`. Match the direct local final
+   row per full ref and the verified `L` and `F`. Match the direct local final
    topic at `F`. Read the authorized repository's ID, owner/name and default
    branch, and the numbered PR's ID, URL, state and draft flag. Match the exact
    recorded open draft, both same-repository identities, full refs and GitHub
@@ -79,7 +158,7 @@ whenever a pending effect would affect the observed binding.
    `F`, including a same-run `release-candidate` job selecting the PR head.
    For a merge checkout, read the actual Git object or
    `repos/OWNER/REPO/git/commits/OID` and verify its full ID and exactly two
-   ordered parents `T, F` (`B, F` for the first repaired draft). Require one
+   ordered parents `L, F` for the current observation. Require one
    consistent merge OID among merge-tested jobs. Reject a predecessor such
    as `C` presented as a merge, an unexpected checkout kind or contradictory
    checkout outputs. The entire chain must hold even with empty association
@@ -103,7 +182,8 @@ whenever a pending effect would affect the observed binding.
    infrastructure or identity blocker prevents repair. Preserve the gates and
    their permissions.
 
-Keep a private observation with the original job and decision, numbered PR
+Keep a private observation with live base `L`, source `F`, the exact local
+validation revision, original job and decision, numbered PR
 identity, refs and OIDs, workflow/app/suite/run/attempt and job/check IDs,
 tested OID and revision kind, structured status/conclusion, read time,
 evidence locators, disposition and next action. Sanitize and bound a failure
@@ -238,7 +318,8 @@ after linked acceptance above.
   by authorized read. Report CI as pending for this new head. Stop on an
   uncertain effect or concurrent movement. Preserve the draft and leave
   readiness, review requests and merge to the owner.
-- Observe CI for `Fr` from the beginning. Repeat repair only for new bound
+- Run `wranglr job observe-draft-ci draft < ci.json` again for `Fr` from the
+  beginning. Require green before completion. Repeat repair only for new bound
   actionable evidence within the original allowance. Hand back the draft URL
   and state, accepted base, original and linked job/commit identities, gate
   attempts and tested revisions, appendix and digest, verification and cleanup,

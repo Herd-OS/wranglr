@@ -209,6 +209,20 @@ Keep observations private and preserve the immutable intent.
   only on freshly rechecked expected bytes while the owner controls body
   changes for that interval. Otherwise withhold it.
 
+For an interrupted first-delivery deletion-only cleanup push, use the
+[last verified cleanup base](delivery.md) from the outstanding intent and
+any later verified observation of that push. For an interrupted authorized
+first-delivery description edit, use the last verified live base tied to
+the confirmed cleanup and that edit. A newer base can settle the same
+effect only after Git and GitHub agree on the exact refs and pinned draft,
+and the clean forward proof extends the recorded predecessor and merges
+with exact `F`. Require both the local and remote topic and the numbered
+draft head at `F`. Verify the original payload and appendix for cleanup
+or the exact authorized new payload and appendix for the edit. Preserve
+the cleanup receipt when reconciling an edit. An unreadable or inconsistent
+observation leaves the effect outstanding and blocks first handoff. Settle
+it by observation only, without another push or edit.
+
 Never clear an unknown effect based on a wrapper exit, a read showing the
 old value, or the owner's assertion. Record the exact last evidence, withheld
 action and facts the owner can reconcile. Keep the intent unresolved. Once
@@ -301,9 +315,12 @@ push. Apply the same durable intent and fast-forward lease rules. State is
 an observation, so if it changes during an effect keep both observations and
 stop. Never change review state, request review, comment or merge.
 
-Observe CI read-only at the exact follow-up head using every existing
-final-head evidence join and tested-revision check, with the pinned
-draft/ready state substituted only for the draft observation predicate.
+After confirming the authorized open or update and verifying the final head,
+release effect locks. Run `wranglr job observe-draft-ci follow-up < ci.json`
+with the [recorded delivery and policy](final-head.md#run-the-observer).
+Require exit zero and `Disposition` equal to `green` for completion.
+Use the shared observer read-only at the exact follow-up head with the
+pinned draft/ready state.
 Treat failed or unbound follow-up CI as an owner handoff, including the
 bound evidence or missing facts. Keep automatic CI repair and uncertain
 creation adoption draft-only. Local verification and pending CI do not
