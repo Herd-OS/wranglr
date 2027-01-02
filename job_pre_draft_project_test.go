@@ -410,6 +410,9 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 		approval.DraftReviewSHA256 = ""
 		var local approvedPlan
 		planSuccess(t, approval, &local, "seal", p.JobID)
+		planSuccess(t, approval, nil, "seal", p.JobID)
+		_, _, err := admitJob(p.directory())
+		fixtureOK(err)
 		if _, allowed := local.draftAuthority(); allowed {
 			t.Fatal("local choice granted draft authority")
 		}
@@ -444,6 +447,10 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 	fixtureOK(os.Remove(pin))
 	planFails(t, ordinary, "exact recorded draft review", "seal", p.JobID)
 	write(t, pin, savedPin, 0600)
+	decisionPath := filepath.Join(dir, draftDecisionFile)
+	write(t, decisionPath, "{}", 0600)
+	planFails(t, ordinary, "unsealed job has draft decision evidence", "seal", p.JobID)
+	fixtureOK(os.Remove(decisionPath))
 	assertAbsent(t, filepath.Join(dir, handoffFile))
 	assertAbsent(t, filepath.Join(dir, draftDecisionFile))
 	var sealed approvedPlan
@@ -464,6 +471,32 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 		}
 		assertNoReadmeDelivery(t, dir, log)
 	}
+	t.Run("handoff downgrade", func(t *testing.T) {
+		path := filepath.Join(dir, handoffFile)
+		saved := contents(t, path)
+		defer write(t, path, saved, 0600)
+		changed := sealed
+		changed.Approval.DraftReviewSHA256 = downgrade.DraftReviewSHA256
+		write(t, path, string(fixtureValue(json.Marshal(changed))), 0600)
+		refuse(t, "exact recorded draft review")
+		planFails(t, changed.Approval, "exact recorded draft review", "seal", p.JobID)
+
+		// Even without the review pin, the original decision cannot be
+		// reconciled with a digest-only handoff.
+		fixtureOK(os.Remove(pin))
+		defer write(t, pin, savedPin, 0600)
+		refuse(t, "sealed draft decision evidence differs")
+		changed.Approval.DraftOwnerResponse = ""
+		write(t, path, string(fixtureValue(json.Marshal(changed))), 0600)
+		refuse(t, "exact unrestricted owner decision")
+	})
+	t.Run("interrupted seal", func(t *testing.T) {
+		pending := filepath.Join(dir, pendingSeal)
+		write(t, pending, contents(t, filepath.Join(dir, handoffFile)), 0600)
+		defer func() { fixtureOK(os.Remove(pending)) }()
+		refuse(t, "seal is incomplete")
+		planFails(t, ordinary, "pending seal and approved handoff coexist", "seal", p.JobID)
+	})
 	t.Run("missing sealed owner response", func(t *testing.T) {
 		path := filepath.Join(dir, handoffFile)
 		saved := contents(t, path)

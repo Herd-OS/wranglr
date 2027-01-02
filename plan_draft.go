@@ -18,17 +18,36 @@ type reviewedDraft struct {
 	Digest  string          `json:"draft_review_sha256"`
 }
 
-func (p preparedPlan) checkFreshDraftReview(approval planningApproval, draftRounds bool) error {
+func (p preparedPlan) checkFreshDraftReview(approval planningApproval, requirePin bool) error {
 	if approval.DraftReviewSHA256 == "" {
 		return nil // The local-only choice conveys no draft authority.
 	}
 	var review reviewedDraft
 	err := readJobJSON(p.directory(), draftReviewFile, &review)
-	if errors.Is(err, os.ErrNotExist) && !draftRounds {
-		return nil // This preparation does not support a pre-draft policy.
+	if errors.Is(err, os.ErrNotExist) && !requirePin {
+		return nil // Some approvals predate the review pin.
 	}
 	if err != nil || review != (reviewedDraft{approval.Binding, string(approval.DraftReviewSHA256)}) {
 		return errors.New("draft_review_sha256 must match the exact recorded draft review")
+	}
+	return nil
+}
+
+// A retained pin or decision still applies if the handoff claims an older
+// approval. A local selection may leave a review pin without a decision.
+func (p approvedPlan) verifySealedDraftApproval() error {
+	if p.DraftIntent == nil {
+		return nil
+	}
+	dir := p.directory()
+	if p.requiresDraftReviewPin() {
+		return modernDraftGrant(dir, p, draftInitialPush, draftCreate, draftFastForward)
+	}
+	if err := p.checkFreshDraftReview(p.Approval, false); err != nil {
+		return err
+	}
+	if p.Approval.DraftOwnerResponse != "" || requireAbsent(dir, draftDecisionFile) != nil {
+		return modernDraftGrant(dir, p, draftInitialPush, draftCreate, draftFastForward)
 	}
 	return nil
 }

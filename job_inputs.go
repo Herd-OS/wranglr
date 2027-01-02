@@ -74,6 +74,9 @@ func admitJob(dir string) (approvedPlan, cookbook, error) {
 	if err := approved.checkSealedCheckout(); err != nil {
 		return approved, cookbook{}, err
 	}
+	if err := approved.verifySealedDraftApproval(); err != nil {
+		return approved, cookbook{}, err
+	}
 	book, err := approved.currentCookbook()
 	return approved, book, err
 }

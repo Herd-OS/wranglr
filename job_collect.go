@@ -165,7 +165,8 @@ func collectLockedJob(ctx context.Context, dir, id string, options collectOption
 		return deliveryResult{}, err
 	}
 	if approved.reviewedDraftFallback(approved.Approval) {
-		if err := modernDraftGrant(dir, approved, draftInitialPush, draftCreate); err != nil {
+		// Final repair inherits the original job's draft decision.
+		if err := modernDraftGrant(approved.directory(), approved, draftInitialPush, draftCreate); err != nil {
 			return deliveryResult{}, err
 		}
 	}

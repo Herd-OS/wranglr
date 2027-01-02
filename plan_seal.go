@@ -409,6 +409,11 @@ func (p preparedPlan) seal(approval planningApproval) (approvedPlan, error) {
 	if err := p.requireUnsealed(); err != nil {
 		return approvedPlan{}, err
 	}
+	if p.DraftIntent != nil {
+		if err := requireAbsent(dir, draftDecisionFile); err != nil {
+			return approvedPlan{}, fmt.Errorf("unsealed job has draft decision evidence; reconcile job state: %w", err)
+		}
+	}
 	if err := p.checkFreshDraftReview(approval, draftRounds); err != nil {
 		return approvedPlan{}, err
 	}
@@ -608,15 +613,8 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 			return approvedPlan{}, err
 		}
 	}
-	if result.requiresDraftReviewPin() {
-		if err := p.checkFreshDraftReview(approval, true); err != nil {
-			return approvedPlan{}, err
-		}
-	}
-	if approval.DraftOwnerResponse != "" {
-		if err := result.verifyDraftDecisionEvidence(dir, draftInitialPush, draftCreate, draftFastForward); err != nil {
-			return approvedPlan{}, err
-		}
+	if err := result.verifySealedDraftApproval(); err != nil {
+		return approvedPlan{}, err
 	}
 	return result, nil
 }
