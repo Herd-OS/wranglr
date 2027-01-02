@@ -340,7 +340,7 @@ exec %q "$@"
 				}
 			} else if scenario == "stale-check" || scenario == "wrong-position" {
 				launchArgs := args
-				want := composeGuestCheckInputs.Error()
+				const want = "terminal check transfer belongs to a different dispatch"
 				if scenario == "stale-check" {
 					fault("terminal-save-check")
 					run(terminalFailed, args...)
@@ -350,7 +350,6 @@ exec %q "$@"
 					}
 					fault("terminal-stale-check")
 					launchArgs = append(args, "--retry")
-					want = "terminal check transfer belongs to a different dispatch"
 				} else {
 					fault("terminal-wrong-position")
 				}
@@ -365,6 +364,7 @@ exec %q "$@"
 					t.Fatalf("invalid receipt reached qualification: %s %+v %s", failure, checks, trace(a))
 				}
 				assertAbsent(t, filepath.Join(a.evidence(root), implementationLog(0, "stdout")))
+				assertAbsent(t, filepath.Join(a.evidence(root), implementationLog(0, "stderr")))
 				assertAbsent(t, filepath.Join(root, "accepted"))
 			}
 			switch scenario {
@@ -564,44 +564,17 @@ exec %q "$@"
 	}
 }
 
-// Keep the guest, transfer reader and host capture on their usual paths. The
-// fixture changes the check request or the returned guest archive at the fake
-// Docker attach boundary, before the host inventories or wraps the receipt.
+// Substitute a guest archive at fake Docker attach, before the production
+// transfer reader and host capture process the result.
 func (f composeDockerFixture) terminalCheckTransfer(g composeGuestRun, output io.Writer) error {
 	ctx := context.Background()
-	input := io.Reader(os.Stdin)
 	fault := f.reviewFault()
-	if fault == "terminal-wrong-position" {
-		dir, err := os.MkdirTemp(f.home, "check-request-")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(dir)
-		if err := readComposeArchive(ctx, input, dir, map[string]int64{"request.json": smallFileLimit}, nil); err != nil {
-			return err
-		}
-		var req composeGuestRequest
-		if err := readJSON(dir, "request.json", &req); err != nil {
-			return err
-		}
-		if req.Terminal == "" || req.Position != 0 || len(req.TerminalPlan) != 2 {
-			return errors.New("fixture expected the first terminal check request")
-		}
-		req.Position++
-		if err := replaceJSON(dir, "request.json", ".request-", req, false); err != nil {
-			return err
-		}
-		var changed bytes.Buffer
-		if err := writeComposeArchive(ctx, &changed, map[string]composeTransferFile{
-			"request.json": composeLocalFile(filepath.Join(dir, "request.json")),
-		}, ""); err != nil {
-			return err
-		}
-		return (cli{in: &changed, out: output, err: os.Stderr}).runComposeGuest(g)
-	}
 	var captured bytes.Buffer
-	if err := (cli{in: input, out: &captured, err: os.Stderr}).runComposeGuest(g); err != nil {
+	if err := (cli{in: os.Stdin, out: &captured, err: os.Stderr}).runComposeGuest(g); err != nil {
 		return err
+	}
+	if fault == "terminal-wrong-position" {
+		return f.wrongTerminalCheckPosition(ctx, g, &captured, output)
 	}
 	saved := filepath.Join(os.Getenv(composeFixtureBaseEnv), "terminal-prior-check.tar")
 	if fault == "terminal-save-check" {
@@ -624,4 +597,54 @@ func (f composeDockerFixture) terminalCheckTransfer(g composeGuestRun, output io
 	}
 	_, err := captured.WriteTo(output)
 	return err
+}
+
+// Position zero belongs to the first seeded check. Keep its real passing
+// result and streams, changing only the position in its dispatch digest.
+func (f composeDockerFixture) wrongTerminalCheckPosition(ctx context.Context, g composeGuestRun, captured io.Reader, output io.Writer) error {
+	var state composeGuestState
+	if err := readJSON(g.private(), "state.json", &state); err != nil {
+		return err
+	}
+	if state.Terminal == "" || state.TerminalNext != 1 || len(state.TerminalPlan) < 2 {
+		return errors.New("fixture did not complete the first seeded terminal check")
+	}
+	dir, err := os.MkdirTemp(f.home, "check-result-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	stdout, stderr := implementationLog(0, "stdout"), implementationLog(0, "stderr")
+	var metrics composeTaskEvidence
+	if err := readComposeArchive(ctx, captured, dir, map[string]int64{
+		"check.json": smallFileLimit, stdout: implementationByteLimit, stderr: implementationByteLimit,
+	}, &metrics); err != nil {
+		return err
+	}
+	var result composeCheckTransfer
+	if err := readJSON(dir, "check.json", &result); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	verdict, err := verifyImplementationCheck(ctx, root, 0, state.TerminalPlan[0], result.Receipt)
+	if err != nil {
+		return err
+	}
+	if verdict != "passed" || result.Receipt.Revision != state.Candidate ||
+		result.Receipt.TerminalDispatch != terminalCheckDispatch(state.Terminal, state.Owner, 0, state.Candidate) {
+		return errors.New("fixture did not capture a valid first terminal check receipt")
+	}
+	result.Receipt.TerminalDispatch = terminalCheckDispatch(state.Terminal, state.Owner, 1, state.Candidate)
+	if err := replaceJSON(dir, "check.json", ".receipt-", result, false); err != nil {
+		return err
+	}
+	return writeComposeArchive(ctx, output, map[string]composeTransferFile{
+		"check.json": composeLocalFile(filepath.Join(dir, "check.json")),
+		stdout:       composeLocalFile(filepath.Join(dir, stdout)),
+		stderr:       composeLocalFile(filepath.Join(dir, stderr)),
+	}, metrics)
 }
