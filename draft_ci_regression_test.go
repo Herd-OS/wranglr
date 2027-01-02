@@ -124,6 +124,9 @@ func ciRecordedCaller(t *testing.T, route, grant string) (*ciFixture, ciJSON) {
 			fixtureOK(saveJSON(job.directory(), name, owner))
 		}
 	case "rounds", "advanced edit", "edit with docs":
+		// Body edits require the exact owner response, which checkApproval
+		// accepts only with a bound managed runner, even outside rounds.
+		requireOwnerFixtureHost(t)
 		sandbox, brief = managedPlanningFixtureWithReviews(t, true, []string{"verify", "literal"})
 		brief.DraftIntent = fixtureDraftIntent(brief)
 		brief.Limits = planningLimits{new(int64), new(int64(142)), ""}
@@ -615,8 +618,11 @@ func ciDeadlines(t *testing.T) {
 }
 
 func ciOrdinaryForward(t *testing.T) {
+	// Replay cleanup independently of the managed authorization for a later edit.
+	t.Run("portable cleanup", func(t *testing.T) { ciForwardJournal(t, "combined") })
+	t.Run("portable cleanup with docs", func(t *testing.T) { ciForwardJournal(t, "docs") })
 	t.Run("edit with docs", func(t *testing.T) { ciForwardJournal(t, "edit with docs") })
-	ciForwardJournal(t, "advanced edit")
+	t.Run("advanced edit", func(t *testing.T) { ciForwardJournal(t, "advanced edit") })
 }
 
 func ciForwardJournal(t *testing.T, grant string) {
@@ -669,12 +675,14 @@ func ciForwardJournal(t *testing.T, grant string) {
 			t.Fatal("changed publication receipt")
 		}
 	}
-	if grant == "edit with docs" {
+	if grant == "docs" || grant == "edit with docs" {
 		push := &j.Effects[2]
-		ciAppendBodyEdit(&j, *push)
-		edit := &j.Effects[3]
-		edit.Disposition.After = advance(edit.Intent, edit.Disposition.After, "edit-after")
-		run(t, previous, true)
+		if grant == "edit with docs" {
+			ciAppendBodyEdit(&j, *push)
+			edit := &j.Effects[3]
+			edit.Disposition.After = advance(edit.Intent, edit.Disposition.After, "edit-after")
+			run(t, previous, true)
+		}
 		t.Run("forward cleanup", func(t *testing.T) {
 			j.Effects = j.Effects[:3]
 			previous = f.Original
@@ -697,9 +705,27 @@ func ciForwardJournal(t *testing.T, grant string) {
 	push.Disposition.After = advance(push.Intent, after, "cleanup-after")
 	receipt := *push.Disposition
 	t.Run("cleanup", func(t *testing.T) { run(t, previous, true) })
+	t.Run("wrong cleanup predecessor", func(t *testing.T) {
+		var bad publicationJournal
+		fixtureOK(json.Unmarshal(fixtureValue(json.Marshal(j)), &bad))
+		cleanup := &bad.Effects[2]
+		cleanup.Intent.Before.Proof.Previous = f.Original
+		cleanup.Intent.Before.Proof.Digest = cleanup.Intent.baseDigest(cleanup.Intent.Before)
+		cleanup.Disposition.IntentSHA256 = continuationDigest(cleanup.Intent)
+		fixtureOK(saveJSON(dir, publicationFile, bad))
+		d := f.ciDelivery
+		d.Base = previous
+		if d.checkAuthority("draft", *cleanup.Disposition) == nil {
+			t.Fatal("accepted wrong cleanup predecessor")
+		}
+	})
 	live := advance(push.Intent, receipt.After, "live")
 	j.LiveTip = liveBinding(continuationDigest(receipt), live)
 	j.Live = []liveDraftCheckpoint{{live, j.LiveTip}}
+	if grant == "combined" {
+		run(t, previous, true)
+		return
+	}
 	ciAppendBodyEdit(&j, *push)
 	edit := &j.Effects[3]
 	edit.Intent.Before = advance(edit.Intent, live, "edit-before")
@@ -739,7 +765,7 @@ func ciForwardJournal(t *testing.T, grant string) {
 	for _, name := range []string{
 		"missing proof", "wrong predecessor", "wrong tree", "changed head", "stale result",
 		"receipt substitution", "missing checkpoint", "changed appendix", "rewind", "conflict",
-		"extraneous proof", "wrong cleanup predecessor", "wrong checkpoint tip", "changed metadata", "stale head",
+		"extraneous proof", "wrong checkpoint tip", "changed metadata", "stale head",
 	} {
 		t.Run(name, func(t *testing.T) {
 			var bad publicationJournal
@@ -771,14 +797,6 @@ func ciForwardJournal(t *testing.T, grant string) {
 				o.Refs.Base, o.Refs.GitBase, o.Proof.Observed, o.Proof.Tree = d.Base, d.Base, d.Base, live.Proof.Tree
 			case "stale head":
 				d.Head = push.Intent.Old
-			case "wrong cleanup predecessor":
-				cleanup := &bad.Effects[2]
-				cleanup.Intent.Before.Proof.Previous = f.Original
-				cleanup.Intent.Before.Proof.Digest = cleanup.Intent.baseDigest(cleanup.Intent.Before)
-				cleanup.Disposition.IntentSHA256 = continuationDigest(cleanup.Intent)
-				confirmation = *cleanup.Disposition
-				bad.Live, bad.LiveTip, bad.Effects = nil, "", bad.Effects[:3]
-				d.Base = confirmation.After.Refs.Base
 			case "wrong checkpoint tip":
 				bad.LiveTip = digestBytes(nil)
 			case "changed metadata":
