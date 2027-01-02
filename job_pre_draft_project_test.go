@@ -563,6 +563,21 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 	out := requireJobState(t, f, p.JobID, "run", 0, ownerFindingsOutcome, "removed", "--implement")
 	fixtureOK(unusedPrivateSlot(dir))
 	assertNoReadmeDelivery(t, dir, log)
+	t.Run("collection requires the original seal binding", func(t *testing.T) {
+		saved := contents(t, bindingPath)
+		defer write(t, bindingPath, saved, 0600)
+		fixtureOK(os.Remove(bindingPath))
+		for _, state := range []string{"missing", "altered"} {
+			if state == "altered" {
+				write(t, bindingPath, digestBytes([]byte("different handoff"))+"\n", 0600)
+			}
+			got, err := collectJob(t.Context(), p.JobID, collectOptions{forDraft: true})
+			if err == nil || !strings.Contains(err.Error(), sealMismatch) || got != (deliveryResult{}) {
+				t.Fatalf("collection with %s seal binding returned %+v, %v", state, got, err)
+			}
+			assertNoReadmeDelivery(t, dir, log)
+		}
+	})
 	fixtureOK(os.Remove(pin))
 	if _, err := collectJob(t.Context(), p.JobID, collectOptions{forDraft: true}); err == nil || !strings.Contains(err.Error(), "exact recorded draft review") {
 		t.Fatalf("draft collection accepted a missing review: %v", err)

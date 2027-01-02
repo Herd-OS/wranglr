@@ -108,6 +108,9 @@ func readPassForTest(t *testing.T, p approvedPlan) (string, error) {
 
 func TestStagedRepair(t *testing.T) {
 	f, p, out := stagedDraft(t, "intermediate", grantRepair)
+	if !p.hasPreDraftGrant() {
+		t.Fatal("expected a staged approval with a private pre-draft slot")
+	}
 	delivery := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
 	remote, input := initialDraftFixture(t, f, p, out, delivery.DeliveryGitDir)
 	_, err := openManagedDraft(t.Context(), p.JobID, input, remote)
@@ -131,6 +134,13 @@ func TestStagedRepair(t *testing.T) {
 	assertCommands(t, p.finalDir(false), out.Candidate, "", p.Stages.Final)
 	assertCommands(t, successor.executionDir(), next.Candidate, p.CommitID, p.Stages.Focused)
 	remote.beforePush = assertFinalPush(t, successor, next.Candidate)
+	testDraftEvidencePrerequisites(t, p, func(t *testing.T, diagnostic string) {
+		got, err := collectJob(t.Context(), p.JobID, collectOptions{})
+		if err == nil || !strings.Contains(err.Error(), diagnostic) || got != (deliveryResult{}) {
+			t.Fatalf("expected successor collection refusal %q, got %+v, %v", diagnostic, got, err)
+		}
+		assertAbsent(t, filepath.Join(successor.executionDir(), "delivery.git"))
+	})
 	corrected := fixtureValue(collectJob(t.Context(), p.JobID, collectOptions{}))
 	if _, err := openManagedDraft(t.Context(), p.JobID, input, remote); err == nil {
 		t.Fatal("old outgoing inspection reused")

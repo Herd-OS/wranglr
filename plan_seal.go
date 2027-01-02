@@ -629,6 +629,9 @@ func (p preparedPlan) confirmSeal(approval planningApproval) (approvedPlan, erro
 	if !reflect.DeepEqual(result.preparedPlan, p) || !reflect.DeepEqual(result.Approval, approval) {
 		return approvedPlan{}, errors.New("existing handoff is inconsistent with the preparation or supplied approval")
 	}
+	if err := result.verifySealBinding(); err != nil {
+		return approvedPlan{}, err
+	}
 	if err := result.checkSealedCheckout(); err != nil {
 		return approvedPlan{}, err
 	}
@@ -651,9 +654,6 @@ func (p approvedPlan) checkSealedCheckout() error {
 		return err
 	}
 	if err := p.verifySpecCommit(p.CommitID, p.Approval.Binding.SHA256); err != nil {
-		return err
-	}
-	if err := p.verifySealBinding(); err != nil {
 		return err
 	}
 	if p.isContinuation() {

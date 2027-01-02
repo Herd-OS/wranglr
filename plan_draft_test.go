@@ -102,7 +102,7 @@ func TestPlanDraftSealBindsExactReview(t *testing.T) {
 		fixtureOK(saveJSON(dir, "prepared.json", edited))
 		diagnostic := "draft preparation changed"
 		if edited.DraftIntent == nil {
-			diagnostic = draftPreparationFile
+			diagnostic = "preparation record does not match the planning job"
 		}
 		planFails(t, nil, diagnostic, "review", job.JobID)
 		planFails(t, approval, diagnostic, "seal", job.JobID)

@@ -119,7 +119,7 @@ func readSealedJob(dir string) (approvedPlan, error) {
 		if err := readJobJSON(dir, "claim.json", &claim); err != nil || p.Stages == nil || claim.Handoff != handoffDigest(p) {
 			return p, errors.New("missing final repair binding")
 		}
-		return p, p.verifySealBinding()
+		return p, nil
 	}
 	prepared, err := readJobPreparation(dir)
 	if err != nil {
@@ -146,7 +146,7 @@ func readSealedJob(dir string) (approvedPlan, error) {
 	if filepath.Base(approved.SpecPath) != approved.SpecFilename {
 		return approved, errors.New("approved spec path does not match the prepared filename")
 	}
-	return approved, nil
+	return approved, approved.verifySealBinding()
 }
 
 func (p approvedPlan) remainingSeconds() int64 {
