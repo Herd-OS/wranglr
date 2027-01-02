@@ -119,7 +119,7 @@ func readSealedJob(dir string) (approvedPlan, error) {
 		if err := readJobJSON(dir, "claim.json", &claim); err != nil || p.Stages == nil || claim.Handoff != handoffDigest(p) {
 			return p, errors.New("missing final repair binding")
 		}
-		return p, nil
+		return p, p.verifySealBinding()
 	}
 	prepared, err := readJobPreparation(dir)
 	if err != nil {

@@ -361,6 +361,9 @@ func initializePlan(dir string, brief planningBrief, setup verification, book co
 		return preparedPlan{}, err
 	}
 	job := preparedPlan{Version: 1, JobID: filepath.Base(dir), Checkout: checkout, planningBrief: brief, Setup: setup, RepairProof: proof}
+	if job.DraftIntent != nil {
+		job.Version = boundDraftSealVersion
+	}
 	stages, err := job.resolveStages(book.Config)
 	if err != nil {
 		return preparedPlan{}, err
@@ -467,7 +470,8 @@ func readPreparedPlan(dir string) (preparedPlan, error) {
 }
 
 func (p *preparedPlan) validatePreparedPlan(dir string) error {
-	if p.Version != 1 || p.JobID != filepath.Base(dir) || p.Checkout != filepath.Join(dir, "checkout") {
+	if (p.Version != 1 && (p.Version != boundDraftSealVersion || p.DraftIntent == nil)) ||
+		p.JobID != filepath.Base(dir) || p.Checkout != filepath.Join(dir, "checkout") {
 		return errors.New("preparation record does not match the planning job")
 	}
 	if p.Limits.CorrectionsPerCategory == nil || p.Limits.ActiveSeconds == nil {

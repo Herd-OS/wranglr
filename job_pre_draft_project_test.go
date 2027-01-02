@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -383,10 +384,15 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 	log := installLocalRemoteTripwires(t, filepath.Join(f.base, "bin"), fixtureValue(exec.LookPath("git")))
 	b.DraftIntent = fixtureDraftIntent(b)
 	b.Limits = planningLimits{new(int64(0)), new(int64(600)), grantRepair}
-	prepare := func(t *testing.T) (preparedPlan, planningApproval) {
+	prepare := func(t *testing.T, historical bool) (preparedPlan, planningApproval) {
 		t.Helper()
 		var p preparedPlan
 		planSuccess(t, b, &p, "prepare")
+		if historical {
+			p.Version = 1
+			fixtureOK(saveJSON(p.directory(), "prepared.json", p))
+			fixtureOK(saveJSON(p.directory(), draftPreparationFile, preparedDigest(p)))
+		}
 		writeDraft(t, p, readmeSpec)
 		book := fixtureValue((approvedPlan{preparedPlan: p}).currentCookbook())
 		auth := fixtureValue(book.boundComposeSettings()).AuthFile
@@ -406,7 +412,7 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 		}
 	}
 	t.Run("local choice", func(t *testing.T) {
-		p, approval := prepare(t)
+		p, approval := prepare(t, false)
 		approval.DraftReviewSHA256 = ""
 		var local approvedPlan
 		planSuccess(t, approval, &local, "seal", p.JobID)
@@ -419,13 +425,15 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 		assertAbsent(t, filepath.Join(p.directory(), draftDecisionFile))
 	})
 	t.Run("historical digest-only replay", func(t *testing.T) {
-		p, approval := prepare(t)
+		p, approval := prepare(t, true)
 		approval.DraftReviewSHA256 = draftReviewHash(p.legacyRoundsDigest(approval.Binding))
 		seedHistoricalDraftSeal(t, p, approval)
 		dir := p.directory()
 		saved := contents(t, filepath.Join(dir, handoffFile))
 		var old approvedPlan
 		planSuccess(t, approval, &old, "seal", p.JobID)
+		_, _, err := admitJob(dir)
+		fixtureOK(err)
 		delivery := ciDelivery{Destination: *p.DraftIntent, Decision: approval.Decision}
 		fixtureOK(delivery.observationGrant(dir, old))
 		if !old.hasDraftRounds() || contents(t, filepath.Join(dir, handoffFile)) != saved {
@@ -435,7 +443,7 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 		assertAbsent(t, filepath.Join(dir, draftReviewFile))
 	})
 
-	p, ordinary := prepare(t)
+	p, ordinary := prepare(t, false)
 	dir := p.directory()
 	planFails(t, ordinary, "draft_owner_response", "seal", p.JobID)
 	downgrade := ordinary
@@ -451,10 +459,17 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 	write(t, decisionPath, "{}", 0600)
 	planFails(t, ordinary, "unsealed job has draft decision evidence", "seal", p.JobID)
 	fixtureOK(os.Remove(decisionPath))
+	bindingPath := filepath.Join(dir, sealBindingFile)
+	write(t, bindingPath, "partial", 0600)
+	planFails(t, ordinary, "unsealed job has private seal binding evidence", "seal", p.JobID)
+	fixtureOK(os.Remove(bindingPath))
 	assertAbsent(t, filepath.Join(dir, handoffFile))
 	assertAbsent(t, filepath.Join(dir, draftDecisionFile))
 	var sealed approvedPlan
 	planSuccess(t, ordinary, &sealed, "seal", p.JobID)
+	if got := fixtureValue(p.git().output("log", "-1", "--format=%s%n%b", sealed.CommitID)); got != "docs: add approved spec for "+strconv.Quote(p.PhaseID)+"\n\n" {
+		t.Fatalf("unexpected public spec commit message: %q", got)
+	}
 	if sealed.hasPreDraftGrant() || sealed.draftDecisionEvidence().PreDraft != nil ||
 		sealed.Approval.DraftOwnerResponse != ordinary.DraftOwnerResponse {
 		t.Fatal("fallback seal changed the selected response or gained a private slot")
@@ -471,25 +486,52 @@ func TestReviewedOrdinaryDraftFallback(t *testing.T) {
 		}
 		assertNoReadmeDelivery(t, dir, log)
 	}
-	t.Run("handoff downgrade", func(t *testing.T) {
-		path := filepath.Join(dir, handoffFile)
-		saved := contents(t, path)
-		defer write(t, path, saved, 0600)
-		changed := sealed
-		changed.Approval.DraftReviewSHA256 = downgrade.DraftReviewSHA256
-		write(t, path, string(fixtureValue(json.Marshal(changed))), 0600)
-		refuse(t, "exact recorded draft review")
-		planFails(t, changed.Approval, "exact recorded draft review", "seal", p.JobID)
-
-		// Even without the review pin, the original decision cannot be
-		// reconciled with a digest-only handoff.
-		fixtureOK(os.Remove(pin))
-		defer write(t, pin, savedPin, 0600)
-		refuse(t, "sealed draft decision evidence differs")
-		changed.Approval.DraftOwnerResponse = ""
-		write(t, path, string(fixtureValue(json.Marshal(changed))), 0600)
-		refuse(t, "exact unrestricted owner decision")
-	})
+	const sealMismatch = "private seal binding does not match the exact sealed approval"
+	for _, tc := range []struct {
+		name   string
+		digest draftReviewHash
+		unpin  bool
+	}{
+		{"handoff downgrade", downgrade.DraftReviewSHA256, false},
+		{"historical impersonation without evidence", downgrade.DraftReviewSHA256, true},
+		{"local impersonation with only a review pin", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, handoffFile)
+			saved := contents(t, path)
+			defer write(t, path, saved, 0600)
+			if tc.unpin {
+				fixtureOK(os.Remove(pin))
+				defer write(t, pin, savedPin, 0600)
+			}
+			decision := contents(t, decisionPath)
+			fixtureOK(os.Remove(decisionPath))
+			defer write(t, decisionPath, decision, 0600)
+			changed := sealed
+			changed.Approval.DraftReviewSHA256 = tc.digest
+			changed.Approval.DraftOwnerResponse = ""
+			write(t, path, string(fixtureValue(json.Marshal(changed))), 0600)
+			refuse(t, sealMismatch)
+			planFails(t, changed.Approval, sealMismatch, "seal", p.JobID)
+		})
+	}
+	for _, tc := range []struct{ name, binding string }{
+		{"missing seal binding", ""},
+		{"altered seal binding", digestBytes([]byte("different handoff")) + "\n"},
+		{"torn seal binding", strings.TrimSuffix(contents(t, bindingPath), "\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved := contents(t, bindingPath)
+			defer write(t, bindingPath, saved, 0600)
+			if tc.binding == "" {
+				fixtureOK(os.Remove(bindingPath))
+			} else {
+				write(t, bindingPath, tc.binding, 0600)
+			}
+			refuse(t, sealMismatch)
+			planFails(t, ordinary, sealMismatch, "seal", p.JobID)
+		})
+	}
 	t.Run("interrupted seal", func(t *testing.T) {
 		pending := filepath.Join(dir, pendingSeal)
 		write(t, pending, contents(t, filepath.Join(dir, handoffFile)), 0600)

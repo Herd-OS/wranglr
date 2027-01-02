@@ -15,8 +15,11 @@ import (
 )
 
 const (
-	pendingSeal = "seal-pending.json"
-	handoffFile = "approved.json"
+	pendingSeal     = "seal-pending.json"
+	handoffFile     = "approved.json"
+	sealBindingFile = "seal-binding"
+
+	boundDraftSealVersion = 2
 )
 
 var proposalDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -317,6 +320,11 @@ func (p preparedPlan) requireUnsealed() error {
 			return fmt.Errorf("planning job has %s; preserve Git and job state for reconciliation or verify the exact existing approval", name)
 		}
 	}
+	if p.Version == boundDraftSealVersion {
+		if err := requireAbsent(p.directory(), sealBindingFile); err != nil {
+			return fmt.Errorf("unsealed job has private seal binding evidence; reconcile job state: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -483,7 +491,8 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 	dir := p.directory()
 	// Reserve the exact record size and preserve intent before creating objects.
 	result = approvedPlan{preparedPlan: p, Approval: approval, CommitID: strings.Repeat("0", len(p.BaseID))}
-	if err := saveJSON(dir, pendingSeal, result); err != nil {
+	durable := p.Version == boundDraftSealVersion
+	if err := replaceJSON(dir, pendingSeal, ".wranglr-", result, durable); err != nil {
 		return approvedPlan{}, err
 	}
 	defer func() {
@@ -498,7 +507,7 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 	if err := p.verifySpecCommit(result.CommitID, approval.Binding.SHA256); err != nil {
 		return approvedPlan{}, err
 	}
-	if err := saveJSON(dir, pendingSeal, result); err != nil {
+	if err := replaceJSON(dir, pendingSeal, ".wranglr-", result, durable); err != nil {
 		return approvedPlan{}, err
 	}
 	// Install the prepared index under Git's existing lock before advancing the
@@ -522,8 +531,23 @@ func (p preparedPlan) sealReviewed(approval planningApproval, copyBytes []byte) 
 			return approvedPlan{}, err
 		}
 	}
+	if durable {
+		// Install the private binding while the pending seal still fences
+		// admission. A partial write leaves an unresolved seal.
+		if err := writeSyncedFile(filepath.Join(dir, sealBindingFile), result.sealBinding()); err != nil {
+			return approvedPlan{}, err
+		}
+		if err := syncDirectory(dir); err != nil {
+			return approvedPlan{}, err
+		}
+	}
 	if err := os.Rename(filepath.Join(dir, pendingSeal), filepath.Join(dir, handoffFile)); err != nil {
 		return approvedPlan{}, err
+	}
+	if durable {
+		if err := syncDirectory(dir); err != nil {
+			return approvedPlan{}, err
+		}
 	}
 	return result, nil
 }
@@ -629,6 +653,9 @@ func (p approvedPlan) checkSealedCheckout() error {
 	if err := p.verifySpecCommit(p.CommitID, p.Approval.Binding.SHA256); err != nil {
 		return err
 	}
+	if err := p.verifySealBinding(); err != nil {
+		return err
+	}
 	if p.isContinuation() {
 		g := p.git()
 		entry, err := g.output("ls-tree", "-z", p.CommitID, "--", p.SpecPath)
@@ -636,6 +663,21 @@ func (p approvedPlan) checkSealedCheckout() error {
 			return err
 		}
 		return verifyContinuationSpecHistory(g.output, p.CommitID, p.RepairProof.Start, p.SpecPath, entry)
+	}
+	return nil
+}
+
+func (p approvedPlan) sealBinding() []byte {
+	return []byte(handoffDigest(p) + "\n")
+}
+
+func (p approvedPlan) verifySealBinding() error {
+	if p.Version != boundDraftSealVersion {
+		return nil
+	}
+	data, err := readBoundedJobFile(p.directory(), sealBindingFile, true)
+	if err != nil || !bytes.Equal(data, p.sealBinding()) {
+		return errors.Join(err, errors.New("private seal binding does not match the exact sealed approval"))
 	}
 	return nil
 }
