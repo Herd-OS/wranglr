@@ -235,13 +235,19 @@ func runManagedReviewFixture(args []string) int {
 				"The fixture copies stdout twice and omits stderr.", "The stderr path can regress without detection.", "Exercise each stream independently."}}
 		}
 	}
-	fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
+	switch {
+	case pass == "correctness" && fault == "terminal-malformed-report":
+		fixtureOK(os.WriteFile(args[9], []byte("{"), 0600))
+	case pass == "correctness" && fault == "terminal-missing-report":
+	default:
+		fixtureOK(os.WriteFile(args[9], fixtureValue(json.Marshal(report)), 0600))
+	}
 	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", strings.Count(previous, "review fixture ")+7)
 	if strings.Contains(f.home, "/terminal-acceptance/") {
 		root = digestBytes([]byte(f.home + pass))[:8] + root[8:]
 	}
-	if pass == "correctness" && (fault == "terminal-incomplete-root" || fault == "terminal-reuse-incomplete-root") {
-		root = "feedbeef-1111-2222-3333-bbbbbbbbbbbb"
+	if reuse, ok := strings.CutPrefix(fault, "terminal-reuse-root:"); ok && pass == "correctness" {
+		root = reuse
 	}
 	if fault == "stale-root" {
 
@@ -693,7 +699,7 @@ func (f composeDockerFixture) reviewCaptureFault() error {
 	switch fault {
 	case "cleanup-uncertain":
 		return fmt.Errorf("fixture lost review clear acknowledgement")
-	case "missing-capture", "tampered-capture", "tampered-receipt":
+	case "missing-capture", "tampered-capture", "tampered-receipt", "terminal-unauthenticated-review":
 		stages, err := filepath.Glob(filepath.Join(f.home, "review-receipt-*"))
 		if err != nil || len(stages) != 1 {
 			return fmt.Errorf("fixture could not identify the single pending review capture: %v", err)
@@ -709,7 +715,14 @@ func (f composeDockerFixture) reviewCaptureFault() error {
 			if err := readImplementationJSON(dir, "review.json", &receipt); err != nil {
 				return err
 			}
-			receipt.Protocol.Ordinal++
+			if fault == "terminal-unauthenticated-review" {
+				if receipt.Pass != "correctness" {
+					return nil
+				}
+				receipt.Root = fixtureID
+			} else {
+				receipt.Protocol.Ordinal++
+			}
 			return saveJSON(dir, "review.json", receipt)
 		}
 	}

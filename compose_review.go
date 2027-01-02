@@ -277,7 +277,7 @@ func (c cli) exchangeComposeReview(ctx context.Context, e *composeEngine, req jo
 	if turnErr != nil && requireAbsent(req.ArtifactDir, "review.json") == nil {
 		return turnErr
 	}
-	if turnErr == nil {
+	if turnErr == nil && d.Terminal == nil {
 		if _, err := readJobBytes(req.ArtifactDir, "result.json"); err != nil {
 			return err
 		}

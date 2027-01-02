@@ -18,6 +18,8 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 type terminalReviewBinding struct {
 	owner      composeOwner
 	invocation []byte
+	capture    func(terminalReviewerIdentity) error
+	reportCtx  context.Context
 }
 
 func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, req jobRequest, status jobProcessStatus, identities reviewNativeIdentities, authority jobContext, terminal *terminalReviewBinding) (reviewRun, error) {
@@ -39,6 +41,9 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 	context := receipt.Context
 	direct := r.managedDirectReview() && req.Mode == "review"
 	managed := direct && dispatch.Protocol.Version == managedReviewVersion
+	if terminal != nil && !managed {
+		return run, errors.New("terminal review requires a managed direct assignment")
+	}
 	if !direct && dispatch.Protocol != (reviewProtocol{}) {
 		return run, errors.New("managed review protocol used outside a direct assignment")
 	}
@@ -74,11 +79,14 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 	if err != nil {
 		return run, err
 	}
-	if !status.Started || status.Exit == nil || status.TimedOut || status.Interrupted ||
-		receipt.ElapsedMS == nil || *receipt.ElapsedMS <= 0 || *receipt.ElapsedMS > status.WallMilliseconds ||
+	if receipt.ElapsedMS == nil || *receipt.ElapsedMS <= 0 ||
 		(receipt.NativeStatus != "timeout" && *receipt.ElapsedMS > req.Seconds*1000) ||
 		(receipt.NativeStatus == "timeout" && (*receipt.ElapsedMS < req.Seconds*1000 ||
 			*receipt.ElapsedMS > req.Seconds*1000+stopTimeout.Milliseconds())) {
+		return run, errors.New("review timing or wrapper status could not be verified")
+	}
+	if terminal == nil && (!status.Started || status.Exit == nil || status.TimedOut || status.Interrupted ||
+		*receipt.ElapsedMS > status.WallMilliseconds) {
 		return run, errors.New("review timing or wrapper status could not be verified")
 	}
 	schema, err := readJobBytes(dir, "result.schema.json")
@@ -94,7 +102,7 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 	var stdout implementationStream
 	var raw []byte
 	switch {
-	case status.successful() && receipt.NativeStatus == "exit" && exit != nil && *exit == 0:
+	case (terminal != nil || status.successful()) && receipt.NativeStatus == "exit" && exit != nil && *exit == 0:
 		role := "wranglr_review_" + dispatch.Pass
 		if !direct && (receipt.Assignments != 1 || receipt.InvokedRole != role || !validReviewRoute(req, receipt)) {
 			return run, errors.New("review did not establish the native delegation route")
@@ -108,12 +116,14 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 		if err := errors.Join(eventErr, root.Close()); err != nil || id != receipt.Root || (!original && identities.roots[id]) {
 			return run, fmt.Errorf("native events do not establish a distinct review root: %v", err)
 		}
-		raw, err = readJobBytes(dir, "result.json")
-		if err != nil || digestBytes(raw) != receipt.ReportSHA256 || managed && len(raw) == 0 {
-			return run, errors.Join(err, errors.New("review report missing or inconsistent with receipt"))
+		if terminal == nil {
+			raw, err = readJobBytes(dir, "result.json")
+			if err != nil || digestBytes(raw) != receipt.ReportSHA256 || managed && len(raw) == 0 {
+				return run, errors.Join(err, errors.New("review report missing or inconsistent with receipt"))
+			}
 		}
 		run.Root = id
-	case *status.Exit != 0:
+	case terminal == nil && *status.Exit != 0:
 		switch {
 		case receipt.NativeStatus == "exit" && exit != nil && *exit == *status.Exit:
 			run.Outcome, run.Summary.Reason = "blocked", fmt.Sprintf("native review exited with status %d", *exit)
@@ -148,6 +158,32 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 			want := managedReviewCleanup{owner.Binding, owner.Name, owner.Daemon, operation, digestBytes(terminal.invocation), digestBytes(receiptBytes)}
 			if err := checkManagedReviewPhase(dir, owner, operation, want); err != nil {
 				return run, err
+			}
+			if err := terminal.capture(terminalReviewerIdentity{want, run.Root, context.Checkout, context.Private, stdout.SHA256}); err != nil {
+				return run, err
+			}
+			identities.roots[run.Root] = true
+			identities.views[context.Checkout] = true
+			identities.homes[context.Private] = true
+			if terminal.reportCtx == nil {
+				return run, nil
+			}
+			ctx = terminal.reportCtx
+			if err := ctx.Err(); err != nil {
+				return run, err
+			}
+			if err := readImplementationJSON(dir, "exit.json", &status); err != nil {
+				return run, err
+			}
+			if !status.successful() || *receipt.ElapsedMS > status.WallMilliseconds {
+				return run, errors.New("review invocation did not complete successfully")
+			}
+			if err := syncImplementationInventory(dir, "turn", req, true); err != nil {
+				return run, err
+			}
+			raw, err = readJobBytes(dir, "result.json")
+			if err != nil || len(raw) == 0 || digestBytes(raw) != receipt.ReportSHA256 {
+				return run, errors.Join(err, errors.New("review report missing or inconsistent with receipt"))
 			}
 		} else if err := verifyManagedReviewCleanup(dir, req, receipt); err != nil {
 			return run, err
@@ -206,10 +242,12 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 	if err := ctx.Err(); err != nil {
 		return run, err
 	}
-	identities.views[context.Checkout] = true
-	identities.homes[run.Private] = true
-	if run.Root != "" {
-		identities.roots[run.Root] = true
+	if terminal == nil {
+		identities.views[context.Checkout] = true
+		identities.homes[run.Private] = true
+		if run.Root != "" {
+			identities.roots[run.Root] = true
+		}
 	}
 	if run.Association != "" {
 		if !original && identities.associations[run.Association] {

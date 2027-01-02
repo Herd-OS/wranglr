@@ -99,6 +99,7 @@ exec %q "$@"
 	original := snapshot()
 	restore := f.seedManagedCases(t, t)
 	for _, scenario := range []string{"accept", "origin-receipt-swap", "nonblocking", "blocker", "retry", "retry-reused-incomplete-root", "uncertain", "cleanup", "failed-check",
+		"retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-canceled-root", "unauthenticated-review",
 		"first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
@@ -108,11 +109,12 @@ exec %q "$@"
 			args := []string{"job", "accept-terminal-candidate", p.JobID, "--correction-bundle", bundle, "--decision", file}
 			var terminalSync, ledgerSync, volumeClaimSync func(string) error
 			var beforeVolumeCreate func(context.CancelFunc)
+			var reviewerCaptured func(string, context.CancelFunc)
 			var beforeOriginSnapshot func(string)
 			run := func(want string, argv ...string) terminalResult {
 				t.Helper()
 				var stdout, stderr strings.Builder
-				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner(), terminalSync: terminalSync, terminalLedgerSync: ledgerSync, terminalVolumeClaimSync: volumeClaimSync, terminalBeforeVolumeCreate: beforeVolumeCreate, terminalBeforeOriginSnapshot: beforeOriginSnapshot}).run(argv)
+				code := (cli{in: strings.NewReader(""), out: &stdout, err: &stderr, setupAuthOwner: fixtureSetupAuthOwner(), terminalSync: terminalSync, terminalLedgerSync: ledgerSync, terminalVolumeClaimSync: volumeClaimSync, terminalBeforeVolumeCreate: beforeVolumeCreate, terminalBeforeOriginSnapshot: beforeOriginSnapshot, terminalReviewerCaptured: reviewerCaptured}).run(argv)
 				var got terminalResult
 				if json.Unmarshal([]byte(stdout.String()), &got) != nil || got.Outcome != want || (code == 0) != (want == terminalAccepted) {
 					t.Fatalf("wanted %s, got %d %s %s", want, code, stdout.String(), stderr.String())
@@ -534,6 +536,7 @@ exec %q "$@"
 				return
 			}
 			expected := terminalAccepted
+			var captured *terminalReviewerIdentity
 			switch scenario {
 			case "cleanup":
 				fault("terminal-lost-removal")
@@ -575,6 +578,37 @@ exec %q "$@"
 			case "retry-reused-incomplete-root":
 				fault("terminal-incomplete-root")
 				expected = terminalFailed
+			case "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-canceled-root":
+				switch scenario {
+				case "retry-reused-malformed-root":
+					fault("terminal-malformed-report")
+				case "retry-reused-missing-report-root":
+					fault("terminal-missing-report")
+				}
+				expected = terminalFailed
+				reviewerCaptured = func(path string, cancel context.CancelFunc) {
+					if filepath.Base(path) != "review-correctness" {
+						return
+					}
+					captured = new(terminalReviewerIdentity)
+					fixtureOK(readImplementationJSON(path, terminalReviewerIdentityFile, captured))
+					switch scenario {
+					case "retry-reused-canceled-root":
+						var report reviewResult
+						fixtureOK(readJobJSON(path, "result.json", &report))
+						if report.Coverage != "complete" || report.Candidate != d.Candidate {
+							t.Fatalf("cancellation did not interrupt a qualifying report: %+v", report)
+						}
+						cancel()
+					case "retry-reused-malformed-root":
+						// Force the separate diagnostic write to fail after
+						// the identity is durable.
+						fixtureOK(os.Mkdir(filepath.Join(filepath.Dir(path), "failure.json"), 0700))
+					}
+				}
+			case "unauthenticated-review":
+				fault("terminal-unauthenticated-review")
+				expected = terminalFailed
 			}
 			if scenario == "nonblocking" {
 				// The canonical pending record is already visible at the sync
@@ -603,7 +637,8 @@ exec %q "$@"
 				}
 			}
 			first := run(expected, args...)
-			if first != run(expected, args...) {
+			reviewerCaptured = nil
+			if scenario != "unauthenticated-review" && first != run(expected, args...) {
 				t.Fatal("launch replay changed")
 			}
 			ledger := read()
@@ -692,20 +727,73 @@ exec %q "$@"
 					submit(triage, refused)
 					d = replacement
 				}
-			} else if scenario == "retry-reused-incomplete-root" {
-				if a.Findings || a.Balance <= 0 || len(a.Reviews) != 1 || a.IncompleteReview == nil || a.IncompleteReview.Pass != "correctness" {
-					t.Fatalf("first attempt lost the verified incomplete review or retry eligibility: %+v", a)
+			} else if scenario == "unauthenticated-review" {
+				path := filepath.Join(a.evidence(root), "review-correctness")
+				assertAbsent(t, filepath.Join(path, terminalReviewerIdentityFile))
+				var failure string
+				fixtureOK(readImplementationJSON(a.evidence(root), "failure.json", &failure))
+				if !strings.Contains(failure, "native events do not establish a distinct review root") ||
+					!owner(a).Claims["review-correctness-complete"] || len(a.Reviews) != 1 || a.IncompleteReview != nil || a.Balance <= 0 {
+					t.Fatalf("fixture did not isolate receipt authentication: %s %+v", failure, a)
 				}
-				fault("terminal-reuse-incomplete-root")
+				run(refused, append(args, "--retry")...)
+				if !reflect.DeepEqual(ledger, read()) || trace(a) != initial {
+					t.Fatal("unverified receipt admitted a retry")
+				}
+				assertAbsent(t, filepath.Join(root, "accepted"))
+				if contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {
+					t.Fatal("original job or publication state changed")
+				}
+				return
+			} else if strings.HasPrefix(scenario, "retry-reused-") {
+				incomplete := scenario == "retry-reused-incomplete-root"
+				if a.Findings || a.Balance <= 0 || len(a.Reviews) != 1 ||
+					(a.IncompleteReview != nil) != incomplete || incomplete && a.IncompleteReview.Pass != "correctness" ||
+					!removedTerminalOwner(owner(a)) || strings.Count(initial, "review fixture ") != 2 {
+					t.Fatalf("first attempt qualified an unfinished review or lost retry eligibility: %+v", a)
+				}
+				assertAbsent(t, filepath.Join(root, "accepted"))
+				path := filepath.Join(a.evidence(root), "review-correctness")
+				var identity terminalReviewerIdentity
+				var firstReview, retryReview reviewReceipt
+				fixtureOK(readImplementationJSON(path, terminalReviewerIdentityFile, &identity))
+				fixtureOK(readImplementationJSON(path, "review.json", &firstReview))
+				proof := fixtureValue(managedReviewCleanupBinding(path, owner(a), "review-correctness"))
+				fixtureOK(checkManagedReviewPhase(path, owner(a), "review-correctness", proof))
+				if identity != (terminalReviewerIdentity{proof, firstReview.Root, firstReview.Context.Checkout, firstReview.Context.Private, digestBytes(fixtureValue(os.ReadFile(filepath.Join(path, "stdout"))))}) ||
+					identity.Root == "" || !incomplete && (captured == nil || *captured != identity) {
+					t.Fatalf("first attempt lacks the exact authenticated identity: %+v", identity)
+				}
+				switch scenario {
+				case "retry-reused-malformed-root":
+					if contents(t, filepath.Join(path, "result.json")) != "{" || !fixtureValue(os.Stat(filepath.Join(a.evidence(root), "failure.json"))).IsDir() {
+						t.Fatal("fixture did not retain a malformed report with an unwritable diagnostic")
+					}
+				case "retry-reused-missing-report-root":
+					assertAbsent(t, filepath.Join(path, "result.json"))
+				case "retry-reused-canceled-root":
+					var failure string
+					fixtureOK(readImplementationJSON(a.evidence(root), "failure.json", &failure))
+					if failure != context.Canceled.Error() {
+						t.Fatalf("expected cancellation at the identity boundary, got %q", failure)
+					}
+					identityFile := filepath.Join(path, terminalReviewerIdentityFile)
+					fixtureOK(os.Rename(identityFile, identityFile+".held"))
+					run(refused, append(args, "--retry")...)
+					fixtureOK(os.Rename(identityFile+".held", identityFile))
+					if !reflect.DeepEqual(ledger, read()) || trace(a) != initial {
+						t.Fatal("missing identity admitted a retry")
+					}
+				}
+				fault("terminal-reuse-root:" + identity.Root)
 				retry := append(args, "--retry")
 				failed := run(terminalFailed, retry...)
 				settled := read()
 				last := settled.last()
 				var failure string
 				fixtureOK(readImplementationJSON(last.evidence(root), "failure.json", &failure))
-				var firstReview, retryReview reviewReceipt
-				fixtureOK(readImplementationJSON(filepath.Join(a.evidence(root), "review-correctness"), "review.json", &firstReview))
 				fixtureOK(readImplementationJSON(filepath.Join(last.evidence(root), "review-correctness"), "review.json", &retryReview))
+				assertAbsent(t, filepath.Join(last.evidence(root), "review-correctness", terminalReviewerIdentityFile))
 				if len(settled.Attempts) != 2 || !reflect.DeepEqual(a, settled.Attempts[0]) ||
 					last.Reserved != a.Balance || last.Decision.Candidate != a.Decision.Candidate ||
 					last.Invocation == a.Invocation || last.Cleanup == "" || last.Charge < 1 ||
@@ -713,10 +801,13 @@ exec %q "$@"
 					firstReview.Root == "" || retryReview.Root != firstReview.Root ||
 					retryReview.Context.Checkout == firstReview.Context.Checkout || retryReview.Context.Private == firstReview.Context.Private ||
 					!strings.Contains(failure, "native events do not establish a distinct review root") ||
+					!removedTerminalOwner(owner(*last)) || strings.Count(trace(*last), "launch check\n") != 2 ||
+					strings.Contains(trace(*last), "launch turn") ||
 					strings.Count(trace(*last), "review fixture ") != 2 {
 					t.Fatalf("retry qualified the reused reviewer or did not settle: %s %+v", failure, last)
 				}
-				if run(terminalFailed, retry...) != failed || !reflect.DeepEqual(settled, read()) || trace(a) != initial {
+				if run(terminalFailed, retry...) != failed || !reflect.DeepEqual(settled, read()) || trace(a) != initial ||
+					fixtureValue(a.evidenceDigest(context.Background(), root)) != a.Evidence {
 					t.Fatal("failed retry replay changed settled evidence")
 				}
 				assertAbsent(t, filepath.Join(root, "accepted"))
@@ -768,6 +859,17 @@ exec %q "$@"
 				}
 				if scenario == "retry" {
 					run(terminalAccepted, append(args, "--retry")...)
+					if a.IncompleteReview == nil || len(a.Reviews) != 1 || !reflect.DeepEqual(a, receipt.Attempts[0]) {
+						t.Fatal("fresh retry did not preserve the first incomplete attempt")
+					}
+					for _, pass := range reviewPasses[:2] {
+						var prior, fresh terminalReviewerIdentity
+						fixtureOK(readImplementationJSON(filepath.Join(a.evidence(root), reviewOperation(pass)), terminalReviewerIdentityFile, &prior))
+						fixtureOK(readImplementationJSON(filepath.Join(last.evidence(root), reviewOperation(pass)), terminalReviewerIdentityFile, &fresh))
+						if prior.Root == fresh.Root || prior.View == fresh.View || prior.Home == fresh.Home {
+							t.Fatalf("fresh retry reused %s reviewer identity", pass)
+						}
+					}
 				}
 			}
 			if contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {

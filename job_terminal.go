@@ -27,12 +27,13 @@ const (
 )
 
 type terminalInput struct {
-	Ordinal    int              `json:"ordinal"`
-	Invocation string           `json:"invocation"`
-	Bundle     string           `json:"bundle"`
-	Decision   terminalDecision `json:"decision"`
-	Runner     string           `json:"runner_sha256"`
-	Reserved   int64            `json:"reserved"`
+	Ordinal            int              `json:"ordinal"`
+	Invocation         string           `json:"invocation"`
+	Bundle             string           `json:"bundle"`
+	Decision           terminalDecision `json:"decision"`
+	Runner             string           `json:"runner_sha256"`
+	Reserved           int64            `json:"reserved"`
+	ReviewerIdentities bool             `json:"reviewer_identities,omitempty"`
 }
 type terminalAttempt struct {
 	terminalInput
@@ -352,7 +353,13 @@ func (c cli) terminalJob(ctx context.Context, opt terminalOptions) (out terminal
 				return out, err
 			}
 		}
-		a := terminalAttempt{terminalInput: terminalInput{len(record.Attempts) + 1, rand.Text(), hash, d, runner, balance}, State: terminalRunning, Resumable: true}
+		a := terminalAttempt{
+			terminalInput: terminalInput{
+				Ordinal: len(record.Attempts) + 1, Invocation: rand.Text(), Bundle: hash, Decision: d,
+				Runner: runner, Reserved: balance, ReviewerIdentities: true,
+			},
+			State: terminalRunning, Resumable: true,
+		}
 		a.EvidenceDir = a.evidence(root)
 		record.Attempts = append(record.Attempts, a)
 		if err := c.saveTerminalRecord(root, record); err != nil {
@@ -585,7 +592,7 @@ func (c cli) executeTerminal(ctx context.Context, s terminalSource, root string,
 	if err := e.readiness(run); err != nil {
 		return err, nil
 	}
-	verifyErr := s.verifyCandidate(run, root, a, &e, ids)
+	verifyErr := c.verifyCandidate(run, s, root, a, &e, ids, cancel)
 	// The first volume claim is saved before the first resource operation.
 	// Claim-save failure and subprocess non-start both prove no submission.
 	if e.owner.Volume == (composeClaim{}) {
@@ -812,7 +819,7 @@ func (s terminalSource) replay(ctx context.Context, root string, a terminalAttem
 				return nil, err
 			}
 		}
-		return nil, s.replayIncompleteReview(ctx, root, a, owner, ids)
+		return nil, s.replayFailedReviewer(ctx, root, a, owner, ids)
 	}
 	if a.IncompleteReview != nil || a.ElapsedMS <= 0 || a.ElapsedMS > a.Reserved*1000 || len(a.Reviews) != len(reviewPasses) || !owner.Claims["terminal-checks"] || len(owner.Claims) != 2+2*len(reviewPasses) {
 		return nil, errors.New("incomplete verification")

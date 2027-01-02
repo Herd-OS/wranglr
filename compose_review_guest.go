@@ -270,10 +270,11 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 			return err
 		}
 		report, err := readJobBytes(g.out, "result.json")
-		if err != nil {
+		if err == nil {
+			receipt.ReportSHA256 = digestBytes(report)
+		} else if req.Review.Terminal == nil || !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		receipt.ReportSHA256 = digestBytes(report)
 	}
 	return errors.Join(saveJSON(g.out, "native-status.json", run), saveJSON(g.out, "review.json", receipt))
 }

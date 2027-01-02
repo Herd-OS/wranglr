@@ -46,6 +46,7 @@ type cli struct {
 	terminalLedgerSync         func(string) error
 	terminalVolumeClaimSync    func(string) error
 	terminalBeforeVolumeCreate func(context.CancelFunc)
+	terminalReviewerCaptured   func(string, context.CancelFunc)
 	preDraftWriter             func(context.Context, string, string, string) (jobOutcome, error)
 
 	terminalBeforeOriginSnapshot func(string)
