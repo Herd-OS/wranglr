@@ -2036,6 +2036,9 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	g := composeGuestRun{dir: dir, action: action, codex: exe, nativeDir: filepath.Join(f.home, "fake-tmpfs"),
 		reviewViewDir: filepath.Join(dir, filepath.Base(composeReviewView)),
 		reviewMount: func(ctx context.Context, p composeDiscovery, req jobRequest) error {
+			if f.reviewFault() == "terminal-preparation-refusal" {
+				return errComposeReadOnlyMount
+			}
 			if _, err := os.Stat(filepath.Join(filepath.Dir(f.home), "fixture-review-mount-refusal")); err == nil {
 				return errComposeReadOnlyMount
 			}

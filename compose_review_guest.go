@@ -239,8 +239,8 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 	postCtx, cancelPost := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancelPost()
 	auth := removeComposeNative(filepath.Join(p.home, composeNativeAuthName))
-	terminalSuccess := req.Review.Terminal != nil && run.code() == nil
-	if !terminalSuccess {
+	terminal := req.Review.Terminal != nil
+	if !terminal {
 		var preserved error
 		if _, err := os.Lstat(result); err == nil {
 			preserved = g.admitLastMessage(result)
@@ -276,14 +276,19 @@ func (g composeGuestRun) launchComposeReview(p composeDiscovery, pre reviewObser
 		if err != nil {
 			return err
 		}
-		if terminalSuccess {
-			receipt.ReportSHA256, reportSaveErr = g.admitTerminalReviewReport(result)
-		} else {
+		if !terminal {
 			report, err := readJobBytes(g.out, "result.json")
 			if err != nil {
 				return err
 			}
 			receipt.ReportSHA256 = digestBytes(report)
+		}
+	}
+	if terminal {
+		var digest string
+		digest, reportSaveErr = g.admitTerminalReviewReport(result)
+		if run.code() == nil {
+			receipt.ReportSHA256 = digest
 		}
 	}
 	return errors.Join(reportSaveErr, saveJSON(g.out, "native-status.json", run), saveJSON(g.out, "review.json", receipt))

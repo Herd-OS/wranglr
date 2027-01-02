@@ -19,6 +19,7 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 var (
 	errTerminalReviewRootReused = errors.New("native events do not establish a distinct review root: root reused")
 	errTerminalReviewFailed     = errors.New("completed native review failed")
+	errTerminalReviewRefused    = errors.New("native reviewer did not start")
 )
 
 type terminalReviewBinding struct {
@@ -86,9 +87,12 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 	if err != nil {
 		return run, err
 	}
+	// Terminal timeouts are confirmed by the supervisor status and the
+	// matching native receipt. Its deadline starts before the supervisor's
+	// elapsed clock, so an observed timeout can measure below the budget.
 	if receipt.ElapsedMS == nil || *receipt.ElapsedMS <= 0 ||
 		(receipt.NativeStatus != "timeout" && *receipt.ElapsedMS > req.Seconds*1000) ||
-		(receipt.NativeStatus == "timeout" && (*receipt.ElapsedMS < req.Seconds*1000 ||
+		(receipt.NativeStatus == "timeout" && (terminal == nil && *receipt.ElapsedMS < req.Seconds*1000 ||
 			*receipt.ElapsedMS > req.Seconds*1000+stopTimeout.Milliseconds())) {
 		return run, errors.New("review timing or wrapper status could not be verified")
 	}

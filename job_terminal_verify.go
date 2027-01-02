@@ -385,7 +385,7 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 			}
 			return nil
 		}, reportCtx, false)
-		if errors.Is(verdictErr, errTerminalReviewRootReused) || errors.Is(verdictErr, errTerminalReviewFailed) {
+		if errors.Is(verdictErr, errTerminalReviewRootReused) || errors.Is(verdictErr, errTerminalReviewFailed) || errors.Is(verdictErr, errTerminalReviewRefused) {
 			return nil
 		}
 		if !authenticated {
@@ -468,7 +468,7 @@ func verifyTerminalReviewRefusal(ctx context.Context, req jobRequest, owner comp
 	if outcome != "blocked" {
 		return refusal
 	}
-	return fmt.Errorf("%w: %v", errTerminalReviewFailed, refusal)
+	return fmt.Errorf("%w: %v", errTerminalReviewRefused, refusal)
 }
 
 func (s terminalSource) verifiedReview(ctx context.Context, req jobRequest, owner composeOwner, ids reviewNativeIdentities, capture func(terminalReviewerIdentity) error, reportCtx context.Context, inspectFindings bool) (reviewSummary, error) {
@@ -558,8 +558,13 @@ func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a
 		return nil
 	}
 	mayRetry := a.Ordinal == 1 && a.Balance > 0 && !a.Findings
+	// The settled envelope and cleanup have already been replayed. Plain
+	// inspection can repeat an unchanged failure. Only retry admission
+	// requires proof of no reviewer activity or an authenticated distinct
+	// identity and report inspection for every reviewer that ran.
+	retryAdmission := mayRetry && inspectFindings
 	var reportCtx context.Context
-	if mayRetry && inspectFindings {
+	if retryAdmission {
 		// Inspect the exact uncredited capture under one deadline, including
 		// native events and any Git lookups needed to verify findings.
 		bounded, stop := context.WithTimeout(ctx, operationTimeout)
@@ -598,10 +603,11 @@ func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a
 		return err
 	}
 	if !owner.Claims[operation+"-complete"] {
-		if present || mayRetry && owner.Claims[operation] {
+		if present || retryAdmission && owner.Claims[operation] {
 			return errors.New("review effects lack a completed cleanup phase")
 		}
-		if err := errors.Join(requireAbsent(dir, "review.json"), requireAbsent(dir, managedReviewCleanupFile)); err != nil {
+		if err := errors.Join(requireAbsent(dir, "review.json"), requireAbsent(dir, "result.json"),
+			requireAbsent(dir, "native-status.json"), requireAbsent(dir, managedReviewCleanupFile)); err != nil {
 			return err
 		}
 		return nil
@@ -627,8 +633,11 @@ func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a
 		authenticated = true
 		return nil
 	}, reportCtx, reportCtx != nil)
-	if errors.Is(err, errTerminalReviewFailed) && !present && !(mayRetry && inspectFindings) {
-		return ctx.Err()
+	if !present {
+		if errors.Is(err, errTerminalReviewRefused) ||
+			!retryAdmission && (errors.Is(err, errTerminalReviewFailed) || errors.Is(err, errTerminalReviewRootReused)) {
+			return ctx.Err()
+		}
 	}
 	if !authenticated {
 		return errors.Join(err, errors.New("unverified terminal reviewer identity"))

@@ -301,11 +301,17 @@ func (s terminalSource) correction(ctx context.Context, path string, d terminalD
 		return "", errors.New("mode-only correction")
 	}
 	var patch bytes.Buffer
-	if err := boundedImplementationGit(ctx, s.store, &diffLimit{&patch, implementationByteLimit}, "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--diff-algorithm=myers", "--no-indent-heuristic", "--unified=3", "--ignore-submodules=none", s.Retained, d.Candidate, "--"); err != nil {
+	if err := boundedImplementationGit(ctx, s.store, &diffLimit{&patch, implementationByteLimit}, terminalPatchArgs(s.Retained, d.Candidate)...); err != nil {
 		return "", err
 	}
 	if digestBytes(patch.Bytes()) != d.Patch {
 		return "", errors.New("correction patch differs from the Lead decision")
 	}
 	return hash, prepareDeliveryRefs(ctx, inspectedDelivery{store: s.store, candidate: d.Candidate}, s.plan.branchRef())
+}
+
+func terminalPatchArgs(parent, candidate string) []string {
+	return []string{"diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+		"--src-prefix=a/", "--dst-prefix=b/", "--diff-algorithm=myers", "--no-indent-heuristic", "--unified=3",
+		"--ignore-submodules=none", parent, candidate, "--"}
 }

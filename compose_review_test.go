@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,13 +32,18 @@ func (f composeDockerFixture) captureReview(ctx context.Context, cmd *exec.Cmd, 
 		switch f.reviewFault() {
 		case "input-drift":
 			err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
-		case "terminal-signal":
+		case "terminal-signal", "terminal-timeout":
 			trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
 			if err != nil {
 				return status, err
 			}
 			if bytes.Contains(trace, []byte("review fixture correctness ")) {
 				status.Status, status.Exit = "signal", nil
+				if f.reviewFault() == "terminal-timeout" {
+					// Inject the supervisor outcome with its measured process
+					// elapsed time, without waiting out the host reservation.
+					status.Status = "timeout"
+				}
 			}
 		case "native-interrupted":
 			status.Status, status.Exit = "canceled", nil
@@ -147,7 +153,7 @@ func runManagedReviewFixture(args []string) int {
 		fixtureRoundReport(&report, fault, prompt, filepath.Dir(f.home))
 	}
 	switch fault {
-	case "terminal-blocker", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach":
+	case "terminal-blocker", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach", "terminal-clear-loss":
 		if pass == "correctness" {
 			if _, err := os.Stat(filepath.Join(view, "checkout", "debug.txt")); err == nil {
 				report.Findings = []reviewFinding{{reviewLocation{"source", &candidate, "debug.txt", new("1")}, "The correction includes debug.txt.", "This violates the explicit exclusion in the fixture spec.", "Remove the debug file."}}
@@ -254,6 +260,10 @@ func runManagedReviewFixture(args []string) int {
 		}
 	}
 	switch {
+	case pass == "correctness" && fault == "terminal-timeout":
+		fixtureOK(os.WriteFile(args[9], bytes.Repeat([]byte{'x'}, smallFileLimit+1), 0600))
+	case pass == "correctness" && fault == "terminal-signal":
+		fixtureOK(os.Mkdir(args[9], 0700))
 	case pass == "correctness" && fault == "terminal-nonzero":
 		fmt.Fprintln(os.Stderr, "fixture native failure")
 		return 7
@@ -274,6 +284,11 @@ func runManagedReviewFixture(args []string) int {
 	root := fmt.Sprintf("%08d-1111-2222-3333-bbbbbbbbbbbb", strings.Count(previous, "review fixture ")+7)
 	if strings.Contains(f.home, "/terminal-acceptance/") {
 		root = digestBytes([]byte(f.home + pass))[:8] + root[8:]
+	}
+	if fault == "terminal-first-reused-root" && pass == "correctness" {
+		var prior terminalReviewerIdentity
+		fixtureOK(readImplementationJSON(filepath.Join(filepath.Dir(f.home), "evidence", "review-complexity"), terminalReviewerIdentityFile, &prior))
+		root = prior.Root
 	}
 	if reuse, ok := strings.CutPrefix(fault, "terminal-reuse-root:"); ok && pass == "correctness" {
 		root = reuse
@@ -726,6 +741,14 @@ env_key = "WRANGLR_INTENTIONALLY_ABSENT"
 func (f composeDockerFixture) reviewCaptureFault() error {
 	fault := f.reviewFault()
 	switch fault {
+	case "terminal-clear-loss":
+		var receipt reviewReceipt
+		if err := readImplementationJSON(filepath.Join(f.home, terminalReviewCaptureDir), "review.json", &receipt); err != nil {
+			return err
+		}
+		if receipt.Pass == "correctness" {
+			return errors.New("fixture lost terminal review clear acknowledgement")
+		}
 	case "cleanup-uncertain":
 		return fmt.Errorf("fixture lost review clear acknowledgement")
 	case "missing-capture", "tampered-capture", "tampered-receipt", "terminal-unauthenticated-review":
