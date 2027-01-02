@@ -1706,12 +1706,24 @@ func (f composeDockerFixture) resource(kind string, args []string) error {
 				return err
 			}
 		}
-		if obj.Action == composeReviewTurn && f.reviewFault() == "terminal-attach-loss" {
+		if fault := f.reviewFault(); obj.Action == composeReviewTurn && (fault == "terminal-attach-loss" || fault == "terminal-partial-attach") {
 			trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
 			if err != nil {
 				return err
 			}
 			if bytes.Contains(trace, []byte("review fixture correctness ")) {
+				if fault == "terminal-partial-attach" {
+					obj.State.Status, obj.State.Pid, obj.State.ExitCode = "exited", 0, 0
+					if err := saveJSON(f.home, path, obj); err != nil {
+						return err
+					}
+					log, err := os.OpenFile(filepath.Join(f.home, "docker-trace"), os.O_APPEND|os.O_WRONLY, 0600)
+					if err != nil {
+						return err
+					}
+					_, err = fmt.Fprintln(log, "fixture persisted guest exited with status 0 before attach failure")
+					return errors.Join(err, log.Close(), errors.New("fixture lost attach after sending review entries without a footer"))
+				}
 				return errors.New("fixture lost attach acknowledgement after sending the complete review archive")
 			}
 		}
@@ -2252,6 +2264,13 @@ func (f composeDockerFixture) launch(obj composeDockerObject) error {
 	}
 	var truncated bytes.Buffer
 	truncate := action == composeReviewTurn && f.reviewFault() == "truncated-transfer"
+	if action == composeReviewTurn && f.reviewFault() == "terminal-partial-attach" {
+		trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+		if err != nil {
+			return err
+		}
+		truncate = bytes.Contains(trace, []byte("review fixture complexity "))
+	}
 	if truncate {
 		output = &truncated
 	}

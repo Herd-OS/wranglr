@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,11 +17,28 @@ import (
 )
 
 func (f composeDockerFixture) captureReview(ctx context.Context, cmd *exec.Cmd, dir, out, diagnostic string) (composeNativeStatus, error) {
+	if f.reviewFault() == "terminal-launch-refusal" {
+		trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+		if err != nil {
+			return composeNativeStatus{}, err
+		}
+		if bytes.Contains(trace, []byte("review fixture complexity ")) {
+			return composeNativeStatus{Status: "launch"}, nil
+		}
+	}
 	status, err := captureComposeProcess(ctx, cmd, dir, out, diagnostic, func() error { return nil })
 	if err == nil {
 		switch f.reviewFault() {
 		case "input-drift":
 			err = os.WriteFile(filepath.Join(cmd.Dir, "checks", "check-0001.stdout"), []byte("replaced stream"), 0600)
+		case "terminal-signal":
+			trace, err := os.ReadFile(filepath.Join(f.home, "docker-trace"))
+			if err != nil {
+				return status, err
+			}
+			if bytes.Contains(trace, []byte("review fixture correctness ")) {
+				status.Status, status.Exit = "signal", nil
+			}
 		case "native-interrupted":
 			status.Status, status.Exit = "canceled", nil
 		}
@@ -129,7 +147,7 @@ func runManagedReviewFixture(args []string) int {
 		fixtureRoundReport(&report, fault, prompt, filepath.Dir(f.home))
 	}
 	switch fault {
-	case "terminal-blocker", "terminal-report-save", "terminal-report-read", "terminal-attach-loss":
+	case "terminal-blocker", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach":
 		if pass == "correctness" {
 			if _, err := os.Stat(filepath.Join(view, "checkout", "debug.txt")); err == nil {
 				report.Findings = []reviewFinding{{reviewLocation{"source", &candidate, "debug.txt", new("1")}, "The correction includes debug.txt.", "This violates the explicit exclusion in the fixture spec.", "Remove the debug file."}}

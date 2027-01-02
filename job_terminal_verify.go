@@ -291,6 +291,7 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 		launchRefused := native.Status == "launch" && native.Exit == nil && native.Elapsed == 0
 		status := jobProcessStatus{Started: true, Exit: native.Exit, WallMilliseconds: time.Since(start).Milliseconds(), Interrupted: ctx.Err() != nil}
 		names := []string{"stdout", "stderr"}
+		phaseEvidence := "review.json"
 		if launchRefused {
 			status.Exit = new(1)
 			for _, name := range []string{"review.json", "result.json"} {
@@ -298,11 +299,9 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 					return err
 				}
 			}
-			names = append(names, "blocked.json")
+			phaseEvidence = "blocked.json"
+			names = append(names, phaseEvidence)
 		} else {
-			if native.Status != "exit" || native.Exit == nil {
-				return errors.New("native review exit is unresolved")
-			}
 			if err := requireAbsent(stage, "blocked.json"); err != nil {
 				return err
 			}
@@ -310,24 +309,25 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 			if err := readImplementationJSON(stage, "review.json", &receipt); err != nil {
 				return err
 			}
-			exit, err := implementationExit(receipt.NativeExit)
-			if err != nil || exit == nil || *exit != *native.Exit || receipt.NativeStatus != native.Status ||
-				receipt.ElapsedMS == nil || *receipt.ElapsedMS != native.Elapsed {
-				return errors.New("native review status differs from its receipt")
+			if err := checkTerminalNativeReceipt(native, receipt); err != nil {
+				return err
 			}
-			names = append(names, "review.json")
+			names = append(names, phaseEvidence)
 			if receipt.ReportSHA256 != "" {
 				raw, err := readJobBytes(stage, "result.json")
-				if err != nil || *exit != 0 || digestBytes(raw) != receipt.ReportSHA256 {
+				if err != nil || native.code() != nil || digestBytes(raw) != receipt.ReportSHA256 {
 					return errors.Join(err, errors.New("captured report differs from its receipt"))
 				}
 				names = append(names, "result.json")
 			} else if err := requireAbsent(stage, "result.json"); err != nil {
-				if *exit == 0 {
+				if native.code() == nil {
 					return err
 				}
 				names = append(names, "result.json")
 			}
+		}
+		if native.code() != nil {
+			names = append(names, "native-status.json")
 		}
 		for _, name := range names {
 			if err := publishComposeOutput(finalize, filepath.Join(stage, name), filepath.Join(dir, name)); err != nil {
@@ -343,16 +343,7 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 		if err := finalize.Err(); err != nil {
 			return err
 		}
-		if launchRefused {
-			status.Interrupted = false // Classify the acknowledged native refusal, retaining the wrapper status on disk.
-			outcome, _, refusal := readImplementationRefusal(finalize, dir, req, status)
-			if outcome != "blocked" {
-				return refusal
-			}
-			verdictErr = refusal
-			return syncEvidence(dir)
-		}
-		if err := writeManagedReviewCleanup(req, e.owner, e.reviewOperation); err != nil {
+		if err := writeManagedReviewCleanupFor(req, e.owner, e.reviewOperation, phaseEvidence); err != nil {
 			return err
 		}
 		if err := finalize.Err(); err != nil {
@@ -394,7 +385,7 @@ func (c cli) captureTerminalReview(ctx context.Context, s terminalSource, e *com
 			}
 			return nil
 		}, reportCtx, false)
-		if errors.Is(verdictErr, errTerminalReviewRootReused) || errors.Is(verdictErr, errTerminalReviewNonzero) {
+		if errors.Is(verdictErr, errTerminalReviewRootReused) || errors.Is(verdictErr, errTerminalReviewFailed) {
 			return nil
 		}
 		if !authenticated {
@@ -441,6 +432,45 @@ func (c cli) saveTerminalReviewerIdentity(dir string, identity terminalReviewerI
 	return syncDirectory(dir)
 }
 
+func checkTerminalNativeReceipt(native composeNativeStatus, receipt reviewReceipt) error {
+	exit, err := implementationExit(receipt.NativeExit)
+	if err != nil || !reflect.DeepEqual(exit, native.Exit) || receipt.NativeStatus != native.Status ||
+		receipt.ElapsedMS == nil || *receipt.ElapsedMS != native.Elapsed {
+		return errors.New("native review status differs from its receipt")
+	}
+	switch {
+	case native.Status == "exit" && exit != nil, (native.Status == "signal" || native.Status == "timeout") && exit == nil:
+		return nil
+	default:
+		return errors.New("native review exit is unresolved")
+	}
+}
+
+func verifyTerminalReviewRefusal(ctx context.Context, req jobRequest, owner composeOwner, native composeNativeStatus) error {
+	dir := req.ArtifactDir
+	var status jobProcessStatus
+	if err := readImplementationJSON(dir, "exit.json", &status); err != nil {
+		return err
+	}
+	if native.Exit != nil || native.Elapsed != 0 || !status.Started || status.Exit == nil || *status.Exit != 1 || status.TimedOut {
+		return errors.New("native launch refusal differs from its wrapper status")
+	}
+	operation := reviewOperation(req.Review.Pass)
+	proof, err := managedReviewCleanupFor(dir, owner, operation, "blocked.json")
+	if err != nil {
+		return err
+	}
+	if err := checkManagedReviewPhase(dir, owner, operation, proof); err != nil {
+		return err
+	}
+	status.Interrupted = false // The stored native launch refusal establishes the outcome.
+	outcome, _, refusal := readImplementationRefusal(ctx, dir, req, status)
+	if outcome != "blocked" {
+		return refusal
+	}
+	return fmt.Errorf("%w: %v", errTerminalReviewFailed, refusal)
+}
+
 func (s terminalSource) verifiedReview(ctx context.Context, req jobRequest, owner composeOwner, ids reviewNativeIdentities, capture func(terminalReviewerIdentity) error, reportCtx context.Context, inspectFindings bool) (reviewSummary, error) {
 	var saved jobRequest
 	dir := req.ArtifactDir
@@ -453,6 +483,15 @@ func (s terminalSource) verifiedReview(ctx context.Context, req jobRequest, owne
 	}
 	if !reflect.DeepEqual(saved, req) {
 		return reviewSummary{}, errors.New("review invocation mismatch")
+	}
+	if requireAbsent(dir, "native-status.json") != nil {
+		var native composeNativeStatus
+		if err := readJSON(dir, "native-status.json", &native); err != nil {
+			return reviewSummary{}, err
+		}
+		if native.Status == "launch" {
+			return reviewSummary{}, verifyTerminalReviewRefusal(ctx, req, owner, native)
+		}
 	}
 	authority := jobContext{Boundary: owner.Name, Checkout: digestBytes([]byte(owner.Name + "/checkout")), Workdir: req.Checkout}
 	binding := terminalReviewBinding{owner, invocation, capture, reportCtx, inspectFindings}
@@ -567,7 +606,7 @@ func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a
 		}
 		return nil
 	}
-	if !present && a.ReviewerIdentities && !mayRetry {
+	if !present && a.ReviewerIdentities && !mayRetry && requireAbsent(dir, "native-status.json") == nil {
 		// An unqualified reviewer in an exhausted attempt can have no
 		// authenticated identity. No subsequent dispatch can use this attempt.
 		return nil
@@ -588,6 +627,9 @@ func (s terminalSource) replayFailedReviewer(ctx context.Context, root string, a
 		authenticated = true
 		return nil
 	}, reportCtx, reportCtx != nil)
+	if errors.Is(err, errTerminalReviewFailed) && !present && !(mayRetry && inspectFindings) {
+		return ctx.Err()
+	}
 	if !authenticated {
 		return errors.Join(err, errors.New("unverified terminal reviewer identity"))
 	}

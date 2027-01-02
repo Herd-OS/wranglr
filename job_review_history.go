@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -17,7 +18,7 @@ func (r jobExecution) readReviewRun(ctx context.Context, dir, store string, req 
 
 var (
 	errTerminalReviewRootReused = errors.New("native events do not establish a distinct review root: root reused")
-	errTerminalReviewNonzero    = errors.New("completed native review exited unsuccessfully")
+	errTerminalReviewFailed     = errors.New("completed native review failed")
 )
 
 type terminalReviewBinding struct {
@@ -129,14 +130,24 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 			}
 		}
 		run.Root = id
-	case terminal != nil && receipt.NativeStatus == "exit" && exit != nil && *exit != 0,
+	case terminal != nil && (receipt.NativeStatus == "exit" && exit != nil && *exit != 0 ||
+		(receipt.NativeStatus == "signal" || receipt.NativeStatus == "timeout") && exit == nil),
 		terminal == nil && *status.Exit != 0:
 		if terminal != nil {
 			if err := readImplementationJSON(dir, "exit.json", &status); err != nil {
 				return run, err
 			}
-			if !status.Started || status.Exit == nil || status.TimedOut || *receipt.ElapsedMS > status.WallMilliseconds {
+			if !status.Started || !reflect.DeepEqual(status.Exit, exit) || status.TimedOut || *receipt.ElapsedMS > status.WallMilliseconds {
 				return run, errors.New("review timing or wrapper status could not be verified")
+			}
+			if requireAbsent(dir, "native-status.json") != nil || exit == nil {
+				var native composeNativeStatus
+				if err := readJSON(dir, "native-status.json", &native); err != nil {
+					return run, err
+				}
+				if err := checkTerminalNativeReceipt(native, receipt); err != nil {
+					return run, err
+				}
 			}
 		}
 		switch {
@@ -174,8 +185,11 @@ func (r jobExecution) readBoundReview(ctx context.Context, dir, store string, re
 			if err := checkManagedReviewPhase(dir, owner, operation, want); err != nil {
 				return run, err
 			}
-			if run.Outcome == "blocked" {
-				return run, fmt.Errorf("%w: %s", errTerminalReviewNonzero, run.Summary.Reason)
+			if run.Outcome != "" {
+				if _, err := implementationEvidenceDigest(ctx, dir, names...); err != nil {
+					return run, err
+				}
+				return run, fmt.Errorf("%w: %s", errTerminalReviewFailed, run.Summary.Reason)
 			}
 			if identities.roots[run.Root] {
 				return run, errTerminalReviewRootReused

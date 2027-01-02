@@ -345,21 +345,18 @@ func (e *composeEngine) finalizeComposeTerminalReview(ctx context.Context, env c
 		})
 	retain := finalize != nil && receiveErr != nil
 	if finalize == nil {
-		// A failed attach can leave a complete archive. A footer justifies
-		// retaining custody, never accepting an unverified capture.
+		// Keep partial bytes after an uncertain attach. A write failure
+		// also fences settlement when storage accepted no bytes.
 		fallback, stopFallback := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
 		defer stopFallback()
 		finalize = fallback
+		retain = errors.Is(receiveErr, errTerminalArchiveWrite)
 		archive, err := os.Open(filepath.Join(capture, composeOutputArchive))
 		if err == nil {
-			info, footerErr := archive.Stat()
-			var complete bool
-			if footerErr == nil {
-				complete, footerErr = completeComposeArchive(archive, info.Size())
-			}
-			retain = complete || footerErr != nil
+			info, statErr := archive.Stat()
+			retain = retain || statErr != nil || info.Size() > 0
 			if retain {
-				receiveErr = errors.Join(receiveErr, footerErr, archive.Sync(), syncDirectory(capture))
+				receiveErr = errors.Join(receiveErr, statErr, archive.Sync(), syncDirectory(capture))
 			}
 			receiveErr = errors.Join(receiveErr, archive.Close())
 		} else if !errors.Is(err, os.ErrNotExist) {

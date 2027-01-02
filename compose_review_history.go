@@ -25,11 +25,15 @@ type managedReviewCleanup struct {
 }
 
 func managedReviewCleanupBinding(dir string, owner composeOwner, operation string) (managedReviewCleanup, error) {
+	return managedReviewCleanupFor(dir, owner, operation, "review.json")
+}
+
+func managedReviewCleanupFor(dir string, owner composeOwner, operation, evidence string) (managedReviewCleanup, error) {
 	invocation, err := readJobBytes(dir, "invocation.json")
 	if err != nil {
 		return managedReviewCleanup{}, err
 	}
-	receipt, err := readJobBytes(dir, "review.json")
+	receipt, err := readJobBytes(dir, evidence)
 	if err != nil {
 		return managedReviewCleanup{}, err
 	}
@@ -40,7 +44,11 @@ func managedReviewCleanupBinding(dir string, owner composeOwner, operation strin
 }
 
 func writeManagedReviewCleanup(req jobRequest, owner composeOwner, operation string) error {
-	proof, err := managedReviewCleanupBinding(req.ArtifactDir, owner, operation)
+	return writeManagedReviewCleanupFor(req, owner, operation, "review.json")
+}
+
+func writeManagedReviewCleanupFor(req jobRequest, owner composeOwner, operation, evidence string) error {
+	proof, err := managedReviewCleanupFor(req.ArtifactDir, owner, operation, evidence)
 	if err != nil {
 		return err
 	}

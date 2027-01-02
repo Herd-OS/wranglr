@@ -102,7 +102,7 @@ exec %q "$@"
 	for _, scenario := range []string{"accept", "origin-receipt-swap", "nonblocking", "blocker", "retry", "retry-reused-incomplete-root", "uncertain", "cleanup", "failed-check",
 		"retry-reused-empty-report-root", "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root", "retry-reused-canceled-root", "unauthenticated-review",
 		"retry-reused-nonregular-report-root", "retry-canceled-clean-report", "retry-canceled-report-finding",
-		"cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-nonzero", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
+		"cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach", "terminal-nonzero", "terminal-signal", "terminal-launch-refusal", "first-pre-dispatch", "second-pre-dispatch", "evidence-sync", "stale-check", "wrong-position", "wrong-intent", "failed-transfer", "wrong-check-metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			restore(t)
 			root := filepath.Join(p.directory(), "terminal-acceptance")
@@ -145,7 +145,7 @@ exec %q "$@"
 					paths = []string{p.SpecPath}
 				default:
 					write(t, filepath.Join(dir, "application.txt"), "final", 0600)
-					if slices.Contains([]string{"blocker", "cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save", "terminal-report-read", "terminal-attach-loss"}, kind) {
+					if slices.Contains([]string{"blocker", "cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract", "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach"}, kind) {
 						write(t, filepath.Join(dir, "debug.txt"), "debug", 0600)
 						paths = append(paths, "debug.txt")
 					}
@@ -585,7 +585,7 @@ exec %q "$@"
 				fault("terminal-incomplete-root")
 				expected = terminalFailed
 			case "retry-reused-empty-report-root", "retry-reused-malformed-root", "retry-reused-missing-report-root", "retry-reused-oversized-report-root",
-				"retry-reused-nonregular-report-root", "retry-reused-canceled-root", "retry-canceled-clean-report", "retry-canceled-report-finding":
+				"retry-reused-nonregular-report-root", "retry-reused-canceled-root", "retry-canceled-report-finding":
 				switch scenario {
 				case "retry-reused-empty-report-root":
 					fault("terminal-empty-report")
@@ -608,7 +608,7 @@ exec %q "$@"
 					captured = new(terminalReviewerIdentity)
 					fixtureOK(readImplementationJSON(path, terminalReviewerIdentityFile, captured))
 					switch scenario {
-					case "retry-reused-canceled-root", "retry-canceled-clean-report", "retry-canceled-report-finding":
+					case "retry-reused-canceled-root", "retry-canceled-report-finding":
 						var report reviewResult
 						fixtureOK(readJobJSON(path, "result.json", &report))
 						if report.Coverage != "complete" || report.Candidate != d.Candidate ||
@@ -620,6 +620,30 @@ exec %q "$@"
 						// Force the separate diagnostic write to fail after
 						// the identity is durable.
 						fixtureOK(os.Mkdir(filepath.Join(filepath.Dir(path), "failure.json"), 0700))
+					}
+				}
+			case "retry-canceled-clean-report":
+				expected = terminalFailed
+				reviewReceived = func(archive string, cancel context.CancelFunc) {
+					source := fixtureValue(os.Open(archive))
+					inspection := t.TempDir()
+					fixtureOK(readComposeArchive(context.Background(), source, inspection, composeTurnOutputs("review.json"), nil))
+					fixtureOK(source.Close())
+					var report reviewResult
+					fixtureOK(readImplementationJSON(inspection, "result.json", &report))
+					if report.Pass == "tests" {
+						path := filepath.Join(read().last().evidence(root), "review-tests")
+						assertAbsent(t, filepath.Join(path, "result.json"))
+						if len(report.Findings) != 0 || report.Coverage != "complete" || report.Candidate != d.Candidate {
+							t.Fatalf("final report was not clean and complete: %+v", report)
+						}
+						cancel()
+					}
+				}
+				reviewerCaptured = func(path string, _ context.CancelFunc) {
+					if filepath.Base(path) == "review-tests" {
+						captured = new(terminalReviewerIdentity)
+						fixtureOK(readImplementationJSON(path, terminalReviewerIdentityFile, captured))
 					}
 				}
 			case "cancel-completed-capture", "cancel-completed-attach", "completed-capture-sync", "completed-capture-extract":
@@ -700,10 +724,10 @@ exec %q "$@"
 					}
 					cancel()
 				}
-			case "terminal-report-save", "terminal-report-read", "terminal-attach-loss":
+			case "terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach":
 				fault(scenario)
 				expected = terminalRunning
-			case "terminal-nonzero":
+			case "terminal-nonzero", "terminal-signal", "terminal-launch-refusal":
 				fault(scenario)
 				expected = terminalFailed
 			case "unauthenticated-review":
@@ -738,7 +762,7 @@ exec %q "$@"
 			}
 			first := run(expected, args...)
 			reviewerCaptured, reviewReceived, reviewAttached, reviewSync = nil, nil, nil, nil
-			if scenario == "terminal-report-save" || scenario == "terminal-report-read" || scenario == "terminal-attach-loss" {
+			if slices.Contains([]string{"terminal-report-save", "terminal-report-read", "terminal-attach-loss", "terminal-partial-attach"}, scenario) {
 				a := assertRunning(first, []terminalAttempt{})
 				before, initial := read(), trace(a)
 				capture := filepath.Join(a.ownerDir(root), terminalReviewCaptureDir)
@@ -747,7 +771,14 @@ exec %q "$@"
 				raw := fixtureValue(os.ReadFile(archive))
 				var unsaved []byte
 				var receipt reviewReceipt
-				if scenario == "terminal-attach-loss" {
+				if scenario == "terminal-attach-loss" || scenario == "terminal-partial-attach" {
+					file := fixtureValue(os.Open(archive))
+					complete := fixtureValue(completeComposeArchive(file, int64(len(raw))))
+					fixtureOK(file.Close())
+					if complete != (scenario == "terminal-attach-loss") ||
+						!complete && !strings.Contains(initial, "fixture persisted guest exited with status 0 before attach failure") {
+						t.Fatal("attach fixture did not establish the expected footer and independent exit state")
+					}
 					inspection := t.TempDir()
 					fixtureOK(readComposeArchive(context.Background(), bytes.NewReader(raw), inspection, composeTurnOutputs("review.json"), nil))
 					fixtureOK(readImplementationJSON(inspection, "review.json", &receipt))
@@ -891,7 +922,7 @@ exec %q "$@"
 				}
 				return
 			}
-			if scenario != "terminal-nonzero" && first != run(expected, args...) {
+			if first != run(expected, args...) {
 				t.Fatal("launch replay changed")
 			}
 			ledger := read()
@@ -903,26 +934,41 @@ exec %q "$@"
 			if strings.Contains(initial, "launch turn") || strings.Count(initial, "launch check\n") != 2 {
 				t.Fatal(initial)
 			}
-			if scenario == "terminal-nonzero" {
+			if slices.Contains([]string{"terminal-nonzero", "terminal-signal", "terminal-launch-refusal"}, scenario) {
 				path := filepath.Join(a.evidence(root), "review-correctness")
-				var receipt reviewReceipt
-				fixtureOK(readImplementationJSON(path, "review.json", &receipt))
+				var native composeNativeStatus
+				fixtureOK(readJSON(path, "native-status.json", &native))
 				o := owner(a)
-				proof := fixtureValue(managedReviewCleanupBinding(path, o, "review-correctness"))
+				evidence := "review.json"
+				if scenario == "terminal-launch-refusal" {
+					evidence = "blocked.json"
+					assertAbsent(t, filepath.Join(path, "review.json"))
+					if native.Status != "launch" || native.Exit != nil || native.Elapsed != 0 {
+						t.Fatalf("unexpected launch status: %+v", native)
+					}
+				} else {
+					var receipt reviewReceipt
+					fixtureOK(readImplementationJSON(path, "review.json", &receipt))
+					fixtureOK(checkTerminalNativeReceipt(native, receipt))
+					if scenario == "terminal-nonzero" && (native.Status != "exit" || string(receipt.NativeExit) != "7" ||
+						!strings.Contains(contents(t, filepath.Join(path, "stderr")), "fixture native failure")) ||
+						scenario == "terminal-signal" && (native.Status != "signal" || native.Exit != nil) {
+						t.Fatalf("unexpected native failure: %+v %+v", native, receipt)
+					}
+				}
+				proof := fixtureValue(managedReviewCleanupFor(path, o, "review-correctness", evidence))
 				fixtureOK(checkManagedReviewPhase(path, o, "review-correctness", proof))
 				assertAbsent(t, filepath.Join(path, terminalReviewerIdentityFile))
 				assertAbsent(t, filepath.Join(a.ownerDir(root), terminalReviewCaptureDir))
 				assertAbsent(t, filepath.Join(root, "accepted"))
 				if !removedTerminalOwner(o) || a.ElapsedMS <= 0 || a.Charge != implementationCharge(a.ElapsedMS, a.Reserved) ||
-					len(a.Reviews) != 1 || receipt.NativeStatus != "exit" || string(receipt.NativeExit) != "7" ||
-					!strings.Contains(contents(t, filepath.Join(path, "stderr")), "fixture native failure") ||
-					strings.Count(initial, "review fixture ") != 2 {
-					t.Fatalf("known native failure did not settle with its diagnostics: %+v %+v", a, receipt)
+					len(a.Reviews) != 1 || strings.Count(initial, "launch review-turn\n") != 2 || a.Balance <= 0 {
+					t.Fatalf("known native failure did not settle with its diagnostics: %+v", a)
 				}
 				run(refused, append(args, "--retry")...)
-				if !reflect.DeepEqual(ledger, read()) || trace(a) != initial ||
+				if run(terminalFailed, args...) != first || !reflect.DeepEqual(ledger, read()) || trace(a) != initial ||
 					contents(t, legacyTrace) != oldOperations || !reflect.DeepEqual(original, snapshot()) {
-					t.Fatal("known native failure changed the original job or launched again")
+					t.Fatal("known native failure changed the original job, replay, or launch trace")
 				}
 				return
 			}
@@ -1139,9 +1185,11 @@ exec %q "$@"
 					return
 				}
 				if scenario == "retry-canceled-clean-report" {
-					if captured == nil || len(a.Reviews) != 1 || a.IncompleteReview != nil || a.Findings || a.Balance <= 0 ||
+					var status jobProcessStatus
+					fixtureOK(readImplementationJSON(filepath.Join(a.evidence(root), "review-tests"), "exit.json", &status))
+					if captured == nil || !status.Interrupted || len(a.Reviews) != 2 || a.IncompleteReview != nil || a.Findings || a.Balance <= 0 ||
 						!removedTerminalOwner(owner(a)) {
-						t.Fatalf("canceled empty report qualified or lost its retry eligibility: %+v", a)
+						t.Fatalf("canceled clean final report qualified or lost its retry eligibility: %+v", a)
 					}
 					assertAbsent(t, filepath.Join(root, "accepted"))
 				}
@@ -1182,7 +1230,11 @@ exec %q "$@"
 					if !reflect.DeepEqual(a, receipt.Attempts[0]) {
 						t.Fatal("fresh retry changed the earlier attempt")
 					}
-					for _, pass := range reviewPasses[:2] {
+					passes := reviewPasses[:2]
+					if scenario == "retry-canceled-clean-report" {
+						passes = reviewPasses[:]
+					}
+					for _, pass := range passes {
 						var prior, fresh terminalReviewerIdentity
 						fixtureOK(readImplementationJSON(filepath.Join(a.evidence(root), reviewOperation(pass)), terminalReviewerIdentityFile, &prior))
 						fixtureOK(readImplementationJSON(filepath.Join(last.evidence(root), reviewOperation(pass)), terminalReviewerIdentityFile, &fresh))
